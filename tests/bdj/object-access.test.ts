@@ -123,20 +123,30 @@ export function storageImports(file: string, src: string): string[] {
 
 /**
  * The files that may read a thread's frames directly (`.frames`): the TypeScript interpreter and its scheduler, which
- * own a TypeScript thread's frames, and `jvm/native/`, whose frames.ts answers for a thread of either kind (frames in
- * JavaScript or records in the block). Everything else reads a thread's frames through frames.ts.
+ * own a TypeScript thread's frames; `jvm/native/`, whose frames.ts answers for a thread of either kind (frames in
+ * JavaScript or records in the block); and store.ts, which reads a thread's depth inline, both kinds, in its
+ * allocators and `hold`, because without a JavaScript JIT a call to frameCount on every allocation costs. Everything
+ * else reads a thread's frames through frames.ts.
  */
-const FRAMES_ALLOWED = ['packages/bdj/src/jvm/interpreter.ts', 'packages/bdj/src/jvm/threads.ts'];
+const FRAMES_ALLOWED = ['packages/bdj/src/jvm/interpreter.ts', 'packages/bdj/src/jvm/threads.ts', 'packages/bdj/src/jvm/store.ts'];
 
 /** Whether `file` (relative to the repository) may read `.frames`. */
 const framesAllowed = (file: string): boolean => FRAMES_ALLOWED.includes(file) || ALLOWED_DIRS.some((d) => file.startsWith(d));
 
-/** The lines of a source text that read a `.frames` property, outside comments and strings. */
+/**
+ * The lines of a source text that read a `frames` property, outside comments: `.frames`, a string-keyed `['frames']` or
+ * `["frames"]`, and a destructuring that takes it (`{ … frames … } =` on one line).
+ */
 export function framesReads(src: string): { line: number; text: string }[] {
   const raw = src.split('\n');
+  const withStrings = stripComments(src, true).split('\n');
   const found: { line: number; text: string }[] = [];
   stripComments(src).split('\n').forEach((line, idx) => {
-    if (/\.frames\b/.test(line)) found.push({ line: idx + 1, text: raw[idx]!.trim() });
+    const read =
+      /\.frames\b/.test(line) ||
+      /\[\s*['"]frames['"]\s*\]/.test(withStrings[idx]!) ||
+      /\{[^{}]*\bframes\b[^{}]*\}\s*=(?![=>])/.test(line);
+    if (read) found.push({ line: idx + 1, text: raw[idx]!.trim() });
   });
   return found;
 }
@@ -332,12 +342,19 @@ describe('object access convention', () => {
     expect(found).toEqual([]);
   });
 
-  it('the frames rule finds reads of .frames, and not comments, strings, declarations or longer names', () => {
+  it('the frames rule finds reads of frames (dotted, string-keyed, destructured), and not comments, strings, declarations or longer names', () => {
     expect(framesReads('const n = t.frames.length;\nconst f = ctx.thread.frames;\nconst g = t?.frames ?? [];\n').map((r) => r.line)).toEqual([1, 2, 3]);
     expect(framesReads('// t.frames\n/* t.frames */\nconst s = "t.frames";\nreadonly frames: Frame[] = [];\nx.framesPresented++;\n')).toEqual([]);
+    // a string-keyed read, either quote, and a destructuring
+    expect(framesReads("const f = t['frames'];\n").map((r) => r.line)).toEqual([1]);
+    expect(framesReads('const f = t[ "frames" ].length;\n').map((r) => r.line)).toEqual([1]);
+    expect(framesReads('const { frames } = t;\n').map((r) => r.line)).toEqual([1]);
+    expect(framesReads('const { values, frames: fs } = ctx.thread;\nlet { id, frames } = t;\n').map((r) => r.line)).toEqual([1, 2]);
+    // an object literal with a frames key, a comparison and a key named in a comment are not reads
+    expect(framesReads("const o = { frames: [] };\nif (a == b) {}\n// t['frames']\nconst k = 'frames';\n")).toEqual([]);
     expect(allowed('packages/bdj/src/jvm/native/frames.ts') && framesAllowed('packages/bdj/src/jvm/native/frames.ts')).toBe(true);
     expect(framesAllowed('packages/bdj/src/jvm/natives/lang.ts')).toBe(false);
-    expect(framesAllowed('packages/bdj/src/jvm/store.ts')).toBe(false);
+    expect(framesAllowed('packages/bdj/src/jvm/jvm.ts')).toBe(false);
   });
 
   it('nothing outside the interpreter, the scheduler and jvm/native/ reads a thread\'s frames', () => {

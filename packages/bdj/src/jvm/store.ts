@@ -37,7 +37,7 @@ import {
 } from './native/layout';
 import type { JClass } from './loader';
 import type { Monitor } from './threads';
-import { frameCount, type NativeFrames } from './native/frames';
+import type { NativeFrames } from './native/frames';
 
 /** The block as bytes. */
 export let I8: Int8Array = new Int8Array(0);
@@ -202,6 +202,7 @@ const live = new Set<object>();
 export interface Holder {
   /** Pairs of (offset or value that may be one, the stack depth when recorded). */
   readonly held: number[];
+  /** The thread's frames when the TypeScript interpreter keeps them (read here inline, for the depth, as frameCount does). */
   readonly frames: { readonly length: number };
   /** The thread's frames in the block, when it has them (then `frames` is empty). */
   readonly native: NativeFrames | null;
@@ -461,7 +462,7 @@ export function allocate(id: number, length: number, record: boolean): number {
   I32[ROOM] = room;
   I32[ALLOCATIONS] = I32[ALLOCATIONS]! + 1;
   if (record && holder !== null && holder.quiet === 0) {
-    holder.held.push(at, frameCount(holder));
+    holder.held.push(at, holder.native === null ? holder.frames.length : holder.native.depth());
     if (STRESS) noteHold(holder);
   }
   return at;
@@ -496,7 +497,7 @@ export function allocateObject(id: number, record: boolean): number {
   h[ROOM] = room;
   h[ALLOCATIONS] = h[ALLOCATIONS]! + 1;
   if (record && holder !== null && holder.quiet === 0) {
-    holder.held.push(at, frameCount(holder));
+    holder.held.push(at, holder.native === null ? holder.frames.length : holder.native.depth());
     if (STRESS) noteHold(holder);
   }
   return at;
@@ -560,7 +561,7 @@ export function setHolder(h: Holder | null): Holder | null {
 /** Records `v` in `h`'s held list when it is a number that may be an object (a value JS code keeps). */
 export function hold(h: Holder, v: unknown): void {
   if (typeof v === 'number' && v !== 0) {
-    h.held.push(v, frameCount(h));
+    h.held.push(v, h.native === null ? h.frames.length : h.native.depth());
     if (STRESS) noteHold(h);
   }
 }
