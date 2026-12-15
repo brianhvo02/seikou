@@ -178,6 +178,8 @@ let loopNs = context.evaluateScript("""
 """)!.toDouble()
 let jitOff = loopNs > 2
 print("host: JSC_useJIT=\(jitSetting ?? "unset, set to 0 by the host"); a counting loop takes \(String(format: "%.2f", loopNs)) ns a turn, so the JIT is \(jitOff ? "off" : "ON")")
+// a JIT that is on when it was asked to be off would make every figure the run prints wrong
+if (jitSetting ?? "0") == "0" && !jitOff { fatal("JSC_useJIT is 0 but the JIT is on: the figures would not be the JIT-off ones") }
 print("host: \(Block.reserved >> 20) MB reserved for the block, C layout version \(String(bdj_layout_version(), radix: 16)); a reading of the clock costs \(String(format: "%.1f", host_timer_cost_ns())) ns")
 
 // MARK: the bundle, then its timers

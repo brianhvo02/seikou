@@ -115,6 +115,11 @@ export interface JMethod {
   frameLocals?: number | undefined;
   /** How many slots a frame takes in all: its local variables, then its operand stack. */
   frameSlots?: number | undefined;
+  /**
+   * What a call of the method from the C loop needs, made on the first such call (native/driver.ts): kept on the
+   * method, so that it goes with it and no other method can be handed it.
+   */
+  loopCall?: object | undefined;
   /** Per invokedynamic instruction (by pc), the linked call site. */
   callSites?: Map<number, JMethod>;
   /**
@@ -349,6 +354,7 @@ export class JClass {
         plain: undefined,
         frameLocals: undefined,
         frameSlots: undefined,
+        loopCall: undefined,
         tiny: undefined,
         quick: undefined,
         refs: undefined,

@@ -1210,9 +1210,8 @@ function kindOf(desc: string): number {
   }
 }
 
-/** What a call from bytecode needs of a method, made once per method (callInfoOf). */
+/** What a call from bytecode needs of a method, made once per method and kept on it (callInfoOf). */
 interface CallInfo {
-  readonly method: JMethod;
   /** Each argument's kind, the receiver first. */
   readonly kinds: readonly number[];
   /** The return value's kind (KIND_VOID for none). */
@@ -1223,25 +1222,24 @@ interface CallInfo {
   readonly recordResultSlots: number;
 }
 
-/** CallInfo by method id; an entry whose method is not the id's method now is made again. */
-const callInfos: (CallInfo | undefined)[] = [];
-
-/** `m`'s CallInfo (`m` has a live record). */
+/**
+ * `m`'s CallInfo (`m` has a live record), kept on the method itself (JMethod.loopCall): it is collected with the
+ * method, and a method that takes over a dead method's id makes its own.
+ */
 function callInfoOf(m: JMethod): CallInfo {
-  const known = callInfos[m.id];
-  if (known !== undefined && known.method === m) return known;
+  const known = m.loopCall as CallInfo | undefined;
+  if (known !== undefined) return known;
   const kinds: number[] = [];
   if (!m.isStatic) kinds.push(KIND_REF);
   for (const a of m.argTypes) kinds.push(kindOf(a));
   const ret = kindOf(m.returnType);
   const info: CallInfo = {
-    method: m,
     kinds,
     ret,
     retSlots: ret === KIND_VOID ? 0 : ret === KIND_LONG || ret === KIND_DOUBLE ? 2 : 1,
     recordResultSlots: U32[(methodRecordAt(m.id) + METHOD_SHAPE) >>> 2]! >>> 16,
   };
-  callInfos[m.id] = info;
+  m.loopCall = info;
   return info;
 }
 
@@ -1381,6 +1379,8 @@ function callNativeFromLoop(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBas
   u32[(f + FRAME_PC) >>> 2] = pc;
   u32[(f + FRAME_NEXT_PC) >>> 2] = next;
   u32[(at + THREAD_PC) >>> 2] = pc;
+  // the return descriptor at the caller's index before the marker goes on, as callNative records it
+  n.returns[u32[(at + THREAD_DEPTH) >>> 2]! - 1] = m.returnType;
   if (!pushNativeMarker(n, m, argsBase, info.recordResultSlots)) {
     callNative(jvm, t, m, argsBase, pc, next);
     return;
@@ -1452,8 +1452,17 @@ function callNativeFromLoop(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBas
     completeNative(jvm, t, r);
     return;
   }
-  n.returns[n.depth() - 1] = m.returnType;
   completeNative(jvm, t, nativeResult(t, m, r, mark));
+}
+
+/**
+ * Tests: carries out the EXIT_CALL `t` was just left with by the C loop, by the quick call of an intrinsic or a native
+ * (callExit) or, with `quick` false, by the general path (callFromExit), so that the two can be compared word for word.
+ */
+export function callExitForTests(jvm: Jvm, t: JThread, quick: boolean): void {
+  const at = t.native!.at;
+  if (quick) callExit(jvm, t);
+  else callFromExit(jvm, t, U32[(at + THREAD_PC) >>> 2]!, U32[(at + THREAD_EXIT_A) >>> 2]!, U32[(at + THREAD_EXIT_B) >>> 2]!);
 }
 
 /**
