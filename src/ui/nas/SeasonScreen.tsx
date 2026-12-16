@@ -147,6 +147,8 @@ interface SeasonScreenProps {
   readonly owner?: OwnerFiling;
   /** On a season of two or more editions: saves this person's pick and shows the title again with it. */
   readonly onPickEdition?: (edition: EditionSummary) => Promise<void>;
+  /** The library's filters' line (`FilterLine`) while the title was asked for with them, under the heading. */
+  readonly filterLine?: ReactNode;
 }
 
 type Tab = 'episodes' | 'discs';
@@ -156,7 +158,7 @@ const TABS: readonly Tab[] = ['episodes', 'discs'];
  * A season: Episodes and Discs tabs, or the discs alone when its episodes aren't known; on a season of two or more
  * editions, the edition switch above them, and only the shown edition's discs, episodes and stored subtitles.
  */
-export function SeasonScreen({ nas, titleId, seriesName, heading, season, seasonIds, seasonsBefore, onBack, onOpen, owner, onPickEdition }: SeasonScreenProps): ReactElement {
+export function SeasonScreen({ nas, titleId, seriesName, heading, season, seasonIds, seasonsBefore, onBack, onOpen, owner, onPickEdition, filterLine }: SeasonScreenProps): ReactElement {
   const episodes = season.episodes;
   /** Places by disc id and playlist id; null until known (or when the NAS has none to give). */
   const [progress, setProgress] = useState<Readonly<Record<string, Readonly<Record<string, PlaylistProgress>>>> | null>(null);
@@ -240,6 +242,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
           </button>
         )}
       </header>
+      {filterLine}
       {owner && adding && (
         <div id={uploadPanel}>
           <SubtitleUpload

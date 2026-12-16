@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { EditionSummary, SeasonDetail, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
-import type { OfferFilters } from '@seikou/nas/offers';
+import type { ReactNode } from 'react';
 import type { NasClient } from './nas-client';
 import { SeriesScreen } from './SeriesScreen';
 
@@ -225,40 +225,22 @@ describe('a title asked for with filters', () => {
     title: { ...TITLE, kind: 'movie' },
     seasons: [{ ...season('tmdb:mv5#movie', 1, null, null), editions: [edition('set:jp', 'Japan', { region: 'JP', shown: true, preferred: true, matches: false }), edition('set:us', 'US', { region: 'US', matches: true })] }],
   };
-  function showWith(detail: TitleDetail, filters: OfferFilters, onShowAll = vi.fn()): typeof onShowAll {
+  function showWith(detail: TitleDetail, filterLine?: ReactNode): void {
     const nas = { admin: {} } as unknown as NasClient;
     render(
       <SeriesScreen nas={nas} detail={detail} onBack={() => {}} onSeason={() => {}} onExtras={() => {}} onTitle={() => {}} onOpen={() => {}}
-        onPickEdition={async () => {}} filters={filters} onShowAll={onShowAll} />,
+        onPickEdition={async () => {}} filterLine={filterLine} />,
     );
-    return onShowAll;
   }
 
-  it('says which editions it shows, only the parts set, in order', () => {
-    showWith(DETAIL, { audio: 'jpn', subtitles: 'eng', country: 'JP' });
-    expect(screen.getByTestId('filter-line').textContent).toContain('Showing editions with Japanese audio, English subtitles, from Japan.');
-    cleanup();
-    showWith(DETAIL, { subtitles: 'eng' });
-    expect(screen.getByTestId('filter-line').textContent).toContain('Showing editions with English subtitles.');
-    cleanup();
-    showWith(DETAIL, { country: 'US' });
-    expect(screen.getByTestId('filter-line').textContent).toContain('Showing editions from the United States.');
-  });
-
-  it('shows no line without filters', () => {
-    showWith(DETAIL, {});
-    expect(screen.queryByTestId('filter-line')).toBeNull();
-  });
-
-  it('Show all asks for the title without them', () => {
-    const onShowAll = showWith(DETAIL, { audio: 'jpn' });
-    fireEvent.click(screen.getByTestId('filter-line-clear'));
-    expect(screen.getByTestId('filter-line-clear').textContent).toBe('Show all');
-    expect(onShowAll).toHaveBeenCalledTimes(1);
+  it('shows the filter line it is given above the seasons', () => {
+    showWith(DETAIL, <p data-testid="filter-line">line</p>);
+    const line = screen.getByTestId('filter-line');
+    expect(line.compareDocumentPosition(screen.getAllByTestId('season-row')[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('marks the matching editions in the switch', () => {
-    showWith(MOVIE, { country: 'US' });
+    showWith(MOVIE);
     const options = screen.getAllByTestId('edition-option');
     expect(options.map((o) => o.getAttribute('data-match'))).toEqual([null, 'true']);
     expect(within(options[1]!).getByTestId('edition-match').textContent).toBe('Matches');

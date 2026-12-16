@@ -30,7 +30,7 @@ describe('FilterBar', () => {
     expect(screen.getByLabelText('Country')).toBe(screen.getByTestId('filter-country'));
     expect(optionTexts('filter-audio')).toEqual(['Any', 'English (2)', 'Japanese (2)']);
     expect(optionTexts('filter-subtitles')).toEqual(['Any', 'English (2)']);
-    expect(optionTexts('filter-country')).toEqual(['Any', 'Japan (1)', 'United States (2)']);
+    expect(optionTexts('filter-country')).toEqual(['Any', 'Japan (1)', 'US (2)']);
     expect(screen.queryByTestId('filter-clear')).toBeNull();
   });
 

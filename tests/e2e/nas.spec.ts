@@ -1279,22 +1279,21 @@ test('a season with two editions shows the Japanese release first and the other 
 
 test('the library filters by country and opens the matching edition', async ({ page, browserName }) => {
   // Paper Kite leads with its Japanese set (an AniList title prefers Japan); its other set's folder carries [US], so
-  // Country: United States lists the title and opens it on that set, though it isn't the one the title leads with.
+  // Country: US lists the title and opens it on that set, though it isn't the one the title leads with.
   await exclusivelyAsync('catalogue', async () => {
     await openTitles(page, browserName);
     const country = page.getByTestId('filter-country');
-    await expect(country.locator('option', { hasText: /^United States \(1\)$/ })).toHaveCount(1);
+    await expect(country.locator('option', { hasText: /^US \(1\)$/ })).toHaveCount(1);
     await country.selectOption('US');
     await expect.poll(() => pathOf(page)).toBe('/nas?country=US');
-    // only the matching title is listed, and the unfiltered rows (Continue watching, Recently added) are gone
+    // only the matching title is listed, and Recently added is gone
     await expect(page.getByTestId('title-row')).toHaveCount(1);
     await expect(page.getByTestId('title-row')).toHaveAttribute('data-name', 'Paper Kite');
     await expect(page.getByTestId('fold-recent')).toHaveCount(0);
-    await expect(page.getByTestId('continue-row')).toHaveCount(0);
 
     await page.getByTestId('title-row').click();
     await expect(page.getByTestId('series-name')).toHaveText('Paper Kite');
-    await expect(page.getByTestId('filter-line')).toContainText('Showing editions from the United States.');
+    await expect(page.getByTestId('filter-line')).toContainText('Showing editions from the US.');
     await page.locator('[data-testid="season-row"][data-label="Season 1"]').click();
     await expect(page.getByTestId('season-screen')).toBeVisible();
     const options = page.getByTestId('edition-option');
@@ -1391,10 +1390,10 @@ test('on a phone the header is compact, and the alphabet bars sit clear of the l
     expect(body!.x - (l!.x + l!.width)).toBeGreaterThanOrEqual(8);
     expect(r!.x - (body!.x + body!.width)).toBeGreaterThanOrEqual(8);
     expect(r!.x + r!.width).toBeLessThanOrEqual(390);
-    // the pinned header stays compact: heading, search, one row of filters and one row of shelves, each swiping sideways
+    // the pinned header stays compact: heading, search and one row of shelves that swipes sideways
     const header = (await page.getByTestId('titles-sticky').boundingBox())!;
-    const filterBar = (await page.getByTestId('filter-bar').boundingBox())!;
-    expect(header.height - filterBar.height).toBeLessThanOrEqual(170);
+    expect(header.height).toBeLessThanOrEqual(170);
+    // the filters, below it, keep to one row that swipes sideways too
     const filterRows = await page.locator('[data-testid="filter-bar"] .title-filter').evaluateAll((pills) => new Set(pills.map((p) => Math.round(p.getBoundingClientRect().top))).size);
     expect(filterRows).toBe(1);
     const shelves = await page.locator('.title-shelves [data-testid="title-shelf"]').evaluateAll((chips) => new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top))).size);
@@ -1402,9 +1401,9 @@ test('on a phone the header is compact, and the alphabet bars sit clear of the l
     // Starfall Wanderer reads ほしふり: a tap on は re-sorts by reading, a tap on S back to A–Z
     const heading = page.locator('.title-section', { hasText: /^Series / });
     await right.locator('[data-rail-key="は"]').tap();
-    await expect(heading).toHaveText('Series and movies 五十音順');
+    await expect(heading).toHaveText('Series and movies · 五十音順');
     await left.locator('[data-rail-key="S"]').tap();
-    await expect(heading).toHaveText('Series and movies A–Z');
+    await expect(heading).toHaveText('Series and movies · A–Z');
   } finally {
     await phone.close();
   }

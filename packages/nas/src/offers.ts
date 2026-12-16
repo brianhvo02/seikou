@@ -141,3 +141,18 @@ export function writeOfferFilters(params: URLSearchParams, filters: OfferFilters
 export function namesLanguage(code: string): boolean {
   return !NOT_LANGUAGES.has(code);
 }
+
+/** Short English names of the countries editions most often come from, as an edition's built label shows them. */
+const REGION_NAMES: Readonly<Record<string, string>> = {
+  JP: 'Japan', US: 'US', GB: 'UK', CA: 'Canada', AU: 'Australia', NZ: 'New Zealand', FR: 'France', DE: 'Germany',
+  IT: 'Italy', ES: 'Spain', KR: 'Korea', TW: 'Taiwan', HK: 'Hong Kong', CN: 'China',
+};
+
+/**
+ * A country's short name as an edition's label shows it ("Japan", "US", "Hong Kong"), else null: the country filter
+ * names a country the same way, falling back to the browser's name for one this list lacks.
+ * @internal
+ */
+export function regionName(code: string): string | null {
+  return Object.hasOwn(REGION_NAMES, code) ? REGION_NAMES[code]! : null;
+}

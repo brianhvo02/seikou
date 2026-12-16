@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { anyFilter, editionOffer, languageCode, namesLanguage, offerMatches, readOfferFilters, writeOfferFilters, type TitleOffer } from './offers';
+import { anyFilter, editionOffer, languageCode, namesLanguage, regionName, offerMatches, readOfferFilters, writeOfferFilters, type TitleOffer } from './offers';
 
 const JP: TitleOffer = { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' };
 const US: TitleOffer = { audio: ['jpn', 'eng'], subtitles: ['eng'], country: 'US' };
@@ -145,5 +145,14 @@ describe('B and T forms of one language', () => {
     const filters = readOfferFilters(new URLSearchParams('audio=fre'));
     expect(offerMatches(dvd, filters)).toBe(true);
     expect(offerMatches(bd, filters)).toBe(true);
+  });
+});
+
+describe('regionName', () => {
+  it("names a country as an edition's label does, else null", () => {
+    expect(regionName('HK')).toBe('Hong Kong');
+    expect(regionName('US')).toBe('US');
+    expect(regionName('BR')).toBeNull();
+    expect(regionName('constructor')).toBeNull();
   });
 });

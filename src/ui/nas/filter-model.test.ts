@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TitleSummary } from '@seikou/nas/nas-api';
 import type { TitleOffer } from '@seikou/nas/offers';
-import { countryInText, countryName, filterOptions, filterTitles, filtersAvailable } from './filter-model';
+import type { TitleDetail } from '@seikou/nas/nas-api';
+import { countryInText, countryName, detailMatches, filterLanguageName, filterOptions, filterTitles, filtersAvailable } from './filter-model';
 
 const title = (id: string, offers?: readonly TitleOffer[]): TitleSummary => ({
   id,
@@ -66,23 +67,23 @@ describe('filterOptions', () => {
       { value: 'jpn', label: 'Japanese', count: 2 },
     ]);
     expect(filterOptions(ALL, {}, 'subtitles')).toEqual([{ value: 'eng', label: 'English', count: 2 }]);
-    // Japan, United Kingdom, United States: by name, where code order (GB, JP, US) would differ
+    // Japan, UK, US: by name, where code order (GB, JP, US) would differ
     expect(filterOptions(ALL, {}, 'country')).toEqual([
       { value: 'JP', label: 'Japan', count: 1 },
-      { value: 'GB', label: 'United Kingdom', count: 1 },
-      { value: 'US', label: 'United States', count: 2 },
+      { value: 'GB', label: 'UK', count: 1 },
+      { value: 'US', label: 'US', count: 2 },
     ]);
   });
 
   it('sorts by name, not by code', () => {
     // German (deu) and Korean (kor) sort the same either way, so Dutch (nld) joins them: deu, kor, nld by code,
     // Dutch, German, Korean by name
-    const korean = title('korean', [offer(['kor'], [], 'KR')]);
+    const korean = title('korean', [offer(['kor'], [], 'GB')]);
     const german = title('german', [offer(['deu'], [], 'DE')]);
     const dutch = title('dutch', [offer(['nld'], [], 'NL')]);
     expect(filterOptions([korean, german, dutch], {}, 'audio').map((o) => o.label)).toEqual(['Dutch', 'German', 'Korean']);
-    // DE, KR, NL by code; Germany, Netherlands, South Korea by name
-    expect(filterOptions([korean, german, dutch], {}, 'country').map((o) => o.label)).toEqual(['Germany', 'Netherlands', 'South Korea']);
+    // DE, GB, NL by code; Germany, Netherlands, UK by name
+    expect(filterOptions([korean, german, dutch], {}, 'country').map((o) => o.label)).toEqual(['Germany', 'Netherlands', 'UK']);
   });
 
   it('counts with the other filters as they are', () => {
@@ -120,6 +121,46 @@ describe('filterOptions', () => {
   it('names a language it has no name for by its code', () => {
     expect(filterOptions([title('x', [offer(['qaa'], [], null)])], {}, 'audio')).toEqual([{ value: 'qaa', label: 'qaa', count: 1 }]);
   });
+
+  it("names a language the app's table lacks by its English name", () => {
+    expect(filterOptions([title('x', [offer(['gle'], [], null)])], {}, 'audio')).toEqual([{ value: 'gle', label: 'Irish', count: 1 }]);
+  });
+
+  it('names a country as the edition labels do', () => {
+    expect(filterOptions([title('x', [offer([], [], 'HK')])], {}, 'country')).toEqual([{ value: 'HK', label: 'Hong Kong', count: 1 }]);
+  });
+});
+
+describe('filterLanguageName', () => {
+  it("takes the app's name, else the English name, else the code", () => {
+    expect(filterLanguageName('jpn')).toBe('Japanese');
+    expect(filterLanguageName('gle')).toBe('Irish');
+    expect(filterLanguageName('qaa')).toBe('qaa');
+  });
+});
+
+describe('detailMatches', () => {
+  const detail = (t: TitleSummary, matches?: boolean): TitleDetail => ({
+    title: t, banner: null, related: [], extras: [], seriesId: t.id, splitFrom: null, joinedWith: null,
+    seasons: [{
+      id: `${t.id}#s`, label: 'Season 1', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: t.id, discs: [], episodes: null, extras: [],
+      editions: matches === undefined ? [] : [{ key: 'a', label: 'A', region: null, publisher: null, catalogueNumbers: [], languages: { audio: [], subtitles: [] }, discCount: 1, preferred: true, shown: true, matches }],
+    }],
+  });
+
+  it("is true when the title's offers match, or one edition says it matches", () => {
+    expect(detailMatches(detail(STARFALL), { country: 'JP' })).toBe(true);
+    expect(detailMatches(detail(PLAIN, true), { country: 'JP' })).toBe(true);
+  });
+
+  it('is false when neither the offers nor any edition match', () => {
+    expect(detailMatches(detail(STARFALL), { country: 'FR' })).toBe(false);
+    expect(detailMatches(detail(PLAIN, false), { country: 'JP' })).toBe(false);
+  });
+
+  it('is true with no filter set', () => {
+    expect(detailMatches(detail(PLAIN), {})).toBe(true);
+  });
 });
 
 describe('countryName', () => {
@@ -128,7 +169,8 @@ describe('countryName', () => {
     vi.resetModules();
     try {
       const fresh = await import('./filter-model');
-      expect(fresh.countryName('US')).toBe('United States');
+      expect(fresh.countryName('FR')).toBe('France');
+      expect(fresh.countryName('BR')).toBe('Brazil');
     } finally {
       vi.unstubAllGlobals();
     }
@@ -136,14 +178,22 @@ describe('countryName', () => {
 
   it('names a country, the code where there is no name', () => {
     expect(countryName('JP')).toBe('Japan');
+    expect(countryName('BR')).toBe('Brazil');
     expect(countryName('Q1')).toBe('Q1');
+  });
+
+  it("uses the edition labels' name where they have one", () => {
+    expect(countryName('HK')).toBe('Hong Kong');
+    expect(countryName('US')).toBe('US');
+    expect(countryName('GB')).toBe('UK');
+    expect(countryName('KR')).toBe('Korea');
   });
 });
 
 describe('countryInText', () => {
   it('puts "the" before the names English gives one', () => {
-    expect(countryInText('US')).toBe('the United States');
-    expect(countryInText('GB')).toBe('the United Kingdom');
+    expect(countryInText('US')).toBe('the US');
+    expect(countryInText('GB')).toBe('the UK');
     expect(countryInText('NL')).toBe('the Netherlands');
     expect(countryInText('PH')).toBe('the Philippines');
     expect(countryInText('KY')).toBe('the Cayman Islands');
@@ -151,7 +201,8 @@ describe('countryInText', () => {
 
   it('leaves other names bare, and a code with no name as it is', () => {
     expect(countryInText('JP')).toBe('Japan');
-    expect(countryInText('KR')).toBe('South Korea');
+    expect(countryInText('KR')).toBe('Korea');
+    expect(countryInText('BR')).toBe('Brazil');
     expect(countryInText('Q1')).toBe('Q1');
   });
 });

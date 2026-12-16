@@ -689,11 +689,12 @@ code { font-family: var(--mono); font-size: 0.9em; }
   .music-menu-list { position: fixed; top: auto; left: 0; right: 0; bottom: 0; min-width: 0; max-height: 60vh; overflow: auto; border-radius: var(--r-l) var(--r-l) 0 0; z-index: 40; padding: 6px max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left)); }
   .music-menu-list button { white-space: normal; }
   /* a compact pinned header: tighter rows, a smaller heading, and the shelves on one row that swipes sideways */
-  .titles-sticky { gap: 8px; padding-top: max(8px, env(safe-area-inset-top)); padding-bottom: 8px; }
+  /* the pinned header's background reaches the screen's edges, over the sideways rows that run into the margins */
+  .titles-sticky { gap: 8px; padding-top: max(8px, env(safe-area-inset-top)); padding-bottom: 8px; margin-inline: -16px; padding-inline: 16px; }
   .titles-sticky h2 { font-size: 1.35rem; }
   .titles-sticky .title-search { padding-top: 8px; padding-bottom: 8px; }
   .title-shelves { margin-inline: -16px; padding-inline: 16px; }
-  /* on a phone the pickers keep to one row that scrolls sideways, as the shelves do, so the pinned header stays short */
+  /* on a phone the pickers keep to one row that scrolls sideways, as the shelves do */
   .title-filters { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; margin-inline: -16px; padding: 4px 16px; margin-block: -4px; }
   .title-filters::-webkit-scrollbar { display: none; }
   .title-filter { flex: none; }

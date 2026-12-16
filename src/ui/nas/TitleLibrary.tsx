@@ -30,7 +30,8 @@ import { displayName, emptyLibraryText, recentlyAdded, searchTitles, seasonLabel
 import { UnsortedScreen } from './UnsortedScreen';
 import { FoldSection } from './FoldSection';
 import { FilterBar } from './FilterBar';
-import { filterTitles, filtersAvailable } from './filter-model';
+import { FilterLine } from './FilterLine';
+import { detailMatches, filterTitles, filtersAvailable } from './filter-model';
 import { anyFilter, writeOfferFilters, type OfferFilters } from '@seikou/nas/offers';
 import { nameLang } from '../name-lang';
 
@@ -61,9 +62,17 @@ type Shelf = TitleKind | 'unsorted';
 const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '', filters: {} };
 /** No filter set. */
 const NO_FILTERS: OfferFilters = {};
-/** The filters a route carries: the library's, a title's and those of the screens under it; none on any other. */
+/**
+ * The filters a route carries: the library's, a title's and those of the screens under it; none on any other. The
+ * Music shelf keeps them in its address, for the shelves it goes back to, but they count as not set there.
+ */
 function filtersOf(route: NasRoute | null): OfferFilters {
-  return route !== null && (route.kind === 'library' || route.kind === 'title' || route.kind === 'season' || route.kind === 'extras') ? route.filters : NO_FILTERS;
+  if (route?.kind === 'library') return route.shelf === 'music' ? NO_FILTERS : route.filters;
+  return route !== null && (route.kind === 'title' || route.kind === 'season' || route.kind === 'extras') ? route.filters : NO_FILTERS;
+}
+/** The filters a route keeps in its address, the Music shelf's too: what a shelf chip carries to the next shelf. */
+function keptFilters(route: NasRoute | null): OfferFilters {
+  return route?.kind === 'library' ? route.filters : filtersOf(route);
 }
 /** The filters as their query string, `''` with none set: what a title's detail is cached and compared by. */
 function filterQuery(filters: OfferFilters): string {
@@ -288,8 +297,16 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   const [progress, setProgress] = useState<{ running: boolean; groupsDone: number; groupsTotal: number; filed: number; music: number } | null>(null);
   /** Bumped after an owner change, so the titles and the Unsorted count are fetched again. */
   const [version, setVersion] = useState(0);
-  /** The open title's detail, with the id it was fetched for. */
-  const [loaded, setLoaded] = useState<{ id: string; detail: TitleDetail } | null>(null);
+  /**
+   * The open title's detail, with the id and the filters it was fetched for: the filter line and the marks always say
+   * what this detail was asked with, while a detail for other filters is on its way.
+   */
+  const [loaded, setLoaded] = useState<{ id: string; filters: OfferFilters; detail: TitleDetail } | null>(null);
+  /**
+   * Titles the person chose an edition of by hand on this visit: an entry of theirs with filters, reached again by Back
+   * or Forward, loses the filters in place, so it shows the pick. Opening the title anew from a list carries them again.
+   */
+  const handPicked = useRef(new Set<string>());
   /** The title and version the detail was last asked for: a change of filters alone keeps the detail shown until the next arrives. */
   const lastAsked = useRef<{ id: string | null; version: number } | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -421,13 +438,16 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     if (!sameTitle) setLoaded(null);
     setDetailError(null);
     if (openId === null || !filtersSettled) return;
+    // an entry of a title picked by hand loses its filters at once (below): no detail is asked for with them
+    if (handPicked.current.has(openId) && anyFilter(filters)) return;
     let live = true;
     const route = history.route();
     const requestPath = route === null ? '' : nasRoutePath(route);
-    loadTitle(nas, openId, filters).then(
+    const asked = filters;
+    loadTitle(nas, openId, asked).then(
       (d) => {
         if (!live) return;
-        setLoaded({ id: openId, detail: d });
+        setLoaded({ id: openId, filters: asked, detail: d });
         // Filed again since it went: it opens.
         setGone((g) => (g === openId ? null : g));
       },
@@ -470,11 +490,9 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     shownRoute.current = route;
     if (nasRoutePath(from) === routeKey) return;
     const move = history.lastMove();
-    // the same screen with other filters (Show all, a hand pick): the focus stays where it is
-    if (move === 'replace' && nasRoutePath(from).split('?')[0] === routeKey.split('?')[0] && from.kind === route.kind) {
-      focusNext.current = null;
-      return;
-    }
+    // the same screen with other filters (Show all, a hand pick): the focus stays where it is, and a move still to be
+    // made for the step that led here (a Back onto an entry that then loses its filters) is kept
+    if (move === 'replace' && nasRoutePath(from).split('?')[0] === routeKey.split('?')[0] && from.kind === route.kind) return;
     const opener = openerOf(from);
     if (move === 'push') focusNext.current = route.kind === 'library' ? null : [HEADING];
     else if (move === 'pop') focusNext.current = opener ? [opener, HEADING] : [HEADING];
@@ -494,8 +512,17 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     // not rendered yet (a title still loading)
   });
 
-  /** Opens a title with the filters of the screen it is opened from, when the library offers filters at all. */
-  const openTitle = useCallback((id: string) => history.push({ kind: 'title', titleId: id, filters: available ? filtersOf(history.route()) : NO_FILTERS }), [history, available]);
+  /**
+   * Opens a title with the filters of the screen it is opened from, when the library offers filters at all and the
+   * title's summary matches them (a related title that doesn't opens without them).
+   */
+  const openTitle = useCallback((id: string) => {
+    const from = available ? filtersOf(history.route()) : NO_FILTERS;
+    const summary = titles?.find((t) => t.id === id);
+    const carried = anyFilter(from) && summary !== undefined && filterTitles([summary], from).length > 0 ? from : NO_FILTERS;
+    handPicked.current.delete(id);
+    history.push({ kind: 'title', titleId: id, filters: carried });
+  }, [history, available, titles]);
   const back = (): void => history.back(LIBRARY);
   const openSeason = (id: string): void => {
     if (openId === null) return;
@@ -504,11 +531,21 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   const closeSeason = (): void => {
     if (openId !== null) history.back({ kind: 'title', titleId: openId, filters: routeFilters });
   };
-  /** The open title as the person normally sees it: the same screen with no filters, in place of this entry. */
-  const dropFilters = (): void => {
+  /**
+   * A title as the person normally sees it: the screen shown with no filters, in place of this entry, when it is one of
+   * `titleId`'s screens (the open title's with none given).
+   */
+  const dropFilters = useCallback((titleId?: string): void => {
     const current = history.route();
-    if (current !== null && (current.kind === 'title' || current.kind === 'season' || current.kind === 'extras') && anyFilter(current.filters)) history.replace({ ...current, filters: NO_FILTERS });
-  };
+    if (current === null || (current.kind !== 'title' && current.kind !== 'season' && current.kind !== 'extras') || !anyFilter(current.filters)) return;
+    if (titleId !== undefined && current.titleId !== titleId) return;
+    history.replace({ ...current, filters: NO_FILTERS });
+  }, [history]);
+  const showAll = (): void => dropFilters();
+  // an entry of a title picked by hand, reached by Back or Forward with filters: shown without them
+  useEffect(() => {
+    if (openId !== null && handPicked.current.has(openId)) dropFilters(openId);
+  }, [routeKey, openId, dropFilters]);
   const openDisc = (disc: PreflightDisc, playlistId?: string, part?: EpisodePart): void => {
     const title = loaded !== null && loaded.id === openId ? { id: loaded.id, name: displayName(loaded.detail.title) } : undefined;
     setSelected({ disc, ...(playlistId === undefined ? {} : { playlistId }), ...(part === undefined ? {} : { part }), ...(title ? { title } : {}) });
@@ -523,14 +560,16 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     const id = loaded.id;
     await nas.setEditionPick(loaded.detail.title.id, editionPickKey(edition));
     forgetTitle(nas, id);
+    handPicked.current.add(id);
     let d: TitleDetail;
     try {
       d = await loadTitle(nas, id, NO_FILTERS);
     } catch (err) {
       throw new EditionReloadError(err);
     }
-    setLoaded((l) => (l !== null && l.id === id ? { id, detail: d } : l));
-    if (openId === id) dropFilters();
+    setLoaded((l) => (l !== null && l.id === id ? { id, filters: NO_FILTERS, detail: d } : l));
+    // only while one of this title's screens is shown: the person may have moved on while the pick saved
+    dropFilters(id);
   };
   const openArtist = (id: string): void => history.push({ kind: 'artist', artistId: id });
   const artistGone = useCallback(() => history.back(MUSIC_SHELF), [history]);
@@ -631,7 +670,8 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   }
 
   if (openId !== null) {
-    if (!detail) {
+    // a detail for other filters that failed to come shows its error, not the detail before it
+    if (!detail || detailError) {
       return (
         <section className="titles" data-testid="title-library">
           <button type="button" className="title-back" aria-label="Back" onClick={back}>
@@ -648,12 +688,15 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
       );
     }
     const season = seasonKey === 'extras' ? extrasSeason(detail) : detail.seasons.find((s) => seasonKey !== null && openId !== null && s.id === seasonIdOf(openId, seasonKey));
+    // the filters this detail was asked with, which may be a step behind the address while the next detail comes
+    const shownFilters = loaded?.filters ?? NO_FILTERS;
+    const filterLine = <FilterLine filters={shownFilters} matched={detailMatches(detail, shownFilters)} onShowAll={showAll} />;
     if (season) {
       return (
-        <SeasonScreen nas={nas} titleId={detail.title.id} seriesName={displayName(detail.title)} heading={seasonLabel(season)} season={season} seasonIds={seasonIdsOf(detail)} seasonsBefore={seasonBefore(detail.seasons, season.id)} onBack={closeSeason} onOpen={openDisc} owner={filing} onPickEdition={pickEdition} />
+        <SeasonScreen nas={nas} titleId={detail.title.id} seriesName={displayName(detail.title)} heading={seasonLabel(season)} season={season} seasonIds={seasonIdsOf(detail)} seasonsBefore={seasonBefore(detail.seasons, season.id)} onBack={closeSeason} onOpen={openDisc} owner={filing} onPickEdition={pickEdition} filterLine={filterLine} />
       );
     }
-    return <SeriesScreen nas={nas} detail={detail} onBack={back} onSeason={openSeason} onExtras={() => openSeason('extras')} onTitle={openTitle} onOpen={openDisc} owner={filing} onPickEdition={pickEdition} filters={filters} onShowAll={dropFilters} />;
+    return <SeriesScreen nas={nas} detail={detail} onBack={back} onSeason={openSeason} onExtras={() => openSeason('extras')} onTitle={openTitle} onOpen={openDisc} owner={filing} onPickEdition={pickEdition} filterLine={filterLine} />;
   }
 
   const filtering = anyFilter(filters);
@@ -672,6 +715,9 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   const barTitles = titles === null || onMusic ? [] : picked === 'series' || picked === 'movie' ? shelf(titles, picked) : watchable(titles);
   /** With a filter set, nothing on the shelf shown matches it. */
   const noMatch = filtering && listed !== null && !onMusic && (picked === 'series' || picked === 'movie' ? counts[picked] === 0 : counts.series! + counts.movie! === 0);
+  /** What the live region says: how many titles the filters leave, or that none does; nothing with none set. */
+  const shownCount = picked === 'series' || picked === 'movie' ? counts[picked] : (counts.series ?? 0) + (counts.movie ?? 0);
+  const statusText = !filtering || listed === null ? '' : noMatch ? 'No titles match these filters.' : `${shownCount} ${shownCount === 1 ? 'title matches' : 'titles match'} these filters.`;
   const setFilters = (next: OfferFilters): void => {
     cancelSearchWrite();
     history.push({ kind: 'library', shelf: picked, q: draft, filters: next });
@@ -753,7 +799,6 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
             if (searchTimer.current !== null) writeSearch(draft, picked);
           }}
         />
-        {available && !onMusic && <FilterBar titles={barTitles} filters={filters} onChange={setFilters} />}
         <div className="title-shelves" role="group" aria-label="Shelves">
           {SHELVES.filter((s) => s.id !== 'unsorted' || owner).map((s) => (
             <button
@@ -768,7 +813,8 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
                 if (id === 'unsorted') history.push({ kind: 'unsorted' });
                 else {
                   cancelSearchWrite();
-                  history.push({ kind: 'library', shelf: picked === id ? null : id, q: draft, filters: id === 'music' ? NO_FILTERS : routeFilters });
+                  // the Music shelf keeps the filters in its address, unused, for the shelf it goes back to
+                  history.push({ kind: 'library', shelf: picked === id ? null : id, q: draft, filters: keptFilters(route) });
                 }
               }}
             >
@@ -776,8 +822,15 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
               {counts[s.id] !== null && <span className="title-chip-count">{counts[s.id]}</span>}
             </button>
           ))}
+        </div>
       </div>
-      </div>
+      {/* below the pinned header at every width, so it scrolls with the list it narrows */}
+      {available && !onMusic && <FilterBar titles={barTitles} filters={filters} onChange={setFilters} />}
+      {available && !onMusic && (
+        <p className="visually-hidden" role="status" data-testid="filter-status">
+          {statusText}
+        </p>
+      )}
       <div className={indexing ? 'titles-main indexed' : 'titles-main'}>
         {indexing && (
           <AlphabetRail keys={ENGLISH_KEYS} present={new Set(indexed!.map(englishKey))} active={order === 'en'} side="left" label="Jump to a letter" onPick={(k) => pickKey('en', k)} />
@@ -854,7 +907,9 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
               {counts.series! + counts.movie! > 0 && (
                 <>
                   <h3 className="title-section">
-                    {filtering ? `${watchableLabel(counts.series!, counts.movie!)} · ${counts.series! + counts.movie!} · ${orderLabel}` : `${watchableLabel(counts.series!, counts.movie!)} ${orderLabel}`}
+                    {watchableLabel(counts.series!, counts.movie!)}
+                    {filtering && ` · ${counts.series! + counts.movie!}`}
+                    {` · ${orderLabel}`}
                   </h3>
                   <ul className="title-list">
                     {(indexed ?? []).map((t) => (
