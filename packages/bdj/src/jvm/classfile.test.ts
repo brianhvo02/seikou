@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ClassFormatError, UnsupportedClassVersionError, decodeModifiedUtf8, parseClassFile } from './classfile';
+import { Jvm } from './jvm';
 import { ZipArchive } from './zip';
+import { VirtualClock, assembleClass } from '../../../../tests/helpers/jvm-asm';
 
 const JARS = [
   '../../../bdj-classlib/rt-bdj.jar',
@@ -109,5 +111,24 @@ describe('decodeModifiedUtf8', () => {
   });
   it('decodes 2- and 3-byte characters', () => {
     expect(decodeModifiedUtf8(new Uint8Array([0xc3, 0xa9, 0xe3, 0x81, 0x82]))).toBe('éあ');
+  });
+});
+
+describe('the test assembler\'s class-file version', () => {
+  const ICONST_5 = 0x08, IRETURN = 0xac;
+  const v = (): Uint8Array => assembleClass('V', [{ name: 'five', desc: '()I', code: [ICONST_5, IRETURN] }], [], 'java/lang/Object', { major: 47 });
+  it('writes the version asked for', () => {
+    expect(parseClassFile(v()).major).toBe(47);
+    expect(parseClassFile(assembleClass('W', [])).major).toBe(52);
+  });
+  it('writes a class a JVM loads and runs', async () => {
+    const clock = new VirtualClock();
+    const jvm = new Jvm({ bootJars: JARS.slice(0, 3).map((p) => new Uint8Array(readFileSync(p))), nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {} });
+    try {
+      jvm.loader.define('V', v(), null, null);
+      expect(await jvm.callStatic('V', 'five', '()I')).toBe(5);
+    } finally {
+      jvm.dispose();
+    }
   });
 });

@@ -21,6 +21,8 @@ Privacy. The repo is public and disc names are private. Everything the tool lear
   - Each libbluray run names its container `bdjlib-<id>-<attempt>` (`run.sh --name`), and the 150 s kill `docker kill`s it before killing the process group (the docker CLI dying would leave the container running). A crashed run, one with no script end line (HotSpot under amd64 emulation sometimes dies at once with a SIGSEGV in `libzip.so`, or the run was killed), is run once more, with `--jvm-option -Dsun.zip.disableMemoryMapping=true`: on some discs the libzip crash (in `ZipFile.getEntry`, on mapped memory under emulation) comes back on every run, and without mapped zip directories it does not. The option changes nothing else. On SIGINT or SIGTERM every running child is killed the same way.
   - Writes `raw/<id>.ours.json` (the RunRecord), `raw/<id>.ours.json.tmp.log` (the Java log), `raw/<id>.lib.jsonl`, `.lib.err` and `.lib.meta.json`, then `results/<id>.json` and `summary.md`.
 
+- `npm run bdj-library:classes -- [--distinct]` (`classes.ts`): counts over the class files, for the typed verifier (`docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md`, sections 4 and 13). For each of the three class-library jars, then for every `.jar` under `discs/*` (`BACKUP` included): classes, classes by major version, methods with code, bytes of code, `jsr` and `ret` instructions, methods with a `jsr`, methods with a `StackMapTable`, methods the structural check (`packages/bdj/src/jvm/native/code-check.ts`) refuses and methods it marks for a return of the wrong kind. `--distinct` counts each class file once by its bytes (`classHash`: FNV-1a 64, 16 hex digits). It prints counts only, never a disc, file, class or method name; without the copies it says `library copies: absent` and exits 0.
+
 ## Real menu video
 
 Stub streams end every playlist at once, so some discs never show their menu in either player. For those, `--video` copies the real clips of the menu's playlists.
@@ -105,8 +107,9 @@ The settled-point rule is 5d's R3: settled hashes and calls, not flush counts. S
 - `classify.ts`: `RunRecord`, `discId`, `gapOf`, `parseLibblurayRun`, `missingClassesFromLog`, `progress`, `compareRuns`, `libFailed`, `classify`. No disc, file or process access.
 - `gaps.ts`: `trackGaps`, the gap throwables of our run and where they unwound (R13). `lib-run.ts`: `libRunArgs`, run.sh's arguments for an attempt.
 - `video.ts`: `menuPlaylists`, `playlistClips`, `planVideo`, `parseVideoManifest`, `markReal` (real menu video).
+- `classes.ts`: `classCounts`, `classHash` and the `bdj-library:classes` command. No disc access but reading the copies' jars.
 - `generic.keys`: the script.
-- `check.test.ts`: `classify` on made-up runs, `discId`, `parseLibblurayRun` and the script. `video.test.ts`: clip selection, the cap and the video record.
+- `check.test.ts`: `classify` on made-up runs, `discId`, `parseLibblurayRun` and the script. `video.test.ts`: clip selection, the cap and the video record. `classes.test.ts`: the counts over the class-library jars (section 4's figures) and made-up classes.
 
 ## Documentation
 

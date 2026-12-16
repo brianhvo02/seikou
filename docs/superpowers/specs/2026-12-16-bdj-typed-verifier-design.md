@@ -523,8 +523,8 @@ is:
 
 These tests are one barrier of four between a disc and `Unsafe`. The others: the private field that holds the
 instance (7.6's access check), `checkPackageAccess` on `sun.misc` (7.6), and `Unsafe.getUnsafe`'s own test of its
-caller's loader, which is Java code and depends on `Reflection.getCallerClass` being right. Whether reflection's
-`setAccessible` gives a disc a fifth way round is not known (section 11).
+caller's loader, which is Java code and depends on `Reflection.getCallerClass` being right. Reflection's
+`setAccessible` gives a disc no fifth way round: libbluray's security manager refuses it (section 11).
 
 **Which of today's defensive checks can go: none in this stage.** They cost little (the whole C loop is about
 6% of a disc's Java start-up time, 150 of 2,523 ms and 110 of 1,926 ms, and the checks are a part of that) and they
@@ -680,10 +680,15 @@ Each ends with every BD-J suite passing in both modes and its figures written in
   order would behave differently; the library check is where that would show.
 - **The budget.** The estimates may be wrong in either direction. The decision between TypeScript and C waits for stage
   1's measurement, and the C port is one more stage if it goes against TypeScript.
-- **The sandbox.** Whether disc code under libbluray's security manager may call `setAccessible` on a private
-  member of the class library is not known (the manager names no reflection permission itself). If it may, the
-  access check on `Unsafe`'s private field is passed by reflection, and what stands between a disc and `Unsafe` is
-  `checkPackageAccess` and the caller tests of 7.7. Stage 1 finds out.
+- **The sandbox.** Disc code under libbluray's security manager may not call `setAccessible` on a private member of
+  the class library, nor even look one up. Measured on 2026-12-16 with a probe Xlet (`tests/bdj/xlets/probe.jar`,
+  source in `tests/bdj/xlets/src/bdjweb/probe/`) on a disc of its own: under the harness (libbluray on HotSpot),
+  `getDeclaredField` of `String`'s private `value` throws `java.security.AccessControlException`
+  (`RuntimePermission "accessDeclaredMembers"`), so `setAccessible: denied java.security.AccessControlException`; and
+  `setAccessible(true)` on a public field of the same class is refused too (`ReflectPermission
+  "suppressAccessChecks"`). In ours the three answers are the same, with the same permissions named, in both
+  interpreter modes. So the access check on `Unsafe`'s private field cannot be passed by reflection from a disc, as
+  long as the security manager stays installed and the caller tests behind it are right.
 - **Subroutines.** The rules of 7.3 are stricter than the specification's text where it is silent. Real methods
   they refuse stop working once the verifier is on; stage 1 counts them before that.
 
@@ -706,3 +711,42 @@ On 2026-12-16.
    few.
 8. No defensive check is removed in this stage (7.7).
 9. The branch merges to main only after the verifier enforces (stage 5).
+
+## 13. Measured as it landed
+
+**Stage 1: the measuring tools, the corpus and the oracle** (2026-12-16).
+
+- `npm run bdj-library:classes -- [--distinct]` (`tools/bdj-library/classes.ts`) reproduces section 4's class-file
+  table exactly: `rt-bdj.jar` 2,917 classes, 27,604 methods, 1,431,276 bytes, 11,951 with a `StackMapTable`;
+  `libbluray-j2se.jar` 759 / 3,989 / 161,531 (48: 726, 49: 33); `libbluray-awt-j2se.jar` 33 / 527 / 19,083; none
+  with `jsr`, a structural rejection or a wrong return. The library, every copy (176 discs, 1,303 jars): 146,353
+  classes (45: 80,235, 46: 32, 47: 66,086), 1,195,520 methods, 71,898,856 bytes, `jsr` 3,288, `ret` 1,409, 1,307
+  methods with a `jsr`, no structural rejection, 10 methods with a wrong return. Distinct: 59,516 classes (45:
+  36,901, 46: 20, 47: 22,595), 518,804 methods, 33,188,178 bytes, `jsr` 1,059, `ret` 473, 421 methods with a `jsr`,
+  2 with a wrong return.
+- The corpus (`scripts/make-verify-corpus.ts`, `tests/bdj/verify/`): 233 cases in 237 class files, at versions 45,
+  47, 49 and 51; 40 of them valid. HotSpot 8 under `-Xverify:all` (`tools/bdj-classlib/oracle.sh`) accepts 70 and
+  refuses 163: 137 `VerifyError`, 6 `ClassFormatError`, 5 `NoClassDefFoundError`, 6 `IllegalAccessError`, 9
+  `IncompatibleClassChangeError` (the counts are `tests/bdj/verify/hotspot.json`'s). Version 45 is written as 45.3:
+  HotSpot reads a 45.0 to 45.2 Code attribute with narrower fields and refuses the assembler's as malformed.
+- Verdicts the rules of section 7 should know of:
+  - HotSpot refuses a subroutine with two `ret` instructions ("Multiple returns to single jsr"; `subroutine-two-rets`,
+    two branches of the subroutine). A handler inside a subroutine with a `ret` of its own was refused the same way
+    while the corpus was built, so `subroutine-handler-inside` joins its handler to the subroutine's one `ret`, and is
+    accepted. Section 4's 112 methods with more than one `ret` must then hold them in different subroutines, or
+    HotSpot refuses them too.
+  - HotSpot accepts a subroutine left by `goto` and one left by `return` with no `ret`, a `ret` that leaves two
+    levels, and a handler covering code inside and outside a subroutine that does not `ret`.
+  - Each stale return address (Review Focus 1: in a local, on the stack, copied by `dup`, through a handler) is
+    refused, as an unusable local at the `ret`.
+  - HotSpot accepts an uninitialised object kept on the stack across a backward branch
+    (`new-across-backward-branch`), and a method that names a missing class on a path that never runs
+    (`missing-class-not-run`); section 7.4 refuses the second on purpose.
+  - Putting a final static field of the class's own outside `<clinit>` is accepted (Java 8 checks only other
+    classes); an abstract method in a class that is not abstract is accepted.
+- The class library under HotSpot (`tests/bdj/verify/hotspot-library.json`): 3,706 of the 3,709 classes of the three
+  jars link and are accepted, none refused. The 3 left are libbluray's `java.io.DefaultFileSystem`,
+  `FileInputStream` and `FileInputStream$1`, whose names `rt-bdj.jar` also holds: HotSpot cannot start with
+  libbluray's (they need libbluray's natives), so the JDK's are linked in their place and those three are recorded
+  as `shadowed`.
+- The sandbox probe: section 11.
