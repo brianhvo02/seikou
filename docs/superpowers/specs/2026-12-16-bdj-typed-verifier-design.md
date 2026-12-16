@@ -428,13 +428,38 @@ exception table never holds an unresolved entry for a verified method.
   again; a loader's class path can grow. Nothing is assumed about a class that is not there. A method that names a
   missing class is therefore refused even where the path that names it would never run; stage 1 counts them.
 - At build time, for the class library: `rt-bdj.jar` is trimmed, and its classes name 793 classes the jars do not
-  hold (830 library classes name at least one; 37 more names appear only in descriptors). A missing class is an
-  opaque type there: assignable to itself and to `Object`, anything assignable to it, a merge with another class
-  giving `Object`. That is sound because nothing can be done with such a value: every instruction that would use
-  the class resolves it first and gets `NoClassDefFoundError`, and by the flag's second rule (7.1a) the name can
-  never come to mean a class at run time. A library class whose superclass or interface is missing cannot link at
-  run time either; the test lists those and skips them. With this rule the build-time exit (every method of every
-  linkable library class accepted) can be reached. (The author's call.)
+  hold (830 library classes name at least one; 37 more names appear only in descriptors). The boot loader can never
+  load such a name, so for the code of the boot jars its type has no instances: **a value of a missing class is
+  treated as null is** (assignable to every reference type, merging with another class to that class), **and only
+  null or a value of a missing class is assignable to one.** A library class whose superclass or interface, at any
+  distance, is missing cannot link either and is the same kind of class; the test lists those and skips their own
+  methods. A missing interface as a target takes only null too, which follows from the rule. With it the
+  build-time exit (every method of every linkable library class accepted) is reached. (The owner's ruling,
+  2026-12-16. The first form of this rule let anything into a slot of a missing class and nothing out, and refused
+  1,411 library methods: a missing exception class thrown or caught, a missing subclass returned as its present
+  superclass. Section 13 has the count.)
+
+  **What the rule rests on.** A slot of a missing class holds null because nothing in the boot jars' code can make
+  an instance (`new`, a cast of a non-null value, `anewarray`'s element and a catch all resolve the class first and
+  fail) and the verifier lets nothing else be assigned to one. That leaves the values that come from outside that
+  code. **No non-null value may ever enter a library slot whose type is a missing class**, and there are three ways
+  in, each closed by later work:
+
+  1. A disc's class of the same name, defined by a disc's loader, passed to a library method, stored to a library
+     field, or returned from a disc's override of a library method. Closed by loading constraints (7.5): when a
+     reference from a class outside the boot jars resolves a field or method of a boot-jar class, or a class
+     overrides a boot-jar class's method, and the descriptor names a class the boot loader cannot load, that is a
+     constraint violation (`LinkageError` under `on`, counted under `count`) if the other loader has, or later
+     defines, a class of that name.
+  2. A native method, or TypeScript code acting for one, that returns or stores a non-null value where the
+     descriptor names a missing class. Closed by the boundary audit (7.1a (b), 7.7): the checked return path takes
+     "the declared class cannot load" as "the value must be null".
+  3. An exception matched to a catch type that is a missing class by its name. Closed when the match-by-name path
+     of `handlerFor` goes (above).
+
+  The rule is for the build-time verification of the boot jars' classes only, and only the facts made from the jars
+  (`jarFacts`) ever answer a class as one with no instances. For a disc's own methods at run time the first point
+  stands unchanged.
 
 Interfaces are `Object` to the verifier, as the specification has it, since inference cannot name the interfaces a
 merged value implements. So an interface-typed slot may hold any object, and the guarantee of goal 1 is for class
@@ -755,3 +780,48 @@ On 2026-12-16.
   libbluray's (they need libbluray's natives), so the JDK's are linked in their place and those three are recorded
   as `shadowed`.
 - The sandbox probe: section 11.
+
+**The verifier's core: types, merges and every instruction, without subroutines** (2026-12-16).
+
+- `packages/bdj/src/jvm/verify/` holds the inference verifier as a pure function (`verifyCode`), with `jarFacts` for
+  code verified where no loader runs. Nothing in the player calls it. `jsr`, `jsr_w` and `ret` answer `unsupported`
+  where the code can reach them.
+- The corpus: 182 of the 233 cases are compared (every family but `subroutine`, `access`, `class` and `missing`,
+  less six cases of family `valid` that are subroutines) and all 182 agree, with no exception listed: 123 refused
+  where HotSpot throws `VerifyError`, 54 accepted with it, 4 refused as `structure` where it throws
+  `ClassFormatError`, 1 accepted where it throws `IllegalAccessError`.
+- The class library (`tests/bdj/verify-library.test.ts`): 3,709 classes; **31,693 methods accepted, none refused**;
+  427 methods of 90 classes that cannot link skipped; 31,693 + 427 = 32,120 (27,604 + 3,989 + 527). 793 missing
+  classes named. Every class HotSpot accepted (3,706) that links here is accepted whole.
+- The rule for missing classes, measured before the owner ruled (7.4): as first written (assignable to itself and
+  `Object` only, anything assignable to it, merging to `Object`) it refused 1,411 methods in 425 linkable classes
+  (`not-assignable` 1,124, `handler-type` 255, `return-type` 32), every one over a class the trimmed jar lacks.
+  Treating only missing classes as having no instances left 20 (a class that implements a missing
+  interface, returned or passed as that interface); treating classes that cannot link the same way left none. A wildcard in both
+  directions also left none and was rejected as unsound.
+- Time: the 31,693 library methods (1,596,782 bytes of code) verify in about 0.3 s on the Mac host under Node, the
+  slowest under 2 ms. Handlers that cover an instruction are found by walking the exception table, so the worst
+  case is instructions x table entries: a crafted method of 64,000 instructions under 1,000 handlers takes 99 ms,
+  under 16,000 handlers 1.5 s, under 65,535 handlers 6.3 s (linear in the product, about 1.5 ns each). The largest
+  product in the class library is 68,034. Left as it is; a disc that does this stalls only itself, but it does so
+  inside the verifier and not in a time slice, which the stage that puts the verifier in the player has to weigh.
+- Owed by later work:
+  - **Loading constraints (7.5)** owe way 1 of 7.4's condition: a descriptor of a boot-jar member, reached from a
+    class outside the boot jars (a reference or an override), that names a class the boot loader cannot load is a
+    violation when the other loader has or later defines that name.
+  - **The boundary audit (7.1a (b), 7.7)** owes way 2: on the checked return path, and for a native's or
+    TypeScript's store, "the declared class cannot load" means "the value must be null". A library native whose
+    descriptor returns a missing class is this case.
+  - **The end of `handlerFor`'s match by name** owes way 3.
+  - **The run-time facts** must never answer a class as one with no instances; only `jarFacts` does.
+  - **Subroutines (7.3)** owe the six `valid` cases the comparison names and requires to answer `unsupported`:
+    `finally-jsr-valid`, `subroutine-nested`, `subroutine-shared`, `subroutine-jsr-w`,
+    `subroutine-local-untouched`, `subroutine-local-untouched-two-types`.
+  - **Access checks (7.6)** owe `protected-not-subclass`, which HotSpot refuses with `IllegalAccessError` at
+    resolution and the verifier rightly accepts, beside the family `access` (`class-not-public-other-package`,
+    `final-field-put-other-class`, `package-method-other-package`, `private-field-read`, `private-method-call`).
+- Calls made while building: a stack slot whose two paths disagree becomes unusable instead of failing the merge
+  (7.2); the protected rule tells a run-time package by the class's name, since the facts carry no loader, and
+  applies when the member's declaring class is in another package; `ldc` of a class, method type or method handle
+  is accepted at any version; a method whose kept frames would pass four million words is refused as `unsupported`.
+

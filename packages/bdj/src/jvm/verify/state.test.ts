@@ -1,0 +1,219 @@
+/*
+ * Original code for Seikou: the verifier's slot types, their merge and assignability, on a hand-made hierarchy.
+ * Written from the Java Virtual Machine Specification, Java SE 8 edition (4.10.1.2, 4.10.2.2), only.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+import { describe, expect, it } from 'vitest';
+import { handFacts } from '../../../../../tests/helpers/verify-facts';
+import type { ClassInfo } from './types';
+import {
+  ClassTable, T_DOUBLE, T_DOUBLE2, T_FLOAT, T_INT, T_LONG, T_LONG2, T_NULL, T_TOP, T_UNINIT_THIS, assignable, assignableName, isClassWord,
+  isReturnWord, isUninitWord, mergeWord, returnWord, uninitWord, wordPayload,
+} from './state';
+
+const HIERARCHY = {
+  'p/Number': {},
+  'p/Integer': { superName: 'p/Number' },
+  'p/Long': { superName: 'p/Number' },
+  'p/Small': { superName: 'p/Integer' },
+  'p/Text': {},
+  'p/Comparable': { isInterface: true },
+  'p/Runnable': { isInterface: true },
+  'p/Gone': { opaque: true },
+  'p/Gone2': { opaque: true },
+};
+
+const table = (unloaded: readonly string[] = []): { classes: ClassTable; facts: ReturnType<typeof handFacts> } => {
+  const facts = handFacts(HIERARCHY, unloaded);
+  return { classes: new ClassTable(facts), facts };
+};
+const info = (facts: ReturnType<typeof handFacts>, name: string): ClassInfo => facts.lookup(name) as ClassInfo;
+
+describe('slot types', () => {
+  it('are distinct words, and the tagged ones carry their payload', () => {
+    const plain = [T_TOP, T_INT, T_FLOAT, T_LONG, T_LONG2, T_DOUBLE, T_DOUBLE2, T_NULL, T_UNINIT_THIS];
+    expect(new Set(plain).size).toBe(plain.length);
+    const { classes } = table();
+    const c = classes.word('p/Integer');
+    expect(isClassWord(c)).toBe(true);
+    expect(classes.nameOf(c)).toBe('p/Integer');
+    expect(classes.word('p/Integer')).toBe(c);
+    expect(isUninitWord(uninitWord(65535)) && wordPayload(uninitWord(65535)) === 65535).toBe(true);
+    expect(isReturnWord(returnWord(12)) && wordPayload(returnWord(12)) === 12).toBe(true);
+    expect(isClassWord(uninitWord(3)) || isClassWord(returnWord(3)) || isUninitWord(c) || isReturnWord(c)).toBe(false);
+    for (const w of plain) expect(isClassWord(w) || isUninitWord(w) || isReturnWord(w)).toBe(false);
+    expect((c | 0) === c && (uninitWord(9) | 0) === uninitWord(9) && (returnWord(9) | 0) === returnWord(9)).toBe(true);
+  });
+});
+
+describe('mergeWord', () => {
+  it('gives two sibling classes their common superclass', () => {
+    const { classes } = table();
+    expect(classes.nameOf(mergeWord(classes.word('p/Integer'), classes.word('p/Long'), classes))).toBe('p/Number');
+    expect(classes.nameOf(mergeWord(classes.word('p/Small'), classes.word('p/Long'), classes))).toBe('p/Number');
+    expect(classes.nameOf(mergeWord(classes.word('p/Small'), classes.word('p/Integer'), classes))).toBe('p/Integer');
+    expect(classes.nameOf(mergeWord(classes.word('p/Integer'), classes.word('p/Text'), classes))).toBe('java/lang/Object');
+    expect(classes.needed).toBeNull();
+  });
+
+  it('gives a class and an interface Object, and two interfaces Object', () => {
+    const { classes } = table();
+    expect(classes.nameOf(mergeWord(classes.word('p/Integer'), classes.word('p/Comparable'), classes))).toBe('java/lang/Object');
+    expect(classes.nameOf(mergeWord(classes.word('p/Runnable'), classes.word('p/Comparable'), classes))).toBe('java/lang/Object');
+    expect(classes.nameOf(mergeWord(classes.word('p/Comparable'), classes.word('p/Comparable'), classes))).toBe('p/Comparable');
+  });
+
+  it('gives an int and a reference an unusable value, and any two different primitives', () => {
+    const { classes } = table();
+    expect(mergeWord(T_INT, classes.word('p/Integer'), classes)).toBe(T_TOP);
+    expect(mergeWord(T_NULL, T_INT, classes)).toBe(T_TOP);
+    expect(mergeWord(T_INT, T_FLOAT, classes)).toBe(T_TOP);
+    expect(mergeWord(T_LONG, T_DOUBLE, classes)).toBe(T_TOP);
+    expect(mergeWord(T_LONG2, T_DOUBLE2, classes)).toBe(T_TOP);
+    expect(mergeWord(T_INT, T_INT, classes)).toBe(T_INT);
+    expect(mergeWord(T_TOP, T_INT, classes)).toBe(T_TOP);
+  });
+
+  it('gives two different uninitialised objects an unusable value, and the same one itself', () => {
+    const { classes } = table();
+    expect(mergeWord(uninitWord(4), uninitWord(9), classes)).toBe(T_TOP);
+    expect(mergeWord(uninitWord(4), uninitWord(4), classes)).toBe(uninitWord(4));
+    expect(mergeWord(uninitWord(4), T_UNINIT_THIS, classes)).toBe(T_TOP);
+    expect(mergeWord(uninitWord(4), classes.word('p/Integer'), classes)).toBe(T_TOP);
+    expect(mergeWord(uninitWord(4), T_NULL, classes)).toBe(T_TOP);
+    expect(mergeWord(T_UNINIT_THIS, T_UNINIT_THIS, classes)).toBe(T_UNINIT_THIS);
+  });
+
+  it('gives two different return addresses an unusable value', () => {
+    const { classes } = table();
+    expect(mergeWord(returnWord(4), returnWord(9), classes)).toBe(T_TOP);
+    expect(mergeWord(returnWord(4), returnWord(4), classes)).toBe(returnWord(4));
+    expect(mergeWord(returnWord(4), uninitWord(4), classes)).toBe(T_TOP);
+  });
+
+  it('keeps a class merged with null, and null with null', () => {
+    const { classes } = table();
+    const c = classes.word('p/Text');
+    expect(mergeWord(T_NULL, c, classes)).toBe(c);
+    expect(mergeWord(c, T_NULL, classes)).toBe(c);
+    expect(mergeWord(T_NULL, T_NULL, classes)).toBe(T_NULL);
+  });
+
+  it('merges arrays by component', () => {
+    const { classes } = table();
+    const m = (a: string, b: string): string => classes.nameOf(mergeWord(classes.word(a), classes.word(b), classes));
+    expect(m('[Lp/Integer;', '[Lp/Long;')).toBe('[Lp/Number;');
+    expect(m('[[Lp/Integer;', '[[Lp/Long;')).toBe('[[Lp/Number;');
+    expect(m('[I', '[F')).toBe('java/lang/Object');
+    expect(m('[[I', '[[F')).toBe('[Ljava/lang/Object;');
+    expect(m('[I', '[Lp/Text;')).toBe('java/lang/Object');
+    expect(m('[[Lp/Text;', '[Lp/Text;')).toBe('[Ljava/lang/Object;');
+    expect(m('[[I', '[I')).toBe('java/lang/Object');
+    expect(m('[I', 'p/Text')).toBe('java/lang/Object');
+    expect(m('[Lp/Integer;', '[Lp/Comparable;')).toBe('[Ljava/lang/Object;');
+    expect(m('[I', '[I')).toBe('[I');
+    expect(classes.needed).toBeNull();
+  });
+
+  it('gives an opaque class and another class the other class, as null does', () => {
+    const { classes } = table();
+    const merged = (a: string, b: string): string => classes.nameOf(mergeWord(classes.word(a), classes.word(b), classes));
+    expect([merged('p/Gone', 'p/Integer'), merged('p/Integer', 'p/Gone')]).toEqual(['p/Integer', 'p/Integer']);
+    expect([merged('p/Gone', 'p/Comparable'), merged('p/Comparable', 'p/Gone')]).toEqual(['p/Comparable', 'p/Comparable']);
+    expect([merged('p/Gone', 'java/lang/Object'), merged('p/Gone', 'p/Gone')]).toEqual(['java/lang/Object', 'p/Gone']);
+    // two opaque classes: one of them, the same whichever path came first, so that a loop's merge settles
+    expect([merged('p/Gone', 'p/Gone2'), merged('p/Gone2', 'p/Gone')]).toEqual(['p/Gone', 'p/Gone']);
+    expect([merged('[Lp/Gone;', '[Lp/Text;'), merged('[Lp/Text;', '[Lp/Gone;')]).toEqual(['[Lp/Text;', '[Lp/Text;']);
+  });
+
+  it('names the class it needs loaded, and loads nothing for equal names or Object', () => {
+    const { classes, facts } = table(['p/Long']);
+    const obj = classes.word('java/lang/Object');
+    expect(mergeWord(classes.word('p/Long'), classes.word('p/Long'), classes)).toBe(classes.word('p/Long'));
+    expect(mergeWord(classes.word('p/Long'), obj, classes)).toBe(obj);
+    expect(classes.needed).toBeNull();
+    expect(facts.asked).toEqual([]);
+    mergeWord(classes.word('p/Integer'), classes.word('p/Long'), classes);
+    expect(classes.needed).toBe('p/Long');
+    classes.needed = null;
+    facts.load('p/Long');
+    expect(classes.nameOf(mergeWord(classes.word('p/Integer'), classes.word('p/Long'), classes))).toBe('p/Number');
+    expect(classes.needed).toBeNull();
+  });
+});
+
+describe('assignable', () => {
+  it('follows the superclass chain to a class target', () => {
+    const { classes, facts } = table();
+    expect(assignable(classes.word('p/Small'), info(facts, 'p/Number'), classes)).toBe(true);
+    expect(assignable(classes.word('p/Integer'), info(facts, 'p/Integer'), classes)).toBe(true);
+    expect(assignable(classes.word('p/Number'), info(facts, 'p/Integer'), classes)).toBe(false);
+    expect(assignable(classes.word('p/Text'), info(facts, 'p/Number'), classes)).toBe(false);
+    expect(assignable(T_NULL, info(facts, 'p/Number'), classes)).toBe(true);
+    expect(assignable(T_INT, info(facts, 'java/lang/Object'), classes)).toBe(false);
+    expect(assignable(uninitWord(3), info(facts, 'java/lang/Object'), classes)).toBe(false);
+    expect(assignable(T_UNINIT_THIS, info(facts, 'java/lang/Object'), classes)).toBe(false);
+  });
+
+  it('treats an interface target as Object: anything is assignable', () => {
+    const { classes, facts } = table();
+    expect(assignable(classes.word('p/Text'), info(facts, 'p/Comparable'), classes)).toBe(true);
+    expect(assignable(classes.word('[I'), info(facts, 'p/Comparable'), classes)).toBe(true);
+    expect(assignable(classes.word('p/Comparable'), info(facts, 'p/Text'), classes)).toBe(false);
+    expect(assignable(classes.word('p/Comparable'), info(facts, 'java/lang/Object'), classes)).toBe(true);
+  });
+
+  it('compares arrays by component', () => {
+    const { classes } = table();
+    expect(assignableName('[Lp/Small;', '[Lp/Number;', classes)).toBe(true);
+    expect(assignableName('[Lp/Number;', '[Lp/Small;', classes)).toBe(false);
+    expect(assignableName('[[Lp/Small;', '[Ljava/lang/Object;', classes)).toBe(true);
+    expect(assignableName('[I', '[Ljava/lang/Object;', classes)).toBe(false);
+    expect(assignableName('[I', '[F', classes)).toBe(false);
+    expect(assignableName('[I', '[I', classes)).toBe(true);
+    expect(assignableName('[I', 'java/lang/Object', classes)).toBe(true);
+    expect(assignableName('[I', 'p/Text', classes)).toBe(false);
+    expect(assignableName('p/Text', '[I', classes)).toBe(false);
+    expect(assignableName('[Lp/Text;', '[Lp/Comparable;', classes)).toBe(true);
+  });
+
+  it('takes a value of an opaque class as any class, as null is, and lets only null or such a value be one', () => {
+    const { classes, facts } = table();
+    for (const to of ['p/Gone', 'java/lang/Object', 'p/Text', 'p/Small', 'p/Comparable', 'p/Gone2']) {
+      expect(assignable(classes.word('p/Gone'), info(facts, to), classes), to).toBe(true);
+    }
+    for (const from of ['p/Text', 'p/Small', 'java/lang/Object', '[I', '[Lp/Gone;']) {
+      expect(assignable(classes.word(from), info(facts, 'p/Gone'), classes), from).toBe(false);
+    }
+    expect(assignable(T_NULL, info(facts, 'p/Gone'), classes)).toBe(true);
+    expect(assignable(T_INT, info(facts, 'p/Gone'), classes)).toBe(false);
+    expect(assignableName('p/Gone', 'p/Text', classes)).toBe(true);
+    expect(assignableName('p/Text', 'p/Gone', classes)).toBe(false);
+    expect(assignableName('[Lp/Gone;', '[Lp/Text;', classes)).toBe(true);
+    expect(assignableName('[Lp/Text;', '[Lp/Gone;', classes)).toBe(false);
+  });
+
+  it('answers unloaded, naming the class, only when the answer depends on it', () => {
+    const { classes, facts } = table(['p/Small', 'p/Number']);
+    expect(assignableName('p/Small', 'p/Small', classes)).toBe(true);
+    expect(assignableName('p/Small', 'java/lang/Object', classes)).toBe(true);
+    expect(facts.asked).toEqual([]);
+    expect(assignableName('p/Small', 'p/Number', classes)).toBe('unloaded');
+    expect(classes.needed).toBe('p/Number');
+    classes.needed = null;
+    facts.load('p/Number');
+    expect(assignableName('p/Small', 'p/Number', classes)).toBe('unloaded');
+    expect(classes.needed).toBe('p/Small');
+    classes.needed = null;
+    facts.load('p/Small');
+    expect(assignableName('p/Small', 'p/Number', classes)).toBe(true);
+    // an interface target is loaded, the value's class is not
+    const other = table(['p/Text']);
+    expect(assignableName('p/Text', 'p/Comparable', other.classes)).toBe(true);
+    expect(other.facts.asked).toEqual(['p/Comparable']);
+  });
+});

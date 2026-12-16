@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseClassFile, type CpEntry, type ExceptionHandler } from '../classfile';
 import { ZipArchive } from '../zip';
-import { OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES, KIND_SLOTS, checkCode, descriptorSlots, fieldSlots, isEnd, isWideSub, returnOpcode, type CodeInput, type CodeVerdict } from './code-check';
+import { OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES, KIND_SLOTS, checkCode, checkStructure, descriptorSlots, fieldSlots, isEnd, isWideSub, returnOpcode, type CodeInput, type CodeVerdict } from './code-check';
 import { THREAD_MAX_SLOTS } from './layout';
 
 /** A small constant pool: an int, a long, a String, a class, a static field of type J, methods (JJ)I and ()V. */
@@ -654,5 +654,39 @@ describe('exception tables of any size', () => {
     // both verdicts are well represented
     expect(accepted).toBeGreaterThan(n / 10);
     expect(accepted).toBeLessThan(n - n / 10);
+  });
+});
+
+describe('checkStructure: the first two passes alone', () => {
+  it('marks every instruction\'s start and gives the ret targets, with no check of depths', () => {
+    // 0 jsr 5; 3 return; 4 nop; 5 astore_1; 6 sipush 7; 9 pop; 10 ret 1
+    const code = [0xa8, 0x00, 0x05, 0xb1, 0x00, 0x4c, 0x11, 0x00, 0x07, 0x57, 0xa9, 0x01];
+    const v = checkStructure(input(code));
+    if (!v.ok) throw new Error(v.reason);
+    expect([...v.starts]).toEqual([1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 0]);
+    expect([...v.retTargets!]).toEqual([1 << 3]);
+    expect(checkStructure(input([0xb1])).ok && (checkStructure(input([0xb1])) as { retTargets: unknown }).retTargets).toBe(null);
+    // an underflow, an overflow and depths that disagree are the third pass's: refused by checkCode, passed here
+    for (const depths of [[0x57, 0xb1], [0x03, 0x03, 0x03, 0x03, 0x03, 0xb1], [0x03, 0x99, 0, 4, 0x03, 0xb1]]) {
+      expect(checkCode(input(depths)).ok, String(depths)).toBe(false);
+      expect(checkStructure(input(depths)).ok, String(depths)).toBe(true);
+    }
+    // a return of another kind passes, as in checkCode
+    expect(checkStructure(input([0x03, 0xac], { desc: '()V' })).ok).toBe(true);
+  });
+
+  it('refuses what the first two passes refuse, with checkCode\'s reason', () => {
+    for (const bad of [input([0xfe, 0xb1]), input([0xa7, 0x00, 0x02, 0xb1]), input([0x1a + 3, 0xac], { maxLocals: 3 }), input([0x00, 0xb1], { handlers: [handler(0, 0, 1)] }), input([])]) {
+      const v = checkStructure(bad);
+      expect(v.ok).toBe(false);
+      expect(v).toEqual(checkCode(bad));
+    }
+  });
+
+  it('gives a copy of the starts: a later check does not change it', () => {
+    const v = checkStructure(input([0x11, 0x00, 0x07, 0x57, 0xb1]));
+    if (!v.ok) throw new Error(v.reason);
+    checkCode(input([0x00, 0x00, 0x00, 0x00, 0xb1]));
+    expect([...v.starts]).toEqual([1, 0, 0, 1, 1]);
   });
 });

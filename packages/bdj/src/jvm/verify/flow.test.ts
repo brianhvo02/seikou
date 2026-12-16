@@ -1,0 +1,364 @@
+/*
+ * Original code for Seikou: the bytecode verifier's data-flow on small methods written byte by byte: one accepted and
+ * one refused method for every reason, a class that must be loaded first, unreachable code, and random bytes. Written
+ * from the Java Virtual Machine Specification, Java SE 8 edition (4.10.2 and chapter 6), only.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+import { describe, expect, it } from 'vitest';
+import { assembleClass, type AsmMethod, type Const } from '../../../../../tests/helpers/jvm-asm';
+import { handFacts, type HandFacts } from '../../../../../tests/helpers/verify-facts';
+import { parseClassFile } from '../classfile';
+import { verifyInputOf } from './facts';
+import { verifyCode } from './flow';
+import type { ClassFacts, VerifyInput, VerifyVerdict } from './types';
+
+const OBJ = 'java/lang/Object';
+const HIERARCHY = {
+  'java/lang/String': {},
+  'java/lang/Class': {},
+  'p/Me': {},
+  'p/Number': {},
+  'p/Integer': { superName: 'p/Number' },
+  'p/Long': { superName: 'p/Number' },
+  'p/Small': { superName: 'p/Integer' },
+  'p/Text': {},
+  'p/Error': { superName: 'java/lang/Throwable' },
+  'p/Runnable': { isInterface: true },
+  'p/Base': { protectedMembers: ['f:I', 'm:()V', '<init>:()V'] },
+  'q/Sub': { superName: 'p/Base' },
+  'p/Peer': { superName: 'p/Base' },
+  'q/Stranger': {},
+};
+const FACTS = handFacts(HIERARCHY);
+
+type Code = NonNullable<AsmMethod['code']>;
+interface Shape {
+  readonly desc?: string;
+  readonly name?: string;
+  readonly access?: number;
+  readonly maxStack?: number;
+  readonly maxLocals?: number;
+  readonly handlers?: AsmMethod['handlers'];
+  readonly className?: string;
+  readonly superName?: string;
+  readonly major?: number;
+  readonly facts?: ClassFacts;
+  readonly fields?: readonly [string, string][];
+}
+
+/** The verifier's input for one method assembled into a class of its own. */
+function inputOf(code: Code, s: Shape = {}): VerifyInput {
+  const bytes = assembleClass(
+    s.className ?? 'p/Me',
+    [{ name: s.name ?? 'run', desc: s.desc ?? '()V', code, access: s.access, maxStack: s.maxStack, maxLocals: s.maxLocals, handlers: s.handlers }],
+    [],
+    s.superName ?? OBJ,
+    { major: s.major ?? 49, instanceFields: s.fields },
+  );
+  const cf = parseClassFile(bytes);
+  return verifyInputOf(cf, cf.methods[0]!)!;
+}
+const verify = (code: Code, s: Shape = {}): VerifyVerdict => verifyCode(inputOf(code, s), s.facts ?? FACTS);
+const refused = (v: VerifyVerdict): { reason: string; pc: number } | VerifyVerdict => (v.ok === false ? { reason: v.reason, pc: v.pc } : v);
+const accepted = (v: VerifyVerdict): boolean | VerifyVerdict => (v.ok === true ? true : v);
+
+const C = (c: Const): { c: Const } => ({ c });
+const cls = (n: string): { c: Const } => C(['class', n]);
+const ACC_PUBLIC = 0x0001;
+// opcodes
+const NOP = 0x00, ACONST_NULL = 0x01, ICONST_0 = 0x03, ICONST_1 = 0x04, LCONST_0 = 0x09, FCONST_0 = 0x0b, LDC_W = 0x13;
+const ILOAD_0 = 0x1a, ILOAD_1 = 0x1b, LLOAD_0 = 0x1e, ALOAD_0 = 0x2a, ALOAD_1 = 0x2b, AALOAD = 0x32, IALOAD = 0x2e;
+const ISTORE_0 = 0x3b, ISTORE_1 = 0x3c, LSTORE_0 = 0x3f, ASTORE_0 = 0x4b, ASTORE_1 = 0x4c, AASTORE = 0x53;
+const POP = 0x57, POP2 = 0x58, DUP = 0x59, DUP_X1 = 0x5a, DUP2 = 0x5c, SWAP = 0x5f, IADD = 0x60;
+const IFEQ = 0x99, GOTO = 0xa7, JSR = 0xa8, RET = 0xa9, IRETURN = 0xac, ARETURN = 0xb0, RETURN = 0xb1;
+const GETFIELD = 0xb4, PUTFIELD = 0xb5, INVOKEVIRTUAL = 0xb6, INVOKESPECIAL = 0xb7, INVOKESTATIC = 0xb8, INVOKEINTERFACE = 0xb9;
+const NEW = 0xbb, NEWARRAY = 0xbc, ANEWARRAY = 0xbd, ARRAYLENGTH = 0xbe, ATHROW = 0xbf, CHECKCAST = 0xc0, MONITORENTER = 0xc2;
+const str: Code = [LDC_W, C(['string', 's'])];
+const nullOf = (n: string): Code => [ACONST_NULL, CHECKCAST, cls(n)];
+const objInit = C(['method', OBJ, '<init>', '()V']);
+const intValue = C(['method', 'p/Number', 'intValue', '()I']);
+
+describe('verifyCode: one accepted and one refused method for each reason', () => {
+  it('structure: an undefined opcode', () => {
+    expect(refused(verify([NOP, 0xfe, RETURN]))).toEqual({ reason: 'structure', pc: 1 });
+    const v = verify([NOP, 0xfe, RETURN]);
+    expect(v.ok === false && v.detail).toBe('pc 1: undefined opcode 0xfe');
+    expect(accepted(verify([NOP, RETURN]))).toBe(true);
+  });
+
+  it('stack-underflow', () => {
+    expect(refused(verify([POP, RETURN]))).toEqual({ reason: 'stack-underflow', pc: 0 });
+    expect(refused(verify([ICONST_0, IADD, RETURN]))).toEqual({ reason: 'stack-underflow', pc: 1 });
+    expect(accepted(verify([ICONST_0, POP, RETURN]))).toBe(true);
+  });
+
+  it('stack-overflow', () => {
+    expect(refused(verify([ICONST_0, ICONST_0, POP2, RETURN], { maxStack: 1 }))).toEqual({ reason: 'stack-overflow', pc: 1 });
+    expect(refused(verify([LCONST_0, POP2, RETURN], { maxStack: 1 }))).toEqual({ reason: 'stack-overflow', pc: 0 });
+    expect(accepted(verify([ICONST_0, ICONST_0, POP2, RETURN], { maxStack: 2 }))).toBe(true);
+  });
+
+  it('stack-merge: depths differ where paths meet', () => {
+    // 0 iconst_0; 1 ifeq 6; 4 iconst_0 / nop; 5 nop; 6 return
+    expect(refused(verify([ICONST_0, IFEQ, 0, 5, ICONST_0, NOP, RETURN]))).toEqual({ reason: 'stack-merge', pc: 6 });
+    expect(accepted(verify([ICONST_0, IFEQ, 0, 5, NOP, NOP, RETURN]))).toBe(true);
+  });
+
+  it('local-range: the descriptor\'s arguments past max_locals, whatever the caller counted', () => {
+    const input = inputOf([RETURN], { desc: '(II)V', maxLocals: 2 });
+    expect(accepted(verifyCode(input, FACTS))).toBe(true);
+    expect(refused(verifyCode({ ...input, maxLocals: 1, argSlots: 0 }, FACTS))).toEqual({ reason: 'local-range', pc: 0 });
+  });
+
+  it('wrong-type: a slot of another kind than the instruction needs', () => {
+    expect(refused(verify([ICONST_0, FCONST_0, IADD, POP, RETURN]))).toEqual({ reason: 'wrong-type', pc: 2 });
+    expect(refused(verify([ICONST_1, INVOKEVIRTUAL, intValue, POP, RETURN]))).toEqual({ reason: 'wrong-type', pc: 1 });
+    expect(refused(verify([LCONST_0, POP, POP, RETURN]))).toEqual({ reason: 'wrong-type', pc: 1 });
+    expect(refused(verify([LCONST_0, LSTORE_0, ICONST_0, ISTORE_1, LLOAD_0, POP2, RETURN]))).toEqual({ reason: 'wrong-type', pc: 4 });
+    expect(refused(verify([ICONST_0, ISTORE_0, ALOAD_0, POP, RETURN]))).toEqual({ reason: 'wrong-type', pc: 2 });
+    expect(accepted(verify([ICONST_0, ICONST_0, IADD, POP, RETURN]))).toBe(true);
+  });
+
+  it('not-assignable: a reference of another class than the instruction needs', () => {
+    expect(refused(verify([...str, INVOKEVIRTUAL, intValue, POP, RETURN]))).toEqual({ reason: 'not-assignable', pc: 3 });
+    expect(refused(verify([...nullOf('p/Number'), INVOKESTATIC, C(['method', 'p/Me', 'take', '(Lp/Integer;)V']), RETURN]))).toEqual({ reason: 'not-assignable', pc: 4 });
+    expect(refused(verify([...str, ATHROW]))).toEqual({ reason: 'not-assignable', pc: 3 });
+    expect(refused(verify([...str, ARRAYLENGTH, POP, RETURN]))).toEqual({ reason: 'not-assignable', pc: 3 });
+    expect(refused(verify([ICONST_1, NEWARRAY, 6, ICONST_0, IALOAD, POP, RETURN]))).toEqual({ reason: 'not-assignable', pc: 4 });
+    expect(accepted(verify([...nullOf('p/Small'), INVOKEVIRTUAL, intValue, POP, RETURN]))).toBe(true);
+    expect(accepted(verify([...nullOf('p/Small'), INVOKESTATIC, C(['method', 'p/Me', 'take', '(Lp/Integer;)V']), RETURN]))).toBe(true);
+    expect(accepted(verify([...nullOf('p/Error'), ATHROW]))).toBe(true);
+    // an interface is Object to the verifier: anything may be passed as one, and nothing but Object is made of one
+    expect(accepted(verify([...str, INVOKEINTERFACE, C(['imethod', 'p/Runnable', 'run', '()V']), 1, 0, RETURN]))).toBe(true);
+    expect(accepted(verify([...str, INVOKESTATIC, C(['method', 'p/Me', 'take', '(Lp/Runnable;)V']), RETURN]))).toBe(true);
+    expect(refused(verify([...nullOf('p/Runnable'), INVOKEVIRTUAL, intValue, POP, RETURN]))).toEqual({ reason: 'not-assignable', pc: 4 });
+  });
+
+  it('uninitialised: an object used before its constructor ran, or initialised twice', () => {
+    expect(refused(verify([NEW, cls('p/Number'), INVOKEVIRTUAL, intValue, POP, RETURN]))).toEqual({ reason: 'uninitialised', pc: 3 });
+    expect(refused(verify([NEW, cls(OBJ), DUP, DUP, INVOKESPECIAL, objInit, INVOKESPECIAL, objInit, RETURN]))).toEqual({ reason: 'uninitialised', pc: 8 });
+    expect(refused(verify([NEW, cls('p/Number'), DUP, INVOKESPECIAL, objInit, POP, RETURN]))).toEqual({ reason: 'uninitialised', pc: 4 });
+    expect(refused(verify([NEW, cls(OBJ), ARETURN], { desc: '()Ljava/lang/Object;' }))).toEqual({ reason: 'uninitialised', pc: 3 });
+    const numberInit = C(['method', 'p/Number', '<init>', '()V']);
+    expect(accepted(verify([NEW, cls('p/Number'), DUP, INVOKESPECIAL, numberInit, INVOKEVIRTUAL, intValue, POP, RETURN]))).toBe(true);
+    // every copy of the object is initialised by the one call
+    expect(accepted(verify([NEW, cls('p/Number'), DUP, ASTORE_1, INVOKESPECIAL, numberInit, ALOAD_1, INVOKEVIRTUAL, intValue, POP, RETURN]))).toBe(true);
+  });
+
+  it('constructor: this before a constructor call, and a return without one', () => {
+    const init = { name: '<init>', access: ACC_PUBLIC };
+    expect(refused(verify([RETURN], init))).toEqual({ reason: 'constructor', pc: 0 });
+    expect(refused(verify([ALOAD_0, INVOKEVIRTUAL, C(['method', OBJ, 'hashCode', '()I']), POP, ALOAD_0, INVOKESPECIAL, objInit, RETURN], init))).toEqual({ reason: 'constructor', pc: 1 });
+    expect(refused(verify([ALOAD_0, INVOKESPECIAL, C(['method', 'p/Text', '<init>', '()V']), RETURN], init))).toEqual({ reason: 'constructor', pc: 1 });
+    // on one path only: where the paths meet, this is not initialised
+    expect(refused(verify([ICONST_0, IFEQ, 0, 7, ALOAD_0, INVOKESPECIAL, objInit, RETURN], init))).toEqual({ reason: 'constructor', pc: 8 });
+    expect(refused(verify([ICONST_0, INVOKESTATIC, C(['method', 'p/Me', '<init>', '()V']), RETURN]))).toEqual({ reason: 'constructor', pc: 1 });
+    expect(accepted(verify([ALOAD_0, INVOKESPECIAL, objInit, RETURN], init))).toBe(true);
+    expect(accepted(verify([ALOAD_0, INVOKESPECIAL, C(['method', 'p/Me', '<init>', '(I)V']), RETURN].flatMap((x, i) => (i === 1 ? [ICONST_0, x] : [x])), init))).toBe(true);
+    // a field of the class itself may be set before the call, and nothing else done with this
+    const own = C(['field', 'p/Me', 'v', 'I']);
+    expect(accepted(verify([ALOAD_0, ICONST_1, PUTFIELD, own, ALOAD_0, INVOKESPECIAL, objInit, RETURN], { ...init, fields: [['v', 'I']] }))).toBe(true);
+    expect(refused(verify([ALOAD_0, GETFIELD, own, POP, ALOAD_0, INVOKESPECIAL, objInit, RETURN], { ...init, fields: [['v', 'I']] }))).toEqual({ reason: 'constructor', pc: 1 });
+    // Object's own constructor has nothing to call
+    expect(accepted(verify([RETURN], { ...init, className: OBJ }))).toBe(true);
+  });
+
+  it('constructor: a handler over the constructor call cannot return', () => {
+    // 0 aload_0; 1 invokespecial; 4 return; 5 (handler) pop; 6 return
+    const v = verify([ALOAD_0, INVOKESPECIAL, objInit, RETURN, POP, RETURN], { name: '<init>', access: ACC_PUBLIC, handlers: [[0, 4, 5, null]] });
+    expect(refused(v)).toEqual({ reason: 'constructor', pc: 6 });
+  });
+
+  it('return-kind', () => {
+    expect(refused(verify([ICONST_0, IRETURN]))).toEqual({ reason: 'return-kind', pc: 1 });
+    expect(refused(verify([RETURN], { desc: '()I' }))).toEqual({ reason: 'return-kind', pc: 0 });
+    expect(accepted(verify([ICONST_0, IRETURN], { desc: '()I' }))).toBe(true);
+    expect(accepted(verify([ICONST_0, IRETURN], { desc: '()Z' }))).toBe(true);
+  });
+
+  it('return-type', () => {
+    expect(refused(verify([...str, ARETURN], { desc: '()Lp/Integer;' }))).toEqual({ reason: 'return-type', pc: 3 });
+    expect(refused(verify([ICONST_1, ANEWARRAY, cls(OBJ), ARETURN], { desc: '()[I' }))).toEqual({ reason: 'return-type', pc: 4 });
+    expect(accepted(verify([...nullOf('p/Small'), ARETURN], { desc: '()Lp/Integer;' }))).toBe(true);
+    expect(accepted(verify([ACONST_NULL, ARETURN], { desc: '()Lp/Integer;' }))).toBe(true);
+  });
+
+  it('handler-type: a catch type that is no Throwable', () => {
+    // 0 nop; 1 return; 2 (handler) pop; 3 return
+    expect(refused(verify([NOP, RETURN, POP, RETURN], { handlers: [[0, 1, 2, 'p/Text']] }))).toEqual({ reason: 'handler-type', pc: 2 });
+    expect(accepted(verify([NOP, RETURN, POP, RETURN], { handlers: [[0, 1, 2, 'p/Error']] }))).toBe(true);
+    expect(accepted(verify([NOP, RETURN, ATHROW], { handlers: [[0, 1, 2, null]] }))).toBe(true);
+  });
+
+  it('protected: a superclass\'s protected member in another package, on an object of another class', () => {
+    const sub = { className: 'q/Sub', superName: 'p/Base' };
+    const f = C(['field', 'p/Base', 'f', 'I']);
+    const m = C(['method', 'p/Base', 'm', '()V']);
+    expect(refused(verify([...nullOf('p/Base'), GETFIELD, f, POP, RETURN], sub))).toEqual({ reason: 'protected', pc: 4 });
+    expect(refused(verify([...nullOf('p/Base'), ICONST_0, PUTFIELD, f, RETURN], sub))).toEqual({ reason: 'protected', pc: 5 });
+    expect(refused(verify([...nullOf('p/Base'), INVOKEVIRTUAL, m, RETURN], sub))).toEqual({ reason: 'protected', pc: 4 });
+    expect(refused(verify([NEW, cls('p/Base'), DUP, INVOKESPECIAL, C(['method', 'p/Base', '<init>', '()V']), POP, RETURN], sub))).toEqual({ reason: 'protected', pc: 4 });
+    expect(accepted(verify([...nullOf('q/Sub'), GETFIELD, f, POP, RETURN], sub))).toBe(true);
+    expect(accepted(verify([...nullOf('q/Sub'), INVOKEVIRTUAL, m, RETURN], sub))).toBe(true);
+    // the same package, and a class that is no subclass (resolution's access check decides there)
+    expect(accepted(verify([...nullOf('p/Base'), GETFIELD, f, POP, RETURN], { className: 'p/Peer', superName: 'p/Base' }))).toBe(true);
+    expect(accepted(verify([...nullOf('p/Base'), GETFIELD, f, POP, RETURN], { className: 'q/Stranger' }))).toBe(true);
+  });
+
+  it('unsupported: jsr and ret, where the code can reach them', () => {
+    // 0 jsr 4; 3 return; 4 astore_0; 5 ret 0
+    expect(refused(verify([JSR, 0, 4, RETURN, ASTORE_0, RET, 0]))).toEqual({ reason: 'unsupported', pc: 0 });
+    // 0 return; 1 jsr 5; 4 return; 5 astore_0; 6 ret 0
+    const v = verify([RETURN, JSR, 0, 4, RETURN, ASTORE_0, RET, 0]);
+    expect(v.ok === true && v.retTargets !== null).toBe(true);
+  });
+});
+
+describe('verifyCode', () => {
+  // 0 iconst_0; 1 ifeq 11; 4 aconst_null; 5 checkcast a; 8 goto 15; 11 aconst_null; 12 checkcast b; 15 pop; 16 return
+  const fork = (a: string, b: string): Code => [ICONST_0, IFEQ, 0, 10, ACONST_NULL, CHECKCAST, cls(a), GOTO, 0, 7, ACONST_NULL, CHECKCAST, cls(b), POP, RETURN];
+
+  it('asks for a class a merge needs, and accepts once it is there', () => {
+    const facts: HandFacts = handFacts(HIERARCHY, ['p/Long']);
+    expect(verifyCode(inputOf(fork('p/Long', 'p/Integer')), facts)).toEqual({ ok: 'load', className: 'p/Long' });
+    expect(verifyCode(inputOf(fork('p/Long', 'p/Integer')), facts)).toEqual({ ok: 'load', className: 'p/Long' });
+    facts.load('p/Long');
+    expect(accepted(verifyCode(inputOf(fork('p/Long', 'p/Integer')), facts))).toBe(true);
+  });
+
+  it('loads nothing where the names are equal or the target is Object', () => {
+    const facts: HandFacts = handFacts(HIERARCHY, ['p/Long', 'p/Integer']);
+    expect(accepted(verifyCode(inputOf(fork('p/Long', 'p/Long')), facts))).toBe(true);
+    expect(accepted(verifyCode(inputOf([...nullOf('p/Integer'), INVOKEVIRTUAL, C(['method', 'p/Integer', 'intValue', '()I']), POP, RETURN]), facts))).toBe(true);
+    expect(accepted(verifyCode(inputOf([...nullOf('p/Integer'), INVOKESTATIC, C(['method', 'p/Me', 'take', '(Ljava/lang/Object;)V']), RETURN]), facts))).toBe(true);
+    expect(facts.asked).toEqual([]);
+    // a member of Object is one of a superclass: the protected rule asks for the method's own class and for Object, both loaded
+    expect(accepted(verifyCode(inputOf([...nullOf('p/Integer'), INVOKEVIRTUAL, C(['method', OBJ, 'hashCode', '()I']), POP, RETURN]), facts))).toBe(true);
+    expect(facts.asked).toEqual(['p/Me', OBJ]);
+    // a receiver of a superclass's type needs both classes: the target is there, the value's class is not
+    expect(verifyCode(inputOf([...nullOf('p/Integer'), INVOKEVIRTUAL, intValue, POP, RETURN]), facts)).toEqual({ ok: 'load', className: 'p/Integer' });
+  });
+
+  it('accepts unreachable ill-typed code after a goto', () => {
+    // 0 goto 5; 3 iadd; 4 areturn; 5 return
+    expect(accepted(verify([GOTO, 0, 5, IADD, ARETURN, RETURN]))).toBe(true);
+  });
+
+  it('merges two paths slot by slot: a common superclass is usable, a mixed slot is not', () => {
+    const use = (tail: Code): Code => [...fork('p/Long', 'p/Integer').slice(0, -2), ...tail];
+    expect(accepted(verify(use([INVOKEVIRTUAL, intValue, POP, RETURN])))).toBe(true);
+    expect(refused(verify(use([INVOKEVIRTUAL, C(['method', 'p/Integer', 'intValue', '()I']), POP, RETURN])))).toEqual({ reason: 'not-assignable', pc: 15 });
+    // 0 iconst_0; 1 ifeq 9; 4 iconst_0; 5 istore_1; 6 goto 11; 9 aconst_null; 10 astore_1; 11 ...
+    const mixed = (tail: Code): Code => [ICONST_0, IFEQ, 0, 8, ICONST_0, ISTORE_1, GOTO, 0, 5, ACONST_NULL, ASTORE_1, ...tail];
+    expect(refused(verify(mixed([ILOAD_1, POP, RETURN])))).toEqual({ reason: 'wrong-type', pc: 11 });
+    expect(refused(verify(mixed([ALOAD_1, POP, RETURN])))).toEqual({ reason: 'wrong-type', pc: 11 });
+    expect(accepted(verify(mixed([RETURN])))).toBe(true);
+  });
+
+  it('gives a handler the locals of every instruction it covers and one slot of its catch type', () => {
+    // 0 iconst_0; 1 istore_1; 2 aconst_null; 3 astore_1; 4 return; 5 (handler) pop; 6 iload_1 ...: the return is covered
+    // after local 1 became a reference, so the handler has an int there on one path and a reference on another
+    expect(refused(verify([ICONST_0, ISTORE_1, ACONST_NULL, ASTORE_1, RETURN, POP, ILOAD_1, POP, RETURN], { handlers: [[2, 5, 5, null]] }))).toEqual({ reason: 'wrong-type', pc: 6 });
+    expect(accepted(verify([ICONST_0, ISTORE_1, ACONST_NULL, ASTORE_0, RETURN, POP, ILOAD_1, POP, RETURN], { handlers: [[2, 5, 5, null]] }))).toBe(true);
+    // a store is not covered by a range that ends at the next instruction: the handler never sees what it stored
+    expect(accepted(verify([ICONST_0, ISTORE_1, ACONST_NULL, ASTORE_1, RETURN, POP, ILOAD_1, POP, RETURN], { handlers: [[2, 4, 5, null]] }))).toBe(true);
+    // the handler's slot is its catch type: 0 nop; 1 return; 2 invokevirtual p/Error.m
+    const m = C(['method', 'p/Error', 'm', '()V']);
+    expect(accepted(verify([NOP, RETURN, INVOKEVIRTUAL, m, RETURN], { handlers: [[0, 1, 2, 'p/Error']] }))).toBe(true);
+    expect(refused(verify([NOP, RETURN, INVOKEVIRTUAL, m, RETURN], { handlers: [[0, 1, 2, null]] }))).toEqual({ reason: 'not-assignable', pc: 2 });
+    expect(refused(verify([NOP, RETURN, POP, RETURN], { handlers: [[0, 1, 2, null]], maxStack: 0 }))).toEqual({ reason: 'stack-overflow', pc: 2 });
+  });
+
+  it('takes a value of a class that can never load as null, and lets nothing else be one', () => {
+    const facts = handFacts({ ...HIERARCHY, 'q/Gone': { opaque: true }, 'q/GoneError': { opaque: true } });
+    const gone = nullOf('q/Gone');
+    const takesGone = C(['method', 'p/Me', 'take', '(Lq/Gone;)V']);
+    const takesText = C(['method', 'p/Me', 'take', '(Lp/Text;)V']);
+    // it is thrown, passed as a class the facts hold, returned as one, and has a member of one called on it
+    expect(accepted(verify([...nullOf('q/GoneError'), ATHROW], { facts }))).toBe(true);
+    expect(accepted(verify([...gone, INVOKESTATIC, takesText, RETURN], { facts }))).toBe(true);
+    expect(accepted(verify([...gone, ARETURN], { facts, desc: '()Lp/Text;' }))).toBe(true);
+    expect(accepted(verify([...gone, INVOKEVIRTUAL, intValue, IRETURN], { facts, desc: '()I' }))).toBe(true);
+    // a handler whose catch type is one: its entry has a value that may be thrown again or used as a Throwable
+    expect(accepted(verify([NOP, RETURN, ATHROW], { facts, handlers: [[0, 1, 2, 'q/GoneError']] }))).toBe(true);
+    expect(accepted(verify([NOP, RETURN, POP, RETURN], { facts, handlers: [[0, 1, 2, 'q/Gone']] }))).toBe(true);
+    // null and a value of its own type may be one; a value of a class that exists may not
+    expect(accepted(verify([ACONST_NULL, INVOKESTATIC, takesGone, RETURN], { facts }))).toBe(true);
+    expect(accepted(verify([...gone, INVOKESTATIC, takesGone, RETURN], { facts }))).toBe(true);
+    expect(refused(verify([...str, INVOKESTATIC, takesGone, RETURN], { facts }))).toEqual({ reason: 'not-assignable', pc: 3 });
+    expect(refused(verify([...nullOf('p/Text'), ARETURN], { facts, desc: '()Lq/Gone;' }))).toEqual({ reason: 'return-type', pc: 4 });
+    // where it meets a class the facts hold, the slot is of that class: 0 iload_0; 1 ifeq 11; 4 null as Gone; 8 goto 15;
+    // 11 null as Integer; 15 invokevirtual p/Number.intValue
+    const meet: Code = [ILOAD_0, IFEQ, 0, 10, ...gone, GOTO, 0, 7, ...nullOf('p/Integer'), INVOKEVIRTUAL, intValue, IRETURN];
+    expect(accepted(verify(meet, { facts, desc: '(I)I', access: 0x0009 }))).toBe(true);
+    const meetText: Code = [ILOAD_0, IFEQ, 0, 10, ...gone, GOTO, 0, 7, ...nullOf('p/Text'), INVOKEVIRTUAL, intValue, IRETURN];
+    expect(refused(verify(meetText, { facts, desc: '(I)I', access: 0x0009 }))).toEqual({ reason: 'not-assignable', pc: 15 });
+  });
+
+  it('types arrays by their component', () => {
+    expect(accepted(verify([ICONST_1, ANEWARRAY, cls('p/Small'), ICONST_0, AALOAD, INVOKEVIRTUAL, intValue, POP, RETURN]))).toBe(true);
+    expect(refused(verify([ICONST_1, ANEWARRAY, cls('p/Text'), ICONST_0, AALOAD, INVOKEVIRTUAL, intValue, POP, RETURN]))).toEqual({ reason: 'not-assignable', pc: 6 });
+    expect(refused(verify([ICONST_1, NEWARRAY, 10, ICONST_0, ICONST_1, AASTORE, RETURN]))).toEqual({ reason: 'wrong-type', pc: 5 });
+    expect(refused(verify([ICONST_1, NEWARRAY, 10, ICONST_0, ACONST_NULL, AASTORE, RETURN]))).toEqual({ reason: 'not-assignable', pc: 5 });
+    expect(accepted(verify([ICONST_1, NEWARRAY, 10, ARRAYLENGTH, POP, ACONST_NULL, ARRAYLENGTH, POP, RETURN]))).toBe(true);
+    expect(accepted(verify([ICONST_1, NEWARRAY, 10, INVOKEVIRTUAL, C(['method', OBJ, 'hashCode', '()I']), POP, RETURN]))).toBe(true);
+  });
+
+  it('moves stack values only whole', () => {
+    expect(accepted(verify([ICONST_0, ICONST_1, SWAP, DUP_X1, POP2, POP, LCONST_0, DUP2, POP2, POP2, RETURN]))).toBe(true);
+    expect(refused(verify([LCONST_0, DUP, POP, POP2, RETURN]))).toEqual({ reason: 'wrong-type', pc: 1 });
+    expect(refused(verify([LCONST_0, SWAP, POP2, RETURN]))).toEqual({ reason: 'wrong-type', pc: 1 });
+    expect(refused(verify([LCONST_0, ICONST_0, DUP_X1, POP, POP2, POP, RETURN], { maxStack: 4 }))).toEqual({ reason: 'wrong-type', pc: 2 });
+    expect(refused(verify([ICONST_0, MONITORENTER, RETURN]))).toEqual({ reason: 'wrong-type', pc: 1 });
+  });
+
+  it('never asks for a class to verify code that names none', () => {
+    const facts = handFacts(HIERARCHY);
+    expect(accepted(verifyCode(inputOf([ICONST_0, ILOAD_0, IADD, IRETURN], { desc: '(I)I' }), facts))).toBe(true);
+    expect(facts.asked).toEqual([]);
+  });
+
+  it('ends with a verdict and no exception on 10,000 random byte strings', () => {
+    // a constant pool with something of every kind an instruction can name
+    const pool = parseClassFile(assembleClass('p/Me', [{
+      name: 'pool', desc: '()V', code: [
+        LDC_W, C(['int', 7]), LDC_W, C(['float', 1]), LDC_W, C(['string', 's']), LDC_W, cls('p/Text'), 0x14, C(['long', 5n]), 0x14, C(['double', 2]),
+        GETFIELD, C(['field', 'p/Me', 'v', 'I']), GETFIELD, C(['field', 'p/Me', 'o', 'Lp/Text;']), GETFIELD, C(['field', 'p/Me', 'j', 'J']),
+        INVOKEVIRTUAL, intValue, INVOKESPECIAL, objInit, INVOKESTATIC, C(['method', 'p/Me', 'take', '(Lp/Integer;J[I)Lp/Text;']),
+        INVOKEINTERFACE, C(['imethod', 'p/Runnable', 'run', '()V']), CHECKCAST, cls('[I'), CHECKCAST, cls('[[Lp/Text;'), RETURN,
+      ],
+    }]));
+    let seed = 0x2f6e2b1;
+    const next = (): number => {
+      // xorshift32
+      seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+      return (seed >>>= 0);
+    };
+    // the second half is drawn from instructions that are likely to form a method, so that the flow runs
+    const likely = [NOP, ACONST_NULL, ICONST_0, ICONST_1, LCONST_0, FCONST_0, ILOAD_0, ILOAD_1, LLOAD_0, ALOAD_0, ALOAD_1, ISTORE_0, ISTORE_1, LSTORE_0, ASTORE_0,
+      ASTORE_1, POP, POP2, DUP, DUP_X1, DUP2, SWAP, IADD, AALOAD, AASTORE, IALOAD, ARRAYLENGTH, ATHROW, MONITORENTER, IRETURN, ARETURN, RETURN, 0x5b, 0x5d, 0x5e, 0x85, 0x88, 0x94];
+    const reasons = new Map<string, number>();
+    for (let i = 0; i < 10000; i++) {
+      const length = 1 + (next() % 40);
+      const code = new Uint8Array(length);
+      for (let k = 0; k < length; k++) code[k] = i % 2 === 0 ? next() & 0xff : next() % 4 === 0 ? next() & 0xff : likely[next() % likely.length]!;
+      if (i % 2 === 1) code[length - 1] = RETURN;
+      const handlers = i % 5 === 0 ? [{ startPc: next() % length, endPc: 1 + (next() % length), handlerPc: next() % length, catchType: next() % pool.cp.length }] : [];
+      const input: VerifyInput = {
+        code, maxStack: next() % 6, maxLocals: next() % 6, handlers, argSlots: 0, desc: i % 3 === 0 ? '(ILp/Text;)V' : '()V', cp: pool.cp,
+        className: 'p/Me', superName: OBJ, methodName: i % 7 === 0 ? '<init>' : 'run', access: i % 4 === 0 ? 0x0001 : 0x0009, major: 45 + (i % 8),
+      };
+      const v = verifyCode(input, FACTS);
+      const key = v.ok === true ? 'accepted' : v.ok === 'load' ? 'load' : v.reason;
+      reasons.set(key, (reasons.get(key) ?? 0) + 1);
+    }
+    // the bytes reach the flow, not only the structural check
+    expect(reasons.get('accepted') ?? 0).toBeGreaterThan(0);
+    expect(reasons.get('wrong-type') ?? 0).toBeGreaterThan(0);
+    expect([...reasons.values()].reduce((a, b) => a + b, 0)).toBe(10000);
+  });
+});

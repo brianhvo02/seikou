@@ -11,8 +11,13 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { casesJson, verifyCorpus, type VerifyCase } from '../../scripts/make-verify-corpus';
+import { parseClassFile, type ClassFile } from '@seikou/bdj/jvm/classfile';
+import { jarFacts, verifyInputOf } from '@seikou/bdj/jvm/verify/facts';
+import { verifyCode } from '@seikou/bdj/jvm/verify/flow';
+import type { VerifyVerdict } from '@seikou/bdj/jvm/verify/types';
+import { casesJson, verifyCorpus, type CaseFamily, type VerifyCase } from '../../scripts/make-verify-corpus';
 import { classHash } from '../../tools/bdj-library/classes';
+import { storedZip } from '../helpers/jvm-asm';
 
 const dir = fileURLToPath(new URL('./verify/', import.meta.url));
 const read = (rel: string): string => readFileSync(dir + rel, 'utf8');
@@ -69,5 +74,111 @@ describe('the verifier corpus', () => {
     const cases: VerifyCase[] = JSON.parse(read('cases.json'));
     const hotspot: Record<string, string> = JSON.parse(read('hotspot.json'));
     expect(cases.filter((c) => c.family === 'valid' && hotspot[c.id] !== 'accept').map((c) => `${c.id}: ${hotspot[c.id]}`)).toEqual([]);
+  });
+
+  describe('against the verifier', () => {
+    const lib = fileURLToPath(new URL('../../packages/bdj-classlib/', import.meta.url));
+    // the boot class path's order (runtime.ts)
+    const library = ['libbluray-j2se.jar', 'libbluray-awt-j2se.jar', 'rt-bdj.jar'].map((j) => new Uint8Array(readFileSync(lib + j)));
+    /** The families whose verdicts later rules give: subroutines, access at resolution, class-level rules, missing classes. */
+    const LATER: readonly CaseFamily[] = ['subroutine', 'access', 'class', 'missing'];
+    /**
+     * The cases of family `valid` whose method is a subroutine (a jsr or jsr_w and its ret): they belong with the
+     * subroutine family's rules and are compared with it. Until then the verifier answers `unsupported` for each,
+     * which the test below holds it to, so that none of them is passed over unseen.
+     */
+    const VALID_SUBROUTINES: readonly string[] = [
+      'finally-jsr-valid', 'subroutine-nested', 'subroutine-shared', 'subroutine-jsr-w', 'subroutine-local-untouched', 'subroutine-local-untouched-two-types',
+    ];
+    const later = (c: VerifyCase): boolean => LATER.includes(c.family) || VALID_SUBROUTINES.includes(c.id);
+
+    /**
+     * Our verdict on a case as HotSpot's is recorded: the case's class is verified whole, every method with code,
+     * since HotSpot verifies a class when it links it. `format` is a class file that cannot be parsed.
+     */
+    function ours(c: VerifyCase): { verdict: 'accept' | 'refuse' | 'format'; why: string } {
+      const own = [c.file, ...(c.needs ?? [])].map((f) => new Uint8Array(readFileSync(dir + 'corpus/' + f)));
+      let cf: ClassFile;
+      try {
+        cf = parseClassFile(own[0]!);
+      } catch (e) {
+        return { verdict: 'format', why: String(e) };
+      }
+      const entries = own.map((b, i) => [`${i === 0 ? cf.name : parseClassFile(b).name}.class`, b] as const);
+      const facts = jarFacts([storedZip(entries), ...library]);
+      for (const m of cf.methods) {
+        const input = verifyInputOf(cf, m);
+        if (input === null) continue;
+        const v: VerifyVerdict = verifyCode(input, facts);
+        if (v.ok === 'load') throw new Error(`${c.id}: jar facts never ask for a load`);
+        if (!v.ok) return { verdict: 'refuse', why: `${m.name} pc ${v.pc}: ${v.reason}: ${v.detail}` };
+      }
+      return { verdict: 'accept', why: '' };
+    }
+
+    it('agrees with HotSpot on every case of the rules built so far, with no exception', () => {
+      const cases: VerifyCase[] = JSON.parse(read('cases.json'));
+      const hotspot: Record<string, string> = JSON.parse(read('hotspot.json'));
+      const compared = cases.filter((c) => !later(c));
+      const disagreements: string[] = [];
+      const counts: Record<string, number> = {};
+      for (const c of compared) {
+        const theirs = hotspot[c.id]!;
+        const { verdict, why } = ours(c);
+        counts[`${theirs.replace('java.lang.', '')} / ${verdict}`] = (counts[`${theirs.replace('java.lang.', '')} / ${verdict}`] ?? 0) + 1;
+        // accepted by both; refused by both; a malformed class file is refused by ours as well (by the parser or the
+        // structural check); any other error is thrown where HotSpot resolves a member, after its verifier accepted
+        // the class, so ours accepts it too (the access rules at resolution are compared with their own family)
+        const agree =
+          theirs === 'accept' ? verdict === 'accept'
+          : theirs === 'java.lang.VerifyError' ? verdict === 'refuse'
+          : theirs === 'java.lang.ClassFormatError' ? verdict !== 'accept'
+          : verdict === 'accept';
+        if (!agree) disagreements.push(`${c.id}: HotSpot ${theirs}, ours ${verdict} ${why}`);
+      }
+      console.log(`verify-corpus: ${compared.length} cases compared (HotSpot / ours): ${JSON.stringify(counts)}`);
+      expect(disagreements).toEqual([]);
+      expect(compared.length).toBe(cases.length - cases.filter((c) => LATER.includes(c.family)).length - VALID_SUBROUTINES.length);
+      expect(compared.length).toBe(182);
+    });
+
+    it('answers unsupported for the valid subroutines, and for nothing else it is compared on', () => {
+      const cases: VerifyCase[] = JSON.parse(read('cases.json'));
+      const unsupported = cases.filter((c) => !LATER.includes(c.family) && /: unsupported: /.test(ours(c).why)).map((c) => c.id);
+      expect(unsupported).toEqual([...VALID_SUBROUTINES]);
+      expect(cases.filter((c) => VALID_SUBROUTINES.includes(c.id)).every((c) => c.family === 'valid')).toBe(true);
+    });
+
+    it('refuses the cases the corpus is built around for the reason each was written for', () => {
+      const cases: VerifyCase[] = JSON.parse(read('cases.json'));
+      const why = (id: string): string => ours(cases.find((c) => c.id === id)!).why.replace(/^\S+ pc \d+: ([a-z-]+):.*$/, '$1');
+      expect({
+        'int-as-reference': why('int-as-reference'),
+        'wrong-class-invokevirtual': why('wrong-class-invokevirtual'),
+        'new-used-before-init': why('new-used-before-init'),
+        'constructor-without-super': why('constructor-without-super'),
+        'ireturn-from-void': why('ireturn-from-void'),
+        'areturn-wrong-class': why('areturn-wrong-class'),
+        'stack-underflow': why('stack-underflow'),
+        'stack-overflow': why('stack-overflow'),
+        'merge-different-depths': why('merge-different-depths'),
+        'local-out-of-range': why('local-out-of-range'),
+        'handler-catch-type-not-throwable': why('handler-catch-type-not-throwable'),
+        'protected-field-other-receiver': why('protected-field-other-receiver'),
+      }).toEqual({
+        'int-as-reference': 'wrong-type',
+        'wrong-class-invokevirtual': 'not-assignable',
+        'new-used-before-init': 'uninitialised',
+        'constructor-without-super': 'constructor',
+        'ireturn-from-void': 'return-kind',
+        'areturn-wrong-class': 'return-type',
+        'stack-underflow': 'stack-underflow',
+        'stack-overflow': 'stack-overflow',
+        'merge-different-depths': 'stack-merge',
+        'local-out-of-range': 'structure',
+        'handler-catch-type-not-throwable': 'handler-type',
+        'protected-field-other-receiver': 'protected',
+      });
+    });
   });
 });

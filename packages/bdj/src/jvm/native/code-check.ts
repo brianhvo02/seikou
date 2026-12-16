@@ -303,7 +303,26 @@ export const RETURN_NAMES: readonly string[] = ['ireturn', 'lreturn', 'freturn',
 export function checkCode(input: CodeInput): CodeVerdict {
   try {
     const wrongReturns: number[] = [];
-    return { ok: true, retTargets: check(input, wrongReturns), wrongReturns };
+    return { ok: true, retTargets: check(input, wrongReturns, true), wrongReturns };
+  } catch (e) {
+    if (e instanceof Reject) return { ok: false, reason: e.message };
+    throw e;
+  }
+}
+
+/**
+ * The first two passes of the check alone, instructions and targets, for a caller that computes the operand stack's
+ * depths itself (the bytecode verifier, which types every slot as it goes). Accepted: `starts` has a 1 at every pc an
+ * instruction starts at (a copy the caller may keep and write), and `retTargets` is the ret targets bitmap (null when
+ * the method has no jsr). A return instruction of another kind than the descriptor's passes here, as it does in
+ * checkCode. Never throws.
+ */
+export function checkStructure(
+  input: CodeInput,
+): { readonly ok: true; readonly starts: Uint8Array; readonly retTargets: Uint32Array | null } | { readonly ok: false; readonly reason: string } {
+  try {
+    const retTargets = check(input, [], false);
+    return { ok: true, starts: scratch.start.slice(0, input.code.length), retTargets };
   } catch (e) {
     if (e instanceof Reject) return { ok: false, reason: e.message };
     throw e;
@@ -427,7 +446,8 @@ function grow(n: number): void {
   scratch.depth = new Int32Array(size);
 }
 
-function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
+/** The check's passes over `input`: the first two always, the third (depths) when `depths` is set. */
+function check(input: CodeInput, wrongReturns: number[], depths: boolean): Uint32Array | null {
   const { code, maxStack, maxLocals, handlers, cp } = input;
   const n = code.length;
   const fail = (why: string): never => {
@@ -608,6 +628,13 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
     if (h.endPc <= h.startPc) fail(`handler ${i}: empty range ${h.startPc} to ${h.endPc}`);
   });
 
+  let retTargets: Uint32Array | null = null;
+  if (afterJsr.length > 0) {
+    retTargets = new Uint32Array((n + 31) >>> 5);
+    for (const to of afterJsr) retTargets[to >>> 5]! |= 1 << (to & 31);
+  }
+  if (!depths) return retTargets;
+
   // pass 3: depths over reachable code
   const enterable = handlers.length === 0 ? null : new Handlers(handlers);
   const depth = scratch.depth;
@@ -646,8 +673,5 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
     }
   }
 
-  if (afterJsr.length === 0) return null;
-  const bits = new Uint32Array((n + 31) >>> 5);
-  for (const to of afterJsr) bits[to >>> 5]! |= 1 << (to & 31);
-  return bits;
+  return retTargets;
 }
