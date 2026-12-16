@@ -41,6 +41,14 @@
  * without a frame costs its instructions, which the TypeScript interpreter does not count: a slice in C may end
  * sooner.
  *
+ * References. The code check knows no types, and the loop tests a reference only where C itself reads through it, so a
+ * slot a descriptor calls a reference may hold an int, the middle of an object or a freed one. Wherever the driver
+ * hands such a value to TypeScript code that reads it as an object (a call's arguments, the receiver included, by the
+ * descriptor of the method called: checkReferences, in callExit for every form of EXIT_CALL, in callFromExit and in
+ * callMethod; a hooked method's reference parameters; a value a continuation takes; the exception an unwind passes
+ * on), it must be null or an object (isObject), or the thread gets VerifyError from the instruction and the TypeScript
+ * code never runs.
+ *
  * Roots. Between runs the thread's slots, its frames' monitors and its pending exception (THREAD_EXCEPTION) are roots
  * (threads-native.ts); what a native or an intrinsic allocates is held by the thread (setHolder) until its result is
  * in the block. A thread of executeMethodNative's, not the scheduler's, has what it holds read by a root source of
@@ -82,7 +90,7 @@ import {
 import type { Jvm } from '../jvm';
 import { ACC_ABSTRACT, JClass, LoadPending, externalName, selectMethod, type JMethod } from '../loader';
 import { classOf, getStatic, setStatic } from '../object';
-import { CLASSES, F32, F64, I32, I64, STRESS, U32, allocate, allocateObject, atSafePoint, check, classForId, collectNow, hold, instanceBytes, setHolder } from '../store';
+import { CLASSES, F32, F64, I32, I64, STRESS, U32, U8, allocate, allocateObject, atSafePoint, check, classForId, collectNow, hold, instanceBytes, setHolder } from '../store';
 import { JThread, prune } from '../threads';
 import { JavaThrowable, type JObject, type JValue, type Ref } from '../values';
 import { DECLINE } from '../natives/intrinsics/common';
@@ -114,6 +122,10 @@ import {
   FRAME_PC,
   FRAME_RECORD_BYTES,
   FRAME_SP,
+  HEAP_MARKS,
+  HEAP_MARKS_BYTES,
+  HEAP_STARTS,
+  HEAP_TOP,
   METHOD_CODE_LENGTH,
   METHOD_FLAGS,
   METHOD_IS_LIVE,
@@ -494,7 +506,9 @@ function handle(jvm: Jvm, t: JThread, exit: number, run: Run): boolean {
  * EXIT_RETURNED: the top frame returned (its value, of `slots` slots, at its base) and is TypeScript's to pop: as the
  * TypeScript interpreter's ret, it is popped, its monitor released, and its value handed to its continuation, or to
  * its caller (its stack past the call site's result slots, its pc at its next pc); the outermost ends the thread. For
- * executeMethodNative, at its method's frame, the drive ends with the value.
+ * executeMethodNative, at its method's frame, the drive ends with the value. A reference for a continuation must be
+ * null or an object (isObject), or VerifyError is thrown at the return; one going to a caller's slot, or to a test's
+ * outcome, is not read here.
  */
 function returned(jvm: Jvm, t: JThread, slots: number, op: number, pc: number, run: Run): void {
   const n = t.native!;
@@ -504,6 +518,11 @@ function returned(jvm: Jvm, t: JThread, slots: number, op: number, pc: number, r
   const value = slots === 0 ? undefined : readSlot(t, top.base, tm.returnType);
   const lock = (top.flags & FRAME_HOLDS_LOCK) !== 0 ? (top.lock as JObject) : null;
   const k = (top.flags & FRAME_HAS_CONTINUATION) !== 0 ? n.continuations[depth - 1] : undefined;
+  // a value a continuation (TypeScript's) takes as a reference: null or an object, or VerifyError from the return, the
+  // frame still on the thread (as for a return of the wrong kind)
+  if (k !== undefined && value !== null && typeof value === 'number' && kindOf(tm.returnType) === KIND_REF && !isObject(value)) {
+    throw new PendingThrow('java/lang/VerifyError', `${externalName(tm.cls.name)}.${tm.name}${tm.desc} returns ${value | 0} as a reference, which is no object`);
+  }
   if (depth <= run.entry) {
     if (lock !== null) jvm.threads.monitorExit(t, lock);
     run.outcome = { exit: EXIT_RETURNED, value, exitA: slots, exitB: op, pc };
@@ -527,10 +546,24 @@ function returned(jvm: Jvm, t: JThread, slots: number, op: number, pc: number, r
 
 /**
  * EXIT_THROW: no handler of the top frame takes the pending exception, and the frame is TypeScript's to pop: the
- * unwind goes on here (unwind), from that frame without a search.
+ * unwind goes on here (unwind), from that frame without a search, once the exception is known to be an object
+ * (notForged).
  */
 function thrownOut(jvm: Jvm, t: JThread, pc: number, run: Run): void {
+  notForged(t);
   unwind(jvm, t, pending(t) as JObject, run, pc);
+}
+
+/**
+ * The thread's pending exception, which the unwind here and a continuation would read as an object: the loop tests
+ * only that it lies inside the objects (BDJ_REF_OK), so one that is no object (isObject) is dropped and VerifyError
+ * thrown in its place, from the top frame's pc.
+ */
+function notForged(t: JThread): void {
+  const exc = pending(t);
+  if (isObject(exc)) return;
+  setPending(t, 0);
+  throw new PendingThrow('java/lang/VerifyError', `a value used as what it is not (${exc | 0})`);
 }
 
 /**
@@ -1006,14 +1039,51 @@ function topMethod(jvm: Jvm, t: JThread): JMethod {
   return m;
 }
 
-/** Whether `at` is a live object's offset. */
+/**
+ * Whether `at` (a word read from the block) is a live object of a Java class: 8-aligned, between the first object and
+ * HEAP_TOP (as the loop's BDJ_REF_OK bounds a reference), its start bit set (Block.isObject: an allocation's start,
+ * never the middle of one or a freed one), and its class id one with a class (not the tables' own objects, which the
+ * block holds as objects of a class no Java code has). What the driver requires of a value C hands it as a reference
+ * that C has not itself used as one (checkReferences); also what EXIT_MONITOR and an exception's description require.
+ */
 function isObject(at: number): boolean {
-  try {
-    check(at);
-    return true;
-  } catch {
-    return false;
+  const u32 = U32;
+  if ((at & 7) !== 0 || at >= u32[HEAP_TOP >>> 2]! || at < u32[HEAP_MARKS >>> 2]! + u32[HEAP_MARKS_BYTES >>> 2]!) return false;
+  if ((U8[u32[HEAP_STARTS >>> 2]! + (at >>> 6)]! & (1 << ((at >>> 3) & 7))) === 0) return false;
+  return CLASSES[u32[at >>> 2]!] !== undefined;
+}
+
+/**
+ * The first value of the slots `refs` lists (from slot `base` of `t`'s values area) that is not null and not an object
+ * (isObject), or 0 when every one is null or an object. Reads only; allocates nothing.
+ */
+function forgedReference(t: JThread, refs: Int32Array, base: number): number {
+  const u32 = U32;
+  const values = u32[(t.native!.at + THREAD_VALUES) >>> 2]! + base * SLOT_BYTES;
+  for (let i = 0; i < refs.length; i++) {
+    const v = u32[(values + refs[i]! * SLOT_BYTES) >>> 2]!;
+    if (v !== 0 && !isObject(v)) return v;
   }
+  return 0;
+}
+
+/** The VerifyError for `m` given `v`, which is no object, as a reference. */
+function forged(m: JMethod, v: number): PendingThrow {
+  return new PendingThrow('java/lang/VerifyError', `${externalName(m.cls.name)}.${m.name}${m.desc} given ${v | 0} as a reference, which is no object`);
+}
+
+/**
+ * The rule at every call the driver makes for a thread on the C loop (callExit's forms, callFromExit, callMethod):
+ * before anything of the call is done, each of the call's slots from `base` that `m`'s descriptor types as a reference
+ * (the receiver included; referenceSlots) must be null or an object (isObject), or the call throws VerifyError from
+ * the calling instruction, the callee never run. The loop tests a reference only where C itself reads through it (a
+ * receiver whose class selects the method), and the code check knows no types, so a title can present an int, or the
+ * middle of an object, where a native or an intrinsic would read and write an object's words.
+ */
+function checkReferences(t: JThread, m: JMethod, refs: Int32Array, base: number): void {
+  if (refs.length === 0) return;
+  const v = forgedReference(t, refs, base);
+  if (v !== 0) throw forged(m, v);
 }
 
 /**
@@ -1081,13 +1151,17 @@ function throwNewException(jvm: Jvm, t: JThread, kind: number, detail: number): 
  * runs it, over the frame's locals as an array of their own: the method's parameters by their descriptors (the
  * receiver first; a long's or a double's second slot undefined), every other local as an int, which is what the class
  * library's hooks keep there. The locals the hook changed are written back, and the frame goes on at the pc it answers,
- * or at the goto's target when it declines.
+ * or at the goto's target when it declines. The parameters' references, which the method's caller chose, are checked
+ * first (checkReferences); the other locals hold what the class library's own code put there.
  */
 function runHook(jvm: Jvm, t: JThread, pc: number): void {
   const m = topMethod(jvm, t);
   const hook = m.loopHooks?.get(pc);
   if (hook === undefined) throw new Error(`fatal: no loop hook at pc ${pc} of ${m.nativeKey}`);
   const base = U32[(nativeTopFrame(t) + FRAME_BASE) >>> 2]!;
+  // the receiver and the reference parameters, which the method's caller chose: each null or an object, or VerifyError
+  // from the goto (the hook never runs)
+  checkReferences(t, m, referenceSlotsOf(m), base);
   const descs = hookLocalsOf(m);
   const count = descs.length;
   const locals: JValue[] = [];
@@ -1243,6 +1317,33 @@ interface CallInfo {
   readonly retSlots: number;
   /** The result slots of the method's record (METHOD_SHAPE >>> 16), which a marker frame of a native carries. */
   readonly recordResultSlots: number;
+  /** The argument slots its descriptor types as references (referenceSlots). */
+  readonly refs: Int32Array;
+}
+
+/**
+ * The slots, counted from the arguments' base, of the arguments `m`'s descriptor types as references: the receiver
+ * (slot 0) of an instance method, then each `L…;` or array parameter's, a long or a double taking two slots.
+ */
+function referenceSlots(m: JMethod): Int32Array {
+  const at: number[] = [];
+  let s = 0;
+  if (!m.isStatic) at.push(s++);
+  for (const a of m.argTypes) {
+    if (kindOf(a) === KIND_REF) at.push(s);
+    s += slotsOf(a);
+  }
+  return at.length === 0 ? NO_REFS : Int32Array.from(at);
+}
+
+/** No reference slots, shared. */
+const NO_REFS = new Int32Array(0);
+
+/** `m`'s reference slots, kept on its CallInfo when it has a record (callInfoOf), else made for this call. */
+function referenceSlotsOf(m: JMethod): Int32Array {
+  const known = m.loopCall as CallInfo | undefined;
+  if (known !== undefined) return known.refs;
+  return hasRecord(m) ? callInfoOf(m).refs : referenceSlots(m);
 }
 
 /**
@@ -1261,6 +1362,7 @@ function callInfoOf(m: JMethod): CallInfo {
     ret,
     retSlots: ret === KIND_VOID ? 0 : ret === KIND_LONG || ret === KIND_DOUBLE ? 2 : 1,
     recordResultSlots: U32[(methodRecordAt(m.id) + METHOD_SHAPE) >>> 2]! >>> 16,
+    refs: referenceSlots(m),
   };
   m.loopCall = info;
   return info;
@@ -1309,7 +1411,8 @@ function setSlotValue(kind: number, a: number, v: JValue): void {
  * EXIT_CALL: the call at the top frame's pc, of the method the loop selected (`exitA`, 0 for none) through the one it
  * resolved (`exitB`). An intrinsic, or a native that is not synchronized, the loop selected is called here straight
  * from the thread's records with what callInfoOf keeps of it (callIntrinsic, callNativeFromLoop); callFromExit takes
- * every other call.
+ * every other call. Every form checks the call's references first (checkReferences): here, in nativeAtMarker, or in
+ * callFromExit and callMethod.
  */
 function callExit(jvm: Jvm, t: JThread): void {
   const n = t.native!;
@@ -1334,6 +1437,8 @@ function callExit(jvm: Jvm, t: JThread): void {
   if (!(argsBase >= u32[(f + FRAME_BASE) >>> 2]! && argsBase + m.argSlots <= u32[(f + FRAME_END) >>> 2]!)) {
     throw new RangeError(`the arguments at ${argsBase} are outside the top frame`);
   }
+  // the caller still at the call (its pc and sp as the loop left them): VerifyError is thrown from it
+  checkReferences(t, m, callInfoOf(m).refs, argsBase);
   if (m.intrinsic !== undefined) callIntrinsic(jvm, t, m, f, argsBase, pc, next);
   else if (m.isSynchronized) callNative(jvm, t, m, argsBase, pc, next);
   else callNativeFromLoop(jvm, t, m, f, argsBase, pc, next);
@@ -1512,6 +1617,14 @@ function nativeAtMarker(jvm: Jvm, t: JThread, id: number, depth: number, marker:
     return;
   }
   const info = callInfoOf(m);
+  if (info.refs.length !== 0) {
+    const v = forgedReference(t, info.refs, argsBase);
+    if (v !== 0) {
+      // the marker off, the caller at its call with the arguments on its stack: VerifyError is thrown from there
+      leaveMarker(t, argsBase + m.argSlots);
+      throw forged(m, v);
+    }
+  }
   const kinds = info.kinds;
   const count = kinds.length;
   const fn = (m.native ??= jvm.natives.get(m.nativeKey));
@@ -1636,9 +1749,10 @@ export function callExitForTests(jvm: Jvm, t: JThread, quick: boolean): void {
 }
 
 /**
- * EXIT_CALL at `pc` of the top frame: the selection again in TypeScript when the loop found none (`selected` 0), as
- * the TypeScript interpreter selects (AbstractMethodError when it finds none or an abstract method, for invokevirtual
- * and invokeinterface), then the call.
+ * EXIT_CALL at `pc` of the top frame: the call site's references checked by its descriptor (checkReferences: the
+ * selection reads the receiver), the selection again in TypeScript when the loop found none (`selected` 0), as the
+ * TypeScript interpreter selects (AbstractMethodError when it finds none or an abstract method, for invokevirtual and
+ * invokeinterface), then the call (callMethod, which checks them again by the selected method's descriptor).
  */
 function callFromExit(jvm: Jvm, t: JThread, pc: number, selected: number, resolvedId: number): void {
   const caller = topMethod(jvm, t);
@@ -1647,6 +1761,9 @@ function callFromExit(jvm: Jvm, t: JThread, pc: number, selected: number, resolv
   const sp = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]!;
   const length = op === QUICK_INVOKEINTERFACE ? 5 : 3;
   const virtual = op === QUICK_INVOKEVIRTUAL || op === QUICK_INVOKEINTERFACE;
+  // the call site's arguments by its descriptor first: the receiver the selection below reads, and every reference
+  // the call's target (checked again by its own descriptor in callMethod) may be handed
+  checkReferences(t, resolved, referenceSlotsOf(resolved), sp - resolved.argSlots);
   const receiverClass = (): JClass => CLASSES[U32[U32[slotAddress(t, sp - resolved.argSlots) >>> 2]! >>> 2]!]!;
   let target: JMethod | null;
   if (selected !== 0) target = methodOf(jvm, selected);
@@ -1687,12 +1804,15 @@ function checkShape(t: JThread, sp: number, resolved: JMethod, target: JMethod |
  * intrinsic, unless it declines; a native; AbstractMethodError for a method with no code; StackOverflowError at the
  * frame limit; the method's monitor entered, or the thread blocked with the call to run again; a frame pushed for the
  * loop to run, its caller's pc and next pc stored first). A method with no record is given one; one whose code the
- * check rejected throws VerifyError. `declined`: the method's intrinsic has declined this call already.
+ * check rejected throws VerifyError. First of all, the arguments' references by `m`'s descriptor (checkReferences),
+ * unless `declined`: the method's intrinsic has declined this call already, its arguments checked by callExit.
  */
 function callMethod(jvm: Jvm, t: JThread, m: JMethod, pc: number, nextPc: number, declined = false): void {
   const n = t.native!;
   const depth = n.depth();
   const argsBase = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]! - m.argSlots;
+  // an intrinsic that declined was called from callExit, which checked its arguments
+  if (!declined) checkReferences(t, m, referenceSlotsOf(m), argsBase);
   const intrinsic = m.intrinsic;
   if (intrinsic !== undefined && depth < MAX_FRAMES && !declined) {
     t.quiet++;
@@ -1866,6 +1986,7 @@ function nativeResult(t: JThread, m: JMethod, r: Exclude<NativeResult, JValue | 
  * own superclasses (a match takes the handler here).
  */
 function resolveCatch(jvm: Jvm, t: JThread, index: number): void {
+  notForged(t);
   const m = topMethod(jvm, t);
   const h = m.code!.handlers[index]!;
   const at = t.native!.at;

@@ -160,6 +160,18 @@ data never reaches outside its object, and an offset out of range is undefined i
 reference-array forms only for an index inside the array and leaves every other case to TypeScript; under the
 collector's stress mode the puts and compare-and-swaps go to TypeScript, so that the stored reference is checked.
 
+What the loop hands TypeScript as a reference without having read through it itself is checked by the driver before
+any TypeScript code reads it: a call's arguments by the descriptor of the method called (the receiver included, in
+every form of the call exit, the marker the loop pushed included), a hooked method's reference parameters, a value a
+native's continuation takes, and an exception an unwind passes on. Each must be null or a live object of a Java class
+(inside the objects, 8-aligned, its start bit set, its class one with a class), or the thread gets
+`java.lang.VerifyError` from the instruction and the native, intrinsic, hook or continuation never runs. The
+references a method's slots give it per call are computed once per method. What this leaves: an object of another
+class than the descriptor's still reaches a native (only a typed verifier would refuse it); a reference the loop
+stores in a field or an array element is not checked when it is stored, so a native reading that field later reads
+what was stored; and the TypeScript interpreter's own field and array operations, when it runs the threads, check
+nothing.
+
 ### 4.4 Collection
 
 Java's objects are no longer JavaScript's to free. The collector is mark and sweep and does not move objects, so

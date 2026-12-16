@@ -24,7 +24,9 @@
  * and of forged references, monitor instructions, and random exception tables (overlapping ranges, ranges that cover
  * their own handler, catch classes that are no exception or do not exist). At every exit of the loop the thread's
  * frame records must be consistent; the run must end without a trap and with the thread empty, and the block's header
- * must still be one Block.attach accepts.
+ * must still be one Block.attach accepts. Classes of their own (made after the others, with a random sequence of their
+ * own) also call natives that take references, handing them whatever the stack holds (ints, half a long, objects):
+ * the natives must see only null and objects, and the header past the allocator's words must not change.
  *
  * A fourth part calls the kernel exports (CRC-32 and Adler-32 over a byte[]) with array references at random offsets
  * around real objects of every kind, past HEAP_TOP, and inside byte[]s over headers written there, and with ranges of
@@ -32,7 +34,7 @@
  * the right sum, and the block from the end of its header to HEAP_TOP must hash the same before and after.
  *
  * BDJ_FUZZ_METHODS sets how many methods (default 20,000), BDJ_FUZZ_OBJECT_METHODS how many of the second kind
- * (default 5,000), BDJ_FUZZ_CALL_METHODS how many of the third (default 1,200), BDJ_FUZZ_SEED the seed.
+ * (default 5,000), BDJ_FUZZ_CALL_METHODS how many of the third (default 1,200) and BDJ_FUZZ_REF_CALL_METHODS how many of its natives' (default 400), BDJ_FUZZ_SEED the seed.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -44,15 +46,16 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
-import { I32, MONITOR_VALUES, U32, U8, allocate, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
+import { I32, MONITOR_VALUES, U32, U8, allocate, check, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { Block, memoryBacking as backingOf } from '@seikou/bdj/jvm/block';
 import { Q_GETFIELD, Q_GETSTATIC, Q_PUTFIELD, Q_PUTSTATIC, fieldKind, resolveClass, resolveField } from '@seikou/bdj/jvm/interpreter';
 import { executeMethodNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
 import { JThread } from '@seikou/bdj/jvm/threads';
+import type { JValue } from '@seikou/bdj/jvm/values';
 import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  NATIVE_AREA, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
@@ -838,6 +841,8 @@ function quickCount(m: JMethod): number {
 // --- calls and exceptions ------------------------------------------------------------------------------------------
 
 const CALL_METHODS = Number(process.env['BDJ_FUZZ_CALL_METHODS'] ?? 1_200);
+/** How many more of those methods also hand natives whatever the stack holds as references. */
+const REF_CALL_METHODS = Number(process.env['BDJ_FUZZ_REF_CALL_METHODS'] ?? 400);
 /** A larger budget than the other kinds': deep recursion is part of what these methods do. */
 const CALL_BUDGET = 20_000;
 const CALL_A = 'z/CallA';
@@ -989,6 +994,17 @@ describe('random call graphs and exception tables through the driver', () => {
     const r = rng(SEED ^ 0xca11);
     const loader = jvm.loader;
     const box = defineBox();
+    const counts: Record<string, number> = {};
+    const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
+    const handedNoObject: string[] = [];
+    const liveAt = (at: number): boolean => {
+      try {
+        check(at);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     // a small hierarchy, an interface, and a native that returns or throws
     if (loader.loadBoot(CALL_I) === null) {
       loader.define(CALL_I, assembleClass(CALL_I, [{ name: 'w', desc: '()V', access: 0x0401 }], [], 'java/lang/Object', { access: 0x0601 }), null, null);
@@ -1003,8 +1019,22 @@ describe('random call graphs and exception tables through the driver', () => {
         { name: 'sv', desc: '()V', access: 0x0021, maxLocals: 1, maxStack: 2, code: [0xbb, { c: ['class', 'java/lang/Error'] }, 0xbf] },
       ], [], CALL_A, { interfaces: [CALL_I] }), null, null);
       let n = 0;
-      jvm.natives.register({ [`${CALL_NATIVE}.n()V`]: (ctx) => (n++ % 3 === 0 ? ctx.jvm.throwNew('java/lang/IllegalStateException', 'from a native') : undefined) });
-      loader.define(CALL_NATIVE, assembleClass(CALL_NATIVE, [{ name: 'n', desc: '()V', access: 0x0009 }]), null, null);
+      // natives of reference parameters, handed whatever the stack holds: each must see only null or objects
+      const objects = (k: string, ...refs: JValue[]): undefined => {
+        count(k);
+        for (const v of refs) if (v !== null && !liveAt(v as number)) handedNoObject.push(`${k} handed ${String(v)}`);
+        return undefined;
+      };
+      jvm.natives.register({
+        [`${CALL_NATIVE}.n()V`]: (ctx) => (n++ % 3 === 0 ? ctx.jvm.throwNew('java/lang/IllegalStateException', 'from a native') : undefined),
+        [`${CALL_NATIVE}.r(Ljava/lang/Object;J[I)V`]: (_ctx, a, _j, b) => objects('native of references called', a ?? null, b ?? null),
+        [`${CALL_NATIVE}.p(Ljava/lang/Object;)V`]: (_ctx, self, a) => objects('instance native called', self ?? null, a ?? null),
+      });
+      loader.define(CALL_NATIVE, assembleClass(CALL_NATIVE, [
+        { name: 'n', desc: '()V', access: 0x0009 },
+        { name: 'r', desc: '(Ljava/lang/Object;J[I)V', access: 0x0009 },
+        { name: 'p', desc: '(Ljava/lang/Object;)V', access: 0x0001 },
+      ]), null, null);
       CALL_UNRELATED.forEach((methods, k) => loader.define(unrelatedName(k), assembleClass(unrelatedName(k), [...methods]), null, null));
     }
     const targets: number[] = [];
@@ -1017,7 +1047,7 @@ describe('random call graphs and exception tables through the driver', () => {
     jvm.natives.addRoots({ roots: (exact) => void (holding && [...targets, canary].forEach((t) => exact(t))) });
 
     /** The instructions for calls, throws and monitors in class `cls` of `count` methods, beside the plain ones. */
-    const callEntries = (cls: string, count: number): readonly Entry[] => {
+    const callEntries = (cls: string, count: number, refNatives: boolean): readonly Entry[] => {
       // a call needs one slot more while it runs than before and after it
       const room = (c: Ctx, extra: number): boolean => c.depth + extra <= c.maxStack;
       return [
@@ -1025,6 +1055,21 @@ describe('random call graphs and exception tables through the driver', () => {
         ...OBJECT_ENTRIES.filter((e) => ['reference constant', 'new', 'arraylength'].includes(e.name)),
         { name: 'invokestatic', weight: 10, make: (c) => objEffect(c, 0, 0, [0xb8, { c: ['method', cls, `k${c.r(count)}`, '()V'] }]) },
         { name: 'native', weight: 2, make: (c) => objEffect(c, 0, 0, [0xb8, { c: ['method', CALL_NATIVE, 'n', '()V'] }]) },
+        // natives handed, where their descriptors take references, whatever the stack holds (an int, half a long, an
+        // object) or a reference constant (ldc: a target, or the int 0x5afe), lconst_0, then null or another constant:
+        // the driver lets only null and objects through
+        ...(refNatives ? [
+          { name: 'native of references', weight: 4, make: (c) => {
+            const call: Item[] = [0xb8, { c: ['method', CALL_NATIVE, 'r', '(Ljava/lang/Object;J[I)V'] }];
+            if (c.r(2) === 0) return objEffect(c, 4, 0, call);
+            return room(c, 4) ? objEffect(c, 0, 0, [0x12, { c1: ['int', 0x5afe] }, 0x09, ...(c.r(2) === 0 ? [0x01] : [0x12, { c1: ['int', 0x5afe] }]), ...call]) : null;
+          } },
+          { name: 'instance native', weight: 3, make: (c) => {
+            const call: Item[] = [c.r(2) === 0 ? 0xb7 : 0xb6, { c: ['method', CALL_NATIVE, 'p', '(Ljava/lang/Object;)V'] }];
+            if (c.r(2) === 0) return objEffect(c, 2, 0, call);
+            return room(c, 2) ? objEffect(c, 0, 0, [0xbb, { c: ['class', CALL_NATIVE] }, ...(c.r(2) === 0 ? [0x01] : [0x12, { c1: ['int', 0x5afe] }]), ...call]) : null;
+          } },
+        ] satisfies Entry[] : []),
         { name: 'invokevirtual on new', weight: 4, make: (c) => (room(c, 1) ? objEffect(c, 0, 0, [0xbb, { c: ['class', c.r(2) === 0 ? CALL_A : CALL_B] }, 0xb6, { c: ['method', CALL_A, 'v', '()V'] }]) : null) },
         { name: 'invokevirtual on the stack', weight: 3, make: (c) => objEffect(c, 1, 0, [0xb6, { c: ['method', CALL_A, 'v', '()V'] }]) },
         { name: 'invokeinterface', weight: 3, make: (c) => (c.r(2) === 0 && room(c, 1)
@@ -1064,60 +1109,64 @@ describe('random call graphs and exception tables through the driver', () => {
     let generated = 0;
     let wrongReturns = 0;
     const returnRejected: string[] = [];
-    for (let c = 0; c * perClass < CALL_METHODS; c++) {
-      const name = `z/Calls${c}`;
-      const n = Math.min(perClass, CALL_METHODS - c * perClass);
-      const entries = callEntries(name, n);
-      const methods: AsmMethod[] = [];
-      for (let k = 0; k < n; k++) {
-        const layout: Layout = { pcs: [], before: [] };
-        const am = makeMethod(r, `k${k}`, entries, layout, 0xb1);
-        const length = itemBytes(am.code as Item[]);
-        // exception tables: overlapping ranges, ranges that cover their handler, handlers where the depth is 1 mostly
-        const handlers: [number, number, number, string | null][] = [];
-        for (let h = r(4); h > 0; h--) {
-          const a = layout.pcs[r(layout.pcs.length)]!;
-          const b = layout.pcs[r(layout.pcs.length)]!;
-          const [start, end] = a < b ? [a, b] : a > b ? [b, a] : [a, length];
-          const ones = layout.pcs.filter((_, i) => layout.before[i] === 1);
-          const handler = ones.length > 0 && r(4) !== 0 ? ones[r(ones.length)]! : layout.pcs[r(layout.pcs.length)]!;
-          handlers.push([start, end, handler, CATCH_TYPES[r(CATCH_TYPES.length)]!]);
+    // the classes of calls, then (with a random sequence of their own, so that the first are as they were) classes
+    // whose calls also hand natives whatever the stack holds as references
+    for (const [prefix, total, rr, refNatives] of [['z/Calls', CALL_METHODS, r, false], ['z/RefCalls', REF_CALL_METHODS, rng(SEED ^ 0x4ef5), true]] as const) {
+      for (let c = 0; c * perClass < total; c++) {
+        const name = `${prefix}${c}`;
+        const n = Math.min(perClass, total - c * perClass);
+        const entries = callEntries(name, n, refNatives);
+        const methods: AsmMethod[] = [];
+        for (let k = 0; k < n; k++) {
+          const layout: Layout = { pcs: [], before: [] };
+          const am = makeMethod(rr, `k${k}`, entries, layout, 0xb1);
+          const length = itemBytes(am.code as Item[]);
+          // exception tables: overlapping ranges, ranges that cover their handler, handlers where the depth is 1 mostly
+          const handlers: [number, number, number, string | null][] = [];
+          for (let h = rr(4); h > 0; h--) {
+            const a = layout.pcs[rr(layout.pcs.length)]!;
+            const b = layout.pcs[rr(layout.pcs.length)]!;
+            const [start, end] = a < b ? [a, b] : a > b ? [b, a] : [a, length];
+            const ones = layout.pcs.filter((_, i) => layout.before[i] === 1);
+            const handler = ones.length > 0 && rr(4) !== 0 ? ones[rr(ones.length)]! : layout.pcs[rr(layout.pcs.length)]!;
+            handlers.push([start, end, handler, CATCH_TYPES[rr(CATCH_TYPES.length)]!]);
+          }
+          methods.push({ ...am, access: rr(8) === 0 ? 0x0029 : 0x0009, handlers });
         }
-        methods.push({ ...am, access: r(8) === 0 ? 0x0029 : 0x0009, handlers });
-      }
-      // a method that recurses until the stack overflows, with a handler of its own now and then
-      methods.push({ name: 'deep', desc: '()V', maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, 'deep', '()V'] }, 0xb1], handlers: c % 2 === 0 ? [] : [[0, 3, 3, 'java/lang/StackOverflowError']] });
-      methods.push({ name: 'deepEnd', desc: '()V', maxLocals: 1, maxStack: 1, code: [0x57, 0xb1] });
-      // synchronized static methods on the class's monitor: one that calls a generated method (which may throw through
-      // it), one that throws, one that returns, and one that enters the monitor again through another
-      methods.push(
-        { name: 's0', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, `k${r(n)}`, '()V'] }, 0xb1] },
-        { name: 's1', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 2, code: [0xbb, { c: ['class', 'java/lang/Error'] }, 0xbf] },
-        { name: 's2', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb1] },
-        { name: 's3', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, 's2', '()V'] }, 0xb1] },
-      );
-      generated += methods.length - 1;
-      loader.define(name, assembleClass(name, methods), null, null);
-      const cls = loader.loadBoot(name)!;
-      for (const am of methods) {
-        if (am.name === 'deepEnd') continue;
-        const m = cls.methods.get(am.name + am.desc)!;
-        const bytes = m.code!.code;
-        const wrongReturn = callPcs(bytes).some((pc) => bytes[pc]! >= 0xac && bytes[pc]! <= 0xb0);
-        if (codeFor(m) === 0) {
-          if (/return/.test(codeRejection(m) ?? '')) returnRejected.push(`${describeMethod(name, am)}: ${codeRejection(m)}`);
-          continue;
+        // a method that recurses until the stack overflows, with a handler of its own now and then
+        methods.push({ name: 'deep', desc: '()V', maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, 'deep', '()V'] }, 0xb1], handlers: c % 2 === 0 ? [] : [[0, 3, 3, 'java/lang/StackOverflowError']] });
+        methods.push({ name: 'deepEnd', desc: '()V', maxLocals: 1, maxStack: 1, code: [0x57, 0xb1] });
+        // synchronized static methods on the class's monitor: one that calls a generated method (which may throw through
+        // it), one that throws, one that returns, and one that enters the monitor again through another
+        methods.push(
+          { name: 's0', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, `k${rr(n)}`, '()V'] }, 0xb1] },
+          { name: 's1', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 2, code: [0xbb, { c: ['class', 'java/lang/Error'] }, 0xbf] },
+          { name: 's2', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb1] },
+          { name: 's3', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, 's2', '()V'] }, 0xb1] },
+        );
+        generated += methods.length - 1;
+        loader.define(name, assembleClass(name, methods), null, null);
+        const cls = loader.loadBoot(name)!;
+        for (const am of methods) {
+          if (am.name === 'deepEnd') continue;
+          const m = cls.methods.get(am.name + am.desc)!;
+          const bytes = m.code!.code;
+          const wrongReturn = callPcs(bytes).some((pc) => bytes[pc]! >= 0xac && bytes[pc]! <= 0xb0);
+          if (codeFor(m) === 0) {
+            if (/return/.test(codeRejection(m) ?? '')) returnRejected.push(`${describeMethod(name, am)}: ${codeRejection(m)}`);
+            continue;
+          }
+          if (wrongReturn) wrongReturns++;
+          for (const pc of callPcs(bytes)) {
+            const op = bytes[pc]!;
+            if ((op === 0x12 || op === 0x13) && rr(2) === 0) quickenInBlock(m, pc, op === 0x12 ? QUICK_LDC : QUICK_LDC_W, [targets[rr(targets.length)]!]);
+          }
+          made.push({ cls: name, am, m, wrongReturn });
         }
-        if (wrongReturn) wrongReturns++;
-        for (const pc of callPcs(bytes)) {
-          const op = bytes[pc]!;
-          if ((op === 0x12 || op === 0x13) && r(2) === 0) quickenInBlock(m, pc, op === 0x12 ? QUICK_LDC : QUICK_LDC_W, [targets[r(targets.length)]!]);
-        }
-        made.push({ cls: name, am, m, wrongReturn });
       }
     }
 
-    const counts: Record<string, number> = { methods: generated, accepted: made.length, exits: 0, 'accepted with a wrong return': wrongReturns };
+    Object.assign(counts, { methods: generated, accepted: made.length, exits: 0, 'accepted with a wrong return': wrongReturns });
     /**
      * Contention, for one run in three: a thread (which never runs) put in the entry set of the class's monitor and of
      * the targets' monitors, so that MONITOR_QUEUED is set and the loop leaves each last release to the scheduler,
@@ -1149,9 +1198,17 @@ describe('random call graphs and exception tables through the driver', () => {
         waiter.state = 'terminated';
       };
     };
-    const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
     const wrong: string[] = [];
     let ran = 0;
+    // the header past the allocator's words: the result area, the C module's static data, the stream arena
+    const header = (): number => {
+      let h = 0x811c9dc5;
+      for (const [from, to] of [[HEAP_STARTS, HEAP_MARKS_BYTES + 4], [NATIVE_AREA, NATIVE_AREA + 4096], [STREAM_ARENA, HEAP_HEADER_BYTES]] as const) {
+        for (let i = from; i < to; i++) h = Math.imul(h ^ U8[i]!, 0x01000193);
+      }
+      return h >>> 0;
+    };
+    const headerBefore = header();
     try {
       for (const x of made) {
         const what = `${describeMethod(x.cls, x.am)} handlers ${JSON.stringify(x.am.handlers ?? [])}`;
@@ -1177,7 +1234,10 @@ describe('random call graphs and exception tables through the driver', () => {
           if (o.exit === 'rejected') wrong.push(`${what}: rejected (${o.reason})`);
           else if (o.exit === EXIT_RETURNED) count('returned');
           else if (o.exit === EXIT_BUDGET) count('budget');
-          else if (o.exit === EXIT_THROW_NEW || o.exit === EXIT_THROW) count(`throw ${o.exception!.cls.replace(/^java\/lang\//, '').replace(/^not an object.*/, 'not an object')}`);
+          else if (o.exit === EXIT_THROW_NEW || o.exit === EXIT_THROW) {
+            count(`throw ${o.exception!.cls.replace(/^java\/lang\//, '').replace(/^not an object.*/, 'not an object')}`);
+            if (/^z\.CallNative\.[rp]\(.* as a reference, which is no object$/.test(o.exception!.message ?? '')) count('native handed no object stopped');
+          }
           else wrong.push(`${what}: exit ${o.exit}`);
         } catch (e) {
           wrong.push(`${what}: ${(e as Error).message}`);
@@ -1245,6 +1305,8 @@ describe('random call graphs and exception tables through the driver', () => {
     }
     console.log(`native call fuzz: ${JSON.stringify(counts)}`);
     expect(wrong.slice(0, 5), `${wrong.length} of ${made.length} accepted methods`).toEqual([]);
+    expect(handedNoObject.slice(0, 5), `${handedNoObject.length} natives handed no object`).toEqual([]);
+    expect(header(), 'the header past the allocator\'s words').toBe(headerBefore);
     expect(returnRejected, 'methods rejected for a return of another kind than their descriptor\'s').toEqual([]);
     expect(wrongReturns).toBeGreaterThan(0);
     expect(counts['wrong return thrown'] ?? 0).toBeGreaterThan(0);
@@ -1252,7 +1314,7 @@ describe('random call graphs and exception tables through the driver', () => {
     expect(counts['wrong return thrown in a loop'] ?? 0).toBeGreaterThanOrEqual(10_000);
     expect(made.length).toBeGreaterThan(generated / 4);
     expect(() => Block.attach(backingOf(native.memory))).not.toThrow();
-    for (const k of ['returned', 'budget', 'exit CALL', 'C call left to TypeScript', 'native marker pushed by the loop', 'exit THROW', 'exit MONITOR', 'monitor handed on', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException', 'throw IncompatibleClassChangeError']) {
+    for (const k of ['returned', 'budget', 'exit CALL', 'C call left to TypeScript', 'native marker pushed by the loop', 'exit THROW', 'exit MONITOR', 'monitor handed on', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException', 'throw IncompatibleClassChangeError', 'native of references called', 'instance native called', 'native handed no object stopped']) {
       expect(counts[k] ?? 0, k).toBeGreaterThan(0);
     }
   }, 600_000);
