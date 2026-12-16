@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { OwnerChoice, OwnTitle, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
+import type { EditionSummary, OwnerChoice, OwnTitle, SeasonDetail, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
 import type { OfferFilters } from '@seikou/nas/offers';
 import { anilistSeries, artIdOf, withEditionFilters } from './catalogue';
 import type { Catalogue, FolderCover } from './catalogue';
@@ -2009,19 +2009,67 @@ describe('editions', () => {
       };
     };
 
-    it('reads the edition with both sets\' languages, and their country only when they share one', () => {
+    it('reads the edition with both sets\' languages, and offers each country when they differ', () => {
       const apart = build(kilnInput({ region: 'US' }));
       const offersApart = apart.titles.find((t) => t.id === 'anilist:900')!.offers;
-      // Part 2 holds box volumes and the other set under one key: its edition has both sets' languages, no country
+      // Part 2 holds box volumes and the other set under one key: its edition has both sets' languages, and is found
+      // by either set's country
       expect(offersApart).toEqual([
         { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' },
-        { audio: ['jpn', 'eng'], subtitles: ['jpn', 'fra'], country: null },
+        { audio: ['jpn', 'eng'], subtitles: ['jpn', 'fra'], country: 'JP' },
+        { audio: ['jpn', 'eng'], subtitles: ['jpn', 'fra'], country: 'US' },
       ]);
       const together = build(kilnInput({ region: 'JP' }));
       expect(together.titles.find((t) => t.id === 'anilist:900')!.offers).toEqual([
         { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' },
         { audio: ['jpn', 'eng'], subtitles: ['jpn', 'fra'], country: 'JP' },
       ]);
+    });
+
+    describe('beside another edition of the season', () => {
+      // a Japanese two-disc set filed under Part 2 too, untagged, so Part 2 has two editions: BOX and this one
+      const jpSet = [1, 2].map((n) => ev(`media7/Kiln Road Part 2 JP/Disc ${n}`, {
+        playlists: eps(4), discTitles: [{ lang: 'jpn', name: 'x' }], languages: { audio: ['jpn'], subtitles: ['jpn'] },
+      }));
+      const withJp = (): Parameters<typeof build>[0] => {
+        const base = kilnInput({ region: 'US' });
+        return {
+          ...base, evidence: [...base.evidence, ...jpSet],
+          owner: owner({
+            ...Object.fromEntries([...base.owner!.choices]),
+            ...Object.fromEntries(jpSet.map((d, i) => [d.discId, { kind: 'title', titleId: 'anilist:900', season: 2, disc: i + 1 } as OwnerChoice])),
+          }),
+          firstSeen: { ...base.firstSeen!, ...Object.fromEntries(jpSet.map((d) => [d.discId, 3])) },
+        };
+      };
+      const part2 = (d: TitleDetail): SeasonDetail => d.seasons[1]!;
+      const box = (s: SeasonDetail): EditionSummary => s.editions.find((e) => e.key === 'BOX')!;
+
+      it('labels the edition and prefers it by the country of the place that leads', () => {
+        const s = part2(build(withJp()).detail('anilist:900')!);
+        expect(s.editions.map((e) => e.key)).toHaveLength(2);
+        // the box's place came first and is Japanese: the edition is Japan's, and an AniList title prefers it
+        expect(box(s).region).toBe('JP');
+        expect(box(s).label).toMatch(/^Japan · /);
+        expect(box(s).preferred).toBe(true);
+        expect(box(s).shown).toBe(true);
+      });
+
+      it('is found and shown by either place\'s country', () => {
+        const input = withJp();
+        const shared = build(input);
+        const base = shared.detail('anilist:900')!;
+        for (const country of ['US', 'JP']) {
+          const filters: OfferFilters = { country };
+          const made = withEditionFilters(base, filters, (seasonId, key) => shared.seasonEdition('anilist:900', seasonId, key));
+          expect(made).toEqual(build({ ...input, editionFilters: () => filters }).detail('anilist:900')!);
+          expect(box(part2(made)).matches).toBe(true);
+          expect(box(part2(made)).shown).toBe(true);
+        }
+        // the other set is Japan's only
+        const us = withEditionFilters(base, { country: 'US' }, (seasonId, key) => shared.seasonEdition('anilist:900', seasonId, key));
+        expect(part2(us).editions.filter((e) => e.key !== 'BOX').map((e) => e.matches)).toEqual([false]);
+      });
     });
   });
 

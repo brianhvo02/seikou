@@ -32,6 +32,11 @@ export interface Edition {
   readonly keys: readonly string[];
   readonly discs: readonly EditionDisc[];
   readonly region: string | null;
+  /**
+   * Every country of the places one key was sorted in within a season, `region` first, only when they are more than
+   * one (`mergeEditions` in the catalogue); absent otherwise.
+   */
+  readonly countries?: readonly string[];
   readonly publisher: string | null;
   readonly catalogueNumbers: readonly string[];
   readonly languages: { audio: readonly string[]; subtitles: readonly string[] };

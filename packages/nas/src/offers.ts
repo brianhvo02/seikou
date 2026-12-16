@@ -87,6 +87,32 @@ export function editionOffer(edition: {
 }
 
 /**
+ * An edition's facts for the filters, one offer per country it has: `editionOffer`'s facts with its region, then with
+ * each other country in `countries` (one edition tag sorted in two places of a season whose countries differ), so a
+ * country filter finds the edition by any of them. One offer for an edition of one country or none.
+ * @internal
+ */
+export function editionOffers(edition: {
+  readonly region: string | null;
+  readonly countries?: readonly string[];
+  readonly languages: { readonly audio: readonly string[]; readonly subtitles: readonly string[] };
+}): TitleOffer[] {
+  const offer = editionOffer(edition);
+  const others = (edition.countries ?? []).filter((c) => c !== edition.region);
+  return [offer, ...[...new Set(others)].map((country) => ({ ...offer, country }))];
+}
+
+/**
+ * Whether one of an edition's offers (`editionOffers`) has every filter that is set.
+ * @internal
+ */
+export function editionMatches(
+  edition: Parameters<typeof editionOffers>[0], filters: OfferFilters,
+): boolean {
+  return editionOffers(edition).some((offer) => offerMatches(offer, filters));
+}
+
+/**
  * Whether any of the filters is set.
  * @internal
  */

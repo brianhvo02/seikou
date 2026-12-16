@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { anyFilter, editionOffer, languageCode, namesLanguage, regionName, offerMatches, readOfferFilters, writeOfferFilters, type TitleOffer } from './offers';
+import { anyFilter, editionMatches, editionOffer, editionOffers, languageCode, namesLanguage, regionName, offerMatches, readOfferFilters, writeOfferFilters, type TitleOffer } from './offers';
 
 const JP: TitleOffer = { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' };
 const US: TitleOffer = { audio: ['jpn', 'eng'], subtitles: ['eng'], country: 'US' };
@@ -37,6 +37,22 @@ describe('offerMatches', () => {
   it('compares codes as given', () => {
     expect(offerMatches(JP, { audio: 'JPN' })).toBe(false);
     expect(offerMatches(JP, { country: 'jp' })).toBe(false);
+  });
+});
+
+describe('editionOffers and editionMatches', () => {
+  const languages = { audio: ['jpn', 'eng'], subtitles: ['fre'] };
+
+  it('gives one offer for an edition of one country or none', () => {
+    expect(editionOffers({ region: 'JP', languages })).toEqual([{ audio: ['jpn', 'eng'], subtitles: ['fra'], country: 'JP' }]);
+    expect(editionOffers({ region: null, languages })).toEqual([{ audio: ['jpn', 'eng'], subtitles: ['fra'], country: null }]);
+  });
+
+  it('gives one offer per country, the region first, for an edition of two places that disagree', () => {
+    expect(editionOffers({ region: 'JP', countries: ['JP', 'US'], languages }).map((o) => o.country)).toEqual(['JP', 'US']);
+    expect(editionMatches({ region: 'JP', countries: ['JP', 'US'], languages }, { country: 'US', audio: 'jpn' })).toBe(true);
+    expect(editionMatches({ region: 'JP', countries: ['JP', 'US'], languages }, { country: 'GB' })).toBe(false);
+    expect(editionMatches({ region: 'JP', languages }, { country: 'US' })).toBe(false);
   });
 });
 

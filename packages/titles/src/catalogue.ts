@@ -9,7 +9,7 @@ import type {
   UnsortedSuggestion,
 } from '@seikou/nas/nas-api';
 import { bestDynamicRange } from '@seikou/nas/dynamic-range';
-import { anyFilter, editionOffer, offerMatches, type OfferFilters, type TitleOffer } from '@seikou/nas/offers';
+import { anyFilter, editionMatches, editionOffers, type OfferFilters, type TitleOffer } from '@seikou/nas/offers';
 import type { DiscDbHit } from './discdb';
 import { discEpisodeCount, foundEpisodeCount, guessEpisodes } from './episodes';
 import type { EpisodeShare } from './episodes';
@@ -1201,7 +1201,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const filters = input.editionFilters?.(b.id) ?? null;
     // with filters, each edition is tested by the facts its offer is made of
     const matching = filters !== null && anyFilter(filters)
-      ? new Set(eds.filter((ed) => offerMatches(editionOffer(ed), filters)).map((ed) => ed.key))
+      ? new Set(eds.filter((ed) => editionMatches(ed, filters)).map((ed) => ed.key))
       : null;
     const unfiltered = pick !== null && keys.includes(pick) ? pick : preferred;
     const shown = matching === null || matching.has(unfiltered) ? unfiltered : (eds.find((ed) => matching.has(ed.key))?.key ?? unfiltered);
@@ -1212,7 +1212,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       // a built label counts the discs of this season, as discCount does; a name the owner or a tag gave stays
       const built = ed.label === builtLabel(ed.region, new Set(ed.discs.map(discIdentity)).size);
       return {
-        key: ed.key, label: built ? builtLabel(ed.region, discCount) : ed.label, region: ed.region, publisher: ed.publisher, catalogueNumbers: ed.catalogueNumbers, languages: ed.languages,
+        key: ed.key, label: built ? builtLabel(ed.region, discCount) : ed.label, region: ed.region, ...(ed.countries !== undefined ? { countries: ed.countries } : {}),
+        publisher: ed.publisher, catalogueNumbers: ed.catalogueNumbers, languages: ed.languages,
         discCount, preferred: ed.key === preferred, shown: ed.key === shown, ...(matching !== null ? { matches: matching.has(ed.key) } : {}),
       };
     });
@@ -1229,13 +1230,14 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const seen = new Set<string>();
     for (const s of seasons) {
       for (const ed of editionsIn(s)) {
-        const offer = editionOffer(ed);
-        if (offer.audio.length === 0 && offer.subtitles.length === 0 && offer.country === null) continue;
-        // the same languages in another order are the same facts
-        const key = JSON.stringify({ ...offer, audio: [...offer.audio].sort(), subtitles: [...offer.subtitles].sort() });
-        if (seen.has(key)) continue;
-        seen.add(key);
-        offers.push(offer);
+        for (const offer of editionOffers(ed)) {
+          if (offer.audio.length === 0 && offer.subtitles.length === 0 && offer.country === null) continue;
+          // the same languages in another order are the same facts
+          const key = JSON.stringify({ ...offer, audio: [...offer.audio].sort(), subtitles: [...offer.subtitles].sort() });
+          if (seen.has(key)) continue;
+          seen.add(key);
+          offers.push(offer);
+        }
       }
     }
     return offers.length > 0 ? { offers } : {};
@@ -1467,7 +1469,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
 /**
  * A title's detail as asked for with `filters`, made from the detail the person gets without them (the shared one, or
  * the one built with their pick) and the season parts of the catalogue it came from (`part`, `Catalogue.seasonEdition`
- * for the title): in each season that lists editions, every edition says whether it matches (by `editionOffer`, as a
+ * for the title): in each season that lists editions, every edition says whether it matches (by `editionMatches`, as a
  * title's offers are made), and when the shown edition does not match the first matching one in the list is shown,
  * with its discs, episodes and extras. Equal to the detail a build with `editionFilters` gives, with no build. With no
  * filter set the detail comes back as it is; it is never changed in place.
@@ -1478,7 +1480,7 @@ export function withEditionFilters(
   if (!anyFilter(filters)) return detail;
   const seasons = detail.seasons.map((s): SeasonDetail => {
     if (s.editions.length === 0) return s;
-    const matching = new Set(s.editions.filter((ed) => offerMatches(editionOffer(ed), filters)).map((ed) => ed.key));
+    const matching = new Set(s.editions.filter((ed) => editionMatches(ed, filters)).map((ed) => ed.key));
     const current = s.editions.find((ed) => ed.shown)?.key;
     const wanted = current !== undefined && matching.has(current) ? current : (s.editions.find((ed) => matching.has(ed.key))?.key ?? current);
     const swapped = wanted !== current && wanted !== undefined ? part(s.id, wanted) : null;
@@ -1492,9 +1494,12 @@ export function withEditionFilters(
 
 /**
  * One edition made of the editions one key formed in two places within a season, oldest first: their discs together,
- * every language any of them has (the oldest's first), the country and publisher they share (else none), every
- * catalogue number, and the earliest first sighting. A built label is built again from the whole; a name the owner
- * gave is the oldest's. One edition comes back as it is.
+ * every language any of them has (the oldest's first), the publisher they share (else none), every catalogue number,
+ * and the earliest first sighting. One key is one release, so it has the country of the place that leads: the oldest
+ * place's, else the first later one's that knows one. That country builds the label and counts for the preferred
+ * edition; when the places name more than one, all of them go in `countries`, so a country filter finds the edition
+ * by either. A built label is built again from the whole; a name the owner gave is the oldest's. One edition comes
+ * back as it is.
  */
 function mergeEditions(found: readonly Edition[]): Edition {
   if (found.length === 1) return found[0]!;
@@ -1506,10 +1511,11 @@ function mergeEditions(found: readonly Edition[]): Edition {
   };
   const union = (of: (ed: Edition) => readonly string[]): string[] => [...new Set(eds.flatMap(of))];
   const discs = eds.flatMap((ed) => ed.discs);
-  const region = common((ed) => ed.region);
+  const known = [...new Set(eds.map((ed) => ed.region).filter((r) => r !== null))];
+  const region = known[0] ?? null;
   const builtBefore = eds.every((ed) => ed.label === builtLabel(ed.region, new Set(ed.discs.map(discIdentity)).size));
   return {
-    key: first.key, keys: union((ed) => ed.keys), discs, region, publisher: common((ed) => ed.publisher),
+    key: first.key, keys: union((ed) => ed.keys), discs, region, ...(known.length > 1 ? { countries: known } : {}), publisher: common((ed) => ed.publisher),
     catalogueNumbers: union((ed) => ed.catalogueNumbers),
     languages: { audio: union((ed) => ed.languages.audio), subtitles: union((ed) => ed.languages.subtitles) },
     label: builtBefore ? builtLabel(region, new Set(discs.map(discIdentity)).size) : first.label,

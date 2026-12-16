@@ -76,7 +76,10 @@ The catalogue already builds an `Edition` (region, languages) for every season's
 the detail view drops a season's single edition. `offers` is filled from those, so goal 5 needs no new rule. An edition
 is read where it was sorted, so an edition tag used in two seasons, or a disc filed in two titles, gives each place its
 own facts; one key sorted in two places within a season (a box re-read into a later part beside a set filed there
-under the same tag) is one edition with every language of both and the country they share (none when they differ).
+under the same tag) is one edition with every language of both. One key is one release, so its country, label and
+place in the preferred-edition rule are those of the place that leads (the first sorted; else the first later place
+that knows a country); when the places name different countries the edition offers each (`countries` on its summary,
+one offer per country), so a country filter finds it by either and the title opens on it.
 
 `TitleSummary.languages` stays as it is, for the cards' language codes.
 

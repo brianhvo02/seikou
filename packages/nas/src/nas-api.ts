@@ -349,6 +349,11 @@ export interface EditionSummary {
   readonly label: string;
   /** A country code (`JP`, `US`), else null. */
   readonly region: string | null;
+  /**
+   * Every country the edition's discs give, `region` first, present only when they are more than one: one edition
+   * tag sorted in two places of a season whose countries differ. The filters find the edition by any of them.
+   */
+  readonly countries?: readonly string[];
   readonly publisher: string | null;
   readonly catalogueNumbers: readonly string[];
   /** Audio and subtitle language codes over its discs' main playlists. */
