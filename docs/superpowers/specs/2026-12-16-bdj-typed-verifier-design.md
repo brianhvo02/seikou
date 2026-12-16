@@ -1,10 +1,10 @@
 # A typed bytecode verifier for BD-J — Design Spec
 
-Status: draft for the owner's approval.
+Status: approved by the owner on 2026-12-16; the plan is docs/superpowers/plans/2026-12-16-bdj-typed-verifier.md.
 
 It follows `2026-12-14-bdj-native-interpreter-design.md` (the block and the C loop) and
-`2026-12-15-bdj-natives-in-c-design.md` (whose section 4.3a says what containment rests on until this lands). The
-owner decided on 2026-12-15 that this stage lands before the branch merges to main.
+`2026-12-15-bdj-natives-in-c-design.md` (whose section 4.3a says what containment rests on until this lands).
+Section 12 lists what the owner decided.
 
 ## 1. Why
 
@@ -36,7 +36,9 @@ Goals
    verifier gave its slot, in either interpreter. Every gap of section 3 is closed, each shown by a test that fails
    today.
 2. Every disc of the owner's library that works today works the same. The number of real classes and methods refused
-   is counted before anything is switched on, and the owner sees it.
+   is counted before anything is switched on, and the owner sees it. A method HotSpot accepts and the verifier
+   refuses is a bug that is fixed before switch-on; the one exception is a subroutine shape that cannot be proved
+   safe (7.3), which stays refused.
 3. Java start-up stays inside the budget of section 7.9 on the Mac host with no JIT, and is no slower with one.
 4. One set of rules for both interpreters and both builds, with HotSpot's accept or reject as the reference.
 
@@ -180,7 +182,7 @@ nothing changes. It is the only rule the specification gives for versions below 
 measured. It costs more per method (a fixed point rather than one pass, and class hierarchy lookups at merges) and it
 must handle `jsr` and `ret`, the hardest part of the specification.
 
-**Recommendation: B only, for every class-file version.** Inference is needed whatever else is built, and it is
+**Chosen: B only, for every class-file version.** Inference is needed whatever else is built, and it is
 sound for newer files too: where the type checker accepts a declared type at a merge, inference computes one at least
 as precise. A disc class of version 50 or later is verified by inference with its `StackMapTable` ignored (and
 refused if it holds `jsr` at version 51 or later, as the format requires). Stage 1 confirms the claim on
@@ -207,7 +209,8 @@ bytes, never `loader === null`. No such fact exists in the code today, and secti
 one: a class defined by any other route (`ClassLoader.defineClass`, `Unsafe.defineClass` with any loader,
 `defineAnonymousClass`, proxies, reflection's generated accessors, lambda forms) is verified like a disc's.
 
-**Recommendation: B.**
+**Decided: B.** The class library is verified at build time and trusted at run time by the boot-jar flag of 7.1a,
+with no hash at run time.
 
 ### 6.3 When
 
@@ -228,7 +231,7 @@ checked again when it is used, and the hash must be collision-resistant and comp
 It helps only the second start of a disc. Not in this stage; the design leaves room for it (the verifier is a pure
 function of the method and the facts it asked for, section 7.1).
 
-**Recommendation: B.** A, with the measured cost, is the alternative if the owner wants HotSpot's exact behaviour.
+**Decided: B.** Each method is verified at its first execution.
 
 ### 6.4 Where it runs
 
@@ -240,11 +243,12 @@ untrusted bytes, so a memory fault in it is itself the kind of hole it exists to
 natively only as far as it keeps the loop's base-plus-offset discipline); and it cannot load a class, so it must
 return to TypeScript with the name it needs and be run again.
 
-**Recommendation: A first, B only if the budget is missed.** The TypeScript verifier is the reference. It is measured
-on the Mac host with no JIT at the end of stage 3. If it is over the budget of section 7.9, the C port follows as
-its own stage, proven by giving the same verdict and the same reason as the TypeScript one on every method of every
-corpus (518,804 distinct disc methods and the class library) and on the broken-class corpus, and fuzzed under the
-sanitizers `native-check` already uses. The owner may prefer to commit to the C port now (section 12).
+**Decided: A first, B only if the budget is missed.** The TypeScript verifier is the reference. Stage 1 measures it
+on the Mac host with no JIT over the methods a start-up runs, and stage 3 measures it again inside the player. If
+stage 1's figure is over the budget of section 7.9, the C port is built as its own stage, proven by giving the same
+verdict and the same reason as the TypeScript one on every method of every corpus (518,804 distinct disc methods
+and the class library) and on the broken-class corpus, and fuzzed under the sanitizers `native-check` already
+uses.
 
 ## 7. Design
 
@@ -265,8 +269,10 @@ runs is about 120 bytes on average). It is called before anything of the call ex
 taken, the caller's instruction still to run, which is the state resolution already leaves when a load is pending.
 
 The verifier is switched per JVM: `JvmOptions.verify` is `off`, `count` (it reaches its verdict, counts and logs a
-rejection, and lets the method run as today) or `on`. Tests choose; the default moves from `off` to `count` in
-stage 3 and to `on` in stage 5.
+rejection, and lets the method run as today) or `on`. The rules of 7.5 and 7.6 follow the same switch: counted
+under `count`, thrown under `on` (the author's call). Tests choose; the default is `off` until stage 3, `count`
+from stage 3 and `on` from stage 5. The branch merges to main only after stage 5, so no build that reaches people
+ever runs `count`.
 
 ### 7.1a What makes lazy verification sound
 
@@ -535,15 +541,33 @@ takes today. A class-level rejection is thrown at link. A method that needs a cl
 what the load threw, not `VerifyError` (7.4). The other rules throw what the specification names:
 `IllegalAccessError`, `IncompatibleClassChangeError`, `LinkageError`.
 
-The player shows what it shows today. A title whose start dies of it falls back to the title picker as any failed
-BD-J boot does (`VerifyError` is already error code `verify`). An application that catches it carries on. New: the
-runtime counts rejections and keeps the first reason (a count on the `Jvm`, and telemetry
-`bdj.verifyRejected`), so a disc that misbehaves because of the verifier can be told from one that misbehaves for
-another reason. No new notice is proposed (section 12).
+**What the viewer sees.** A title whose start dies of a refusal falls back to the title picker as any failed BD-J
+boot does (`VerifyError` is already error code `verify`, named in the `bdj-failed` notice). An application that
+catches the error carries on, and until now the viewer would see a menu misbehave with no word why. So the first
+refusal of a session also raises a notice, code `bdj-verify`, whose text names the cause: "This disc's Java menu
+broke a safety rule (*reason*), and that part of it was stopped. If the menu doesn't work, choose a playlist." The
+reason is the verifier's own short, fixed wording (section 10) or the name of the rule of 7.5 or 7.6 that threw;
+it never holds a class or method name (the author's call: the thrown error's message and Java's log carry those).
 
-Until the owner switches it on, the default is `count` (7.1): the verdict is reached, a rejection is counted and
-logged by the class's hash, and the method runs as today. The library check (`npm run bdj-library:check`, about 80
-minutes) is run in that mode, in both interpreter modes, and its count is what the owner decides on.
+The notice travels as `bdj-storage` does, so the engine still imports nothing from `@seikou/bdj`: the JVM reports
+a refusal to its runtime through `JvmOptions.onRefused`; the BD-J worker posts `{ type: 'verifyRefused' }` with
+the kind and reason once per session, never after a stop or a failure; the session hands it to
+`BdjSessionDeps.onVerifyRefused`; and the `Player` shows the notice once per disc open. The message type, the
+session's dependency and the notice's code and text live in the engine (`bdj-types.ts`, `protocol.ts`). The page
+shows it as it shows every notice. `docs/troubleshooting.md` gains its entry and `CHANGELOG.md` its line in the
+stage that switches the verifier on.
+
+The runtime also counts refusals and keeps the first reason (`Jvm.verifyStats()`, and telemetry
+`bdj.verifyRejected`), so a test can tell a disc that misbehaves because of the verifier from one that misbehaves
+for another reason.
+
+**Before switch-on.** There is no release in counting mode. Two things stand in its place. First, the library
+check (`npm run bdj-library:check`, about 80 minutes) runs over every disc with `verify: 'count'`, in both
+interpreter modes, refusing nothing; its report holds counts and reasons, each refused class by the hash of its
+bytes, never a name, and goes to the owner. Every refusal in it of something HotSpot accepts is fixed first, the
+unprovable subroutine shapes of 7.3 apart; the owner hears before switch-on if the count of those is not small.
+Second, stage 1 has already run the verifier offline over every method of every distinct class in the library,
+run or not, so the check's report should hold no surprise.
 
 ### 7.9 Start-up budget and how it is measured
 
@@ -552,9 +576,12 @@ Budget: on the Mac host with the JIT off and the C loop, Java time to the first 
 before, without a profile. In the default mode with a JIT (`tests/bdj/bench-startup.ts` in Node, and
 `sh tools/bdj-bench/run-jsc.sh` cold and warm), no slower beyond the spread between runs.
 
-By the estimates of section 4 the TypeScript verifier lands between 15 and 190 ms over on the Mac host (160 to
-320 ms for the disc's code, less the 130 to 145 ms the class library no longer spends in the structural check): it
-may or may not fit, and the measurement decides whether the C port is built. `PROFILE=link` gains the verifier's
+The estimates of section 4 say the TypeScript verifier probably misses this budget, by 15 to 190 ms on the Mac
+host (160 to 320 ms for the disc's code, less the 130 to 145 ms the class library no longer spends in the
+structural check). The estimate is not a measurement: stage 1 times the verifier over the methods a start-up runs,
+and that figure decides whether the C port (stage 6) is built. Its entry condition is: the verifier's measured
+time over those methods, less the measured saving, is more than 2% of the disc's Java start-up on either local
+disc. `PROFILE=link` gains the verifier's
 entry among the functions it times, with its calls, its milliseconds and the bytes of code it read, split by
 whether the class came from the boot jars.
 
@@ -592,7 +619,8 @@ whether the class came from the boot jars.
   ends with a verdict.
 - **Both interpreters, every suite**, as now, and under collection stress, where every stored reference is checked:
   with the verifier on, stress mode must never find a bad one in accepted code.
-- **The library**, in counting mode, then switched on (section 9).
+- **The library**, offline over every distinct class (stage 1), then the library check in counting mode before
+  switch-on and again with the verifier on (7.8, section 9).
 
 ## 9. Stages
 
@@ -605,13 +633,13 @@ Each ends with every BD-J suite passing in both modes and its figures written in
    with no JIT. A test of whether disc code under libbluray's sandbox can call `setAccessible` on a private member
    of the class library. *Exit:* this document holds the number of methods and discs refused, by reason (a missing
    class and each subroutine rule of 7.3 apart); the subroutine methods that pass; what the access rules and
-   `checkPackageAccess` would refuse; the verifier's measured cost per byte; and the owner has answered section 12.
-2. **Access and class-level checks** (7.6), behind a counting switch, then on. *Exit:* the HotSpot corpus's access
-   cases agree; the library check shows no disc changed, or each change is understood and accepted by the owner.
+   `checkPackageAccess` would refuse; the verifier's measured cost per byte and whether stage 6 runs. The owner
+   is told the counts, and hears at once if the subroutine methods refused are not few.
+2. **Access and class-level checks** (7.6), under `JvmOptions.verify`. *Exit:* the HotSpot corpus's access cases
+   agree with `verify: 'on'`; with `count` nothing a disc sees has changed.
 3. **The verifier in both interpreters, counting by default** (7.1 to 7.4; `JvmOptions.verify`, 7.1a's entries
    and flag), the class library's build-time test, and the structural check dropped for flagged classes. *Exit:* the
-   HotSpot corpus agrees; the library check in counting mode, both modes, reports its rejections; the budget of 7.9
-   is measured.
+   HotSpot corpus agrees; the budget of 7.9 is measured in the player.
 4. **The rest of the proof**: loading constraints (7.5), the checked return path and the stress-mode store test
    of 7.1a (b), the closures of 7.7 for `Unsafe`, method handles and natives, the audit of interface- and
    `Object`-typed parameters, the thread record's validation, the fuzz properties. *Exit:* with `verify: 'on'`,
@@ -619,10 +647,13 @@ Each ends with every BD-J suite passing in both modes and its figures written in
    `verify: 'on'` in both modes and under stress; with the default nothing a disc sees has changed (goldens and
    plane hashes); the audit's lists (7.1a (b), 7.7) are in this document; the checked return path's cost is
    measured against 7.9.
-5. **Switched on.** `VerifyError` is thrown. `docs/known-issues.md` loses its statement that both interpreters trust
-   bytecode and gains what is left open. *Exit:* the library check's results equal the run before; goal 3 holds.
-6. **The C port**, only if stage 3 measured the budget missed and the owner chose it. *Exit:* identical verdicts and
-   reasons on every corpus; the budget met.
+5. **Switched on.** First the library check in counting mode, both interpreter modes, and its report to the owner
+   (7.8); what HotSpot accepts is fixed. Then the default becomes `on`: `VerifyError` is thrown and the
+   `bdj-verify` notice shown, with its help entry and changelog line. `docs/known-issues.md` loses its statement
+   that both interpreters trust bytecode and gains what is left open. *Exit:* the library check's verdicts with the
+   verifier on equal the run before; goal 3 holds. The branch may merge to main after this stage and not before.
+6. **The C port**, only if stage 1 measured the budget missed (7.9's entry condition). It comes before stage 5 when
+   it runs. *Exit:* identical verdicts and reasons on every corpus; the budget met.
 
 ## 10. Left to the builder
 
@@ -633,19 +664,22 @@ Each ends with every BD-J suite passing in both modes and its figures written in
   and 4 of version 49 with one, on each local disc; not identified), and that each passes or is exempt by 7.6.
 - How `VerifyError` for a method of a class already initialised reads in a stack trace.
 - Where the counting tool lives and how the library check reports rejections without a name.
+- Whether a rule of 7.5 or 7.6 raises the `bdj-verify` notice. It does as designed; if the counting run shows
+  discs that trip an access rule and catch the error as a matter of course (HotSpot would throw it too), the notice
+  is kept to the verifier's own refusals, and the report to the owner says so.
 
 ## 11. Risks
 
 - **Real code refused.** Old compilers and obfuscators produce code HotSpot's inference accepts and a first
   implementation does not: odd subroutines, merges of unrelated types that are never used, dead code after an
-  obfuscator's opaque branch. Stage 1 exists to find this before anything depends on it, and the counting mode keeps
-  it from reaching a viewer.
+  obfuscator's opaque branch. Stage 1 exists to find this before anything depends on it, and the counting run of
+  the library check (7.8) finds what stage 1 missed before a viewer can.
 - **A wrong accept.** The verifier is the proof; a bug in it is silent. The HotSpot corpus, the fuzz property and
   the defensive checks that stay are the answer, and they are why none of those checks goes in this stage.
 - **Class loading order.** Verification loads classes earlier than execution would. A disc that depends on the
   order would behave differently; the library check is where that would show.
-- **The budget.** The estimates may be wrong in either direction. The decision between TypeScript and C waits for a
-  measurement, which costs one stage's delay if it goes against TypeScript.
+- **The budget.** The estimates may be wrong in either direction. The decision between TypeScript and C waits for stage
+  1's measurement, and the C port is one more stage if it goes against TypeScript.
 - **The sandbox.** Whether disc code under libbluray's security manager may call `setAccessible` on a private
   member of the class library is not known (the manager names no reflection permission itself). If it may, the
   access check on `Unsafe`'s private field is passed by reflection, and what stands between a disc and `Unsafe` is
@@ -653,26 +687,22 @@ Each ends with every BD-J suite passing in both modes and its figures written in
 - **Subroutines.** The rules of 7.3 are stricter than the specification's text where it is silent. Real methods
   they refuse stop working once the verifier is on; stage 1 counts them before that.
 
-## 12. Open questions for the owner
+## 12. Decided by the owner
 
-1. **Lazy per method, or the whole class at link** (6.3)? Lazy is recommended: it verifies a fifth to a quarter of
-   the methods and keeps discs working whose bad methods never run. It is more lenient than HotSpot. The whole class
-   costs about three times as much and is what the specification says.
-2. **The class library verified at build time and trusted at run time, with no hash checked** (6.2)? Recommended.
-   The alternative costs an estimated 0.7 to 1.4 s of every start-up without a JIT in TypeScript, or needs the C
-   port.
-3. **TypeScript first and C only if the budget is missed, or the C port committed to now** (6.4)? TypeScript first
-   is recommended; it may cost one stage's delay before the Apple TV app.
-4. **Is 2% of Java's start-up the right budget** (7.9), given that the television's 5 s goal is not yet met by
-   estimate?
-5. **Access checks (with `checkPackageAccess`) and loading constraints inside this stage** (7.5, 7.6)?
-   Recommended: without the first the proof has a hole through `Unsafe`, without the second through a disc's own
-   class loader. Both can refuse discs that work today, which stage 1 counts.
-6. **What a refused method does once switched on**: `VerifyError` as designed, with no new notice (7.8)? Or stay in
-   counting mode on stable for a release first?
-7. **How many refused discs are acceptable?** A method HotSpot accepts and we refuse is a bug to fix, except a
-   subroutine shape that cannot be proved safe (7.3), which stays refused. A class HotSpot refuses too but that
-   works today, because the bad method never runs or the fault is harmless, is saved by lazy verification in the
-   first case and stops working in the second.
-8. **No defensive check removed in this stage** (7.7)? Recommended.
-9. **Does the merge to main wait for stage 5, or for stage 4 with the verifier still counting?**
+On 2026-12-16.
+
+1. Each method is verified at its first execution (6.3).
+2. The class library is verified at build time and trusted at run time by the boot-jar flag; no hash is checked at
+   run time (6.2, 7.1a).
+3. TypeScript first; a C port only if the budget is missed (6.4).
+4. The budget is 2% of Java start-up (7.9). The estimate says the TypeScript verifier probably misses it, so stage
+   1's measurement decides whether stage 6 runs.
+5. Access checks at resolution, with `checkPackageAccess`, and loading constraints are in this stage (7.5, 7.6).
+6. The verifier enforces as soon as it is switched on; no release runs it in counting mode. Before switch-on the
+   library check runs over every disc in counting mode and its report goes to the owner; after it, a refused
+   method throws `VerifyError` and the player shows the `bdj-verify` notice (7.8).
+7. A method HotSpot accepts and the verifier refuses is a bug to fix, except a subroutine shape that cannot be
+   proved safe, which stays refused. Stage 1 counts those, and the owner hears before switch-on if they are not
+   few.
+8. No defensive check is removed in this stage (7.7).
+9. The branch merges to main only after the verifier enforces (stage 5).
