@@ -31,6 +31,7 @@ import { closeTables, openTables, tableMirrorMade, type JvmTables } from './nati
 import { frameCount, frameMethod, framePc } from './native/frames';
 import { closeNativeThreads } from './native/threads-native';
 import { closeStreamsOf, jarInflater } from './native/streams';
+import { kernelPngRow } from './native/kernels';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 
 /** What a Jvm is built from and how it reaches the outside world. */
@@ -233,6 +234,10 @@ export class Jvm {
       this.heap = new Heap(this);
       this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b)), native !== undefined ? jarInflater(this) : undefined), this.disposal.ids);
       this.natives = new NativeTable();
+      // the class library's PNG row hook reaches the C module only through this helper
+      if (native !== undefined) {
+        this.natives.helpers.packPngRow = (kind, row, spos, out, at, colInc, count, transparent) => kernelPngRow(native, kind, row, spos, out, at, colInc, count, transparent);
+      }
       registerBootstrapNatives(this.natives);
       registerSchedulerNatives(this.natives);
       registerJdkNatives(this.natives);

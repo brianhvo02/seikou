@@ -1,7 +1,9 @@
 /*
  * Loop hooks for java.awt.BDImageConsumer.setPixels, which converts a decoded image into libbluray's back buffer one
  * ColorModel.getRGB call per pixel: the hook does the remaining pixels of the copy loop as the bytecode would, and the
- * method's bytecode goes on from the loop's exit (dirty area, status and observers).
+ * method's bytecode goes on from the loop's exit (dirty area, status and observers). On the C module (jvm.module) a
+ * colour model the pixel kernels take (color-model.ts pixelKernel) has its rows converted there
+ * (packages/bdj/native/pixels.c, through native/kernels.ts).
  *
  * Derived from libbluray, src/libbluray/bdj/java/java/awt/BDImageConsumer.java.
  * Copyright (C) 2012  libbluray
@@ -12,8 +14,12 @@
  */
 
 import type { JArray, JObject, JValue } from '../../values';
-import { bytes as bytesOf, getInt, getRef, ints } from '../../object';
-import { pixelToRGB } from './color-model';
+import { arrayLength, bytes as bytesOf, getInt, getRef, ints } from '../../object';
+import { pixelKernel, pixelToRGB } from './color-model';
+import type { PixelKernel } from './color-model';
+import { kernelPixelsDirect, kernelPixelsIndexed } from '../../native/kernels';
+import type { NativeModule } from '../../native/module';
+import type { Jvm } from '../../jvm';
 import { DECLINE, perClass, slotOf } from './common';
 import type { LoopHook, LoopHookFn } from './common';
 
@@ -47,16 +53,25 @@ function setPixelsHook(bytes: boolean, exit: number): LoopHookFn {
     if (toRGB === null) return DECLINE;
     const xEnd = (x + w) | 0;
     const yEnd = (y + h) | 0;
-    const buf = ints(bufArr);
-    const pixels = bytes ? bytesOf(pixelsArr) : ints(pixelsArr);
+    const bufLength = arrayLength(bufArr);
+    const pixelsLength = arrayLength(pixelsArr);
     // Every index the remaining iterations use must be in range, or the bytecode runs and throws where Java does.
     // The int arithmetic agrees with these exact sums modulo 2^32, so an exact sum in range is the index Java uses.
     for (let r = Y, c0 = X; r < yEnd; r++, c0 = x) {
       if (c0 >= xEnd) continue;
       const d = r * width;
       const p = offset + (r - y) * scansize - x;
-      if (d + c0 < 0 || d + xEnd - 1 >= buf.length || p + c0 < 0 || p + xEnd - 1 >= pixels.length) return DECLINE;
+      if (d + c0 < 0 || d + xEnd - 1 >= bufLength || p + c0 < 0 || p + xEnd - 1 >= pixelsLength) return DECLINE;
     }
+    const kernel = jvm.module === undefined ? null : pixelKernel(jvm.natives.helpers, cm);
+    const done = kernel === null ? null : convertInC(jvm, kernel, bytes, bufArr, pixelsArr, x, y, X, Y, xEnd, yEnd, width, offset, scansize);
+    if (done !== null) {
+      locals[9] = done;
+      locals[10] = yEnd;
+      return exit;
+    }
+    const buf = ints(bufArr);
+    const pixels = bytes ? bytesOf(pixelsArr) : ints(pixelsArr);
     for (;;) {
       const d = Math.imul(Y, width);
       const p = (offset + Math.imul(Y - y, scansize) - x) | 0;
@@ -69,6 +84,37 @@ function setPixelsHook(bytes: boolean, exit: number): LoopHookFn {
     locals[10] = Y;
     return exit;
   };
+}
+
+/**
+ * The loop below with each row's remaining pixels converted by one call of the C module's kernel: rows from Y (its
+ * pixels from X) to yEnd - 1 (from x), X and Y stepping as the loop steps them. Returns the X the loop leaves (Y is
+ * then yEnd); null, with nothing written, when C refuses the first call. Every call's ranges are those the hook's
+ * bounds loop has checked (each row's first and last index, as exact sums in range, equal to the int arithmetic's), the
+ * arrays, kind, shifts and mask the same on every call, so C refuses a later call only if the two disagree: an
+ * internal error, not a disc's.
+ */
+function convertInC(jvm: Jvm, k: PixelKernel, bytes: boolean, buf: JArray, pixels: JArray, x: number, y: number, X: number, Y: number, xEnd: number, yEnd: number, width: number, offset: number, scansize: number): number | null {
+  const m: NativeModule = jvm.module!;
+  let first = true;
+  for (;;) {
+    if (X < xEnd) {
+      const dstAt = (Math.imul(Y, width) + X) | 0;
+      const srcAt = (((offset + Math.imul(Y - y, scansize) - x) | 0) + X) | 0;
+      const count = xEnd - X;
+      const ok = k.kind === 'direct'
+        ? kernelPixelsDirect(m, buf, dstAt, pixels, srcAt, count, k.shifts, bytes)
+        : kernelPixelsIndexed(m, buf, dstAt, pixels, srcAt, count, k.table, k.mask, bytes);
+      if (!ok) {
+        if (first) return null;
+        throw new Error('setPixels: the C module refused a row after converting the first');
+      }
+      first = false;
+      X = xEnd;
+    }
+    if (++Y >= yEnd) return X;
+    X = x;
+  }
 }
 
 /**

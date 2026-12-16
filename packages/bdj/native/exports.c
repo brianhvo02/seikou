@@ -40,6 +40,10 @@ BDJ_EXPORT("bdj_inflate_close") int32_t bdj_inflate_close(uint32_t handle);
 BDJ_EXPORT("bdj_blend") int32_t bdj_blend(uint32_t dst, int32_t dst_at, int32_t dst_step, uint32_t src, int32_t src_at, int32_t src_step,
                                           int32_t width, int32_t height, uint32_t op, uint32_t extra_alpha_bits, int32_t xor_value);
 BDJ_EXPORT("bdj_fill") int32_t bdj_fill(uint32_t dst, int32_t at, int32_t length, uint32_t op, int32_t colour);
+BDJ_EXPORT("bdj_pixels_direct") int32_t bdj_pixels_direct(uint32_t dst, int32_t dst_at, uint32_t src, int32_t src_at, int32_t count, uint32_t shifts, uint32_t flags);
+BDJ_EXPORT("bdj_pixels_indexed") int32_t bdj_pixels_indexed(uint32_t dst, int32_t dst_at, uint32_t src, int32_t src_at, int32_t count, uint32_t table, int32_t mask,
+                                                            uint32_t flags);
+BDJ_EXPORT("bdj_png_row") int32_t bdj_png_row(uint32_t kind, uint32_t row, int32_t spos, uint32_t out, int32_t at, int32_t col_inc, int32_t count, int32_t transparent);
 
 #include "alloc.c"
 #include "collect.c"
@@ -49,6 +53,7 @@ BDJ_EXPORT("bdj_fill") int32_t bdj_fill(uint32_t dst, int32_t at, int32_t length
 #include "loop.c"
 #include "arrays.h"
 #include "streams.c"
+#include "pixels.c"
 #include "draw.c"
 
 uint32_t bdj_class_record(uint32_t id) {

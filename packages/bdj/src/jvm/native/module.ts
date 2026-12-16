@@ -38,10 +38,13 @@ export interface NativeExports {
   bdj_inflate_close(handle: number): number;
   bdj_blend(dst: number, dstAt: number, dstStep: number, src: number, srcAt: number, srcStep: number, width: number, height: number, op: number, extraAlphaBits: number, xor: number): number;
   bdj_fill(dst: number, at: number, length: number, op: number, colour: number): number;
+  bdj_pixels_direct(dst: number, dstAt: number, src: number, srcAt: number, count: number, shifts: number, flags: number): number;
+  bdj_pixels_indexed(dst: number, dstAt: number, src: number, srcAt: number, count: number, table: number, mask: number, flags: number): number;
+  bdj_png_row(kind: number, row: number, spos: number, out: number, at: number, colInc: number, count: number, transparent: number): number;
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill'];
+const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -170,6 +173,28 @@ export interface NativeModule {
    */
   fill(dst: number, at: number, length: number, op: number, colour: number): number;
   /**
+   * The C module's conversion of pixels through a direct colour model (packages/bdj/native/pixels.c): `count` pixels
+   * from `srcAt` of `src` (an int[], or a byte[] with PIXELS_BYTES in `flags`, each & 0xff) into the int[] `dst` from
+   * `dstAt`, in order; pixel p becomes A << 24 | R << 16 | G << 8 | B, R being (p >>> red) & 255 for red the low byte
+   * of `shifts`, G and B from its next two bytes, A from its top byte (255 for PIXELS_NO_ALPHA). KERNEL_OK, or a
+   * refusal (KERNEL_BAD_ARGUMENT for another flag or a shift above 24; KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE) having
+   * written nothing. The image hooks call it through kernels.ts kernelPixelsDirect.
+   */
+  pixelsDirect(dst: number, dstAt: number, src: number, srcAt: number, count: number, shifts: number, flags: number): number;
+  /**
+   * As `pixelsDirect`, pixel p becoming element `p & mask` of the int[] `table` (an IndexColorModel's lookup); also
+   * KERNEL_BAD_RANGE for a mask that is negative or not below the table's length. Called through kernels.ts
+   * kernelPixelsIndexed.
+   */
+  pixelsIndexed(dst: number, dstAt: number, src: number, srcAt: number, count: number, table: number, mask: number, flags: number): number;
+  /**
+   * `count` pixels of a defiltered PNG row (pixels.c): pixel k from the byte[] `row` at `spos + k * step` to element
+   * `at + k * colInc` of `out`, by `kind`: PNG_ROW_RGBA (step 4, ARGB into an int[]), PNG_ROW_RGB (step 3, RGB into an
+   * int[], opaque unless equal to `transparent`), PNG_ROW_BYTES (step 1, a byte into a byte[]). A KERNEL_ code, as
+   * `pixelsDirect`. Called through kernels.ts kernelPngRow.
+   */
+  pngRow(kind: number, row: number, spos: number, out: number, at: number, colInc: number, count: number, transparent: number): number;
+  /**
    * Whether the inflate streams' state and window are the host's memory outside the block (a native host,
    * nativeModuleFrom) rather than the header's stream arena and a byte[] window in the heap (WebAssembly,
    * loadNativeModule): then the heap holds nothing of them.
@@ -279,6 +304,10 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     // called once a drawn span or image, so without wrappers of their own
     blend: e.bdj_blend,
     fill: e.bdj_fill,
+    // called once a run of pixels or a PNG row
+    pixelsDirect: e.bdj_pixels_direct,
+    pixelsIndexed: e.bdj_pixels_indexed,
+    pngRow: e.bdj_png_row,
     hostStreams,
   };
   loaded.push(new WeakRef(module));

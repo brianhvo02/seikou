@@ -35,7 +35,11 @@
  * calls the drawing kernels (bdj_blend, bdj_fill) the same way, over int[]s, headers forged in them, other arrays,
  * the stream arena and past the top, with rows inside, cut and wrapping and the destination often the source: each
  * must answer the refusal an independent check gives, and the block must then equal a model of it on which
- * graphics.ts's own blend drew the rows of every call that was not refused, nothing else.
+ * graphics.ts's own blend drew the rows of every call that was not refused, nothing else. A sixth calls the pixel
+ * kernels (bdj_pixels_direct, bdj_pixels_indexed, bdj_png_row) the same way, over int[]s and byte[]s, headers forged in
+ * them, boolean[]s and other arrays, with shifts, masks, kinds, column steps and ranges of every sign and size, the
+ * destination often the source: each must answer the refusal an independent check gives, and the block must then
+ * equal a model on which this file converted the pixels of every call that was not refused, in the kernels' order.
  *
  * BDJ_FUZZ_METHODS sets how many methods (default 20,000), BDJ_FUZZ_OBJECT_METHODS how many of the second kind
  * (default 5,000), BDJ_FUZZ_CALL_METHODS how many of the third (default 1,200) and BDJ_FUZZ_REF_CALL_METHODS how many of its natives' (default 400), BDJ_FUZZ_SEED the seed.
@@ -59,7 +63,7 @@ import type { JValue } from '@seikou/bdj/jvm/values';
 import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, KERNEL_BAD_ARGUMENT, NATIVE_AREA, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, PIXELS_BYTES, PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, KERNEL_BAD_ARGUMENT, NATIVE_AREA, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
@@ -1705,5 +1709,188 @@ describe('drawing kernels handed forged arrays and ranges', () => {
     console.log(`native drawing fuzz: ${JSON.stringify(counts)}`);
     expect(wrong, 'calls').toEqual([]);
     for (const k of ['ok', 'ok, the same array', 'bad argument', 'bad array', 'bad range']) expect(counts[k] ?? 0, k).toBeGreaterThan(300);
+  }, 300_000);
+});
+
+describe('pixel kernels handed forged arrays, shifts, kinds and ranges', () => {
+  beforeAll(async () => {
+    dropHeap();
+    await freshHeap();
+  }, 120_000);
+
+  it('10,000 seeded calls answer the refusal an independent check gives, or change exactly the pixels they convert', () => {
+    const r = rng(SEED ^ 0x7069786c);
+    const intClass = jvm.loader.arrayOf(jvm.loader.primitive('I'));
+    const byteClass = jvm.loader.arrayOf(jvm.loader.primitive('B'));
+    const others = [
+      jvm.loader.arrayOf(jvm.loader.primitive('F')),
+      jvm.loader.arrayOf(jvm.loader.primitive('Z')),
+      jvm.loader.arrayOf(jvm.loader.primitive('S')),
+      jvm.loader.arrayOf(jvm.loader.primitive('J')),
+      jvm.loader.arrayOf(jvm.bootClass('java/lang/Object')),
+    ];
+    const anyInt = (): number => (r(0x10000) * 0x10000 + r(0x10000)) | 0;
+    const ints: number[] = [];
+    const bytes: number[] = [];
+    const objects: number[] = [];
+    const forged: number[] = [];
+    for (let k = 0; k < 400; k++) {
+      const pick = r(10);
+      if (pick < 7) {
+        const isInt = r(2) === 0;
+        const n = r(10) === 0 ? 0 : 1 + r(isInt ? 200 : 800);
+        const a = jvm.heap.newArray(isInt ? intClass : byteClass, n);
+        for (let i = 0; i < (isInt ? 4 * n : n); i++) U8[a + 16 + i] = r(256);
+        (isInt ? ints : bytes).push(a);
+        objects.push(a);
+        // int[] or byte[] headers written inside its elements: a length that fits, or any length
+        for (let at = a + 16; at + 16 <= a + 16 + (isInt ? 4 * n : n); at += 8) {
+          if (r(12) !== 0) continue;
+          I32[at >>> 2] = (r(2) === 0 ? intClass : byteClass).classId;
+          I32[(at >>> 2) + 3] = r(2) === 0 ? r(64) : anyInt();
+          forged.push(at);
+        }
+      } else if (pick < 9) objects.push(jvm.heap.newArray(others[r(others.length)]!, r(40)));
+      else objects.push(jvm.heap.newObject(jvm.bootClass('java/lang/Object')));
+    }
+    const top = U32[HEAP_TOP >>> 2]!;
+    const first = U32[HEAP_MARKS >>> 2]! + U32[HEAP_MARKS_BYTES >>> 2]!;
+    const starts = U32[HEAP_STARTS >>> 2]!;
+    /** The array's length when `ref` is one of `cls` (int[] or byte[]), by this file's own reading of the block; -1 otherwise. */
+    const lengthAs = (ref: number, cls: JClass): number => {
+      if (ref < first || ref % 8 !== 0 || ref + 16 > top) return -1;
+      if (((U8[starts + (ref >>> 6)]! >>> ((ref >>> 3) & 7)) & 1) === 0) return -1;
+      if (U32[ref >>> 2] !== cls.classId) return -1;
+      const n = U32[(ref >>> 2) + 3]!;
+      return n <= 0x7fffffff && ref + 16 + (cls === intClass ? 4 : 1) * n <= top ? n : -1;
+    };
+    const pickRef = (wantInts: boolean): number => {
+      const where = r(20);
+      return where < 14 ? (wantInts === (r(8) !== 0) ? ints[r(ints.length)]! : bytes[r(bytes.length)]!)
+        : where < 15 ? objects[r(objects.length)]!
+        : where < 16 ? (objects[r(objects.length)]! + 4 * (r(33) - 16)) >>> 0
+        : where < 17 ? forged[r(forged.length)]! + (r(3) === 0 ? 4 * (r(5) - 2) : 0)
+        : where < 18 ? STREAM_ARENA + 8 * r(4096)
+        : where < 19 ? top + 8 * r(64) - (r(4) === 0 ? 8 : 0)
+        : anyInt() >>> 0;
+    };
+    // a model of the block: the bytes the calls may leave, converted by this file on a copy
+    const model = Uint8Array.from(U8.subarray(0, top));
+    const view = new DataView(model.buffer);
+    const getI = (at: number): number => view.getInt32(at, true);
+    const setI = (at: number, v: number): void => view.setInt32(at, v, true);
+    /** A count of up to `n` mostly, or anything; a start that keeps it inside `len` mostly, or anything. */
+    const someCount = (n: number): number => (r(8) === 0 ? (r(2) === 0 ? anyInt() : -r(4)) : r(Math.max(n, 0) + 1));
+    const someStart = (len: number, count: number): number => (r(8) === 0 ? (r(2) === 0 ? anyInt() : len - count + r(3)) : r(Math.max(len - Math.max(count, 0), 0) + 1));
+    const inRange = (at: number, count: number, len: number): boolean => at >= 0 && count >= 0 && at + count <= len;
+    const counts: Record<string, number> = {};
+    const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
+    const wrong: string[] = [];
+    for (let k = 0; k < 10_000 && wrong.length < 5; k++) {
+      const which = r(3);
+      let want: number;
+      let what: string;
+      let call: () => number;
+      let apply: () => void;
+      if (which < 2) {
+        const flags = r(20) === 0 ? anyInt() >>> 0 : r(2) === 0 ? PIXELS_BYTES : 0;
+        const srcBytes = (flags & PIXELS_BYTES) !== 0;
+        const dst = pickRef(true);
+        const src = !srcBytes && r(3) === 0 ? dst : pickRef(!srcBytes);
+        const dn = lengthAs(dst, intClass);
+        const sn = lengthAs(src, srcBytes ? byteClass : intClass);
+        const n = someCount(Math.min(dn < 0 ? 64 : dn, sn < 0 ? 64 : sn));
+        const dstAt = someStart(dn < 0 ? 64 : dn, n);
+        const srcAt = r(4) === 0 && src === dst ? dstAt + r(3) - 1 : someStart(sn < 0 ? 64 : sn, n);
+        const read = (i: number): number => (srcBytes ? model[src + 16 + srcAt + i]! : getI(src + 16 + 4 * (srcAt + i)));
+        const flagsBad = (flags & ~PIXELS_BYTES) !== 0;
+        if (which === 0) {
+          const place = (): number => (r(10) === 0 ? r(256) : 8 * r(4) + (r(4) === 0 ? r(8) : 0));
+          const sh = [place(), place(), place(), r(4) === 0 ? PIXELS_NO_ALPHA : place()];
+          const shifts = (sh[0]! | (sh[1]! << 8) | (sh[2]! << 16) | (sh[3]! << 24)) >>> 0;
+          const shiftsBad = sh.slice(0, 3).some((v) => v > 24) || (sh[3]! > 24 && sh[3] !== PIXELS_NO_ALPHA);
+          want = flagsBad || shiftsBad ? KERNEL_BAD_ARGUMENT
+            : dn < 0 ? KERNEL_BAD_ARRAY : !inRange(dstAt, n, dn) ? KERNEL_BAD_RANGE
+            : sn < 0 ? KERNEL_BAD_ARRAY : !inRange(srcAt, n, sn) ? KERNEL_BAD_RANGE : KERNEL_OK;
+          what = `call ${k}: direct(${dst}, ${dstAt}, ${src}, ${srcAt}, ${n}, ${shifts}, ${flags})`;
+          call = () => native.pixelsDirect(dst, dstAt, src, srcAt, n, shifts, flags);
+          apply = () => {
+            for (let i = 0; i < n; i++) {
+              const p = read(i) >>> 0;
+              const c = (s: number): number => Math.floor(p / 2 ** s) & 255;
+              const a = sh[3] === PIXELS_NO_ALPHA ? 255 : c(sh[3]!);
+              setI(dst + 16 + 4 * (dstAt + i), (a << 24) | (c(sh[0]!) << 16) | (c(sh[1]!) << 8) | c(sh[2]!));
+            }
+          };
+        } else {
+          const table = r(5) === 0 ? dst : r(5) === 0 ? src : pickRef(true);
+          const tn = lengthAs(table, intClass);
+          const mask = r(10) === 0 ? anyInt() : r(10) === 0 ? tn : r(Math.max(tn, 1)) | (r(2) === 0 ? 0 : r(256) & Math.max(tn - 1, 0));
+          want = flagsBad ? KERNEL_BAD_ARGUMENT
+            : dn < 0 ? KERNEL_BAD_ARRAY : !inRange(dstAt, n, dn) ? KERNEL_BAD_RANGE
+            : sn < 0 ? KERNEL_BAD_ARRAY : !inRange(srcAt, n, sn) ? KERNEL_BAD_RANGE
+            : tn < 0 ? KERNEL_BAD_ARRAY : mask < 0 || mask >= tn ? KERNEL_BAD_RANGE : KERNEL_OK;
+          what = `call ${k}: indexed(${dst}, ${dstAt}, ${src}, ${srcAt}, ${n}, ${table}, ${mask}, ${flags})`;
+          call = () => native.pixelsIndexed(dst, dstAt, src, srcAt, n, table, mask, flags);
+          apply = () => {
+            for (let i = 0; i < n; i++) setI(dst + 16 + 4 * (dstAt + i), getI(table + 16 + 4 * (read(i) & mask)));
+          };
+        }
+        count(want === KERNEL_OK ? (src === dst ? 'ok, the same array' : 'ok') : `refused ${want}`);
+      } else {
+        const kind = r(15) === 0 ? (r(2) === 0 ? anyInt() >>> 0 : [134, 130, 68, 0, 3][r(5)]!) : [PNG_ROW_RGBA, PNG_ROW_RGB, PNG_ROW_BYTES][r(3)]!;
+        const step = kind === PNG_ROW_RGBA ? 4 : kind === PNG_ROW_RGB ? 3 : 1;
+        const outBytes = kind === PNG_ROW_BYTES;
+        const row = pickRef(false);
+        const out = outBytes && r(2) === 0 ? row : pickRef(!outBytes);
+        const rn = lengthAs(row, byteClass);
+        const on = lengthAs(out, outBytes ? byteClass : intClass);
+        const n = r(8) === 0 ? (r(2) === 0 ? anyInt() : -r(3)) : r(Math.floor(Math.max(rn, 0) / step) + 1);
+        const spos = r(8) === 0 ? anyInt() : r(Math.max((rn < 0 ? 64 : rn) - Math.max(n, 0) * step, 0) + 2);
+        const colInc = r(8) === 0 ? anyInt() : r(10) - 3;
+        const span = Math.max(n - 1, 0) * colInc;
+        const ol = on < 0 ? 64 : on;
+        const at = r(8) === 0 ? anyInt() : (colInc < 0 ? -span : 0) + r(Math.max(ol - Math.abs(span), 1) + 1);
+        const transparent = r(3) === 0 ? -1 : r(2) === 0 ? 0 : r(0x1000000);
+        const last = at + (n - 1) * colInc;
+        want = kind !== PNG_ROW_RGBA && kind !== PNG_ROW_RGB && kind !== PNG_ROW_BYTES ? KERNEL_BAD_ARGUMENT
+          : rn < 0 || on < 0 ? KERNEL_BAD_ARRAY
+          : n < 0 || spos < 0 || spos + n * step > rn ? KERNEL_BAD_RANGE
+          : n === 0 ? KERNEL_OK
+          : at < 0 || at >= on || last < 0 || last >= on ? KERNEL_BAD_RANGE : KERNEL_OK;
+        what = `call ${k}: pngRow(${kind}, ${row}, ${spos}, ${out}, ${at}, ${colInc}, ${n}, ${transparent})`;
+        call = () => native.pngRow(kind, row, spos, out, at, colInc, n, transparent);
+        apply = () => {
+          for (let i = 0; i < n; i++) {
+            const q = row + 16 + spos + i * step;
+            if (outBytes) {
+              model[out + 16 + at + i * colInc] = model[q]!;
+              continue;
+            }
+            const rgb = (model[q]! << 16) | (model[q + 1]! << 8) | model[q + 2]!;
+            setI(out + 16 + 4 * (at + i * colInc), kind === PNG_ROW_RGBA ? (model[q + 3]! << 24) | rgb : rgb === transparent ? rgb : rgb | 0xff000000);
+          }
+        };
+        count(want === KERNEL_OK ? (out === row ? 'ok, the same array' : 'ok') : `refused ${want}`);
+      }
+      const t0 = performance.now();
+      const code = call();
+      if (performance.now() - t0 > 50) wrong.push(`${what} took ${performance.now() - t0} ms`);
+      if (code !== want) {
+        wrong.push(`${what} answered ${code}, not ${want}`);
+        continue;
+      }
+      if (code === KERNEL_OK) apply();
+      // nothing but the pixels converted changed, anywhere in the block below the top
+      if (Buffer.compare(model, U8.subarray(0, top)) !== 0) {
+        let at = 0;
+        while (model[at] === U8[at]) at++;
+        wrong.push(`${what}: the block differs from the model first at ${at}`);
+        break;
+      }
+    }
+    console.log(`native pixel fuzz: ${JSON.stringify(counts)}`);
+    expect(wrong, 'calls').toEqual([]);
+    for (const k of ['ok', 'ok, the same array', `refused ${KERNEL_BAD_ARGUMENT}`, `refused ${KERNEL_BAD_ARRAY}`, `refused ${KERNEL_BAD_RANGE}`]) expect(counts[k] ?? 0, k).toBeGreaterThan(300);
   }, 300_000);
 });

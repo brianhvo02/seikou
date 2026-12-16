@@ -1,6 +1,7 @@
 /*
  * A loop hook for the row loop of sun.awt.image.PNGImageDecoder.produceImage (pc 960 to 1699), which turns a
- * filtered row into pixels as that method does.
+ * filtered row into pixels as that method does. On the C module, 8-bit RGBA and RGB rows and the 8-bit byte path are
+ * packed there, through the helper the JVM sets (NativeTable.helpers.packPngRow).
  *
  * Derived from OpenJDK 8 (the class library in packages/bdj-classlib/rt-bdj.jar, whose source is named in
  * packages/bdj-classlib/NOTICE); see NOTICE in this directory.
@@ -17,6 +18,7 @@
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
 import { arrayLength, bytes, getInt, getRef, ints } from '@seikou/bdj/jvm/object';
 import { DECLINE, perClass, slotOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
+import { PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA } from '@seikou/bdj/jvm/native/kernels';
 import type { LoopHook, LoopHookFn } from '@seikou/bdj/jvm/natives/intrinsics/common';
 
 const decoderSlots = perClass((cls) => ({
@@ -45,7 +47,7 @@ const BYTE_DEPTHS: Readonly<Record<number, readonly [shift: number, step: number
  *   for (col = startingCol, spos = 0; col < width; col += colInc) { <one pixel from rowByteBuffer[spos...]> }
  * Exits to pc 1702.
  */
-const produceRow: LoopHookFn = (_jvm, _t, m, locals: JValue[]) => {
+const produceRow: LoopHookFn = (jvm, _t, m, locals: JValue[]) => {
   const decoder = locals[0] as JObject;
   const s = decoderSlots(m.cls);
   const width = getInt(decoder, s.width);
@@ -72,6 +74,15 @@ const produceRow: LoopHookFn = (_jvm, _t, m, locals: JValue[]) => {
     if (type === 130 && tp16Arr !== null && arrayLength(tp16Arr) < 6) return DECLINE;
     const tp16 = tp16Arr === null ? null : bytes(tp16Arr);
     const transparent = getInt(decoder, s.transparentPixel);
+    // the checks above are C's: the first and last pixel inside `out`, every sample inside the row
+    const pack = jvm.natives.helpers.packPngRow;
+    if (pack !== undefined && (type === 70 || type === 66) && pack(type === 70 ? PNG_ROW_RGBA : PNG_ROW_RGB, rowArr, spos, wArr, col + rowOffset, colInc, n, transparent)) {
+      // as the loop leaves them: col and spos past the row, and for RGB the last pixel in local 31
+      locals[29] = col + n * colInc;
+      locals[30] = spos + n * step;
+      if (type === 66) locals[31] = out[lastCol + rowOffset]!;
+      return 1702;
+    }
     let pixel = locals[31] as number;
     let l32 = locals[32] as JValue;
     let l33 = locals[33] as JValue;
@@ -135,6 +146,12 @@ const produceRow: LoopHookFn = (_jvm, _t, m, locals: JValue[]) => {
     const out = bytes(bArr);
     if (col + rowOffset < 0 || lastCol + rowOffset >= out.length) return DECLINE;
     if (spos < 0 || (spos + (n - 1) * step) >> shift >= row.length) return DECLINE;
+    const pack = jvm.natives.helpers.packPngRow;
+    if (pack !== undefined && depth === 8 && pack(PNG_ROW_BYTES, rowArr, spos, bArr, col + rowOffset, colInc, n, 0)) {
+      locals[29] = col + n * colInc;
+      locals[30] = spos + n;
+      return 1702;
+    }
     for (; col < width; col += colInc) {
       const i = col + rowOffset;
       switch (depth) {

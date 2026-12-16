@@ -457,6 +457,39 @@ describe('BDGraphicsBase.drawSpanN', () => {
     }
   });
 
+  it('an image drawn onto its own back buffer, one row and one column along, reads the rows as the Java loop does', async () => {
+    const key = 'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z';
+    const r = rng(93000);
+    const before = bytecodesIn(key);
+    for (let i = 0; i < 24; i++) {
+      const width = 13;
+      const height = 7;
+      const g: Graphics = {
+        width, height, buf: Array.from({ length: width * height }, () => pixel(r)), clip: [0, 0, width, height],
+        area: [0x7fffffff, 0x7fffffff, -1, -1], composite: [[2, 3, 3][i % 3]!, pick(r, [1, 0.5, Math.fround(r())])], xor: i % 6 === 5 ? anyInt(r) : null, xorSubclass: false,
+      };
+      // down and right of the pixels it reads, or up and left
+      const down = i % 2 === 0;
+      const flips = [(i >> 1) & 1, (i >> 2) & 1];
+      resetKernelCounts();
+      const res = await both(async (s) => {
+        const o = await build(s, g);
+        const back = s.field(o, 'backBuffer', '[I') as JArray;
+        const held = s.object('java/awt/BDImage', { width: ['I', width], height: ['I', height], backBuffer: ['[I', back] });
+        const [at, from] = down ? [1, 0] : [0, 1];
+        const out = await s.call('java/awt/BDGraphicsBase', key.slice(key.indexOf('.') + 1), [o, held, at, at, width - 1, height - 1, from, from, width - 1, height - 1, flips[0]!, flips[1]!, null, null]);
+        return { out, state: state(s, o) };
+      });
+      expect(res.on, `case ${i}`).toEqual(res.off);
+      expect(res.on.out.ret).toBe(1);
+      expect((res.off.state as { buf: number[] }).buf).not.toEqual(g.buf);
+      if (process.env['BDJ_NATIVE'] === '1') expect(kernelCounts().handled.blend, `case ${i}`).toBe(1);
+      else expect(kernelCounts().handled.blend).toBe(0);
+    }
+    // the intrinsic drew them, not the bytecode
+    expect(bytecodesIn(key) - before).toBe(0);
+  });
+
   it('a whole image (drawImageN): identical pixels, dirty area, result and exceptions, complete or not, flipped or not', async () => {
     const key = 'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z';
     const counts = { thrown: 0, drawn: 0, intrinsic: 0 };
@@ -640,10 +673,14 @@ describe('BDImageConsumer.setPixels: every colour model gives the pixels the Jav
   /** A contiguous mask of `bits` bits at `shift`. */
   const mask = (bits: number, shift: number): number => (bits === 0 ? 0 : (((2 ** bits - 1) * 2 ** shift) | 0));
 
-  /** Kinds: a DirectColorModel (random sRGB masks, with or without alpha), the default RGB model, or a disc's own. */
+  /**
+   * Kinds: a DirectColorModel (random sRGB masks, with or without alpha), the default RGB model, a disc's own, or an
+   * IndexColorModel of 8 bits (a random palette).
+   */
   async function model(s: Side, r: () => number, kind: number): Promise<JObject> {
     if (kind === 1) return (await s.call('java/awt/image/ColorModel', 'getRGBdefault()Ljava/awt/image/ColorModel;', [])).ret as JObject;
     if (kind === 2) return s.construct('OddModel', '(I)V', [32]);
+    if (kind === 3) return s.construct('java/awt/image/IndexColorModel', '(II[IIZII)V', [8, 256, s.intArray(Array.from({ length: 256 }, () => anyInt(r))), 0, 1, -1, 0]);
     const bits = [int(r, 1, 8), int(r, 1, 8), int(r, 1, 8), pick(r, [0, 8, int(r, 1, 8)])];
     const masks = bits.map((b, k) => mask(b, [24, 16, 8, 32][k]! - b));
     // (a premultiplied model needs sun.java2d.cmm, which the trimmed class library leaves out)
@@ -652,11 +689,12 @@ describe('BDImageConsumer.setPixels: every colour model gives the pixels the Jav
 
   it.each([['int[]', false], ['byte[]', true]] as const)('%s pixels: identical back buffers, and exceptions where Java throws', async (_name, bytes) => {
     const key = `java/awt/BDImageConsumer.setPixels(IIIILjava/awt/image/ColorModel;${bytes ? '[B' : '[I'}II)V`;
-    const kinds = [0, 0, 0];
+    const kinds = [0, 0, 0, 0];
     const before = [bytecodesIn(key), bytecodesIn(key, 'off')];
-    for (let i = 0; i < 150; i++) {
+    resetKernelCounts();
+    for (let i = 0; i < 240; i++) {
       const r = rng((bytes ? 52000 : 51000) + i);
-      const kind = i % 3;
+      const kind = i % 4;
       const width = int(r, 1, 24);
       const height = int(r, 1, 8);
       const w = int(r, 0, width);
@@ -679,9 +717,44 @@ describe('BDImageConsumer.setPixels: every colour model gives the pixels the Jav
       expect(res.on, `case ${i}`).toEqual(res.off);
       if (!res.off.out.thrown && w > 0 && h > 0) kinds[kind]!++;
     }
-    // each kind drew images, through the hook (Direct, default) or the bytecode (the disc's model, a third of them)
-    expect(kinds.every((n) => n > 25)).toBe(true);
+    // each kind drew images, through the hook (Direct, default, indexed) or the bytecode (the disc's model, a quarter)
+    expect(kinds.every((n) => n > 25), String(kinds)).toBe(true);
     expect(bytecodesIn(key) - before[0]!).toBeLessThan((bytecodesIn(key, 'off') - before[1]!) * 0.75);
+    // on the C module its pixel kernels converted the rows of the models it takes (the default model, eight-bit masks
+    // and the palettes); without it, none
+    if (process.env['BDJ_NATIVE'] === '1') expect(kernelCounts().handled.pixels).toBeGreaterThan(50);
+    else expect(kernelCounts().handled.pixels).toBe(0);
+    expect(kernelCounts().refused.pixels).toBe(0);
+  });
+
+  it.each([['premultiplied'], ['scaled'], ['not sRGB']] as const)('a %s model: the same back buffers, its pixels converted in TypeScript, never by the C module', async (what) => {
+    const key = 'java/awt/BDImageConsumer.setPixels(IIIILjava/awt/image/ColorModel;[III)V';
+    resetKernelCounts();
+    let drawn = 0;
+    for (let i = 0; i < 12; i++) {
+      const r = rng(53000 + i);
+      const width = int(r, 4, 16);
+      const height = int(r, 2, 5);
+      const pixels = Array.from({ length: width * height }, () => anyInt(r));
+      const res = await both(async (s) => {
+        // eight-bit masks, which C would take but for the one field set here (a 5-6-5 model for 'scaled')
+        const cm = what === 'scaled'
+          ? await s.construct('java/awt/image/DirectColorModel', '(IIIII)V', [16, 0xf800, 0x07e0, 0x001f, 0])
+          : await s.construct('java/awt/image/DirectColorModel', '(IIIII)V', [32, 0xff0000, 0xff00, 0xff, 0xff000000 | 0]);
+        if (what === 'premultiplied') s.jvm.setField(cm, 'isAlphaPremultiplied', 'Z', 1);
+        if (what === 'not sRGB') s.jvm.setField(cm, 'is_sRGB', 'Z', 0);
+        const image = await s.construct('java/awt/BDImageConsumer', '(Ljava/awt/image/ImageProducer;)V', [null]);
+        await s.call('java/awt/BDImageConsumer', 'setDimensions(II)V', [image, width, height]);
+        const out = await s.call('java/awt/BDImageConsumer', key.slice(key.indexOf('.') + 1), [image, 0, 0, width, height, cm, s.intArray(pixels), 0, width]);
+        const buf = s.field(image, 'backBuffer', '[I') as JArray | null;
+        return { out, buf: buf ? [...O.ints(buf)] : null };
+      });
+      expect(res.on, `case ${i}`).toEqual(res.off);
+      if (!res.off.out.thrown) drawn++;
+    }
+    // (a model that is not sRGB needs colour conversion the trimmed class library leaves out: both sides throw alike)
+    if (what !== 'not sRGB') expect(drawn).toBeGreaterThan(0);
+    expect(kernelCounts().handled.pixels).toBe(0);
   });
 });
 
@@ -904,6 +977,7 @@ describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDI
   it.each(TYPES)('colour type %i, %i bits: the same image, interlaced or not, with or without tRNS', async (colorType, depth) => {
     const key = 'sun/awt/image/PNGImageDecoder.produceImage()V';
     const before = [bytecodesIn(key), bytecodesIn(key, 'off')];
+    resetKernelCounts();
     let pixels = 0;
     for (let i = 0; i < 6; i++) {
       const r = rng(20000 + colorType * 100 + depth * 10 + i);
@@ -913,6 +987,12 @@ describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDI
       const off = res.off as { buf: number[] | null; status: number };
       pixels += off.buf?.length ?? 0;
     }
+    // on the C module, 8-bit RGB and RGBA rows and 8-bit samples are packed there; 16-bit rows, fewer bits and grey
+    // with alpha stay in TypeScript
+    const packed = process.env['BDJ_NATIVE'] === '1' && depth === 8 && colorType !== 4;
+    if (packed && colorType !== 0 && colorType !== 3) expect(kernelCounts().handled.pngRow).toBeGreaterThan(0);
+    else if (!packed) expect(kernelCounts().handled.pngRow).toBe(0);
+    expect(kernelCounts().refused.pngRow).toBe(0);
     if (colorType === 0 || colorType === 3) return;
     expect(pixels).toBeGreaterThan(0);
     // the row loop ran in the hook: a fraction of the bytecode the Java loop ran

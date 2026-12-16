@@ -1,6 +1,6 @@
 /*
  * Original code for Seikou: TypeScript's side of the C module's kernels, the exports that do a native's heavy work
- * over Java arrays (packages/bdj/native/arrays.h, streams.c, draw.c): the calls, the answers read from the result
+ * over Java arrays (packages/bdj/native/arrays.h, streams.c, draw.c, pixels.c): the calls, the answers read from the result
  * area in the block's header (HEAP_RESULT), and counts of the calls C handled and refused, so that a test can tell that
  * the C functions ran rather than every call falling to TypeScript. Natives, intrinsics and hooks reach C only through
  * the functions here: C checks every reference and range it is handed, and a refusal (null or false here) leaves the
@@ -13,7 +13,7 @@
 
 import type { JArray } from '../values';
 import { I32, U32 } from '../store';
-import { HEAP_RESULT, KERNEL_OK, RESULT_SUM } from './layout';
+import { HEAP_RESULT, KERNEL_OK, PIXELS_BYTES, RESULT_SUM } from './layout';
 import type { NativeModule } from './module';
 
 /** The kernels, by the name their counts are kept under. */
@@ -121,5 +121,59 @@ export function kernelFill(m: NativeModule, dst: JArray, at: number, length: num
     return false;
   }
   handled.fill++;
+  return true;
+}
+
+/**
+ * bdj_pixels_direct's "no alpha" shift and bdj_png_row's kinds (the layout's PIXELS_NO_ALPHA and PNG_ROW_ values), for
+ * the image hooks, which do not import the layout.
+ */
+export { PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA } from './layout';
+
+/**
+ * `count` pixels from `src[srcAt]` (an int[], or a byte[] when `bytes`, each & 0xff) converted in C into the int[]
+ * `dst` from `dstAt`, in order (packages/bdj/native/pixels.c, bdj_pixels_direct), as an sRGB DirectColorModel with
+ * eight-bit components that is not premultiplied converts them: `shifts` is red | green << 8 | blue << 16 | alpha << 24,
+ * each a shift from 0 to 24, alpha PIXELS_NO_ALPHA for a model without alpha. True when C converted; false when it
+ * refused, having written nothing.
+ */
+export function kernelPixelsDirect(m: NativeModule, dst: JArray, dstAt: number, src: JArray, srcAt: number, count: number, shifts: number, bytes: boolean): boolean {
+  checkOn(m);
+  if (m.pixelsDirect(dst, dstAt, src, srcAt, count, shifts, bytes ? PIXELS_BYTES : 0) !== KERNEL_OK) {
+    refused.pixels++;
+    return false;
+  }
+  handled.pixels++;
+  return true;
+}
+
+/**
+ * As kernelPixelsDirect, each pixel p becoming `table[p & mask]` (an IndexColorModel's lookup; `table` an int[], read
+ * as each pixel is converted). True when C converted; false when it refused (a mask outside the table among the
+ * reasons), having written nothing.
+ */
+export function kernelPixelsIndexed(m: NativeModule, dst: JArray, dstAt: number, src: JArray, srcAt: number, count: number, table: JArray, mask: number, bytes: boolean): boolean {
+  checkOn(m);
+  if (m.pixelsIndexed(dst, dstAt, src, srcAt, count, table, mask, bytes ? PIXELS_BYTES : 0) !== KERNEL_OK) {
+    refused.pixels++;
+    return false;
+  }
+  handled.pixels++;
+  return true;
+}
+
+/**
+ * `count` pixels of a defiltered PNG row packed in C (bdj_png_row): pixel k from the byte[] `row` at `spos + k * step`
+ * into element `at + k * colInc` of `out`, by `kind` (PNG_ROW_RGBA: 4 bytes to ARGB in an int[]; PNG_ROW_RGB: 3 bytes
+ * to RGB in an int[], opaque unless equal to `transparent`; PNG_ROW_BYTES: a byte copied into a byte[]). True when C
+ * packed the row; false when it refused, having written nothing.
+ */
+export function kernelPngRow(m: NativeModule, kind: number, row: JArray, spos: number, out: JArray, at: number, colInc: number, count: number, transparent: number): boolean {
+  checkOn(m);
+  if (m.pngRow(kind, row, spos, out, at, colInc, count, transparent) !== KERNEL_OK) {
+    refused.pngRow++;
+    return false;
+  }
+  handled.pngRow++;
   return true;
 }

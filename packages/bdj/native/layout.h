@@ -1605,6 +1605,36 @@
 #define BDJ_BLEND_FLIP_X 256
 
 /*
+ * bdj_pixels_direct's and bdj_pixels_indexed's flag: the pixels are a byte[], each taken & 0xff (without it an int[]).
+ * No other flag is taken.
+ */
+#define BDJ_PIXELS_BYTES 1
+
+/*
+ * bdj_pixels_direct's alpha shift (the top byte of its shifts) meaning the model has no alpha: every pixel's alpha is
+ * 255. Any other shift is from 0 to 24.
+ */
+#define BDJ_PIXELS_NO_ALPHA 255
+
+/*
+ * bdj_png_row's kind: 8-bit RGBA (PNG colour type 6), four bytes a pixel, R, G, B, A, to A << 24 | R << 16 | G << 8 | B
+ * in an int[] (the value is the colour type plus the bit depth times 8, as the class library's decoder combines them).
+ */
+#define BDJ_PNG_ROW_RGBA 70
+
+/*
+ * bdj_png_row's kind: 8-bit RGB (PNG colour type 2), three bytes a pixel, to R << 16 | G << 8 | B in an int[], with
+ * 0xff000000 added unless that equals the transparent colour.
+ */
+#define BDJ_PNG_ROW_RGB 66
+
+/*
+ * bdj_png_row's kind: 8-bit samples (palette indices and grey) copied a byte a pixel into a byte[] (the value is the
+ * bit depth).
+ */
+#define BDJ_PNG_ROW_BYTES 8
+
+/*
  * In a native build, the stream handles' bound: handles run from 1 to STREAMS_MAX - 1. In WebAssembly the handles are
  * the arena's slots, 1 to STREAM_SLOTS.
  */
@@ -1644,6 +1674,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xe22965f4u
+#define BDJ_LAYOUT_VERSION 0xad863c4eu
 
 #endif

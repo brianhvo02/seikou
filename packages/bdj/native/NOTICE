@@ -1,11 +1,14 @@
 bdj.wasm: the BD-J virtual machine's C code (exports.c, alloc.c, collect.c, loop.c, fmod.c, arrays.h, streams.c,
-draw.c, bdj.h, tables.h, threads.h, and layout.h generated from layout.json), with zlib 1.3.1's inflate side (zlib/),
+pixels.c, draw.c, bdj.h, tables.h, threads.h, and layout.h generated from layout.json), with zlib 1.3.1's inflate side (zlib/),
 for Seikou's BD-J. check-module.mjs and build.sh build and check it.
 
 Seikou's own code is original, LGPL-3.0-or-later (LICENSE and COPYING in the package). It holds nothing from any
 other allocator, virtual machine, runtime or math library: the instruction loop (loop.c) is written from the Java
 Virtual Machine Specification and Seikou's own TypeScript interpreter, and the floating-point remainder (fmod.c) is
-Seikou's own long division on the operands' bits, written from the definition of the operation. The drawing kernels
+Seikou's own long division on the operands' bits, written from the definition of the operation. The pixel kernels
+(pixels.c) are written from the behaviour java.awt.image.DirectColorModel.getRGB and IndexColorModel.getRGB specify
+and from the PNG specification, not from the class library's code (OpenJDK's, in packages/bdj-classlib, whose own
+hooks call them through a helper). The drawing kernels
 (draw.c) derive from libbluray's BDGraphicsBase, as src/jvm/natives/intrinsics/graphics.ts does, and keep its
 licence, LGPL-2.1-or-later (text in ../LICENSES/LGPL-2.1.txt), with their porting and copyright lines and an entry in
 packages/bdj/NOTICE. A file to come will too: the plane copy (plane.c, from src/graphics-plane.ts's copy).
@@ -29,7 +32,8 @@ that tests can compare it with JavaScript's), the kernels bdj_crc32 and bdj_adle
 the inflate streams bdj_inflate_open, bdj_inflate, bdj_inflate_reset and bdj_inflate_close (zlib's inflate, one
 stream per java.util.zip.Inflater, zlib's state in an arena in the heap's header that no Java reference reaches and
 its window a Java byte[]; the module's table holds the two allocator functions zlib calls), the drawing kernels
-bdj_blend and bdj_fill (libbluray's span drawing over Java int[]s), and the checks bdj_selftest (the build), bdj_class_record, bdj_method_record, bdj_assignable and bdj_select (the
+bdj_blend and bdj_fill (libbluray's span drawing over Java int[]s), the pixel kernels bdj_pixels_direct,
+bdj_pixels_indexed and bdj_png_row (decoded pixels through a colour model, and PNG rows, into Java arrays), and the checks bdj_selftest (the build), bdj_class_record, bdj_method_record, bdj_assignable and bdj_select (the
 tables), and bdj_slot_check (a thread's slots).
 
 What it may link in future, and what then must be recorded here: nothing from Emscripten's libc or compiler-rt is

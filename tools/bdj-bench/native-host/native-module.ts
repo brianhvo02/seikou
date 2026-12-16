@@ -61,6 +61,12 @@ export interface HostNative {
   blend(dst: number, dstAt: number, dstStep: number, src: number, srcAt: number, srcStep: number, width: number, height: number, op: number, extraAlphaBits: number, xor: number): number;
   /** bdj_fill: one colour along an int[]'s range; a KERNEL_ code. */
   fill(dst: number, at: number, length: number, op: number, colour: number): number;
+  /** bdj_pixels_direct: pixels through a direct colour model's shifts into an int[] (pixels.c); a KERNEL_ code. */
+  pixels_direct(dst: number, dstAt: number, src: number, srcAt: number, count: number, shifts: number, flags: number): number;
+  /** bdj_pixels_indexed: pixels through a table into an int[] (pixels.c); a KERNEL_ code. */
+  pixels_indexed(dst: number, dstAt: number, src: number, srcAt: number, count: number, table: number, mask: number, flags: number): number;
+  /** bdj_png_row: a PNG row's samples into pixels (pixels.c); a KERNEL_ code. */
+  png_row(kind: number, row: number, spos: number, out: number, at: number, colInc: number, count: number, transparent: number): number;
 }
 
 /** The host's `__bdjNative`, when this runs in the native host. */
@@ -101,6 +107,9 @@ export function hostModule(n: HostNative, sizes: HeapSizes = configuredHeapSizes
       bdj_inflate_close: n.inflate_close,
       bdj_blend: n.blend,
       bdj_fill: n.fill,
+      bdj_pixels_direct: n.pixels_direct,
+      bdj_pixels_indexed: n.pixels_indexed,
+      bdj_png_row: n.png_row,
     },
     buffer,
   );

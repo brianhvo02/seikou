@@ -16,18 +16,24 @@ import { crc32 as nodeCrc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass } from '@seikou/bdj/jvm/loader';
-import { bytes, ints } from '@seikou/bdj/jvm/object';
+import { bytes, floats as floatsOf, ints } from '@seikou/bdj/jvm/object';
 import { I32, U32, U8, collectDue, resetHeap } from '@seikou/bdj/jvm/store';
-import type { JArray } from '@seikou/bdj/jvm/values';
 import { ZipArchive, adler32, crc32, inflateAll } from '@seikou/bdj/jvm/zip';
 import { DataFormat, ZInflater } from '@seikou/bdj/jvm/natives/zip';
-import { kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, resetKernelCounts, resultWord } from '@seikou/bdj/jvm/native/kernels';
+import {
+  kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, kernelPixelsDirect, kernelPixelsIndexed, kernelPngRow, resetKernelCounts, resultWord,
+} from '@seikou/bdj/jvm/native/kernels';
+import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
+import type { Jvm as JvmType } from '@seikou/bdj/jvm/jvm';
+import type { JThread } from '@seikou/bdj/jvm/threads';
+import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
+import { NativeTable } from '@seikou/bdj/jvm/natives/index';
 import { alphaBlend, applyComposite } from '@seikou/bdj/jvm/natives/intrinsics/graphics';
 import {
   INFLATE_MESSAGES, closeStream, closeStreamsOf, jarInflater, jarStream, openStream, openStreamCount, streamInflate, streamReset, type NativeStream,
 } from '@seikou/bdj/jvm/native/streams';
 import {
-  BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, HEAP_CLASS_DIRECTORY, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_RESULT, HEAP_STREAM_SLOTS, HEAP_TOP, INFLATE_WINDOW_BYTES, KERNEL_BAD_ARGUMENT,
+  BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, PIXELS_BYTES, PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, HEAP_CLASS_DIRECTORY, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_RESULT, HEAP_STREAM_SLOTS, HEAP_TOP, INFLATE_WINDOW_BYTES, KERNEL_BAD_ARGUMENT,
   KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_SUM, STREAM_ARENA, STREAM_ARENA_BYTES, STREAM_SLOTS,
   STREAM_SLOT_BYTES, STREAMS_COLLECT_AT, STREAMS_MAX, TABLE_PAYLOAD,
 } from '@seikou/bdj/jvm/native/layout';
@@ -1359,5 +1365,382 @@ describe('the class library\'s jars through C', () => {
       expect(collectDue()).toBe(false);
     }
     expect(openStreamCount()).toBe(open);
+  });
+});
+
+// last: making a colour model or a decoder loads classes from the jars, which opens the JVM's jar stream (one of the
+// arena's slots) that the stream tests above count
+describe('pixels through a colour model, and PNG rows', () => {
+  // the class library's DirectColorModel converter and shifts, and its produceImage row hook, as a JVM is given them
+  const library = new NativeTable();
+  registerClassLibraryIntrinsics(library);
+  const DIRECT = 'java/awt/image/DirectColorModel';
+  const directRGB = (cm: JObject): ((pixel: number) => number) | null => library.helpers.pixelConverters.get(DIRECT)!(cm);
+  const directShifts = (cm: JObject): number | null => library.helpers.pixelShifts.get(DIRECT)!(cm);
+  let intClass: JClass;
+  beforeAll(() => {
+    intClass = jvm.loader.arrayOf(jvm.loader.primitive('I'));
+  });
+  const intArray = (values: ArrayLike<number>): JArray => {
+    const a = jvm.heap.newArray(intClass, values.length);
+    ints(a).set(values);
+    return a;
+  };
+  const anyInt = (r: (n: number) => number): number => (r(0x10000) * 0x10000 + r(0x10000)) | 0;
+
+  /**
+   * A DirectColorModel made by setting its fields (no constructor runs): eight-bit components at `offsets` (red, green,
+   * blue, alpha; alpha null for none), sRGB and not premultiplied unless asked, scale factors 1 unless given.
+   */
+  function directModel(offsets: readonly [number, number, number, number | null], opts: { sRGB?: boolean; premultiplied?: boolean; scale?: number } = {}): JObject {
+    const cm = jvm.heap.newObject(jvm.bootClass('java/awt/image/DirectColorModel'));
+    const alpha = offsets[3] !== null;
+    const used = alpha ? 4 : 3;
+    const masks = new Int32Array(used);
+    const at = new Int32Array(used);
+    for (let i = 0; i < used; i++) {
+      at[i] = offsets[i]!;
+      masks[i] = 0xff << offsets[i]!;
+    }
+    const scales = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('F')), used);
+    for (let i = 0; i < used; i++) floatsOf(scales)[i] = i === 1 && opts.scale !== undefined ? opts.scale : 1;
+    jvm.setField(cm, 'is_sRGB', 'Z', opts.sRGB === false ? 0 : 1);
+    jvm.setField(cm, 'supportsAlpha', 'Z', alpha ? 1 : 0);
+    jvm.setField(cm, 'isAlphaPremultiplied', 'Z', opts.premultiplied ? 1 : 0);
+    jvm.setField(cm, 'maskArray', '[I', intArray(masks));
+    jvm.setField(cm, 'maskOffsets', '[I', intArray(at));
+    jvm.setField(cm, 'scaleFactors', '[F', scales);
+    return cm;
+  }
+
+  /** Every arrangement of red, green and blue at three of the four byte places, alpha at the fourth or absent. */
+  function arrangements(): [number, number, number, number | null][] {
+    const out: [number, number, number, number | null][] = [];
+    for (let r = 0; r < 4; r++) {
+      for (let g = 0; g < 4; g++) {
+        for (let b = 0; b < 4; b++) {
+          if (r === g || r === b || g === b) continue;
+          out.push([8 * r, 8 * g, 8 * b, 8 * (6 - r - g - b)], [8 * r, 8 * g, 8 * b, null]);
+        }
+      }
+    }
+    return out;
+  }
+
+  it('bdj_pixels_direct converts int[] and byte[] pixels as directRGB does, for every arrangement of byte components', () => {
+    const r = rng(0xc0102);
+    const N = 10_000;
+    const intValues = Int32Array.from({ length: N }, () => anyInt(r));
+    const byteValues = Int8Array.from({ length: N }, () => r(256) - 128);
+    const src = intArray(intValues);
+    const srcBytes = byteArray(new Uint8Array(byteValues.buffer));
+    const dst = intArray(new Int32Array(N + 8));
+    resetKernelCounts();
+    let calls = 0;
+    // and some components that are not at byte places
+    const all = [...arrangements(), [13, 4, 0, 24], [1, 9, 17, null], [24, 0, 12, null]] as [number, number, number, number | null][];
+    expect(all.length).toBe(51);
+    for (const offsets of all) {
+      const cm = directModel(offsets);
+      const shifts = directShifts(cm);
+      expect(shifts, `${offsets}`).toBe((offsets[0] | (offsets[1] << 8) | (offsets[2] << 16) | ((offsets[3] ?? PIXELS_NO_ALPHA) << 24)) >>> 0);
+      const want = directRGB(cm)!;
+      for (const bytes of [false, true]) {
+        ints(dst).fill(0x5a5a5a5a);
+        expect(kernelPixelsDirect(m, dst, 3, bytes ? srcBytes : src, 0, N, shifts!, bytes)).toBe(true);
+        const got = ints(dst);
+        let wrong = 0;
+        for (let i = 0; i < N; i++) if (got[i + 3] !== want(bytes ? byteValues[i]! & 0xff : intValues[i]!)) wrong++;
+        expect(wrong, `${offsets}, ${bytes ? 'byte[]' : 'int[]'}`).toBe(0);
+        expect([got[0], got[1], got[2], got[N + 3]]).toEqual([0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a]);
+        calls++;
+      }
+    }
+    expect(kernelCounts().handled.pixels).toBe(calls);
+  });
+
+  it('directShifts declines the models C does not take: premultiplied, scaled, not sRGB, or a mask that is not eight bits', () => {
+    expect(directShifts(directModel([16, 8, 0, 24], { premultiplied: true }))).toBeNull();
+    expect(directShifts(directModel([16, 8, 0, 24], { scale: 0.5 }))).toBeNull();
+    expect(directShifts(directModel([16, 8, 0, null], { sRGB: false }))).toBeNull();
+    const narrow = directModel([16, 8, 0, 24]);
+    ints(jvm.getField(narrow, 'maskArray', '[I') as JArray)[1] = 0x7f << 8;
+    expect(directShifts(narrow)).toBeNull();
+    const high = directModel([16, 8, 0, 24]);
+    ints(jvm.getField(high, 'maskOffsets', '[I') as JArray)[0] = 25;
+    expect(directShifts(high)).toBeNull();
+    expect(directShifts(directModel([16, 8, 0, 24]))).toBe((16 | (8 << 8) | (24 << 24)) >>> 0);
+  });
+
+  it('bdj_pixels_indexed looks each pixel up as rgb[p & mask], masks 0, 1, 255 and the table\'s last index', () => {
+    const r = rng(0x1d3e);
+    const N = 10_000;
+    const T = 300;
+    const intValues = Int32Array.from({ length: N }, () => anyInt(r));
+    const byteValues = Uint8Array.from({ length: N }, () => r(256));
+    const table = Int32Array.from({ length: T }, () => anyInt(r));
+    const src = intArray(intValues);
+    const srcBytes = byteArray(byteValues);
+    const rgb = intArray(table);
+    const dst = intArray(new Int32Array(N));
+    resetKernelCounts();
+    for (const mask of [0, 1, 255, T - 1]) {
+      for (const bytes of [false, true]) {
+        expect(kernelPixelsIndexed(m, dst, 0, bytes ? srcBytes : src, 0, N, rgb, mask, bytes)).toBe(true);
+        const got = ints(dst);
+        let wrong = 0;
+        for (let i = 0; i < N; i++) if (got[i] !== table[(bytes ? byteValues[i]! : intValues[i]!) & mask]) wrong++;
+        expect(wrong, `mask ${mask}, ${bytes ? 'byte[]' : 'int[]'}`).toBe(0);
+      }
+    }
+    expect(kernelCounts().handled.pixels).toBe(8);
+  });
+
+  it('an int[] converted in place, one element either way, and through a table that is the array itself: as the TypeScript loop leaves it', () => {
+    const r = rng(0x1a7e);
+    const argb = directRGB(directModel([16, 8, 0, 24]))!;
+    for (const by of [-1, 0, 1]) {
+      for (const indexed of [false, true]) {
+        const values = Int32Array.from({ length: 300 }, () => anyInt(r));
+        const a = intArray(values);
+        const dstAt = 5 + by;
+        const ok = indexed
+          ? kernelPixelsIndexed(m, a, dstAt, a, 5, 200, a, 255, false)
+          : kernelPixelsDirect(m, a, dstAt, a, 5, 200, (16 | (8 << 8) | (24 << 24)) >>> 0, false);
+        expect(ok).toBe(true);
+        for (let k = 0; k < 200; k++) values[dstAt + k] = indexed ? values[values[5 + k]! & 255]! : argb(values[5 + k]!);
+        expect(Array.from(ints(a)), `by ${by}, ${indexed ? 'table' : 'direct'}`).toEqual(Array.from(values));
+      }
+    }
+  });
+
+  it('bdj_png_row packs 8-bit RGBA, RGB and byte rows as produceImage\'s row hook does, the locals left alike', () => {
+    const decoderClass = jvm.bootClass('sun/awt/image/PNGImageDecoder');
+    const method = decoderClass.methods.get('produceImage()V')!;
+    const hook = library.loopHooks.get('sun/awt/image/PNGImageDecoder.produceImage()V')![0]!.fn;
+    // the hook run without the helper: its own TypeScript, the reference
+    const plain = { natives: { helpers: { pixelConverters: new Map(), pixelShifts: new Map() } } } as unknown as JvmType;
+    const thread = null as unknown as JThread;
+    const r = rng(0x9e6);
+    resetKernelCounts();
+    let calls = 0;
+    for (const [type, depth] of [[70, 8], [66, 8], [0, 8]] as const) {
+      for (const colInc of [1, 2, 4, 8]) {
+        for (const t of ['none', 'zero', 'pixel'] as const) {
+          const width = 37 + r(20);
+          const step = type === 70 ? 4 : type === 66 ? 3 : 1;
+          const startCol = r(Math.min(colInc, width));
+          const n = Math.ceil((width - startCol) / colInc);
+          const rowValues = Uint8Array.from({ length: n * step + 1 + r(9) }, () => r(256));
+          // the row's third pixel's colour, as a transparent colour that some pixels match
+          if (type === 66) for (let k = 0; k < n; k += 3) rowValues.copyWithin(k * step, 2 * step, 3 * step);
+          const transparent = t === 'none' ? -1 : t === 'zero' ? 0 : (rowValues[6]! << 16) | (rowValues[7]! << 8) | rowValues[8]!;
+          const rowOffset = r(5);
+          const outLength = rowOffset + width + r(4);
+          const outInit = type === 0 ? Uint8Array.from({ length: outLength }, () => r(256)) : Int32Array.from({ length: outLength }, () => anyInt(r));
+          const results = [];
+          for (const which of [plain, jvm]) {
+            const decoder = jvm.heap.newObject(decoderClass);
+            jvm.setField(decoder, 'width', 'I', width);
+            jvm.setField(decoder, 'bitDepth', 'I', depth);
+            jvm.setField(decoder, 'transparentPixel', 'I', transparent);
+            const row = byteArray(rowValues);
+            const out = type === 0 ? byteArray(outInit as Uint8Array) : intArray(outInit as Int32Array);
+            const locals: JValue[] = new Array(40).fill(0);
+            locals[0] = decoder;
+            locals[2] = type === 0 ? out : null;
+            locals[3] = type === 0 ? null : out;
+            locals[7] = type;
+            locals[17] = colInc;
+            locals[24] = rowOffset;
+            locals[26] = row;
+            locals[29] = startCol;
+            locals[30] = 0;
+            locals[31] = 0x13579bdf;
+            locals[32] = 77;
+            locals[33] = 88;
+            const before = kernelCounts().handled.pngRow;
+            expect(hook(which, thread, method, locals)).toBe(1702);
+            expect(kernelCounts().handled.pngRow - before, `${which === jvm ? 'C' : 'TypeScript'} row`).toBe(which === jvm ? 1 : 0);
+            results.push({ out: Array.from(type === 0 ? bytes(out) : ints(out)), row: Array.from(bytes(row)), locals: locals.slice(29, 34) });
+          }
+          expect(results[1], `type ${type}, colInc ${colInc}, transparent ${t}`).toEqual(results[0]);
+          calls++;
+        }
+      }
+    }
+    expect(kernelCounts().handled.pngRow).toBe(calls);
+    expect(kernelCounts().refused.pngRow).toBe(0);
+  });
+
+  it('bdj_png_row matches the specification\'s packing for column steps of either sign, and copies a byte row into itself in order', () => {
+    const r = rng(0x9e7);
+    for (const kind of [PNG_ROW_RGBA, PNG_ROW_RGB, PNG_ROW_BYTES]) {
+      const step = kind === PNG_ROW_RGBA ? 4 : kind === PNG_ROW_RGB ? 3 : 1;
+      for (const colInc of [1, 3, -1, -4, 0]) {
+        const count = 50;
+        const rowValues = Uint8Array.from({ length: 400 }, () => r(256));
+        const spos = 7;
+        const at = colInc < 0 ? 300 : 9;
+        const transparent = (rowValues[spos + 3]! << 16) | (rowValues[spos + 4]! << 8) | rowValues[spos + 5]!;
+        if (kind === PNG_ROW_BYTES) {
+          const row = byteArray(rowValues);
+          const want = Int8Array.from(rowValues);
+          for (let k = 0; k < count; k++) want[at + k * colInc] = want[spos + k]!;
+          expect(kernelPngRow(m, kind, row, spos, row, at, colInc, count, 0)).toBe(true);
+          expect(Array.from(bytes(row)), `bytes, colInc ${colInc}`).toEqual(Array.from(want));
+          continue;
+        }
+        const row = byteArray(rowValues);
+        const outValues = Int32Array.from({ length: 400 }, () => anyInt(r));
+        const out = intArray(outValues);
+        for (let k = 0; k < count; k++) {
+          const q = spos + k * step;
+          const [R, G, B] = [rowValues[q]!, rowValues[q + 1]!, rowValues[q + 2]!];
+          const rgb = (R << 16) | (G << 8) | B;
+          outValues[at + k * colInc] = kind === PNG_ROW_RGBA ? (rowValues[q + 3]! << 24) | rgb : rgb === transparent ? rgb : rgb | 0xff000000;
+        }
+        expect(kernelPngRow(m, kind, row, spos, out, at, colInc, count, transparent)).toBe(true);
+        expect(Array.from(ints(out)), `kind ${kind}, colInc ${colInc}`).toEqual(Array.from(outValues));
+      }
+    }
+  });
+
+  it('forged arrays, kinds, shifts, masks and ranges are refused with their codes, the block and the result area as they were', () => {
+    const target = intArray(Int32Array.from({ length: 64 }, (_, i) => i * 0x01010101));
+    const pixels = intArray(new Int32Array(16));
+    const table = intArray(new Int32Array(16));
+    const row = byteArray(new Uint8Array(64));
+    const outBytes = byteArray(new Uint8Array(64));
+    const floats = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('F')), 16);
+    const longs = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('J')), 16);
+    const booleans = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('Z')), 64);
+    const shorts = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('S')), 64);
+    const objects = jvm.heap.newArray(jvm.loader.arrayOf(jvm.bootClass('java/lang/Object')), 16);
+    const plain = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+    // a byte[] header written inside a byte[]'s elements, and an int[]'s inside an int[]'s: no start bit
+    const holder = intArray(new Int32Array(128));
+    const forgedInts = (holder + 16 + 64) >>> 0;
+    I32[forgedInts >>> 2] = intClass.classId;
+    I32[(forgedInts >>> 2) + 3] = 8;
+    const forgedBytes = (holder + 16 + 192) >>> 0;
+    I32[forgedBytes >>> 2] = byteClass.classId;
+    I32[(forgedBytes >>> 2) + 3] = 8;
+    const top = U32[HEAP_TOP >>> 2]!;
+    const tableObject = U32[HEAP_CLASS_DIRECTORY >>> 2]! - TABLE_PAYLOAD;
+    const ARGB = (16 | (8 << 8) | (24 << 24)) >>> 0;
+    const common: readonly (readonly [string, number])[] = [
+      ['null', 0],
+      ['the top', top],
+      ['past the top', top + 64],
+      ['the last word', 0xfffffff8],
+      ['misaligned', target + 4],
+      ['in the middle of an array', target + 8],
+      ['the header', 64],
+      ['the start bitmap', HEAP_HEADER_BYTES],
+      ['the stream arena', STREAM_ARENA],
+      ['a table object', tableObject],
+      ['a long[]', longs],
+      ['an Object[]', objects],
+      ['an Object', plain],
+    ];
+    const notInts = [...common, ['an int[] header forged in an int[]', forgedInts], ['a float[]', floats], ['a byte[]', row]] as const;
+    const notBytes = [...common, ['a byte[] header forged in an int[]', forgedBytes], ['a boolean[]', booleans], ['a short[]', shorts], ['an int[]', pixels]] as const;
+    type Call = readonly [what: string, call: () => number, code: number];
+    const calls: Call[] = [];
+    for (const [what, ref] of notInts) {
+      calls.push([`direct into ${what}`, () => m.pixelsDirect(ref, 0, pixels, 0, 1, ARGB, 0), KERNEL_BAD_ARRAY]);
+      calls.push([`direct from ${what} as an int[]`, () => m.pixelsDirect(target, 0, ref, 0, 1, ARGB, 0), KERNEL_BAD_ARRAY]);
+      calls.push([`indexed into ${what}`, () => m.pixelsIndexed(ref, 0, pixels, 0, 1, table, 0, 0), KERNEL_BAD_ARRAY]);
+      calls.push([`indexed from ${what} as an int[]`, () => m.pixelsIndexed(target, 0, ref, 0, 1, table, 0, 0), KERNEL_BAD_ARRAY]);
+      calls.push([`indexed through ${what}`, () => m.pixelsIndexed(target, 0, pixels, 0, 1, ref, 0, 0), KERNEL_BAD_ARRAY]);
+      calls.push([`an RGBA row into ${what}`, () => m.pngRow(PNG_ROW_RGBA, row, 0, ref, 0, 1, 1, 0), KERNEL_BAD_ARRAY]);
+      calls.push([`an RGB row into ${what}`, () => m.pngRow(PNG_ROW_RGB, row, 0, ref, 0, 1, 1, 0), KERNEL_BAD_ARRAY]);
+    }
+    for (const [what, ref] of notBytes) {
+      calls.push([`direct from ${what} as a byte[]`, () => m.pixelsDirect(target, 0, ref, 0, 1, ARGB, PIXELS_BYTES), KERNEL_BAD_ARRAY]);
+      calls.push([`indexed from ${what} as a byte[]`, () => m.pixelsIndexed(target, 0, ref, 0, 1, table, 0, PIXELS_BYTES), KERNEL_BAD_ARRAY]);
+      calls.push([`a row from ${what}`, () => m.pngRow(PNG_ROW_RGB, ref, 0, target, 0, 1, 1, 0), KERNEL_BAD_ARRAY]);
+      calls.push([`a byte row into ${what}`, () => m.pngRow(PNG_ROW_BYTES, row, 0, ref, 0, 1, 1, 0), KERNEL_BAD_ARRAY]);
+    }
+    const direct = (dstAt: number, srcAt: number, count: number, shifts = ARGB, flags = 0): number => m.pixelsDirect(target, dstAt, pixels, srcAt, count, shifts, flags);
+    const indexed = (dstAt: number, srcAt: number, count: number, mask = 0, flags = 0): number => m.pixelsIndexed(target, dstAt, pixels, srcAt, count, table, mask, flags);
+    const rgb = (spos: number, at: number, colInc: number, count: number): number => m.pngRow(PNG_ROW_RGB, row, spos, target, at, colInc, count, 0);
+    calls.push(
+      ['a flag of 2', () => direct(0, 0, 1, ARGB, 2), KERNEL_BAD_ARGUMENT],
+      ['a high flag', () => direct(0, 0, 1, ARGB, 0x80000000), KERNEL_BAD_ARGUMENT],
+      ['an indexed flag of 2', () => indexed(0, 0, 1, 0, 2), KERNEL_BAD_ARGUMENT],
+      ['the flag before the arrays', () => m.pixelsDirect(0, 0, 0, 0, 1, ARGB, 4), KERNEL_BAD_ARGUMENT],
+      ['a red shift of 25', () => direct(0, 0, 1, 25), KERNEL_BAD_ARGUMENT],
+      ['a green shift of 32', () => direct(0, 0, 1, 32 << 8), KERNEL_BAD_ARGUMENT],
+      ['a blue shift of 255', () => direct(0, 0, 1, 255 << 16), KERNEL_BAD_ARGUMENT],
+      ['a red shift of 255', () => direct(0, 0, 1, 255), KERNEL_BAD_ARGUMENT],
+      ['an alpha shift of 25', () => direct(0, 0, 1, (25 << 24) >>> 0), KERNEL_BAD_ARGUMENT],
+      ['an alpha shift of 254', () => direct(0, 0, 1, (254 << 24) >>> 0), KERNEL_BAD_ARGUMENT],
+      ['a negative count', () => direct(0, 0, -1), KERNEL_BAD_RANGE],
+      ['the most negative count', () => direct(0, 0, -0x80000000), KERNEL_BAD_RANGE],
+      ['the largest count', () => direct(0, 0, 0x7fffffff), KERNEL_BAD_RANGE],
+      ['a negative destination start', () => direct(-1, 0, 1), KERNEL_BAD_RANGE],
+      ['a negative source start', () => direct(0, -1, 1), KERNEL_BAD_RANGE],
+      ['past the destination\'s end', () => direct(60, 0, 5), KERNEL_BAD_RANGE],
+      ['past the source\'s end', () => direct(0, 12, 5), KERNEL_BAD_RANGE],
+      ['a destination start whose range wraps', () => direct(0x7fffffff, 0, 2), KERNEL_BAD_RANGE],
+      ['a source start whose range wraps', () => direct(0, 0x7fffffff, 2), KERNEL_BAD_RANGE],
+      ['bytes past the byte[]\'s end', () => m.pixelsDirect(target, 0, row, 10, 55, ARGB, PIXELS_BYTES), KERNEL_BAD_RANGE],
+      ['a negative mask', () => indexed(0, 0, 1, -1), KERNEL_BAD_RANGE],
+      ['a mask of the table\'s length', () => indexed(0, 0, 1, 16), KERNEL_BAD_RANGE],
+      ['the largest mask', () => indexed(0, 0, 1, 0x7fffffff), KERNEL_BAD_RANGE],
+      ['the most negative mask', () => indexed(0, 0, 1, -0x80000000), KERNEL_BAD_RANGE],
+      ['the largest indexed count', () => indexed(0, 0, 0x7fffffff), KERNEL_BAD_RANGE],
+      ['a kind of 0', () => m.pngRow(0, row, 0, target, 0, 1, 1, 0), KERNEL_BAD_ARGUMENT],
+      ['16-bit RGBA', () => m.pngRow(134, row, 0, target, 0, 1, 1, 0), KERNEL_BAD_ARGUMENT],
+      ['16-bit RGB', () => m.pngRow(130, row, 0, target, 0, 1, 1, 0), KERNEL_BAD_ARGUMENT],
+      ['grey and alpha', () => m.pngRow(68, row, 0, target, 0, 1, 1, 0), KERNEL_BAD_ARGUMENT],
+      ['a kind with a high bit', () => m.pngRow(PNG_ROW_RGBA | 0x100, row, 0, target, 0, 1, 1, 0), KERNEL_BAD_ARGUMENT],
+      ['the kind before the arrays', () => m.pngRow(16, 0, 0, 0, 0, 1, 1, 0), KERNEL_BAD_ARGUMENT],
+      ['a negative sample start', () => rgb(-1, 0, 1, 1), KERNEL_BAD_RANGE],
+      ['a negative pixel count', () => rgb(0, 0, 1, -1), KERNEL_BAD_RANGE],
+      ['the most negative pixel count', () => rgb(0, 0, 1, -0x80000000), KERNEL_BAD_RANGE],
+      ['samples past the row\'s end', () => rgb(2, 0, 1, 21), KERNEL_BAD_RANGE],
+      ['the largest pixel count', () => rgb(0, 0, 0, 0x7fffffff), KERNEL_BAD_RANGE],
+      ['a sample start whose range wraps', () => rgb(0x7fffffff, 0, 1, 1), KERNEL_BAD_RANGE],
+      ['RGBA samples past the row\'s end', () => m.pngRow(PNG_ROW_RGBA, row, 1, target, 0, 1, 16, 0), KERNEL_BAD_RANGE],
+      ['a first pixel before the output', () => rgb(0, -1, 1, 1), KERNEL_BAD_RANGE],
+      ['a first pixel past the output', () => rgb(0, 64, 1, 1), KERNEL_BAD_RANGE],
+      ['a last pixel past the output', () => rgb(0, 0, 4, 17), KERNEL_BAD_RANGE],
+      ['a last pixel before the output, stepping back', () => rgb(0, 10, -1, 12), KERNEL_BAD_RANGE],
+      ['a column step whose product wraps', () => rgb(0, 0, 0x7fffffff, 2), KERNEL_BAD_RANGE],
+      ['the most negative column step', () => rgb(0, 63, -0x80000000, 2), KERNEL_BAD_RANGE],
+      ['a column step of 2^30 over five pixels', () => rgb(0, 0, 0x40000000, 5), KERNEL_BAD_RANGE],
+      ['a byte row\'s last pixel past its output', () => m.pngRow(PNG_ROW_BYTES, row, 0, outBytes, 0, 2, 33, 0), KERNEL_BAD_RANGE],
+    );
+    const area = (): number[] => Array.from(U32.subarray(HEAP_RESULT >>> 2, (HEAP_RESULT + RESULT_BYTES) >>> 2));
+    for (let i = 0; i < RESULT_BYTES / 4; i++) U32[(HEAP_RESULT >>> 2) + i] = 0x5a5a5a5a ^ i;
+    const sentinel = area();
+    const before = blockHash();
+    const arena = Uint8Array.from(U8.subarray(STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES));
+    for (const [what, call, code] of calls) {
+      const t0 = performance.now();
+      expect(call(), what).toBe(code);
+      // a refusal is decided from the first and last pixels, never by walking them
+      expect(performance.now() - t0, `${what}: time`).toBeLessThan(50);
+      expect(area(), `the result area after ${what}`).toEqual(sentinel);
+    }
+    expect(blockHash()).toBe(before);
+    expect(Buffer.compare(arena, U8.subarray(STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES))).toBe(0);
+    resetKernelCounts();
+    expect(kernelPixelsDirect(m, target, 0, floats, 0, 1, ARGB, false)).toBe(false);
+    expect(kernelPixelsIndexed(m, target, 0, pixels, 0, 1, table, 16, false)).toBe(false);
+    expect(kernelPngRow(m, PNG_ROW_RGB, booleans, 0, target, 0, 1, 1, 0)).toBe(false);
+    expect(kernelCounts().refused.pixels).toBe(2);
+    expect(kernelCounts().refused.pngRow).toBe(1);
+    expect(kernelCounts().handled.pixels + kernelCounts().handled.pngRow).toBe(0);
+    // the edges allowed: nothing to convert, a range ending at the end, a last pixel stepping back to 0
+    expect(direct(64, 16, 0)).toBe(KERNEL_OK);
+    expect(indexed(48, 0, 16, 15)).toBe(KERNEL_OK);
+    expect(rgb(0, 10, -1, 11)).toBe(KERNEL_OK);
+    expect(rgb(64, 64, 1, 0)).toBe(KERNEL_OK);
+    expect(m.pngRow(PNG_ROW_BYTES, row, 63, outBytes, 63, 1, 1, 0)).toBe(KERNEL_OK);
+    expect(area()).toEqual(sentinel);
   });
 });

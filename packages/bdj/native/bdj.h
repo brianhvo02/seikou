@@ -289,6 +289,31 @@ int32_t bdj_blend(uint32_t dst, int32_t dst_at, int32_t dst_step, uint32_t src, 
  */
 int32_t bdj_fill(uint32_t dst, int32_t at, int32_t length, uint32_t op, int32_t colour);
 
+/*
+ * `count` pixels from index `src_at` of `src` (an int[], or a byte[] with the flag PIXELS_BYTES, each taken & 0xff)
+ * converted into the int[] `dst` from `dst_at`, in order, as an sRGB DirectColorModel with eight-bit components that is
+ * not premultiplied converts them (pixels.c): pixel p becomes A << 24 | R << 16 | G << 8 | B with R = (p >> red) & 255,
+ * red the low byte of `shifts`, G and B from its next two bytes, and A from its top byte, or 255 for PIXELS_NO_ALPHA.
+ * KERNEL_OK; or a refusal, writing nothing: KERNEL_BAD_ARGUMENT for another flag or a shift above 24 (but
+ * PIXELS_NO_ALPHA for alpha), KERNEL_BAD_ARRAY or KERNEL_BAD_RANGE as arrays.h answers them.
+ */
+int32_t bdj_pixels_direct(uint32_t dst, int32_t dst_at, uint32_t src, int32_t src_at, int32_t count, uint32_t shifts, uint32_t flags);
+
+/*
+ * As bdj_pixels_direct, but pixel p becomes element (p & `mask`) of the int[] `table`, as an IndexColorModel converts it
+ * (pixels.c); KERNEL_BAD_RANGE also for a `mask` that is negative or not below the table's length.
+ */
+int32_t bdj_pixels_indexed(uint32_t dst, int32_t dst_at, uint32_t src, int32_t src_at, int32_t count, uint32_t table, int32_t mask, uint32_t flags);
+
+/*
+ * `count` pixels of a defiltered PNG row (pixels.c): pixel k from the byte[] `row` at `spos` + k * step to element
+ * `at` + k * `col_inc` of `out`, by `kind`: PNG_ROW_RGBA (step 4, to ARGB in an int[]), PNG_ROW_RGB (step 3, to RGB in an
+ * int[], opaque unless it equals `transparent`) or PNG_ROW_BYTES (step 1, a byte copied into a byte[]). KERNEL_OK; or a
+ * refusal, writing nothing: KERNEL_BAD_ARGUMENT for another kind, KERNEL_BAD_ARRAY as arrays.h answers it,
+ * KERNEL_BAD_RANGE for a negative count or start, or a first or last pixel outside its array (in 64 bits).
+ */
+int32_t bdj_png_row(uint32_t kind, uint32_t row, int32_t spos, uint32_t out, int32_t at, int32_t col_inc, int32_t count, int32_t transparent);
+
 #ifndef __wasm__
 /*
  * A native build: registers the allocator inflate streams take their state and window from (`take`, STREAM_SLOT_BYTES

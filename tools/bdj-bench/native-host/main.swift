@@ -222,6 +222,19 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
     ("fill", { c, _, _, n, a, _ in
         JSValueMakeNumber(c, Double(bdj_fill(u32(arg(c, n, a, 0)), Int32(bitPattern: u32(arg(c, n, a, 1))), Int32(bitPattern: u32(arg(c, n, a, 2))), u32(arg(c, n, a, 3)), Int32(bitPattern: u32(arg(c, n, a, 4))))))
     }),
+    // the pixel kernels (pixels.c)
+    ("pixels_direct", { c, _, _, n, a, _ in
+        let i = { (k: Int) in Int32(bitPattern: u32(arg(c, n, a, k))) }
+        return JSValueMakeNumber(c, Double(bdj_pixels_direct(u32(arg(c, n, a, 0)), i(1), u32(arg(c, n, a, 2)), i(3), i(4), u32(arg(c, n, a, 5)), u32(arg(c, n, a, 6)))))
+    }),
+    ("pixels_indexed", { c, _, _, n, a, _ in
+        let i = { (k: Int) in Int32(bitPattern: u32(arg(c, n, a, k))) }
+        return JSValueMakeNumber(c, Double(bdj_pixels_indexed(u32(arg(c, n, a, 0)), i(1), u32(arg(c, n, a, 2)), i(3), i(4), u32(arg(c, n, a, 5)), i(6), u32(arg(c, n, a, 7)))))
+    }),
+    ("png_row", { c, _, _, n, a, _ in
+        let i = { (k: Int) in Int32(bitPattern: u32(arg(c, n, a, k))) }
+        return JSValueMakeNumber(c, Double(bdj_png_row(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), i(2), u32(arg(c, n, a, 3)), i(4), i(5), i(6), i(7))))
+    }),
     ("stats_start", { c, _, _, _, _, _ in host_stats_start(); return JSValueMakeUndefined(c) }),
     ("stats_read", { c, _, _, _, _, _ in
         var out = [Double](repeating: 0, count: Int(HOST_STATS_COUNT))

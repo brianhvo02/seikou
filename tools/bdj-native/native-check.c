@@ -2122,6 +2122,297 @@ __attribute__((noinline)) static void check_drawing(uint32_t first) {
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
+/* One forged call of check_pixels: which export (0 direct, 1 indexed, 2 PNG row), its arguments in the order the
+ * comments above each group of cases give, and the code it must answer. */
+struct pixels_case { unsigned which; uint32_t a; int32_t b; uint32_t c; int32_t d, e; uint32_t f; int32_t g; uint32_t h; int32_t code; };
+
+/* DirectColorModel.getRGB's sRGB, unpremultiplied, eight-bit case as this file's own reference: the component masks
+ * 0xff << shift, each masked and shifted down (in 64 bits), alpha 255 without an alpha component. */
+static uint32_t ref_direct(uint32_t p, const unsigned shift[4], int alpha) {
+  uint64_t v = p, out = 0;
+  for (unsigned k = 0; k < 3; k++) out |= ((v & ((uint64_t)0xff << shift[k])) >> shift[k]) << (16 - 8 * k);
+  out |= (alpha ? (v & ((uint64_t)0xff << shift[3])) >> shift[3] : 255u) << 24;
+  return (uint32_t)out;
+}
+
+/*
+ * The pixel kernels (bdj_pixels_direct, bdj_pixels_indexed, bdj_png_row; pixels.c) over arrays laid out by hand at
+ * `first` with a class directory of their own: every arrangement of four byte components (and of three, with no alpha)
+ * over int[] and byte[] pixels against this file's reference; tables with masks 0, 1, 255 and the table's last index;
+ * PNG rows of each kind for several column steps, of either sign, and transparent colours; an int[] converted in place
+ * one element either way, and a byte row copied into itself; and forged arrays (a boolean[] for a byte[] among them),
+ * kinds, shifts, flags and ranges, each refused with its code, the block and the result area as they were, and no
+ * access of any call at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_pixels(uint32_t first) {
+  enum { INTS_ID = 3, FLOATS_ID, BYTES_ID, BOOLEANS_ID, TABLE_ID };
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t end = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  const struct { uint32_t id, flags, element_bytes; } kinds[] = {
+    {INTS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY, 4},
+    {FLOATS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 4},
+    {BYTES_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 1},
+    {BOOLEANS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_BOOLEAN_ARRAY, 1},
+    {TABLE_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY, 4},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t rec = bdj_class_record(kinds[k].id);
+    set_word(rec + BDJ_CLASS_FLAGS, kinds[k].flags);
+    set_word(rec + BDJ_CLASS_ELEMENT_BYTES, kinds[k].element_bytes);
+  }
+  set_word(BDJ_HEAP_TOP, end);
+  enum { N = 4096, T = 300 };
+  uint32_t ints = bdj_alloc(16 + 4 * N), out = bdj_alloc(16 + 4 * N), bytes = bdj_alloc(16 + 4 * N), table = bdj_alloc(16 + 4 * T);
+  uint32_t floats = bdj_alloc(16 + 64), booleans = bdj_alloc(16 + 64), tobj = bdj_alloc(16 + 64), holder = bdj_alloc(16 + 256);
+  const uint32_t made[][3] = {{ints, INTS_ID, N}, {out, INTS_ID, N}, {bytes, BYTES_ID, 4 * N}, {table, INTS_ID, T},
+                              {floats, FLOATS_ID, 16}, {booleans, BOOLEANS_ID, 64}, {tobj, TABLE_ID, 16}, {holder, INTS_ID, 64}};
+  for (unsigned k = 0; k < sizeof made / sizeof made[0]; k++) {
+    if (made[k][0] == 0) fail("the pixel check's arrays could not be allocated", k);
+    set_word(made[k][0] + BDJ_OBJECT_CLASS, made[k][1]);
+    set_word(made[k][0] + BDJ_OBJECT_LENGTH, made[k][2]);
+  }
+  uint32_t forged = holder + 16 + 64;
+  set_word(forged + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(forged + BDJ_OBJECT_LENGTH, 8);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  uint32_t *intp = (uint32_t *)(block + ints + 16), *outp = (uint32_t *)(block + out + 16), *tablep = (uint32_t *)(block + table + 16);
+  uint8_t *bytep = block + bytes + 16;
+  uint32_t *want = malloc(4 * N);
+  uint8_t *want8 = malloc(4 * N);
+  if (want == NULL || want8 == NULL) {
+    fail("no memory for the pixel check", 0);
+    return;
+  }
+  uint32_t x = 20261216;
+  for (uint32_t i = 0; i < N; i++) {
+    x = x * 1664525u + 1013904223u;
+    intp[i] = x;
+  }
+  for (uint32_t i = 0; i < 4 * N; i++) {
+    x = x * 1664525u + 1013904223u;
+    bytep[i] = (uint8_t)(x >> 24);
+  }
+  for (uint32_t i = 0; i < T; i++) {
+    x = x * 1664525u + 1013904223u;
+    tablep[i] = x;
+  }
+
+  /* every arrangement of the components at the four byte places: alpha at the place left, or no alpha */
+  unsigned arrangements = 0;
+  for (unsigned r = 0; r < 4; r++) {
+    for (unsigned g = 0; g < 4; g++) {
+      for (unsigned b = 0; b < 4; b++) {
+        if (r == g || r == b || g == b) continue;
+        unsigned shift[4] = {8 * r, 8 * g, 8 * b, 8 * (6 - r - g - b)};
+        for (int alpha = 0; alpha <= 1; alpha++) {
+          uint32_t shifts = shift[0] | shift[1] << 8 | shift[2] << 16 | (alpha ? shift[3] : (uint32_t)BDJ_PIXELS_NO_ALPHA) << 24;
+          for (unsigned src_bytes = 0; src_bytes <= 1; src_bytes++) {
+            memset(outp, 0x5a, 4 * N);
+            int32_t c = bdj_pixels_direct(out, 7, src_bytes ? bytes : ints, 5, N - 7, shifts, src_bytes ? BDJ_PIXELS_BYTES : 0);
+            if (c != BDJ_KERNEL_OK) fail("a direct conversion was refused", arrangements);
+            for (uint32_t i = 0; i < N; i++) {
+              uint32_t w = i < 7 ? 0x5a5a5a5au : ref_direct(src_bytes ? bytep[i - 2] : intp[i - 2], shift, alpha);
+              if (outp[i] != w) {
+                fail("a direct conversion differs from the reference", arrangements);
+                break;
+              }
+            }
+            arrangements++;
+          }
+        }
+      }
+    }
+  }
+  /* shifts that are not byte places: 1, 4, 13 and 24 */
+  {
+    unsigned shift[4] = {13, 4, 1, 24};
+    if (bdj_pixels_direct(out, 0, ints, 0, N, 13 | 4 << 8 | 1 << 16 | 24u << 24, 0) != BDJ_KERNEL_OK) fail("a direct conversion at odd places was refused", 0);
+    for (uint32_t i = 0; i < N; i++) {
+      if (outp[i] != ref_direct(intp[i], shift, 1)) {
+        fail("a direct conversion at odd places differs from the reference", i);
+        break;
+      }
+    }
+  }
+
+  /* tables */
+  static const int32_t masks[] = {0, 1, 255, T - 1};
+  for (unsigned k = 0; k < 4; k++) {
+    for (unsigned src_bytes = 0; src_bytes <= 1; src_bytes++) {
+      if (bdj_pixels_indexed(out, 0, src_bytes ? bytes : ints, 3, N - 3, table, masks[k], src_bytes ? BDJ_PIXELS_BYTES : 0) != BDJ_KERNEL_OK) fail("a table conversion was refused", k);
+      for (uint32_t i = 0; i < N - 3; i++) {
+        uint32_t p = src_bytes ? bytep[i + 3] : intp[i + 3];
+        if (outp[i] != tablep[p & (uint32_t)masks[k]]) {
+          fail("a table conversion differs from the reference", k);
+          break;
+        }
+      }
+    }
+  }
+
+  /* an int[] converted in place, one element either way, and through a table that is the array itself */
+  unsigned in_place = 0;
+  for (int shift_by = -1; shift_by <= 1; shift_by++) {
+    for (unsigned which = 0; which < 2; which++) {
+      for (uint32_t i = 0; i < N; i++) {
+        x = x * 1664525u + 1013904223u;
+        intp[i] = want[i] = x;
+      }
+      int32_t dst_at = 2 + shift_by, src_at = 2, count = 200;
+      int32_t c = which == 0 ? bdj_pixels_direct(ints, dst_at, ints, src_at, count, 16 | 8 << 8 | 0 << 16 | 24u << 24, 0)
+                             : bdj_pixels_indexed(ints, dst_at, ints, src_at, count, ints, 255, 0);
+      if (c != BDJ_KERNEL_OK) fail("a conversion in place was refused", in_place);
+      static const unsigned argb[4] = {16, 8, 0, 24};
+      for (int32_t k = 0; k < count; k++) want[dst_at + k] = which == 0 ? ref_direct(want[src_at + k], argb, 1) : want[want[src_at + k] & 255u];
+      if (memcmp(intp, want, 4 * N) != 0) fail("a conversion in place differs from the reference", in_place);
+      in_place++;
+    }
+  }
+
+  /* PNG rows */
+  unsigned rows = 0;
+  static const int32_t incs[] = {1, 2, 4, 8, -1, -3, 0};
+  for (unsigned kind = 0; kind < 3; kind++) {
+    uint32_t k_id = kind == 0 ? BDJ_PNG_ROW_RGBA : kind == 1 ? BDJ_PNG_ROW_RGB : BDJ_PNG_ROW_BYTES;
+    uint32_t step = kind == 0 ? 4 : kind == 1 ? 3 : 1;
+    for (unsigned j = 0; j < sizeof incs / sizeof incs[0]; j++) {
+      for (unsigned t = 0; t < 3; t++) {
+        int32_t inc = incs[j], count = 300, spos = 5;
+        int32_t at = inc < 0 ? 1000 : 3;
+        /* the transparent colour: none, 0, or the colour of the row's third pixel */
+        uint32_t s3 = (uint32_t)spos + 2 * step;
+        int32_t transparent = t == 0 ? -1 : t == 1 ? 0 : (int32_t)((uint32_t)bytep[s3] << 16 | (uint32_t)bytep[s3 + 1] << 8 | bytep[s3 + 2]);
+        if (kind == 2) {
+          /* into itself: the row's bytes copied forward or back over themselves */
+          memcpy(want8, bytep, 4 * N);
+          for (int32_t k = 0; k < count; k++) want8[at + k * inc] = want8[spos + k];
+          if (bdj_png_row(k_id, bytes, spos, bytes, at, inc, count, transparent) != BDJ_KERNEL_OK) fail("a byte row was refused", rows);
+          if (memcmp(bytep, want8, 4 * N) != 0) fail("a byte row copied into itself differs from the reference", rows);
+        } else {
+          memcpy(want, outp, 4 * N);
+          for (int32_t k = 0; k < count; k++) {
+            const uint8_t *q = bytep + spos + (uint32_t)k * step;
+            uint32_t v = kind == 0 ? (uint32_t)q[3] << 24 | (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2] : (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2];
+            if (kind == 1 && v != (uint32_t)transparent) v |= 0xff000000u;
+            want[at + k * inc] = v;
+          }
+          if (bdj_png_row(k_id, bytes, spos, out, at, inc, count, transparent) != BDJ_KERNEL_OK) fail("a PNG row was refused", rows);
+          if (memcmp(outp, want, 4 * N) != 0) fail("a PNG row differs from the reference", rows);
+        }
+        rows++;
+      }
+    }
+  }
+
+  /* forged arguments (struct pixels_case) */
+  static struct pixels_case cases[80];
+  unsigned n = 0;
+  const uint32_t ARGB = 16 | 8 << 8 | 0 << 16 | 24u << 24;
+  /* bdj_pixels_direct(dst, dst_at, src, src_at, count, shifts, flags) as {0, a, b, c, d, e, f, -, h} */
+  cases[n++] = (struct pixels_case){0, 0, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, 0, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, floats, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, floats, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, bytes, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, bytes, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, ARGB, 0, BDJ_PIXELS_BYTES, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, booleans, 0, 1, ARGB, 0, BDJ_PIXELS_BYTES, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, forged, 0, 1, ARGB, 0, BDJ_PIXELS_BYTES, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, tobj, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, top, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out + 8, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, BDJ_STREAM_ARENA, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, ARGB, 0, 2, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 25, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 25u << 8, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 25u << 16, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 25u << 24, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 254u << 24, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 255u, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, -1, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, -1, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, -1, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 1, ints, 0, N, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 1, N, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, INT32_MAX, ints, 0, 2, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, INT32_MAX, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 0, bytes, 0, N + 1, ARGB, 0, BDJ_PIXELS_BYTES, BDJ_KERNEL_BAD_RANGE};
+  /* bdj_pixels_indexed(dst, dst_at, src, src_at, count, table, mask, flags) as {1, a, b, c, d, e, f, g, h} */
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, floats, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, bytes, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, tobj, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){1, out, 0, booleans, 0, 1, table, 0, BDJ_PIXELS_BYTES, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, table, -1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, table, T, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, table, INT32_MAX, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, table, INT32_MIN, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, INT32_MAX, table, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, table, 0, 0x100, BDJ_KERNEL_BAD_ARGUMENT};
+  /* bdj_png_row(kind, row, spos, out, at, col_inc, count, 0) as {2, kind, spos, row, at, col_inc, out, count} */
+  const uint32_t RGBA = BDJ_PNG_ROW_RGBA, RGB = BDJ_PNG_ROW_RGB, BYTES = BDJ_PNG_ROW_BYTES;
+  cases[n++] = (struct pixels_case){2, 0, 0, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){2, 134, 0, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){2, RGBA | 0x100u, 0, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){2, 0, 0, 0, 0, 1, 0, 1, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){2, RGBA, 0, bytes, 0, 1, bytes, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, BYTES, 0, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, BYTES, 0, bytes, 0, 1, booleans, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, BYTES, 0, bytes, 0, 1, forged, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, floats, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, out, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, forged, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, booleans, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, 0, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, 1, floats, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, 1, top, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, -1, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, 1, out, -1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, 1, out, INT32_MIN, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGBA, 1, bytes, 0, 1, out, N, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGBA, 0, bytes, 0, 0, out, INT32_MAX, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, INT32_MAX, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, -1, 1, out, 1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, N, 1, out, 1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, 2, out, 2049, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 10, -1, out, 12, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, INT32_MAX, out, 2, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, N - 1, INT32_MIN, out, 2, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, BYTES, 0, bytes, 0, 0x40000000, bytes, 5, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, BYTES, 0, bytes, INT32_MAX, 1, bytes, 2, 0, BDJ_KERNEL_BAD_RANGE};
+  const unsigned CASES = n;
+  uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
+  uint8_t area[BDJ_RESULT_BYTES];
+  memcpy(area, block + BDJ_HEAP_RESULT, sizeof area);
+  unsigned refused = 0;
+  for (unsigned k = 0; k < CASES; k++) {
+    const struct pixels_case *q = &cases[k];
+    bdj_trace_max = 0;
+    int32_t c = q->which == 0 ? bdj_pixels_direct(q->a, q->b, q->c, q->d, q->e, q->f, q->h)
+              : q->which == 1 ? bdj_pixels_indexed(q->a, q->b, q->c, q->d, q->e, q->f, q->g, q->h)
+                              : bdj_png_row(q->a, q->c, q->b, q->f, q->d, q->e, q->g, 0);
+    if (bdj_trace_max >= top) fail("a pixel kernel read or wrote at or past the top", k);
+    if (c != q->code) fail("a pixel kernel handed a forged argument answered the wrong code", k);
+    else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused pixel kernel wrote the result area", k);
+    else refused++;
+  }
+  if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused pixel kernel changed the block", 0);
+  if (failures == 0) {
+    printf("native-check: pixels: %u direct conversions (every arrangement of byte components, int[] and byte[]) and the odd places, 8 table conversions, %u conversions in place and %u PNG rows (one into itself for each byte row) as the reference; %u forged arrays, kinds, shifts and ranges refused with their codes, the block unchanged, no access at or past the top\n", arrangements, in_place, rows, refused);
+  }
+  free(want);
+  free(want8);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 int main(void) {
   /* 8-aligned, zeroed, laid out as Block lays out a new block of MAX_BYTES at most, all of it there from the start */
   block = calloc(1, MAX_BYTES);
@@ -2144,6 +2435,7 @@ int main(void) {
   check_kernels(first);
   check_streams(first);
   check_drawing(first);
+  check_pixels(first);
   check_fmod();
 
   static uint32_t at_of[LIVE], n_of[LIVE];

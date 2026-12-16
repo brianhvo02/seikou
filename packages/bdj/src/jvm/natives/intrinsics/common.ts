@@ -10,7 +10,7 @@ import type { JClass, JField, JMethod } from '../../loader';
 import { monitorOf } from '../../object';
 import type { JThread } from '../../threads';
 import type { Jvm } from '../../jvm';
-import type { JObject, JValue } from '../../values';
+import type { JArray, JObject, JValue } from '../../values';
 
 /** An intrinsic's answer when the bytecode must run instead. */
 export const DECLINE: unique symbol = Symbol('decline');
@@ -63,6 +63,18 @@ export interface ClassLibraryHelpers {
   rectangleIntersection?: (clip: JObject, x: number, y: number, w: number, h: number, out: Span) => boolean;
   /** By class-library class name: that class's getRGB(int) as a function of the pixel, or null where it could throw. */
   readonly pixelConverters: Map<string, (cm: JObject) => ((pixel: number) => number) | null>;
+  /**
+   * By class-library class name: for a model of that class whose getRGB(int) is a shift and a mask of 255 per
+   * component, the shifts packed as the C module's pixel kernel takes them (red | green << 8 | blue << 16 | alpha << 24,
+   * alpha PIXELS_NO_ALPHA without one); null for any other model of the class.
+   */
+  readonly pixelShifts: Map<string, (cm: JObject) => number | null>;
+  /**
+   * Packs `count` pixels of a defiltered PNG row in the C module (kernels.ts kernelPngRow: kind PNG_ROW_RGBA,
+   * PNG_ROW_RGB or PNG_ROW_BYTES, pixel k from `row[spos + k * step]` to `out[at + k * colInc]`); true when it did,
+   * false (nothing written) when C refused. Set by a JVM on the C module; absent otherwise.
+   */
+  packPngRow?: (kind: number, row: JArray, spos: number, out: JArray, at: number, colInc: number, count: number, transparent: number) => boolean;
 }
 
 /** The slot of an instance field found from `cls` as getfield resolves it. */

@@ -123,8 +123,8 @@ compiled with `FP_CONTRACT OFF` and the file refuses to build unless floats are 
 
 This file is derived from libbluray, as `intrinsics/graphics.ts` is: LGPL-2.1-or-later, with the porting and
 copyright lines and an entry in `packages/bdj/NOTICE`. So is the plane copy below, which derives from
-`graphics-plane.ts`. `npm run licence-check` reads only TypeScript paths from a NOTICE today and learns the native
-directory's C files as part of this work.
+`graphics-plane.ts`. `npm run licence-check` reads the native directory's C files from a NOTICE as well as its
+TypeScript paths.
 
 **Pixels through a colour model** (`BDImageConsumer.setPixels` hook). TypeScript looks at the model once per call. Two
 cases go to C: a `DirectColorModel` in sRGB, not premultiplied, whose masks are each eight contiguous bits with a
@@ -139,6 +139,26 @@ path (palette indices and grey: a copy), each with the interlace pass's output s
 TypeScript. The hook stays in `bdj-classlib` and still sets the decoder's locals as it leaves; it reaches the C
 function through a helper, as the drawing intrinsic reaches `Rectangle.intersection`. Written from the PNG
 specification, not from the class library's row loop.
+
+As built (`pixels.c`, LGPL-3.0-or-later): `bdj_pixels_direct` takes the four shifts packed in one word (alpha
+`PIXELS_NO_ALPHA` for a model without one; any other shift above 24 is refused) and `bdj_pixels_indexed` the table and
+its mask (refused unless from 0 to below the table's length), each with `PIXELS_BYTES` for a `byte[]` of pixels;
+`bdj_png_row` takes the kind (`PNG_ROW_RGBA` 70, `PNG_ROW_RGB` 66, `PNG_ROW_BYTES` 8), the row's start, and the first
+pixel and column step in the output, either sign, and checks the first and last pixel and the last sample in 64 bits.
+A byte array is told from a `boolean[]` (the same element size) by the class flag the tables already set,
+`CLASS_IS_BOOLEAN_ARRAY`, which the array check refuses wherever bytes are read: no hook hands one, and a `boolean[]`
+keeps only its low bit, so taking one would read what Java could never store. Each export writes in its hook's order,
+reading each element just before its pixel is written, so that an `int[]` converted in place (or a byte row copied into
+itself) comes out as the TypeScript leaves it. The `DirectColorModel`'s shifts come from `directShifts` in
+`bdj-classlib` (`ClassLibraryHelpers.pixelShifts`), which answers only for an sRGB model that is not premultiplied
+whose components are each a mask of `0xff << offset` with a scale factor of exactly 1; the `IndexColorModel`'s table is
+the engine's own (`pixelKernel`). `setPixels` calls C once a row, with the loop's own stepping, after its bounds loop
+has checked every row: the arrays, model and ranges C checks are those it has checked, so only a first call can be
+refused (then the TypeScript converts every row), and a later refusal is an internal error. `produceImage`'s hook calls
+C once a row, through `ClassLibraryHelpers.packPngRow`, which the `Jvm` sets when it has a module. In the class
+library as it is, palette and grey rows at 8 bits reach that hook with both of the decoder's pixel arrays set, which
+the hook has always declined (the bytecode runs them); its byte path, and C's for it, serve a decoder with only the
+byte array.
 
 **CRC and Adler** (`PNGImageDecoder.update_crc`, and inside the inflater). zlib's `crc32` and `adler32`.
 `update_crc` runs the class's own table with no inversion at either end, so it calls zlib's as `~crc32(~c, …)`, and
@@ -326,3 +346,30 @@ the C call; its cause is not known. BDJ_DISC_B's `ok` change is still mostly nat
 The default TypeScript mode, which never calls the drawing kernels (`sh tools/bdj-bench/run-jsc.sh`, three
 alternating runs): warm medians 1,376, 1,419 and 1,379 ms before, 1,371, 1,407 and 1,369 ms after; cold 423, 433 and
 423 ms before, 426, 428 and 422 ms after.
+
+**Pixels and PNG rows.** On the Mac host, JavaScriptCore's JIT off, Java on the C loop, medians of three runs
+alternating with the code before them:
+
+| | before | after |
+|---|---|---|
+| BDJ_DISC_A, Java time to the first playlist | 4,328 ms | 3,009 ms |
+| BDJ_DISC_B, Java time to the first playlist | 1,919 ms | 1,898 ms |
+| BDJ_DISC_B, Java time of the `ok` change | 2,864 ms | 1,307 ms |
+| `setPixels` hook's own time, BDJ_DISC_A to the first playlist (3,041 calls) | 1,186 ms | 15.8 ms |
+| `produceImage` hook's own time, the same (3,041 calls) | 236 ms | 8.0 ms |
+| `setPixels`, BDJ_DISC_B's `ok` change (3,442 calls) | 1,303 ms | 19.9 ms |
+| `produceImage`, the same | 258 ms | 8.9 ms |
+
+The `ok` change misses its goal of 1,000 ms. Of its 1,307 ms, `Libbluray.updateGraphicN` (the plane copy, a later
+item) is about 400 ms; `Object.notifyAll` and `Object.wait` about 180 ms; `Inflater.inflateBytes` about 76 ms;
+`drawSpanN` 36 ms and `drawImageN` 19 ms; the two hooks' exits about 30 ms each (the C calls are a third of that); the
+rest is bytecode spread thin (the action queue and its watchdog, `StringBuffer.append`, `String.intern`).
+
+`drawSpanN(IIII)`'s own time with the span paths reading the arrays' lengths and building views only for the
+TypeScript fallback: 144 ms to the first playlist on BDJ_DISC_A after, 136 ms before (about 28,000 calls on each; per
+call 5.2 and 4.6 µs, within the spread of the profiled runs). The views were not the cause of the rise the drawing
+kernels brought, which remains unexplained.
+
+The default TypeScript mode, which never calls the pixel kernels (`sh tools/bdj-bench/run-jsc.sh`, three
+alternating runs): warm medians 1,390, 1,341 and 1,339 ms before, 1,354, 1,335 and 1,355 ms after; cold 429, 414 and
+416 ms before, 415, 411 and 417 ms after.

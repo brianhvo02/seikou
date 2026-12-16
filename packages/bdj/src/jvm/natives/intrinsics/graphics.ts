@@ -128,15 +128,18 @@ const drawSpanColor: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   length = span.width;
   const dirty = getRef(self, g.dirty);
   if (!canAddDirty(t, dirty)) return DECLINE;
-  const data = ints(buf);
+  // the array's length, not a view of it: on the C module the view is only made when C refuses
   const start = (Math.imul(y, getInt(self, g.width)) + x) | 0;
-  if (start < 0 || start + length > data.length) return DECLINE; // the bytecode throws partway
+  if (start < 0 || start + length > arrayLength(buf)) return DECLINE; // the bytecode throws partway
   const xor = getRef(self, g.xorColor);
   if (xor !== null) {
     const value = colorValueSlot(classOf(xor));
     if (value === null) return DECLINE;
     const v = getInt(xor, value) ^ rgb;
-    if (jvm.module === undefined || !kernelFill(jvm.module, buf, start, length, BLEND_XOR, v)) for (let i = 0; i < length; i++) data[start + i] ^= v;
+    if (jvm.module === undefined || !kernelFill(jvm.module, buf, start, length, BLEND_XOR, v)) {
+      const data = ints(buf);
+      for (let i = 0; i < length; i++) data[start + i] ^= v;
+    }
     addDirty(dirty, span);
     return undefined;
   }
@@ -145,15 +148,16 @@ const drawSpanColor: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   const c = compositeSlots(classOf(composite));
   switch (getInt(composite, c.rule)) {
     case CLEAR:
-      data.fill(0, start, start + length);
+      ints(buf).fill(0, start, start + length);
       break;
     case SRC:
       rgb = applyComposite(rgb, getFloat(composite, c.extraAlpha));
-      if (jvm.module === undefined || !kernelFill(jvm.module, buf, start, length, BLEND_SRC, rgb)) data.fill(rgb, start, start + length);
+      if (jvm.module === undefined || !kernelFill(jvm.module, buf, start, length, BLEND_SRC, rgb)) ints(buf).fill(rgb, start, start + length);
       break;
     case SRC_OVER:
       rgb = applyComposite(rgb, getFloat(composite, c.extraAlpha));
       if (jvm.module === undefined || !kernelFill(jvm.module, buf, start, length, BLEND_SRC_OVER, rgb)) {
+        const data = ints(buf);
         for (let i = start; i < start + length; i++) data[i] = alphaBlend(data[i]!, rgb);
       }
       break;
@@ -172,9 +176,10 @@ const drawSpanPixels: IntrinsicFn = (jvm, t, m: JMethod, stack, base) =>
  */
 function spanPixels(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number, y: number, length: number, srcArr: JObject | null, srcOffset: number, flipX: boolean, dry: boolean): undefined | typeof DECLINE {
   if (srcArr === null) return DECLINE;
-  const src = ints(srcArr);
+  // lengths, not views: on the C module the views are only made when C refuses
+  const srcLength = arrayLength(srcArr);
   // avoid overreading source
-  if (((srcOffset + length) | 0) > src.length) length = (length - ((((srcOffset + length) | 0) - src.length) | 0)) | 0;
+  if (((srcOffset + length) | 0) > srcLength) length = (length - ((((srcOffset + length) | 0) - srcLength) | 0)) | 0;
   // avoid underreading source
   if (srcOffset < 0) {
     length = (length + srcOffset) | 0;
@@ -192,9 +197,8 @@ function spanPixels(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number,
   length = span.width;
   const dirty = getRef(self, g.dirty);
   if (!canAddDirty(t, dirty)) return DECLINE;
-  const data = ints(buf);
   const dst = (Math.imul(y, getInt(self, g.width)) + x) | 0;
-  if (dst < 0 || dst + length > data.length) return DECLINE; // the bytecode throws partway
+  if (dst < 0 || dst + length > arrayLength(buf)) return DECLINE; // the bytecode throws partway
   const xor = getRef(self, g.xorColor);
   let rule = 0;
   let extraAlpha = 0;
@@ -211,7 +215,7 @@ function spanPixels(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number,
     extraAlpha = getFloat(composite, c.extraAlpha);
   }
   const readsSrc = xor !== null || rule === SRC || rule === SRC_OVER;
-  if (readsSrc && (srcOffset < 0 || srcOffset + length > src.length)) return DECLINE;
+  if (readsSrc && (srcOffset < 0 || srcOffset + length > srcLength)) return DECLINE;
   if (dry) return undefined;
   if (jvm.module !== undefined && readsSrc) {
     const op = (xor !== null ? BLEND_XOR : rule === SRC ? BLEND_SRC : BLEND_SRC_OVER) | (flipX ? BLEND_FLIP_X : 0);
@@ -220,6 +224,8 @@ function spanPixels(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number,
       return undefined;
     }
   }
+  const data = ints(buf);
+  const src = ints(srcArr);
   if (xor !== null) {
     if (flipX) for (let i = 0; i < length; i++) data[dst + length - 1 - i] ^= value ^ src[srcOffset + i]!;
     else for (let i = 0; i < length; i++) data[dst + i] ^= value ^ src[srcOffset + i]!;
