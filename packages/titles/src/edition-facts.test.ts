@@ -88,6 +88,30 @@ describe('regionOf with a country tag in a folder name', () => {
   });
 });
 
+describe('regionOf with the main title\'s languages', () => {
+  const eng = { discTitles: [{ lang: 'eng', name: 'x' }] };
+  const langs = (audio: string[], subtitles: string[]) => ({ languages: { audio, subtitles } });
+  it('is Japan for Japanese subtitles, whatever the audio', () => {
+    expect(regionOf([ev('m/a', { ...eng, ...langs(['eng', 'jpn'], ['jpn', 'eng']) })])).toBe('JP');
+    expect(regionOf([ev('m/a', langs(['jpn'], ['jpn']))])).toBe('JP');
+    expect(regionOf([ev('m/a', { ...eng, ...langs(['eng'], []) }), ev('m/b', { ...eng, ...langs(['eng'], ['jpn']) })])).toBe('JP');
+  });
+  it('is US for English with French or Spanish and nothing else', () => {
+    expect(regionOf([ev('m/a', langs(['eng', 'eng', 'fra', 'spa'], ['eng', 'fra', 'spa']))])).toBe('US');
+    expect(regionOf([ev('m/a', langs(['eng'], ['eng', 'spa']))])).toBe('US');
+  });
+  it('reads no country from Japanese audio alone, English alone or a wider set', () => {
+    expect(regionOf([ev('m/a', langs(['jpn', 'eng'], ['eng']))])).toBeNull();
+    expect(regionOf([ev('m/a', langs(['eng'], ['eng']))])).toBeNull();
+    expect(regionOf([ev('m/a', langs(['eng', 'fra', 'deu', 'ita', 'spa'], ['eng', 'fra', 'deu']))])).toBeNull();
+    expect(regionOf([ev('m/a', { ...eng, ...langs(['jpn', 'eng'], ['eng']) })])).toBe('US');
+  });
+  it('gives way to a folder tag and a Japanese catalogue number', () => {
+    expect(regionOf([ev('m/Lantern Road [UK]', langs(['eng'], ['jpn']))])).toBe('GB');
+    expect(regionOf([ev('m/a', { catalogueNumbers: ['TCBD-0567'], ...langs(['eng', 'fra'], ['eng', 'fra']) })])).toBe('JP');
+  });
+});
+
 describe('publisherOf', () => {
   it('names the publisher of the first known prefix', () => {
     expect(publisherOf(['ZZZZ-1', 'KAXA-1', 'PCXE-1234'])).toBe('Pony Canyon');

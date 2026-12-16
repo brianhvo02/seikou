@@ -89,17 +89,37 @@ function countryTags(segments: readonly string[]): Set<string> {
   return out;
 }
 
+/** The languages a North American disc carries beside English. */
+const NORTH_AMERICAN = new Set(['eng', 'fra', 'spa']);
+
 /**
- * The country a release is from: `JP` when a catalogue number has a known Japanese prefix; else the one country its
- * folder names are tagged with (`[JP]`, `.USA.`); else `JP` when the discs' only title language is `jpn` and `US` when
- * their title languages are `eng` alone (a guess: many discs made for other countries carry English titles only);
- * else null.
+ * The country the discs' own languages point to: `JP` when any carries Japanese subtitles (Japanese audio says
+ * nothing: a disc sold abroad keeps it), `US` when they carry English with French or Spanish and no other language;
+ * else null. A code that names no language (`und`, `zxx`) is passed over.
+ */
+function countryOfLanguages(evidence: readonly DiscEvidence[]): string | null {
+  const named = (codes: readonly string[]): string[] => codes.filter((c) => c !== 'und' && c !== 'zxx' && c !== 'mul');
+  const subtitles = new Set(evidence.flatMap((e) => named(e.languages?.subtitles ?? [])));
+  if (subtitles.has('jpn')) return 'JP';
+  const all = new Set([...subtitles, ...evidence.flatMap((e) => named(e.languages?.audio ?? []))]);
+  const northAmerican = all.has('eng') && (all.has('fra') || all.has('spa')) && [...all].every((l) => NORTH_AMERICAN.has(l));
+  return northAmerican ? 'US' : null;
+}
+
+/**
+ * The country a release is from, by the first of these that answers: `JP` for a catalogue number with a known Japanese
+ * prefix; the one country its folder names are tagged with (`[JP]`, `.USA.`); the country its discs' languages point to
+ * (Japanese subtitles, or English with French or Spanish alone); `JP` when the discs' only title language is `jpn` and
+ * `US` when their title languages are `eng` alone (a guess: many discs made for other countries carry English titles
+ * only); else null.
  * @internal
  */
 export function regionOf(evidence: readonly DiscEvidence[]): string | null {
   if (evidence.some((e) => e.catalogueNumbers.some(knownPrefix))) return 'JP';
   const tagged = countryTags(evidence.flatMap((e) => e.segments));
   if (tagged.size === 1) return [...tagged][0]!;
+  const spoken = countryOfLanguages(evidence);
+  if (spoken !== null) return spoken;
   const langs = new Set(evidence.flatMap((e) => e.discTitles.map((t) => t.lang)));
   if (langs.size !== 1) return null;
   const only = [...langs][0];
