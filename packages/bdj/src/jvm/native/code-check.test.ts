@@ -679,7 +679,8 @@ describe('checkStructure: the first two passes alone', () => {
     for (const bad of [input([0xfe, 0xb1]), input([0xa7, 0x00, 0x02, 0xb1]), input([0x1a + 3, 0xac], { maxLocals: 3 }), input([0x00, 0xb1], { handlers: [handler(0, 0, 1)] }), input([])]) {
       const v = checkStructure(bad);
       expect(v.ok).toBe(false);
-      expect(v).toEqual(checkCode(bad));
+      expect(v).toEqual({ ...checkCode(bad), of: bad });
+      expect(v.of).toBe(bad);
     }
   });
 

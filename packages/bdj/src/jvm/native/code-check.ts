@@ -315,16 +315,17 @@ export function checkCode(input: CodeInput): CodeVerdict {
  * depths itself (the bytecode verifier, which types every slot as it goes). Accepted: `starts` has a 1 at every pc an
  * instruction starts at (a copy the caller may keep and write), and `retTargets` is the ret targets bitmap (null when
  * the method has no jsr). A return instruction of another kind than the descriptor's passes here, as it does in
- * checkCode. Never throws.
+ * checkCode. Either answer keeps the method it judged as `of`, so that whoever is handed the answer can tell it is
+ * for the method in hand and not another's. Never throws.
  */
 export function checkStructure(
   input: CodeInput,
-): { readonly ok: true; readonly starts: Uint8Array; readonly retTargets: Uint32Array | null } | { readonly ok: false; readonly reason: string } {
+): ({ readonly ok: true; readonly starts: Uint8Array; readonly retTargets: Uint32Array | null } | { readonly ok: false; readonly reason: string }) & { readonly of: CodeInput } {
   try {
     const retTargets = check(input, [], false);
-    return { ok: true, starts: scratch.start.slice(0, input.code.length), retTargets };
+    return { ok: true, starts: scratch.start.slice(0, input.code.length), retTargets, of: input };
   } catch (e) {
-    if (e instanceof Reject) return { ok: false, reason: e.message };
+    if (e instanceof Reject) return { ok: false, reason: e.message, of: input };
     throw e;
   }
 }

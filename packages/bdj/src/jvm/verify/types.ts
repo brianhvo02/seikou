@@ -52,10 +52,17 @@ export type VerifyVerdict =
  * identity, never by name, since a name means different classes to different loaders.
  */
 export interface ClassInfo {
-  /** The internal name (`java/lang/String`), or an array type's descriptor (`[I`, `[Ljava/lang/String;`). */
+  /**
+   * The internal name (`java/lang/String`). Facts may hold an array class under its descriptor (`[I`), but the
+   * verifier never asks for one, and never takes one as a class or as a superclass.
+   */
   readonly name: string;
   readonly isInterface: boolean;
-  /** The superclass; null for `java/lang/Object` and for an opaque class. */
+  /**
+   * The superclass; null for `java/lang/Object` and for an opaque class, and for nothing else. A superclass is
+   * never an array type, an interface or an opaque class: the chain is one of classes with classes' names, and
+   * ends at Object.
+   */
   readonly superclass: ClassInfo | null;
   /** An array class's component when that is a class or an array; null otherwise. */
   readonly component: ClassInfo | null;
@@ -69,11 +76,20 @@ export interface ClassInfo {
   readonly opaque: boolean;
 }
 
-/** The facts about classes a verification asks for, as the method's own class loader would answer them. */
+/**
+ * The facts about classes a verification asks for, as the method's own class loader would answer them.
+ *
+ * The verifier does not take the shape of an answer on trust. Every class answered, by `lookup` or by
+ * `protectedIn`, is held with its chain of superclasses to what ClassInfo says of a name and a superclass, and
+ * `lookup`'s to the name asked; a method whose verification meets an answer that breaks it is refused as
+ * `structure`. Facts made from a running machine must therefore never give a class whose superclass is an array
+ * type (a class file whose super_class names one must not link) or an interface.
+ */
 export interface ClassFacts {
   /**
    * The class a name means to the method's loader (an internal name; the verifier takes array types apart itself and
-   * asks only for classes and interfaces), or `unloaded` when it must be loaded first. Never loads.
+   * asks only for classes and interfaces), or `unloaded` when it must be loaded first. The class answered has the
+   * name asked. Never loads.
    */
   lookup(name: string): ClassInfo | 'unloaded';
   /**

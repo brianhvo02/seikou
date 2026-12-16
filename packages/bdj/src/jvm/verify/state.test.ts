@@ -274,3 +274,60 @@ describe('ClassTable: types by number', () => {
     expect(short).toBeLessThan(200);
   });
 });
+
+describe('what the facts answer', () => {
+  const mk = (name: string, superclass: ClassInfo | null, extra: Partial<ClassInfo> = {}): ClassInfo => ({ name, isInterface: false, superclass, component: null, opaque: false, ...extra });
+  const OBJECT_INFO = mk('java/lang/Object', null);
+  const tableOf = (infos: readonly ClassInfo[]): ClassTable => {
+    const by = new Map<string, ClassInfo>([[OBJECT_INFO.name, OBJECT_INFO], ...infos.map((i) => [i.name, i] as const)]);
+    return new ClassTable({ lookup: (name) => by.get(name) ?? 'unloaded', protectedIn: () => null });
+  };
+
+  it('is not refused while it has the shape of classes', () => {
+    const { classes } = table();
+    mergeWord(classes.word('p/Small'), classes.word('p/Long'), classes);
+    assignableName('p/Small', 'p/Number', classes);
+    mergeWord(classes.word('p/Gone'), classes.word('p/Runnable'), classes);
+    expect(classes.refused).toBeNull();
+  });
+
+  it('never makes an array type of a superclass: the merge is refused, and is Object at most', () => {
+    for (const array of ['[I', '[Lp/Q;', '[[J']) {
+      const named = mk(array, OBJECT_INFO);
+      const classes = tableOf([named, mk('p/X', named), mk('p/W', named)]);
+      const merged = mergeWord(classes.word('p/X'), classes.word('p/W'), classes);
+      expect(classes.refused, array).not.toBeNull();
+      expect(merged === 0 || merged === classes.object, array).toBe(true);
+      expect(classes.needed).toBeNull();
+    }
+  });
+
+  it('never takes a class the caller hands it for an array type', () => {
+    const named = mk('[I', OBJECT_INFO);
+    const classes = tableOf([]);
+    expect(assignable(classes.word('[I'), named, classes)).toBe(false);
+    expect(classes.refused).not.toBeNull();
+    const again = tableOf([]);
+    expect(again.wordOf(named)).toBe(again.object);
+    expect(again.refused).not.toBeNull();
+    expect(again.wordOf(mk('p/K', OBJECT_INFO))).toBe(again.word('p/K'));
+  });
+
+  it('refuses a chain that does not end, without walking it for ever, and one with an interface or an opaque class on it', () => {
+    const loop: { -readonly [K in keyof ClassInfo]: ClassInfo[K] } = mk('p/Loop', null);
+    loop.superclass = loop;
+    for (const up of [loop, mk('p/I', OBJECT_INFO, { isInterface: true }), mk('p/Gone', null, { opaque: true }), mk('p/Rootless', null)]) {
+      const classes = tableOf([up, mk('p/X', up), mk('p/W', OBJECT_INFO)]);
+      expect(assignableName('p/X', 'p/W', classes), up.name).toBe('unloaded');
+      expect(classes.refused, up.name).not.toBeNull();
+      expect(classes.needed, up.name).toBeNull();
+    }
+  });
+
+  it('refuses a class answered under another name', () => {
+    const w = mk('p/W', OBJECT_INFO);
+    const classes = new ClassTable({ lookup: () => w, protectedIn: () => null });
+    expect(classes.lookup('p/X')).toBeNull();
+    expect(classes.refused).not.toBeNull();
+  });
+});

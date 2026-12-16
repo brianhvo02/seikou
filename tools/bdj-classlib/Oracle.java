@@ -62,9 +62,15 @@ public final class Oracle {
             return defineClass(name, b, 0, b.length);
         }
 
-        /** Defines the class file kept under `name`, without asking anything for the name first. */
+        /**
+         * Defines the class file kept under `name` without asking anything for the name first, and without giving
+         * the name: the JDK's own Java code refuses a name it will not have (NoClassDefFoundError, whatever the
+         * bytes are) before the VM reads a byte, and with no name given it is the VM that judges the class file.
+         */
         Class<?> define(String name) throws ClassNotFoundException {
-            return findClass(name);
+            byte[] b = bytes.get(name);
+            if (b == null) throw new ClassNotFoundException(name);
+            return defineClass(null, b, 0, b.length);
         }
     }
 
@@ -103,7 +109,8 @@ public final class Oracle {
         }
         try {
             // a name that is an array type's descriptor is never asked of a loader (Class.forName answers the array
-            // type itself), so a class file that claims one is defined directly: the verdict is what defining it throws
+            // type itself), so a class file that claims one is defined directly, with no name given: the verdict is
+            // what the VM throws for the bytes
             Class<?> c = main.startsWith("[") ? new CaseLoader(bytes).define(main) : Class.forName(main, false, new CaseLoader(bytes));
             Method run = null;
             for (Method m : c.getDeclaredMethods()) { // links the class

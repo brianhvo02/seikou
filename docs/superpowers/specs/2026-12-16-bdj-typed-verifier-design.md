@@ -763,7 +763,7 @@ On 2026-12-16.
   2 with a wrong return.
 - The corpus (`scripts/make-verify-corpus.ts`, `tests/bdj/verify/`): 233 cases in 237 class files (236 in 240 since the three cases of a class named as an array type, below), at versions 45,
   47, 49 and 51; 40 of them valid. HotSpot 8 under `-Xverify:all` (`tools/bdj-classlib/oracle.sh`) accepts 70 and
-  refuses 163 (166 of the 236: one more `ClassFormatError`, two more `NoClassDefFoundError`): 137 `VerifyError`, 6 `ClassFormatError`, 5 `NoClassDefFoundError`, 6 `IllegalAccessError`, 9
+  refuses 163 (166 of the 236: three more `ClassFormatError`): 137 `VerifyError`, 6 `ClassFormatError`, 5 `NoClassDefFoundError`, 6 `IllegalAccessError`, 9
   `IncompatibleClassChangeError` (the counts are `tests/bdj/verify/hotspot.json`'s). Version 45 is written as 45.3:
   HotSpot reads a 45.0 to 45.2 Code attribute with narrower fields and refuses the assembler's as malformed.
 - Verdicts the rules of section 7 should know of:
@@ -797,8 +797,8 @@ On 2026-12-16.
   less six cases of family `valid` that are subroutines) and all 182 agree, with no exception listed: 123 refused
   where HotSpot throws `VerifyError`, 54 accepted with it, 4 refused as `structure` where it throws
   `ClassFormatError`, 1 accepted where it throws `IllegalAccessError`. Since the three cases of a class named as an
-  array type joined them: 185 of 236 compared, all agreeing (5 `ClassFormatError` refused as `structure`, 2
-  `NoClassDefFoundError` refused as `structure`, mapped by case id).
+  array type joined them: 185 of 236 compared, all agreeing (7 `ClassFormatError` refused as `structure`, by the
+  one rule for malformed class files; no case is mapped by its id).
 - The class library (`tests/bdj/verify-library.test.ts`): 3,709 classes; **31,693 methods accepted, none refused**;
   427 methods of 90 classes that cannot link skipped; 31,693 + 427 = 32,120 (27,604 + 3,989 + 527). 793 missing
   classes named. Every class HotSpot accepted (3,706) that links here is accepted whole.
@@ -855,7 +855,27 @@ On 2026-12-16.
     (`descriptorSlots`) holds under another string object is compared whole at every call that names it: 21,000
     calls of one of 63,503 characters take 28 ms. That cache also grows with every distinct descriptor and is never
     emptied. `verifyCode` now takes the structural check's answer from a caller that has run it, so the pass need
-    not run twice.
+    not run twice. The answer keeps the method it judged, and `verifyCode` uses it only for that method (the
+    very code, constant pool and exception table arrays, the same sizes, descriptor and hooked gotos, `starts` as
+    long as the code); any other answer is passed over and the pass runs, so no method is typed on another's
+    structural guarantees.
+  - **What the facts answer is held to the shape of a class** (the fourth review: two legally named classes whose
+    superclass the facts named `[I` merged to `int[]`, and `aload_1; iconst_0; iaload` on the merged value was
+    accepted; not reachable through `jarFacts`, reachable once run-time facts exist, since `Loader.link` resolves
+    a `super_class` of `[I` to the array class). Every class the facts give is checked with its whole chain of
+    superclasses before anything is read from it (`ClassTable.admit`): it has the name asked for; unless opaque it
+    has a class's name (4.2.1), and is named `java/lang/Object` exactly when it has no superclass; an opaque class
+    has none; a superclass is neither opaque nor an interface; the chain does not come back to itself. A method
+    whose verification meets a class that breaks this is refused as `structure`. The routes a name the facts
+    answer took to a type or a comparison, each closed and tested: the common superclass of a merge (`wordOf` of
+    each chain entry, which also answers Object for an array's name whatever was admitted); `assignable`'s target
+    class, handed in by a caller; the chain of the method's class for the protected rule, whose array-named entry
+    made the facts be asked for an array type; the class `protectedIn` answers, whose name gave its package and
+    told Object for an array's `clone` (Object is now the class the loader gives for the name, by identity); a
+    class answered under another name than asked; a chain through an interface or an opaque class, or one that
+    never ends (which walked for ever). The protected rule still tells a package by the declaring class's name,
+    now a checked class name; the loader is not in `ClassInfo`. The walk is counted by the names' lengths; the
+    library's largest work count is unchanged at 95,783.
   - `new` counts `max_locals + sp` for its scan, so a method of 65,535 locals is refused for the budget after
     about 255 `new`s. The disc-library run must report any method this refuses.
   - `FRAME_BUDGET` is 4,194,304 words (16 MB) for one method: the number of leaders reached times
@@ -873,10 +893,15 @@ On 2026-12-16.
     `ClassLoader.defineClass` with a null name takes the file's. A class named `[I` made `this` an `int[]` to the
     verifier, which accepted `aload_0; iconst_0; iaload` in its instance method: a wrong accept from the first
     build, found by the third review. The verifier now refuses every method of a class whose name or superclass's
-    name is not a class name, as `structure`, and three corpus cases hold it to HotSpot (`class-named-int-array`
-    and `class-named-object-array`: `NoClassDefFoundError`, HotSpot will not define them; `superclass-named-array`:
-    `ClassFormatError`). The oracle defines a class file that claims an array's name directly, since
-    `Class.forName` answers such a name with the array type and never asks a loader. The check belongs at
+    name is not a class name, as `structure`, and three corpus cases hold it to HotSpot (`class-named-int-array`,
+    `class-named-object-array` and `superclass-named-array`: `ClassFormatError`, each for the bytes). The oracle
+    defines a class file that claims an array's name directly and with no name given: `Class.forName` answers
+    such a name with the array type and never asks a loader, and `defineClass` given the name throws
+    `NoClassDefFoundError` from the JDK's own Java code before the VM reads a byte, whatever the file holds (the
+    first recording of the two cases was that, and not HotSpot's verdict). Every other recorded verdict that is
+    no `VerifyError` was checked the same way: each is thrown by the VM as it defines or links the case's class,
+    or by the case's own method as it runs, none by the oracle's reflection, and each is the same with and
+    without a name given. The check belongs at
     definition, where a name that is refused never becomes a class at all.
   - **Loading constraints (7.5)** owe way 1 of 7.4's condition: a descriptor of a boot-jar member, reached from a
     class outside the boot jars (a reference or an override), that names a class the boot loader cannot load is a

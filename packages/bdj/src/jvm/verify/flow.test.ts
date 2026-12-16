@@ -15,7 +15,7 @@ import { parseClassFile } from '../classfile';
 import { checkStructure } from '../native/code-check';
 import { verifyInputOf } from './facts';
 import { WORK_BUDGET, verifyCode, verifyCodeCounted } from './flow';
-import type { ClassFacts, VerifyInput, VerifyVerdict } from './types';
+import type { ClassFacts, ClassInfo, VerifyInput, VerifyVerdict } from './types';
 
 const OBJ = 'java/lang/Object';
 const HIERARCHY = {
@@ -400,8 +400,28 @@ describe('verifyCode: the method\'s own class', () => {
       const input = raw(code, {});
       expect(verifyCode(input, FACTS, checkStructure(input)), String(code)).toEqual(verifyCode(input, FACTS));
     }
-    // the answer given is the one used: a refusal handed in is the verdict
-    expect(verifyCode(raw([RETURN], {}), FACTS, { ok: false, reason: 'pc 7: told so' })).toEqual({ ok: false, reason: 'structure', pc: 7, detail: 'pc 7: told so' });
+  });
+
+  it('does not trust the structural check\'s answer for another method', () => {
+    // goto 2 jumps into its own operands; three nops and a return of the same length are well formed
+    const bad = raw([GOTO, 0, 2, RETURN], {});
+    const good = raw([NOP, NOP, NOP, RETURN], {});
+    const own = verifyCode(bad, FACTS);
+    expect(own).toMatchObject({ ok: false, reason: 'structure' });
+    expect(verifyCode(bad, FACTS, checkStructure(good))).toEqual(own);
+    // a refusal made for another method is not this one's verdict
+    expect(accepted(verifyCode(good, FACTS, checkStructure(bad)))).toBe(true);
+    // an answer of another length, and one made by hand, are not used either
+    expect(verifyCode(raw([POP, RETURN], {}), FACTS, checkStructure(raw([RETURN], {})))).toEqual(verifyCode(raw([POP, RETURN], {}), FACTS));
+    expect(accepted(verifyCode(good, FACTS, { ok: false, reason: 'pc 7: told so' } as never))).toBe(true);
+    // the same code under another constant pool is another method: invokevirtual of constant 6, which is a method
+    // reference in one pool and a name in the other
+    const call = [ACONST_NULL, INVOKEVIRTUAL, 0, 6, RETURN];
+    const one = raw(call, {});
+    const other: VerifyInput = { ...one, cp: one.cp.map((e, i) => (i === 6 ? { tag: 'utf8', value: 'm' } : e)) as VerifyInput['cp'] };
+    expect(accepted(verifyCode(one, FACTS))).toBe(true);
+    expect(verifyCode(other, FACTS, checkStructure(one))).toEqual(verifyCode(other, FACTS));
+    expect(verifyCode(other, FACTS)).toMatchObject({ ok: false, reason: 'structure' });
   });
 });
 
@@ -611,5 +631,97 @@ describe('verifyCode: the work one method may cost', () => {
     // a long stored over the second half of another spoils the first for the handler: 0 lconst_0; 1 lstore_0; 2 nop;
     // 3 lconst_0; 4 lstore_1; 5 nop; 6 return; 7 (handler) pop; 8 lload_0
     expect(refused(verify([LCONST_0, LSTORE_0, NOP, LCONST_0, 0x40, NOP, RETURN, POP, LLOAD_0, POP2, RETURN], { handlers: [[2, 6, 7, null]], maxLocals: 3 }))).toEqual({ reason: 'wrong-type', pc: 8 });
+  });
+});
+
+describe('verifyCode: what the facts answer is held to the shape of a class', () => {
+  const mk = (name: string, superclass: ClassInfo | null, extra: Partial<ClassInfo> = {}): ClassInfo => ({ name, isInterface: false, superclass, component: null, opaque: false, ...extra });
+  const OBJECT_INFO = mk(OBJ, null);
+  /** Facts that answer each class under its own name, or under the names `as` gives; `asked` holds every name asked. */
+  const factsOf = (infos: readonly ClassInfo[], as: Readonly<Record<string, ClassInfo>> = {}, protectedIn: ClassFacts['protectedIn'] = () => null): ClassFacts & { asked: string[] } => {
+    const by = new Map<string, ClassInfo>([[OBJ, OBJECT_INFO], ...infos.map((i) => [i.name, i] as const), ...Object.entries(as)]);
+    const asked: string[] = [];
+    return { asked, protectedIn, lookup: (name) => (asked.push(name), by.get(name) ?? 'unloaded') };
+  };
+  const text = (value: string): { tag: 'utf8'; value: string } => ({ tag: 'utf8', value });
+  const CP: VerifyInput['cp'] = [
+    null, text('p/X'), { tag: 'class', name: 1 }, text('p/W'), { tag: 'class', name: 3 }, text('[I'), { tag: 'class', name: 5 }, text('clone'), text('()Ljava/lang/Object;'),
+    { tag: 'nat', name: 7, desc: 8 }, { tag: 'methodref', cls: 6, nat: 9 }, text(OBJ), { tag: 'class', name: 11 }, { tag: 'methodref', cls: 12, nat: 9 },
+  ] as VerifyInput['cp'];
+  const raw = (code: readonly number[], extra: Partial<VerifyInput> = {}): VerifyInput => ({
+    code: new Uint8Array(code), maxStack: 2, maxLocals: 2, handlers: [], argSlots: 1, desc: '(I)V', cp: CP,
+    className: 'p/Me', superName: OBJ, methodName: 'run', access: 0x0009, major: 49, ...extra,
+  });
+  /**
+   * Local 1 is a p/W on one path and a p/X on another, and `use` runs where they meet (the merge is queued before
+   * either path reaches it): 0 aconst_null; 1 astore_1; 2 iload_0; 3 ifeq 26; 6 iload_0; 7 ifeq 18; 10 aconst_null;
+   * 11 checkcast p/W; 14 astore_1; 15 goto 26; 18 aconst_null; 19 checkcast p/X; 22 astore_1; 23 goto 26; 26 aload_1.
+   */
+  const merged = (use: readonly number[]): VerifyInput =>
+    raw([ACONST_NULL, ASTORE_1, ILOAD_0, IFEQ, 0, 23, ILOAD_0, IFEQ, 0, 11, ACONST_NULL, CHECKCAST, 0, 4, ASTORE_1, GOTO, 0, 11, ACONST_NULL, CHECKCAST, 0, 2, ASTORE_1, GOTO, 0, 3, ALOAD_1, ...use, RETURN]);
+  const structure = { ok: false, reason: 'structure' };
+  const ME = mk('p/Me', OBJECT_INFO);
+
+  it('accepts the merge of two classes of an honest hierarchy, usable as their superclass and no more', () => {
+    const up = mk('p/Up', OBJECT_INFO);
+    const facts = factsOf([ME, up, mk('p/X', up), mk('p/W', up)]);
+    expect(accepted(verifyCode(merged([POP]), facts))).toBe(true);
+    expect(refused(verifyCode(merged([ICONST_0, IALOAD, POP]), facts))).toEqual({ reason: 'not-assignable', pc: 28 });
+  });
+
+  it('refuses a merge over a superclass named as an array type: the merged value would be an array', () => {
+    for (const [array, use] of [['[I', [ICONST_0, IALOAD, POP]], ['[Lp/Q;', [ARRAYLENGTH, POP]], ['[I', [POP]]] as const) {
+      const named = mk(array, OBJECT_INFO);
+      const facts = factsOf([ME, named, mk('p/X', named), mk('p/W', named)]);
+      expect(verifyCode(merged(use), facts), `${array} ${String(use)}`).toMatchObject(structure);
+      expect(facts.asked.filter((n) => n.startsWith('[')), array).toEqual([]);
+    }
+  });
+
+  it('refuses a superclass chain that is no chain of classes ending at Object', () => {
+    const iface = mk('p/I', OBJECT_INFO, { isInterface: true });
+    const gone = mk('p/Gone', null, { opaque: true });
+    const rootless = mk('p/Rootless', null);
+    const dotted = mk('p.Up', OBJECT_INFO);
+    const loop: { -readonly [K in keyof ClassInfo]: ClassInfo[K] } = mk('p/Loop', null);
+    loop.superclass = mk('p/Loop2', loop);
+    const second = mk(OBJ, OBJECT_INFO);
+    for (const up of [iface, gone, rootless, dotted, loop, second]) {
+      const facts = factsOf([ME, mk('p/X', up), mk('p/W', up)], { [up.name === OBJ ? 'p/Other' : up.name]: up });
+      expect(verifyCode(merged([POP]), facts), up.name).toMatchObject(structure);
+    }
+    // an opaque class has no superclass
+    expect(verifyCode(merged([POP]), factsOf([ME, mk('p/X', OBJECT_INFO, { opaque: true }), mk('p/W', OBJECT_INFO)]))).toMatchObject(structure);
+  });
+
+  it('refuses a class answered under another name than the one asked', () => {
+    const w = mk('p/W', OBJECT_INFO);
+    expect(verifyCode(merged([POP]), factsOf([ME, w], { 'p/X': w }))).toMatchObject(structure);
+    const array = mk('[I', OBJECT_INFO);
+    expect(verifyCode(merged([ICONST_0, IALOAD, POP]), factsOf([ME, w], { 'p/X': array }))).toMatchObject(structure);
+  });
+
+  it('refuses the protected rule\'s chain when a superclass of the method\'s class is named as an array type, and asks for no array', () => {
+    const named = mk('[I', OBJECT_INFO);
+    const sub = mk('q/Sub', named);
+    const facts = factsOf([sub, named]);
+    // aconst_null; invokevirtual [I.clone; pop; return, in a class whose superclass the facts name [I
+    const v = verifyCode(raw([ACONST_NULL, INVOKEVIRTUAL, 0, 10, POP, RETURN], { className: 'q/Sub', superName: 'p/Base' }), facts);
+    expect(v).toMatchObject(structure);
+    expect(facts.asked.filter((n) => n.startsWith('['))).toEqual([]);
+  });
+
+  it('holds the class a protected member is declared in to the same shape, and knows Object by the class, not its name', () => {
+    const base = mk('p/Base', OBJECT_INFO);
+    const sub = mk('q/Sub', base);
+    const input = (code: readonly number[]): VerifyInput => raw(code, { className: 'q/Sub', superName: 'p/Base' });
+    // aconst_null; checkcast [I; invokevirtual Object.clone; pop; return: an array's clone is public
+    const cloneArray = input([ACONST_NULL, CHECKCAST, 0, 6, INVOKEVIRTUAL, 0, 13, POP, RETURN]);
+    expect(accepted(verifyCode(cloneArray, factsOf([sub, base], {}, () => OBJECT_INFO)))).toBe(true);
+    // a class that only has Object's name is not Object: the rule holds, and an int[] is no q/Sub
+    expect(refused(verifyCode(cloneArray, factsOf([sub, base], {}, () => mk(OBJ, null))))).toEqual({ reason: 'protected', pc: 4 });
+    for (const declarer of [mk('[I', OBJECT_INFO), mk('p/Rootless', null), mk('p/D', mk('[I', OBJECT_INFO))]) {
+      expect(verifyCode(cloneArray, factsOf([sub, base], {}, () => declarer)), declarer.name).toMatchObject(structure);
+    }
   });
 });

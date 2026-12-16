@@ -33,6 +33,13 @@
  * instances, so a value of its type can only be null and is treated as null is: assignable to every reference type,
  * and merging with another class to that class. Only null or a value of an opaque class is assignable to it, which
  * is what keeps the type empty.
+ *
+ * What the facts answer is not trusted to have the shape of classes. A class's name becomes a type here (a merge
+ * names the common superclass; a class handed in is found by its name), so a class the facts gave under an array
+ * type's name, at any distance up a chain, would make an array of something that is none. Every class is held to
+ * the shape below (ClassTable.admit) where it enters, before anything is read from it or walked from it; when one
+ * breaks it, `refused` says so, every answer from then on means nothing, and the verification is to be given up as
+ * refused. No answer here depends on the facts being honest about a name.
  */
 
 import type { ClassFacts, ClassInfo } from './types';
@@ -78,6 +85,25 @@ export const wordPayload = (w: number): number => w & PAYLOAD_MASK;
 /** The internal name of the root class. */
 export const OBJECT = 'java/lang/Object';
 
+/**
+ * Whether `name` is a class's or interface's name in internal form (4.2.1): identifiers divided by slashes, none of
+ * them empty, with no `.`, `;` or `[` anywhere. An array type's descriptor is not one.
+ */
+export function legalClassName(name: string): boolean {
+  let segment = 0;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c === 0x2e || c === 0x3b || c === 0x5b) return false; // . ; [
+    if (c === 0x2f) {
+      if (segment === 0) return false;
+      segment = 0;
+    } else {
+      segment++;
+    }
+  }
+  return segment > 0;
+}
+
 /** Whether a type name is an array type's descriptor. */
 const isArrayName = (name: string): boolean => name.charCodeAt(0) === 0x5b; // [
 
@@ -108,15 +134,23 @@ const KIND_PRIMITIVE = 2;
  * The types one verification names. Each has an index, which a class word carries: equal names have equal indices,
  * and an array type's entry holds its component's, so types are compared and taken apart without reading a name.
  * The class the facts gave for a name is kept once asked. When an answer needs a class that is not loaded, `needed`
- * is set to its name and stays set: whoever asked reads it and gives up the verification.
+ * is set to its name and stays set: whoever asked reads it and gives up the verification. When the facts answer
+ * something that has not the shape of a class, `refused` is set and stays set, and the verification is given up as
+ * refused.
  */
 export class ClassTable {
   /** The class that must be loaded before the verification can go on; null while none is needed. */
   needed: string | null = null;
   /**
+   * Why the facts' answers cannot be used: a class they gave has not the shape `admit` holds every class to. Null
+   * while every answer had it. Once set, whatever the table and the functions over it answer means nothing (a
+   * look-up answers null, a merge 0 or Object, assignability `unloaded` or false, with `needed` left as it was).
+   */
+  refused: string | null = null;
+  /**
    * The work done over this table: a superclass stepped over, a pair of types merged and a type entered each count
-   * one, a dimension of two array types passed three, and a name read for the first time (entered, or asked of the
-   * facts) its length.
+   * one, a dimension of two array types passed three, and a name read for the first time (entered, asked of the
+   * facts, or checked as a class the facts gave) its length.
    */
   steps = 0;
   private readonly facts: ClassFacts;
@@ -134,6 +168,8 @@ export class ClassTable {
   private readonly indices = new Map<string, number>();
   /** Entries by the class the facts gave, for classes reached through a superclass and not by name. */
   private readonly byInfo = new Map<ClassInfo, number>();
+  /** The classes `admit` found well shaped, each with its whole chain of superclasses. */
+  private readonly admitted = new Set<ClassInfo>();
   /** The primitive types' entries by their descriptor's character. */
   private readonly primitives = new Map<number, number>();
   /** The word of `java/lang/Object`. */
@@ -232,21 +268,76 @@ export class ClassTable {
     return TAG_CLASS | this.arrayIndex(word & PAYLOAD_MASK);
   }
 
-  /** The class word of the name the facts gave `info` under: its own entry, found without reading the name again. */
+  private refuse(why: string): false {
+    this.refused ??= why;
+    return false;
+  }
+
+  /**
+   * Holds a class the facts gave, and every superclass above it, to the shape of a class; false, with `refused`
+   * set, when one has it not. `asked` is the name the facts were asked for, when they were asked by name: the class
+   * must have that name. A class that is not opaque has a class's name (4.2.1: never an array type's), and either
+   * is named `java/lang/Object` and has no superclass, or has one; an opaque class has none. A superclass, at any
+   * distance, is a class of that shape that is neither opaque nor an interface, so the chain is one of classes with
+   * classes' names, ends at a class named Object, and does end: a chain that comes back to itself is refused at the
+   * first class met twice. Each class is walked once a table, counted by its name's length.
+   */
+  admit(info: ClassInfo, asked: string | null): boolean {
+    if (this.refused !== null) return false;
+    if (asked !== null && info.name !== asked) return this.refuse(`the class answered for ${asked} has another name`);
+    if (this.admitted.has(info)) return true;
+    const walked = new Set<ClassInfo>();
+    let c: ClassInfo | null = info;
+    for (; c !== null && !this.admitted.has(c); c = c.superclass) {
+      if (walked.has(c)) return this.refuse(`the superclasses of ${info.name} come back to ${c.name}`);
+      walked.add(c);
+      const name = c.name;
+      this.steps += 1 + name.length;
+      if (c.opaque) {
+        if (c !== info) return this.refuse(`a superclass of ${info.name} is a class that cannot be loaded`);
+        if (c.superclass !== null) return this.refuse(`${name} cannot be loaded and has a superclass`);
+      } else {
+        if (c !== info && c.isInterface) return this.refuse(`a superclass of ${info.name} is an interface`);
+        if (!legalClassName(name)) return this.refuse(`a class of the chain of ${info.name} has a name that is no class name`);
+        if ((name === OBJECT) !== (c.superclass === null)) return this.refuse(`the superclasses of ${info.name} do not end at ${OBJECT}`);
+      }
+    }
+    // the walk met a class admitted before, with its chain: here it is a superclass
+    if (c !== null && c !== info && (c.opaque || c.isInterface)) return this.refuse(`a superclass of ${info.name} is no class that can be one`);
+    for (const w of walked) this.admitted.add(w);
+    return true;
+  }
+
+  /**
+   * The class word of the name the facts gave `info` under: its own entry, found without reading the name again.
+   * Never an array type's: for a class named as one, `refused` is set and the word is Object's.
+   */
   wordOf(info: ClassInfo): number {
     let index = this.byInfo.get(info);
     if (index === undefined) {
       index = this.word(info.name) & PAYLOAD_MASK;
+      if (this.kinds[index] !== KIND_CLASS) {
+        this.refuse('a class is named as an array type');
+        return this.object;
+      }
       this.byInfo.set(info, index);
     }
     return TAG_CLASS | index;
   }
 
-  /** The class the class word of a class or interface means; null, with `needed` set, when it is not loaded. */
+  /**
+   * The class the class word of a class or interface means, held to the shape of a class (`admit`); null when it
+   * is not loaded, with `needed` set, or when it or the word is not of that shape, with `refused` set.
+   */
   info(word: number): ClassInfo | null {
+    if (this.refused !== null) return null;
     const index = word & PAYLOAD_MASK;
     const had = this.infos[index]!;
     if (had !== null) return had;
+    if (this.kinds[index] !== KIND_CLASS) {
+      this.refuse('an array type is asked for as a class');
+      return null;
+    }
     const name = this.nameOf(word);
     this.steps += name.length;
     const info = this.facts.lookup(name);
@@ -254,11 +345,12 @@ export class ClassTable {
       this.needed ??= name;
       return null;
     }
+    if (!this.admit(info, name)) return null;
     this.infos[index] = info;
     return info;
   }
 
-  /** The class the name of a class or interface means; null, with `needed` set, when it is not loaded. */
+  /** The class the name of a class or interface means; null as `info` answers it. */
   lookup(name: string): ClassInfo | null {
     return this.info(this.word(name));
   }
@@ -266,7 +358,9 @@ export class ClassTable {
 
 /**
  * The nearest class both `a` and `b` are, as the word the table's loader gives that very class; 0, with `needed`
- * set, when a class must be loaded first.
+ * or `refused` set, when a class must be loaded first or the facts cannot be used. Both classes were admitted, so
+ * every class of either chain has a class's name: the word is never an array type's (`wordOf` answers Object for
+ * one all the same, which ends the walk there).
  */
 function commonSuperclass(a: ClassInfo, b: ClassInfo, classes: ClassTable): number {
   let da = 0;
@@ -295,7 +389,7 @@ function commonSuperclass(a: ClassInfo, b: ClassInfo, classes: ClassTable): numb
   return classes.object;
 }
 
-/** The merge of two different class words; 0, with `needed` set, when a class must be loaded first. */
+/** The merge of two different class words; 0, with `needed` or `refused` set, when a class must be loaded first or the facts cannot be used. */
 function mergeClasses(a: number, b: number, classes: ClassTable): number {
   classes.steps++;
   if (a === b) return a;
@@ -332,7 +426,8 @@ function mergeClasses(a: number, b: number, classes: ClassTable): number {
  * and a class give the class; two classes give their nearest common superclass (arrays by component; Object when
  * either is an interface; the other class when one is opaque); anything else, two different uninitialised objects
  * and two different return addresses included, gives T_TOP. When the answer needs a class that is not loaded,
- * `classes.needed` names it and the result means nothing.
+ * `classes.needed` names it and the result means nothing; so it is when the facts gave a class that has not the
+ * shape of one, and `classes.refused` says why.
  */
 export function mergeWord(a: number, b: number, classes: ClassTable): number {
   if (a === b) return a;
@@ -366,7 +461,8 @@ function assignableToInfo(from: number, to: ClassInfo, classes: ClassTable): boo
  * component (primitive components must be equal) and to no class but Object; otherwise `to` is looked up, and when
  * it is an interface the answer is yes; otherwise `from` is looked up, the answer is yes when it is opaque and no
  * when only `to` is, and otherwise its superclasses are walked. `unloaded`, with `classes.needed` naming the class,
- * when one of the two is not loaded.
+ * when one of the two is not loaded; and `unloaded` with `classes.refused` set when the facts gave a class that has
+ * not the shape of one.
  */
 export function assignableWord(from: number, to: number, classes: ClassTable): boolean | 'unloaded' {
   for (;;) {
@@ -394,13 +490,16 @@ export function assignableName(from: string, to: string, classes: ClassTable): b
 /**
  * Whether a slot of type `from` may be used as the loaded class `to` (4.10.1.2): null always; a class by
  * assignableWord's rules, with an interface target taken as Object; nothing else. `unloaded`, with `classes.needed`
- * naming the class, when the value's class must be loaded first.
+ * naming the class, when the value's class must be loaded first. `to` is held to the shape of a class as every
+ * class the facts give is: false, with `classes.refused` set, when it has it not (a class named as an array type
+ * is never taken for that array type).
  */
 export function assignable(from: number, to: ClassInfo, classes: ClassTable): boolean | 'unloaded' {
+  if (!classes.admit(to, null)) return false;
   if (from === T_NULL) return true;
   if ((from & TAG_MASK) !== TAG_CLASS) return false;
   const target = classes.wordOf(to);
+  if (classes.refused !== null) return false;
   if (from === target || target === classes.object) return true;
-  if (classes.isArray(target)) return assignableWord(from, target, classes);
   return assignableToInfo(from, to, classes);
 }

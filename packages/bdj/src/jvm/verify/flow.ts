@@ -65,13 +65,20 @@
  *
  * The method's class and superclass must have class names (4.2.1): `this` is of the method's class, and a class
  * named `[I` would make it an array. Nothing checks the name where a class is defined, so it is checked here.
+ *
+ * The facts are not trusted to answer classes of a class's shape either. Every class they give, by name or as the
+ * class a protected member is declared in, is held to it with its whole chain of superclasses before anything is
+ * read from it (state.ts ClassTable.admit): the name asked, a class's name and never an array type's, a chain of
+ * classes that ends at Object. A method whose verification meets one that is not is refused as `structure`. So no
+ * superclass can become an array type at a merge, the protected rule's chain holds only classes, and nothing is
+ * accepted because the facts were honest about a name.
  */
 
 import type { CpEntry } from '../classfile';
 import { OPCODE_LENGTH, checkStructure, returnOpcode } from '../native/code-check';
 import {
   ClassTable, OBJECT, T_DOUBLE, T_DOUBLE2, T_FLOAT, T_INT, T_LONG, T_LONG2, T_NULL, T_TOP, T_UNINIT_THIS, assignableWord,
-  isClassWord, isReturnWord, isUninitWord, mergeWord, uninitWord, wordPayload,
+  isClassWord, isReturnWord, isUninitWord, legalClassName, mergeWord, uninitWord, wordPayload,
 } from './state';
 import type { ClassFacts, ClassInfo, VerifyInput, VerifyReason, VerifyVerdict } from './types';
 
@@ -150,24 +157,6 @@ const single = (w: number): boolean => w !== T_LONG && w !== T_LONG2 && w !== T_
 const anyReference = (w: number): boolean => w === T_NULL || w === T_UNINIT_THIS || isClassWord(w) || isUninitWord(w);
 /** Whether `name` is what a Class constant may hold: a class's internal name, or an array type's descriptor of at most 255 dimensions. */
 const validClassName = (name: string): boolean => (name.charCodeAt(0) === 0x5b ? /^\[{1,255}(?:[BCDFIJSZ]|L[^;[]+;)$/.test(name) : name.length > 0);
-/**
- * Whether `name` is a class's or interface's name in internal form (4.2.1): identifiers divided by slashes, none of
- * them empty, with no `.`, `;` or `[` anywhere. An array type's descriptor is not one.
- */
-function legalClassName(name: string): boolean {
-  let segment = 0;
-  for (let i = 0; i < name.length; i++) {
-    const c = name.charCodeAt(i);
-    if (c === 0x2e || c === 0x3b || c === 0x5b) return false; // . ; [
-    if (c === 0x2f) {
-      if (segment === 0) return false;
-      segment = 0;
-    } else {
-      segment++;
-    }
-  }
-  return segment > 0;
-}
 /** The run-time package of a class by its name (everything up to the last slash). */
 const packageOf = (name: string): string => name.slice(0, Math.max(0, name.lastIndexOf('/')));
 
@@ -177,7 +166,9 @@ const packageOf = (name: string): string => name.slice(0, Math.max(0, name.lastI
  * pure function of the method and of what `facts` answers; it loads nothing and never throws for bad input. jsr,
  * jsr_w and ret are refused as `unsupported` where the code can reach one. The structural check runs first, unless
  * the caller gives its answer for this very method as `checked` (the flow writes into that answer's `starts`, so it
- * serves one verification).
+ * serves one verification). An answer is used only when `checkStructure` made it from this method: the same code,
+ * constant pool and exception table (the very arrays), the same sizes, descriptor and hooked gotos. Any other
+ * answer is passed over and the check runs here, so no method is typed on another's structural guarantees.
  */
 export function verifyCode(input: VerifyInput, facts: ClassFacts, checked?: StructureVerdict): VerifyVerdict {
   return verifyCodeCounted(input, facts, checked).verdict;
@@ -185,6 +176,17 @@ export function verifyCode(input: VerifyInput, facts: ClassFacts, checked?: Stru
 
 /** What `checkStructure` answers: given to `verifyCode` by a caller that has run it on the same method already. */
 export type StructureVerdict = ReturnType<typeof checkStructure>;
+
+/** Whether the structural check's answer `checked` was made from the method `input` is. */
+function judged(checked: StructureVerdict, input: VerifyInput): boolean {
+  const of: unknown = checked.of;
+  if (typeof of !== 'object' || of === null) return false;
+  const m = of as Partial<VerifyInput>;
+  return (
+    m.code === input.code && m.cp === input.cp && m.handlers === input.handlers && m.maxStack === input.maxStack && m.maxLocals === input.maxLocals &&
+    m.argSlots === input.argSlots && m.desc === input.desc && m.hookedGotos === input.hookedGotos && (!checked.ok || checked.starts.length === input.code.length)
+  );
+}
 
 /**
  * `verifyCode`, with the work the flow did (WORK_BUDGET's unit; 0 for a method the structural check refused): what
@@ -197,7 +199,7 @@ export function verifyCodeCounted(input: VerifyInput, facts: ClassFacts, checked
     const which = legalClassName(input.className) ? 'superclass' : 'class';
     return { verdict: { ok: false, reason: 'structure', pc: 0, detail: `the method's ${which} has a name that is no class name` }, work: 0 };
   }
-  const structure = checked ?? checkStructure(input);
+  const structure = checked !== undefined && judged(checked, input) ? checked : checkStructure(input);
   if (!structure.ok) {
     const at = /\bpc (\d+)/.exec(structure.reason);
     return { verdict: { ok: false, reason: 'structure', pc: at === null ? 0 : Number(at[1]), detail: structure.reason }, work: 0 };
@@ -212,6 +214,8 @@ export function verifyCodeCounted(input: VerifyInput, facts: ClassFacts, checked
     else if (e instanceof Load) verdict = { ok: 'load', className: e.className };
     else throw e;
   }
+  // nothing is accepted over facts that were refused, wherever the flow was when they were
+  if (verdict.ok === true && classes.refused !== null) verdict = { ok: false, reason: 'structure', pc: 0, detail: classes.refused };
   return { verdict, work: spent.work + classes.steps };
 }
 
@@ -235,7 +239,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
   const fail = (reason: VerifyReason, detail: string): never => {
     throw new Refuse(reason, pc, detail);
   };
+  /** Gives up the verification: refused when the facts gave a class that has not the shape of one, else for the class that must be loaded. */
   const load = (): never => {
+    if (classes.refused !== null) fail('structure', classes.refused);
     throw new Load(classes.needed!);
   };
   /** Refuses the method once its work passes the budget. */
@@ -561,7 +567,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       if (superName !== null) {
         const me = classes.info(own) ?? load();
         for (let c = me.superclass; c !== null; c = c.superclass) {
+          // `me` was admitted with its chain: every superclass has a class's name, so no word here is an array type's
           const word = classes.wordOf(c);
+          if (classes.refused !== null) load();
           if (!chain.has(word)) chain.set(word, c);
           budget();
         }
@@ -591,6 +599,8 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         if (named === up) {
           const declarer = facts.protectedIn(named, ref.name, ref.desc, field);
           if (declarer !== null) {
+            // what the facts name as the declaring class is held to a class's shape before its name is read
+            if (!classes.admit(declarer, null)) load();
             spent.work += declarer.name.length;
             if (packageOf(declarer.name) !== ownPackage) {
               ref.declarer = declarer;
@@ -603,8 +613,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     }
     if (!ref.guarded || target === T_NULL) return;
     const declarer = ref.declarer!;
-    // an array's clone is public, though it is found as Object's protected one
-    if (!field && classes.isArray(target) && ref.name === 'clone' && ref.desc === '()Ljava/lang/Object;' && declarer.name === OBJECT) return;
+    // an array's clone is public, though it is found as Object's protected one: Object is the class the method's
+    // loader gives for the name, not any class that has the name
+    if (!field && classes.isArray(target) && ref.name === 'clone' && ref.desc === '()Ljava/lang/Object;' && declarer === (classes.info(OBJECT_WORD) ?? load())) return;
     const r = assignableWord(target, own, classes);
     if (r === 'unloaded') load();
     if (r === false) fail('protected', `a protected member of ${declarer.name} is used on ${classes.nameOf(target)}, which is not a ${className}`);
@@ -664,7 +675,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         }
       }
     }
-    if (classes.needed !== null) load();
+    if (classes.needed !== null || classes.refused !== null) load();
     if (kept[FLAGS] === 1 && thisInit === 0) {
       kept[FLAGS] = 0;
       changed = true;
@@ -772,7 +783,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
           }
         }
       }
-      if (classes.needed !== null) load();
+      if (classes.needed !== null || classes.refused !== null) load();
       if (changed && queued[h.handlerPc] === 0) {
         queued[h.handlerPc] = 1;
         work.push(h.handlerPc);
