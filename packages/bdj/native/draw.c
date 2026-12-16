@@ -1,0 +1,154 @@
+/*
+ * The C module's drawing kernels: libbluray's BDGraphicsBase span drawing over Java int[]s, for the drawSpanN and
+ * drawImageN intrinsics (packages/bdj/src/jvm/natives/intrinsics/graphics.ts, which keep every decision about the Java
+ * objects and hand these the arrays, offsets and the composite): bdj_blend draws rows of source pixels into a
+ * destination, bdj_fill one colour along a span. They compute what libbluray's Java computes, pixel for pixel,
+ * applyComposite's float step included, and write in the order the Java loop and graphics.ts write, so that a source
+ * that is the destination array reads each pixel as it stands at that moment.
+ *
+ * Derived from libbluray, src/libbluray/bdj/java/java/awt/BDGraphicsBase.java (alphaBlend, applyComposite, drawSpanN).
+ * Copyright (C) 2012  libbluray
+ * Copyright (C) 2012-2019  Petri Hintukainen <phintuka@users.sourceforge.net>
+ * Modified for Seikou (2026).
+ *
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ */
+
+#include <float.h>
+
+/* applyComposite's one float multiply must be rounded once, to float: no contraction, no wider evaluation. */
+#pragma STDC FP_CONTRACT OFF
+#if !defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD != 0
+#error "draw.c needs float arithmetic evaluated in float (FLT_EVAL_METHOD 0)"
+#endif
+
+/*
+ * BDGraphicsBase.applyComposite: the alpha scaled by the extra alpha in float, as Java (and graphics.ts, through
+ * Math.fround) computes it, and narrowed by Java's float-to-int (java_d2i: NaN 0, saturating), whose low 8 bits become
+ * the alpha. Everything else is unsigned: a signed shift past the sign is undefined in C.
+ */
+static inline uint32_t draw_composite(uint32_t rgb, float extra) {
+  float a = (float)(rgb >> 24) * extra;
+  return ((uint32_t)java_d2i((double)a) << 24) | (rgb & 0x00ffffffu);
+}
+
+/* |v| in 64 bits (INT32_MIN's too). */
+static inline int64_t llabs_i32(int32_t v) {
+  return v < 0 ? -(int64_t)v : (int64_t)v;
+}
+
+static inline uint32_t draw_min255(uint32_t v) {
+  return v < 255u ? v : 255u;
+}
+
+/* BDGraphicsBase.alphaBlend, line for line: every product stays below 2^25 and every division is of unsigned values. */
+static inline uint32_t draw_alpha_blend(uint32_t dest, uint32_t src) {
+  uint32_t as = src >> 24;
+  if (as == 0) return dest;
+  if (as == 255) return src;
+  uint32_t ad = dest >> 24;
+  if (ad == 0) return src;
+  uint32_t r = ((src >> 16) & 255u) * as * 255u;
+  uint32_t g = ((src >> 8) & 255u) * as * 255u;
+  uint32_t b = (src & 255u) * as * 255u;
+  ad = ad * (255u - as);
+  as = as * 255u + ad;
+  r = (r + ((dest >> 16) & 255u) * ad) / as;
+  g = (g + ((dest >> 8) & 255u) * ad) / as;
+  b = (b + (dest & 255u) * ad) / as;
+  r = draw_min255(r);
+  g = draw_min255(g);
+  b = draw_min255(b);
+  ad = draw_min255(as / 255u);
+  return (ad << 24) | (r << 16) | (g << 8) | b;
+}
+
+/*
+ * Whether `count` elements from index `at` + k * `step` lie inside an array of `length`, for k = 0 and k = rows - 1
+ * (rows at least 1), in 64 bits: the rows between start between those two, so they lie inside too.
+ */
+static inline int draw_rows_inside(int32_t at, int32_t step, int32_t count, int32_t rows, uint32_t length) {
+  int64_t last = (int64_t)at + (int64_t)(rows - 1) * (int64_t)step;
+  return at >= 0 && (int64_t)at + count <= (int64_t)length && last >= 0 && last + count <= (int64_t)length;
+}
+
+/*
+ * Rows of source pixels drawn into the destination int[] `dst`: row k (0 to height - 1) writes the `width` elements
+ * from dst_at + k * dst_step, from the `width` elements from src_at + k * src_step of the int[] `src` (which may be
+ * `dst`). `op` is BLEND_SRC, BLEND_SRC_OVER or BLEND_XOR, plus BLEND_FLIP_X; `extra_alpha_bits` is the composite's
+ * extra alpha as a float's bits, `xor_value` the XOR colour (BLEND_XOR only). Rows are written in order, and in each
+ * the i-th source pixel, read when it is drawn, goes to the row's i-th element, or its (width - 1 - i)-th with
+ * BLEND_FLIP_X. Both arrays and every row's two ranges are checked first (the first and last rows, in 64 bits), and a
+ * call of more than one row whose rows overlap in either array (a stride smaller than the width, 0 included) is
+ * refused, so that a call never does more than one pass over each array: KERNEL_OK, or KERNEL_BAD_ARGUMENT for another
+ * operation or overlapping rows, KERNEL_BAD_ARRAY for a reference that is not an int[], KERNEL_BAD_RANGE for a negative
+ * width or height or a row outside its array, with nothing written.
+ */
+int32_t bdj_blend(uint32_t dst, int32_t dst_at, int32_t dst_step, uint32_t src, int32_t src_at, int32_t src_step, int32_t width, int32_t height,
+                  uint32_t op, uint32_t extra_alpha_bits, int32_t xor_value) {
+  uint32_t kind = op & ~(uint32_t)BDJ_BLEND_FLIP_X;
+  if (kind != BDJ_BLEND_SRC && kind != BDJ_BLEND_SRC_OVER && kind != BDJ_BLEND_XOR) return BDJ_KERNEL_BAD_ARGUMENT;
+  uint32_t dst_length, src_length;
+  uint32_t code = bdj_int_array_length(dst, &dst_length);
+  if (code != BDJ_KERNEL_OK) return (int32_t)code;
+  code = bdj_int_array_length(src, &src_length);
+  if (code != BDJ_KERNEL_OK) return (int32_t)code;
+  if (width < 0 || height < 0) return BDJ_KERNEL_BAD_RANGE;
+  if (height == 0) return BDJ_KERNEL_OK;
+  /* rows that overlap their neighbours: the work is then not bounded by the arrays' lengths */
+  if (height > 1 && (llabs_i32(dst_step) < width || llabs_i32(src_step) < width)) return BDJ_KERNEL_BAD_ARGUMENT;
+  if (!draw_rows_inside(dst_at, dst_step, width, height, dst_length) || !draw_rows_inside(src_at, src_step, width, height, src_length)) {
+    return BDJ_KERNEL_BAD_RANGE;
+  }
+  if (width == 0) return BDJ_KERNEL_OK;
+  int flip = (op & BDJ_BLEND_FLIP_X) != 0;
+  float extra = bits_float(extra_alpha_bits);
+  uint32_t value = (uint32_t)xor_value;
+  /* each row's first element's offset, in uint32_t arithmetic that wraps: every row's lies inside its array */
+  uint32_t drow = dst + BDJ_OBJECT_HEADER_BYTES + (uint32_t)dst_at * 4u;
+  uint32_t srow = src + BDJ_OBJECT_HEADER_BYTES + (uint32_t)src_at * 4u;
+  uint32_t dnext = (uint32_t)dst_step * 4u, snext = (uint32_t)src_step * 4u;
+  /* the element the i-th source pixel goes to: from the row's first forward, or from its last back */
+  uint32_t dfirst = flip ? (uint32_t)(width - 1) * 4u : 0u;
+  uint32_t dinc = flip ? (uint32_t)0u - 4u : 4u;
+  uint32_t n = (uint32_t)width;
+  for (int32_t k = 0; k < height; k++) {
+    uint32_t d = drow + dfirst;
+    uint32_t s = srow;
+    if (kind == BDJ_BLEND_SRC) {
+      for (uint32_t i = 0; i < n; i++, d += dinc, s += 4u) bdj_set_u32(d, draw_composite(bdj_u32(s), extra));
+    } else if (kind == BDJ_BLEND_SRC_OVER) {
+      for (uint32_t i = 0; i < n; i++, d += dinc, s += 4u) bdj_set_u32(d, draw_alpha_blend(bdj_u32(d), draw_composite(bdj_u32(s), extra)));
+    } else {
+      for (uint32_t i = 0; i < n; i++, d += dinc, s += 4u) bdj_set_u32(d, bdj_u32(d) ^ (value ^ bdj_u32(s)));
+    }
+    drow += dnext;
+    srow += snext;
+  }
+  return BDJ_KERNEL_OK;
+}
+
+/*
+ * One colour along the `length` elements from index `at` of the int[] `dst`: BLEND_SRC sets them to `colour`,
+ * BLEND_SRC_OVER blends it over each (alphaBlend), BLEND_XOR xors each with it; the colour is already composited (and
+ * for BLEND_XOR, already the XOR value xored with the pixel). KERNEL_OK, or KERNEL_BAD_ARGUMENT for another operation
+ * (a flip included), KERNEL_BAD_ARRAY or KERNEL_BAD_RANGE as arrays.h answers them, with nothing written.
+ */
+int32_t bdj_fill(uint32_t dst, int32_t at, int32_t length, uint32_t op, int32_t colour) {
+  if (op != BDJ_BLEND_SRC && op != BDJ_BLEND_SRC_OVER && op != BDJ_BLEND_XOR) return BDJ_KERNEL_BAD_ARGUMENT;
+  uint32_t n;
+  uint32_t code = bdj_int_array_length(dst, &n);
+  if (code != BDJ_KERNEL_OK) return (int32_t)code;
+  if (at < 0 || length < 0 || (int64_t)at + (int64_t)length > (int64_t)n) return BDJ_KERNEL_BAD_RANGE;
+  uint32_t c = (uint32_t)colour;
+  uint32_t d = dst + BDJ_OBJECT_HEADER_BYTES + (uint32_t)at * 4u;
+  uint32_t end = d + (uint32_t)length * 4u;
+  if (op == BDJ_BLEND_SRC) {
+    for (; d != end; d += 4u) bdj_set_u32(d, c);
+  } else if (op == BDJ_BLEND_SRC_OVER) {
+    for (; d != end; d += 4u) bdj_set_u32(d, draw_alpha_blend(bdj_u32(d), c));
+  } else {
+    for (; d != end; d += 4u) bdj_set_u32(d, bdj_u32(d) ^ c);
+  }
+  return BDJ_KERNEL_OK;
+}

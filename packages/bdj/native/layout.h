@@ -458,6 +458,9 @@
 /* Flag: char[] (a short[] has the same element bytes and no such flag). */
 #define BDJ_CLASS_IS_CHAR_ARRAY 512
 
+/* Flag: int[] (a float[] has the same element bytes and no such flag). */
+#define BDJ_CLASS_IS_INT_ARRAY 2048
+
 /*
  * Flag: java/lang/String as the class loader itself defines it (no other loader's class of that name), with
  * CLASS_STRING_FIELDS set.
@@ -1560,8 +1563,8 @@
 
 /*
  * A refusal, nothing written: a reference that is not an array of the kind the export reads (null, no start bit,
- * outside the objects, a table object, no live array class, another element size, an array of references, or a
- * boolean[] where a byte[] is read), or whose elements pass HEAP_TOP.
+ * outside the objects, a table object, no live array class, another element size, an array of references, a boolean[]
+ * where a byte[] is read, or anything but an int[] where an int[] is read), or whose elements pass HEAP_TOP.
  */
 #define BDJ_KERNEL_BAD_ARRAY 1
 
@@ -1576,6 +1579,30 @@
  * build with no stream memory, or zlib refusing.
  */
 #define BDJ_KERNEL_BAD_STREAM 4
+
+/*
+ * bdj_blend's and bdj_fill's operation: the source pixel, its alpha scaled by the extra alpha (bdj_fill: the colour),
+ * replaces the destination's (AlphaComposite.SRC).
+ */
+#define BDJ_BLEND_SRC 2
+
+/*
+ * bdj_blend's and bdj_fill's operation: the source pixel, its alpha scaled by the extra alpha (bdj_fill: the colour),
+ * blended over the destination's as BDGraphicsBase.alphaBlend does (AlphaComposite.SRC_OVER).
+ */
+#define BDJ_BLEND_SRC_OVER 3
+
+/*
+ * bdj_blend's and bdj_fill's operation: the destination xored with the XOR value and the source pixel (bdj_fill: with
+ * the colour).
+ */
+#define BDJ_BLEND_XOR 4
+
+/*
+ * Added to bdj_blend's operation: each row is written from its last pixel back, the i-th source pixel going to the
+ * row's (width - 1 - i)-th. bdj_fill takes no flip.
+ */
+#define BDJ_BLEND_FLIP_X 256
 
 /*
  * In a native build, the stream handles' bound: handles run from 1 to STREAMS_MAX - 1. In WebAssembly the handles are
@@ -1617,6 +1644,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0x98752f07u
+#define BDJ_LAYOUT_VERSION 0xe22965f4u
 
 #endif

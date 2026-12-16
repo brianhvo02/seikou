@@ -1,7 +1,8 @@
 /*
  * Original code for Seikou: the BD-J C module as one translation unit: the functions it exports to its host, and the
- * files that define them, included here so that the compiler sees them whole. zlib (zlib/) is the one part compiled
- * apart, as its own translation units; this file and zlib's are compiled with Z_SOLO and NO_GZIP.
+ * files that define them, included here so that the compiler sees them whole (draw.c last: its float pragma holds to
+ * the end of the unit). zlib (zlib/) is the one part compiled apart, as its own translation units; this file and
+ * zlib's are compiled with Z_SOLO and NO_GZIP.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -36,6 +37,9 @@ BDJ_EXPORT("bdj_inflate_open") int32_t bdj_inflate_open(uint32_t handle, uint32_
 BDJ_EXPORT("bdj_inflate") int32_t bdj_inflate(uint32_t handle, uint32_t in, int32_t in_off, int32_t in_len, uint32_t out, int32_t out_off, int32_t out_len);
 BDJ_EXPORT("bdj_inflate_reset") int32_t bdj_inflate_reset(uint32_t handle);
 BDJ_EXPORT("bdj_inflate_close") int32_t bdj_inflate_close(uint32_t handle);
+BDJ_EXPORT("bdj_blend") int32_t bdj_blend(uint32_t dst, int32_t dst_at, int32_t dst_step, uint32_t src, int32_t src_at, int32_t src_step,
+                                          int32_t width, int32_t height, uint32_t op, uint32_t extra_alpha_bits, int32_t xor_value);
+BDJ_EXPORT("bdj_fill") int32_t bdj_fill(uint32_t dst, int32_t at, int32_t length, uint32_t op, int32_t colour);
 
 #include "alloc.c"
 #include "collect.c"
@@ -45,6 +49,7 @@ BDJ_EXPORT("bdj_inflate_close") int32_t bdj_inflate_close(uint32_t handle);
 #include "loop.c"
 #include "arrays.h"
 #include "streams.c"
+#include "draw.c"
 
 uint32_t bdj_class_record(uint32_t id) {
   return bdj_class_at(id);

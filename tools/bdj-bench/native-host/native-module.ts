@@ -57,6 +57,10 @@ export interface HostNative {
   inflate_reset(handle: number): number;
   /** bdj_inflate_close: closes a stream, its memory given back to the host; a KERNEL_ code. */
   inflate_close(handle: number): number;
+  /** bdj_blend: rows of an int[] drawn into an int[] (draw.c); a KERNEL_ code. */
+  blend(dst: number, dstAt: number, dstStep: number, src: number, srcAt: number, srcStep: number, width: number, height: number, op: number, extraAlphaBits: number, xor: number): number;
+  /** bdj_fill: one colour along an int[]'s range; a KERNEL_ code. */
+  fill(dst: number, at: number, length: number, op: number, colour: number): number;
 }
 
 /** The host's `__bdjNative`, when this runs in the native host. */
@@ -95,6 +99,8 @@ export function hostModule(n: HostNative, sizes: HeapSizes = configuredHeapSizes
       bdj_inflate: n.inflate,
       bdj_inflate_reset: n.inflate_reset,
       bdj_inflate_close: n.inflate_close,
+      bdj_blend: n.blend,
+      bdj_fill: n.fill,
     },
     buffer,
   );

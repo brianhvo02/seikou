@@ -36,10 +36,12 @@ export interface NativeExports {
   bdj_inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
   bdj_inflate_reset(handle: number): number;
   bdj_inflate_close(handle: number): number;
+  bdj_blend(dst: number, dstAt: number, dstStep: number, src: number, srcAt: number, srcStep: number, width: number, height: number, op: number, extraAlphaBits: number, xor: number): number;
+  bdj_fill(dst: number, at: number, length: number, op: number, colour: number): number;
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close'];
+const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -153,6 +155,21 @@ export interface NativeModule {
   /** Closes stream `handle` (zlib's inflateEnd, its table word cleared, a native host's memory given back): a KERNEL_ code. */
   inflateClose(handle: number): number;
   /**
+   * The C module's drawing (packages/bdj/native/draw.c, libbluray's BDGraphicsBase span drawing): `height` rows, row k
+   * writing the `width` elements of the int[] `dst` from `dstAt + k * dstStep` from those of the int[] `src` (which
+   * may be `dst`) from `srcAt + k * srcStep`, rows and pixels in the Java loop's order; `op` is BLEND_SRC,
+   * BLEND_SRC_OVER or BLEND_XOR, plus BLEND_FLIP_X; `extraAlphaBits` is the composite's extra alpha as a float's bits,
+   * `xor` the XOR colour. KERNEL_OK, or a refusal (KERNEL_BAD_ARGUMENT, also for more than one row whose rows overlap
+   * in either array; KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE) having written nothing. The drawing intrinsics call it through
+   * kernels.ts kernelBlend.
+   */
+  blend(dst: number, dstAt: number, dstStep: number, src: number, srcAt: number, srcStep: number, width: number, height: number, op: number, extraAlphaBits: number, xor: number): number;
+  /**
+   * One colour (already composited) along `dst[at, at + length)` of an int[]: set (BLEND_SRC), blended over
+   * (BLEND_SRC_OVER) or xored (BLEND_XOR); a KERNEL_ code, as `blend`. Called through kernels.ts kernelFill.
+   */
+  fill(dst: number, at: number, length: number, op: number, colour: number): number;
+  /**
    * Whether the inflate streams' state and window are the host's memory outside the block (a native host,
    * nativeModuleFrom) rather than the header's stream arena and a byte[] window in the heap (WebAssembly,
    * loadNativeModule): then the heap holds nothing of them.
@@ -259,6 +276,9 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     inflate: e.bdj_inflate,
     inflateReset: (handle: number) => e.bdj_inflate_reset(handle),
     inflateClose: (handle: number) => e.bdj_inflate_close(handle),
+    // called once a drawn span or image, so without wrappers of their own
+    blend: e.bdj_blend,
+    fill: e.bdj_fill,
     hostStreams,
   };
   loaded.push(new WeakRef(module));

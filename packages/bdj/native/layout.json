@@ -116,6 +116,7 @@
         { "name": "CLASS_IS_REF_ARRAY", "value": 128, "doc": "Flag: an array class whose elements are references." },
         { "name": "CLASS_IS_BOOLEAN_ARRAY", "value": 256, "doc": "Flag: boolean[], whose bastore keeps only the low bit of the value (byte[] keeps its low 8)." },
         { "name": "CLASS_IS_CHAR_ARRAY", "value": 512, "doc": "Flag: char[] (a short[] has the same element bytes and no such flag)." },
+        { "name": "CLASS_IS_INT_ARRAY", "value": 2048, "doc": "Flag: int[] (a float[] has the same element bytes and no such flag)." },
         { "name": "CLASS_IS_STRING", "value": 1024, "doc": "Flag: java/lang/String as the class loader itself defines it (no other loader's class of that name), with CLASS_STRING_FIELDS set." }
       ]
     },
@@ -383,10 +384,14 @@
       "about": "The C module's kernels: exports that do one native's heavy work over Java arrays, each checking every reference and range it is handed before it writes anything. Their return codes, and the limits of the inflate streams.",
       "entries": [
         { "name": "KERNEL_OK", "value": 0, "doc": "A kernel did its work; its answers are in the result area." },
-        { "name": "KERNEL_BAD_ARRAY", "value": 1, "doc": "A refusal, nothing written: a reference that is not an array of the kind the export reads (null, no start bit, outside the objects, a table object, no live array class, another element size, an array of references, or a boolean[] where a byte[] is read), or whose elements pass HEAP_TOP." },
+        { "name": "KERNEL_BAD_ARRAY", "value": 1, "doc": "A refusal, nothing written: a reference that is not an array of the kind the export reads (null, no start bit, outside the objects, a table object, no live array class, another element size, an array of references, a boolean[] where a byte[] is read, or anything but an int[] where an int[] is read), or whose elements pass HEAP_TOP." },
         { "name": "KERNEL_BAD_RANGE", "value": 2, "doc": "A refusal, nothing written: an index range outside its array, negative, or wrapping." },
         { "name": "KERNEL_BAD_ARGUMENT", "value": 3, "doc": "A refusal, nothing written: an operation, kind, size or rectangle the export does not take." },
         { "name": "KERNEL_BAD_STREAM", "value": 4, "doc": "A refusal, nothing written: a stream handle out of range or not open, a window array that fails its check, a native build with no stream memory, or zlib refusing." },
+        { "name": "BLEND_SRC", "value": 2, "doc": "bdj_blend's and bdj_fill's operation: the source pixel, its alpha scaled by the extra alpha (bdj_fill: the colour), replaces the destination's (AlphaComposite.SRC)." },
+        { "name": "BLEND_SRC_OVER", "value": 3, "doc": "bdj_blend's and bdj_fill's operation: the source pixel, its alpha scaled by the extra alpha (bdj_fill: the colour), blended over the destination's as BDGraphicsBase.alphaBlend does (AlphaComposite.SRC_OVER)." },
+        { "name": "BLEND_XOR", "value": 4, "doc": "bdj_blend's and bdj_fill's operation: the destination xored with the XOR value and the source pixel (bdj_fill: with the colour)." },
+        { "name": "BLEND_FLIP_X", "value": 256, "doc": "Added to bdj_blend's operation: each row is written from its last pixel back, the i-th source pixel going to the row's (width - 1 - i)-th. bdj_fill takes no flip." },
         { "name": "STREAMS_MAX", "value": 4096, "doc": "In a native build, the stream handles' bound: handles run from 1 to STREAMS_MAX - 1. In WebAssembly the handles are the arena's slots, 1 to STREAM_SLOTS." },
         { "name": "STREAM_SLOTS", "value": 64, "doc": "The inflate streams STREAM_ARENA holds: past this many open streams on a WebAssembly module, an Inflater runs on the TypeScript inflater for its life." },
         { "name": "STREAM_SLOT_BYTES", "value": 7296, "doc": "The bytes of one arena slot: a stream's record and zlib's z_stream, then zlib's inflate_state, each 8-aligned, as large as either build makes them (streams.c checks it in both)." },

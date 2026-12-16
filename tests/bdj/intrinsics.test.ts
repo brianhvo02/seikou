@@ -237,6 +237,15 @@ const pixel = (r: () => number): number => {
   return ((a << 24) | int(r, 0, 0xffffff)) | 0;
 };
 
+/**
+ * On the C module (BDJ_NATIVE=1), that its drawing kernel `name` drew some of the cases since the last
+ * resetKernelCounts; without it, that it drew none.
+ */
+function expectKernels(name: 'blend' | 'fill'): void {
+  if (process.env['BDJ_NATIVE'] === '1') expect(kernelCounts().handled[name]).toBeGreaterThan(0);
+  else expect(kernelCounts().handled[name]).toBe(0);
+}
+
 describe('scope', () => {
   it("applies only to the class library's classes, not to a disc's class of the same name", () => {
     const jvm = sides.on.jvm;
@@ -373,6 +382,7 @@ describe('BDGraphicsBase.drawSpanN', () => {
   it('one colour along a span: identical pixels, dirty area and exceptions', async () => {
     const key = 'java/awt/BDGraphicsBase.drawSpanN(IIII)V';
     const counts = { thrown: 0, drawn: 0, intrinsic: 0 };
+    resetKernelCounts();
     for (let i = 0; i < 400; i++) {
       const r = rng(1000 + i);
       const g = randomGraphics(r);
@@ -390,11 +400,13 @@ describe('BDGraphicsBase.drawSpanN', () => {
     expect(counts.thrown).toBeGreaterThan(5);
     expect(counts.drawn).toBeGreaterThan(100);
     expect(counts.intrinsic).toBeGreaterThan(counts.drawn * 0.7);
+    expectKernels('fill');
   });
 
   it('pixels along a span, flipped or not: identical pixels, dirty area and exceptions', async () => {
     const key = 'java/awt/BDGraphicsBase.drawSpanN(III[IIZ)V';
     const counts = { thrown: 0, drawn: 0, intrinsic: 0 };
+    resetKernelCounts();
     for (let i = 0; i < 400; i++) {
       const r = rng(5000 + i);
       const g = randomGraphics(r);
@@ -413,11 +425,42 @@ describe('BDGraphicsBase.drawSpanN', () => {
     expect(counts.thrown).toBeGreaterThan(5);
     expect(counts.drawn).toBeGreaterThan(100);
     expect(counts.intrinsic).toBeGreaterThan(counts.drawn * 0.7);
+    expectKernels('blend');
+  });
+
+  it('an image whose rows are all whole is one call of the C module\'s blend, flipped or not, the dirty area as the rows leave it', async () => {
+    const key = 'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z';
+    const r = rng(91000);
+    for (let i = 0; i < 16; i++) {
+      const g: Graphics = {
+        width: 40, height: 12, buf: Array.from({ length: 480 }, () => pixel(r)), clip: [3, 1, 30, 9],
+        area: [0x7fffffff, 0x7fffffff, -1, -1], composite: [pick(r, [2, 3]), pick(r, [1, 0.5])], xor: i % 4 === 3 ? anyInt(r) : null, xorSubclass: false,
+      };
+      const w = 9;
+      const h = 5;
+      const pixels = Array.from({ length: w * h }, () => pixel(r));
+      // inside the clip, or cut by it on the left and at the top: R is the clip's part either way
+      const at = i % 2 === 0 ? [6, 3] : [1, 0];
+      const flips = [(i >> 1) & 1, (i >> 2) & 1];
+      resetKernelCounts();
+      const res = await both(async (s) => {
+        const o = await build(s, g);
+        const held = s.object('java/awt/BDImage', { width: ['I', w], height: ['I', h], backBuffer: ['[I', s.intArray(pixels)] });
+        const out = await s.call('java/awt/BDGraphicsBase', key.slice(key.indexOf('.') + 1), [o, held, at[0]!, at[1]!, -1, -1, 0, 0, -1, -1, flips[0]!, flips[1]!, null, null]);
+        return { out, state: state(s, o) };
+      });
+      expect(res.on, `case ${i}`).toEqual(res.off);
+      expect(res.on.out.ret).toBe(1);
+      // the side with intrinsics drew with one call, not one a row
+      if (process.env['BDJ_NATIVE'] === '1') expect(kernelCounts().handled.blend, `case ${i}`).toBe(1);
+      else expect(kernelCounts().handled.blend).toBe(0);
+    }
   });
 
   it('a whole image (drawImageN): identical pixels, dirty area, result and exceptions, complete or not, flipped or not', async () => {
     const key = 'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z';
     const counts = { thrown: 0, drawn: 0, intrinsic: 0 };
+    resetKernelCounts();
     for (let i = 0; i < 800; i++) {
       const r = rng(7000 + i);
       const g = randomGraphics(r);
@@ -461,6 +504,7 @@ describe('BDGraphicsBase.drawSpanN', () => {
     expect(counts.thrown).toBeGreaterThan(5);
     expect(counts.drawn).toBeGreaterThan(100);
     expect(counts.intrinsic).toBeGreaterThan(counts.drawn * 0.5);
+    expectKernels('blend');
   });
 });
 
@@ -550,6 +594,7 @@ describe('BDGraphicsBase.drawSpanN reading its own back buffer (src aliases back
     let drawn = 0;
     let overlapping = 0;
     const before = bytecodesIn(key);
+    resetKernelCounts();
     for (let i = 0; i < 300; i++) {
       const r = rng(40000 + i);
       const width = int(r, 2, 40);
@@ -587,6 +632,7 @@ describe('BDGraphicsBase.drawSpanN reading its own back buffer (src aliases back
     expect(drawn).toBeGreaterThan(150);
     // the intrinsic ran these, not the bytecode
     expect(bytecodesIn(key) - before).toBe(0);
+    expectKernels('blend');
   });
 });
 

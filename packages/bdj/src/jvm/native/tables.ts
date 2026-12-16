@@ -56,6 +56,7 @@ import {
   CLASS_IS_ARRAY,
   CLASS_IS_BOOLEAN_ARRAY,
   CLASS_IS_CHAR_ARRAY,
+  CLASS_IS_INT_ARRAY,
   CLASS_IS_STRING,
   CLASS_IS_DEAD,
   CLASS_IS_INITIALISED,
@@ -573,6 +574,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
   if (array && !cls.componentType.isPrimitive) flags |= CLASS_IS_REF_ARRAY;
   if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'Z') flags |= CLASS_IS_BOOLEAN_ARRAY;
   if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'C') flags |= CLASS_IS_CHAR_ARRAY;
+  if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'I') flags |= CLASS_IS_INT_ARRAY;
   const stringFields = stringFieldsOf(cls);
   if (stringFields !== 0 && cls.name === 'java/lang/String') flags |= CLASS_IS_STRING;
   writeRecord(classRecordAt(cls.classId), CLASS_RECORD_BYTES, [

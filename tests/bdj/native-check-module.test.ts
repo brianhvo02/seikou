@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 
 const CHECK = fileURLToPath(new URL('../../packages/bdj/native/check-module.mjs', import.meta.url));
-const EXPORTS = ['bdj_adler32', 'bdj_alloc', 'bdj_assignable', 'bdj_class_record', 'bdj_collect', 'bdj_crc32', 'bdj_fmod', 'bdj_fmodf', 'bdj_inflate', 'bdj_inflate_close', 'bdj_inflate_open', 'bdj_inflate_reset', 'bdj_layout_version', 'bdj_method_record', 'bdj_native_done', 'bdj_run', 'bdj_select', 'bdj_selftest', 'bdj_slot_check'];
+const EXPORTS = ['bdj_adler32', 'bdj_alloc', 'bdj_assignable', 'bdj_blend', 'bdj_class_record', 'bdj_collect', 'bdj_crc32', 'bdj_fill', 'bdj_fmod', 'bdj_fmodf', 'bdj_inflate', 'bdj_inflate_close', 'bdj_inflate_open', 'bdj_inflate_reset', 'bdj_layout_version', 'bdj_method_record', 'bdj_native_done', 'bdj_run', 'bdj_select', 'bdj_selftest', 'bdj_slot_check'];
 const AREA = 1024;
 const AREA_BYTES = 16384;
 

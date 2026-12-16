@@ -1,10 +1,10 @@
 /*
  * Original code for Seikou: TypeScript's side of the C module's kernels, the exports that do a native's heavy work
- * over Java arrays (packages/bdj/native/arrays.h, streams.c): the calls, the answers read from the result area in
- * the block's header (HEAP_RESULT), and counts of the calls C handled and refused, so that a test can tell that the C
- * functions ran rather than every call falling to TypeScript. Natives, intrinsics and hooks reach C only through the
- * functions here: C checks every reference and range it is handed, and a refusal (null here) leaves the call to the
- * native's own TypeScript, which is then the one definition of what it does.
+ * over Java arrays (packages/bdj/native/arrays.h, streams.c, draw.c): the calls, the answers read from the result
+ * area in the block's header (HEAP_RESULT), and counts of the calls C handled and refused, so that a test can tell that
+ * the C functions ran rather than every call falling to TypeScript. Natives, intrinsics and hooks reach C only through
+ * the functions here: C checks every reference and range it is handed, and a refusal (null or false here) leaves the
+ * call to the native's own TypeScript, which is then the one definition of what it does.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -79,4 +79,47 @@ export function kernelAdler32(m: NativeModule, adler: number, arr: JArray, off: 
   }
   handled.adler32++;
   return U32[(HEAP_RESULT + RESULT_SUM) >>> 2]!;
+}
+
+/**
+ * bdj_blend's and bdj_fill's operations (the layout's BLEND_ values), for the drawing intrinsics, which do not import
+ * the layout.
+ */
+export { BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR } from './layout';
+
+/** A float's bits, through one shared word. */
+const floatWord = new Float32Array(1);
+const floatBits = new Uint32Array(floatWord.buffer);
+
+/**
+ * Draws `height` rows in C (packages/bdj/native/draw.c, bdj_blend): row k writes the `width` elements of the int[]
+ * `dst` from `dstAt + k * dstStep` from those of the int[] `src` (which may be `dst`) from `srcAt + k * srcStep`, as
+ * BDGraphicsBase.drawSpanN draws a row, rows and pixels in its order. `op` is BLEND_SRC, BLEND_SRC_OVER or BLEND_XOR,
+ * plus BLEND_FLIP_X; `extraAlpha` the composite's extra alpha (a float's value), `xor` the XOR colour. True when C drew;
+ * false when it refused, having written nothing (C also refuses rows that overlap: a stride smaller than the width).
+ */
+export function kernelBlend(m: NativeModule, dst: JArray, dstAt: number, dstStep: number, src: JArray, srcAt: number, srcStep: number, width: number, height: number, op: number, extraAlpha: number, xor: number): boolean {
+  checkOn(m);
+  floatWord[0] = extraAlpha;
+  if (m.blend(dst, dstAt, dstStep, src, srcAt, srcStep, width, height, op, floatBits[0]!, xor) !== KERNEL_OK) {
+    refused.blend++;
+    return false;
+  }
+  handled.blend++;
+  return true;
+}
+
+/**
+ * One colour, already composited, along `dst[at, at + length)` of an int[] in C (bdj_fill): set (BLEND_SRC), blended
+ * over each pixel (BLEND_SRC_OVER) or xored into each (BLEND_XOR). True when C drew; false when it refused, having
+ * written nothing.
+ */
+export function kernelFill(m: NativeModule, dst: JArray, at: number, length: number, op: number, colour: number): boolean {
+  checkOn(m);
+  if (m.fill(dst, at, length, op, colour) !== KERNEL_OK) {
+    refused.fill++;
+    return false;
+  }
+  handled.fill++;
+  return true;
 }

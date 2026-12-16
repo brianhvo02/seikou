@@ -214,6 +214,14 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
     }),
     ("inflate_reset", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_reset(u32(arg(c, n, a, 0))))) }),
     ("inflate_close", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_close(u32(arg(c, n, a, 0))))) }),
+    // the drawing kernels (draw.c)
+    ("blend", { c, _, _, n, a, _ in
+        let i = { (k: Int) in Int32(bitPattern: u32(arg(c, n, a, k))) }
+        return JSValueMakeNumber(c, Double(bdj_blend(u32(arg(c, n, a, 0)), i(1), i(2), u32(arg(c, n, a, 3)), i(4), i(5), i(6), i(7), u32(arg(c, n, a, 8)), u32(arg(c, n, a, 9)), i(10))))
+    }),
+    ("fill", { c, _, _, n, a, _ in
+        JSValueMakeNumber(c, Double(bdj_fill(u32(arg(c, n, a, 0)), Int32(bitPattern: u32(arg(c, n, a, 1))), Int32(bitPattern: u32(arg(c, n, a, 2))), u32(arg(c, n, a, 3)), Int32(bitPattern: u32(arg(c, n, a, 4))))))
+    }),
     ("stats_start", { c, _, _, _, _, _ in host_stats_start(); return JSValueMakeUndefined(c) }),
     ("stats_read", { c, _, _, _, _, _ in
         var out = [Double](repeating: 0, count: Int(HOST_STATS_COUNT))

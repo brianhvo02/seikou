@@ -2,7 +2,9 @@
  * Intrinsics for libbluray's AWT back buffer: java.awt.BDGraphicsBase's span drawing (drawSpanN with its
  * applyComposite and alphaBlend, the Area.add it calls; the Rectangle.intersection it calls is the class library's
  * helper, NativeTable.helpers.rectangleIntersection) and
- * java.awt.BDRootWindow.isBackBufferClear. They compute what libbluray's Java does, pixel for pixel.
+ * java.awt.BDRootWindow.isBackBufferClear. They compute what libbluray's Java does, pixel for pixel. On the C module
+ * (jvm.module) the pixels of SRC, SRC_OVER and XOR are drawn by its kernels (packages/bdj/native/draw.c, through
+ * kernels.ts): the code here still decides everything about the Java objects, and a refusal draws here instead.
  *
  * Derived from libbluray, src/libbluray/bdj/java/java/awt/BDGraphicsBase.java, Area.java and BDRootWindow.java.
  * Copyright (C) 2012  libbluray
@@ -19,6 +21,7 @@ import type { Jvm } from '../../jvm';
 import { arrayLength, classOf, getFloat, getInt, getRef, ints, setInt } from '../../object';
 import { DECLINE, f2i, monitorFree, perClass, slotOf } from './common';
 import type { IntrinsicFn, Span } from './common';
+import { BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, kernelBlend, kernelFill } from '../../native/kernels';
 
 const CLEAR = 1;
 const SRC = 2;
@@ -56,7 +59,7 @@ const colorValueSlot = perClass((cls): number | null => {
 const compositeSlots = perClass((cls) => ({ rule: slotOf(cls, 'rule', 'I'), extraAlpha: slotOf(cls, 'extraAlpha', 'F') }));
 
 /** BDGraphicsBase.applyComposite: the alpha scaled by the composite's extra alpha, in float as Java does. */
-function applyComposite(rgb: number, extraAlpha: number): number {
+export function applyComposite(rgb: number, extraAlpha: number): number {
   return (f2i(Math.fround(Math.fround(rgb >>> 24) * extraAlpha)) << 24) | (rgb & 0x00ffffff);
 }
 
@@ -133,7 +136,7 @@ const drawSpanColor: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
     const value = colorValueSlot(classOf(xor));
     if (value === null) return DECLINE;
     const v = getInt(xor, value) ^ rgb;
-    for (let i = 0; i < length; i++) data[start + i] ^= v;
+    if (jvm.module === undefined || !kernelFill(jvm.module, buf, start, length, BLEND_XOR, v)) for (let i = 0; i < length; i++) data[start + i] ^= v;
     addDirty(dirty, span);
     return undefined;
   }
@@ -146,11 +149,13 @@ const drawSpanColor: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
       break;
     case SRC:
       rgb = applyComposite(rgb, getFloat(composite, c.extraAlpha));
-      data.fill(rgb, start, start + length);
+      if (jvm.module === undefined || !kernelFill(jvm.module, buf, start, length, BLEND_SRC, rgb)) data.fill(rgb, start, start + length);
       break;
     case SRC_OVER:
       rgb = applyComposite(rgb, getFloat(composite, c.extraAlpha));
-      for (let i = start; i < start + length; i++) data[i] = alphaBlend(data[i]!, rgb);
+      if (jvm.module === undefined || !kernelFill(jvm.module, buf, start, length, BLEND_SRC_OVER, rgb)) {
+        for (let i = start; i < start + length; i++) data[i] = alphaBlend(data[i]!, rgb);
+      }
       break;
   }
   addDirty(dirty, span);
@@ -208,6 +213,13 @@ function spanPixels(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number,
   const readsSrc = xor !== null || rule === SRC || rule === SRC_OVER;
   if (readsSrc && (srcOffset < 0 || srcOffset + length > src.length)) return DECLINE;
   if (dry) return undefined;
+  if (jvm.module !== undefined && readsSrc) {
+    const op = (xor !== null ? BLEND_XOR : rule === SRC ? BLEND_SRC : BLEND_SRC_OVER) | (flipX ? BLEND_FLIP_X : 0);
+    if (kernelBlend(jvm.module, buf, dst, 0, srcArr, srcOffset, 0, length, 1, op, extraAlpha, value)) {
+      addDirty(dirty, span);
+      return undefined;
+    }
+  }
   if (xor !== null) {
     if (flipX) for (let i = 0; i < length; i++) data[dst + length - 1 - i] ^= value ^ src[srcOffset + i]!;
     else for (let i = 0; i < length; i++) data[dst + i] ^= value ^ src[srcOffset + i]!;
@@ -306,6 +318,7 @@ const drawImage: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   const g = graphicsSlots(m.cls);
   const x = (dx + getInt(self, g.originX)) | 0;
   const top = (dy + getInt(self, g.originY)) | 0;
+  if (jvm.module !== undefined && src !== null && drawWhole(jvm, t, m.cls, self, x, top, dw, dh, src, stride, sx, sy, flipX, flipY)) return 1;
   for (let pass = 0; pass < 2; pass++) {
     for (let row = 0; row < dh; row++) {
       const y = flipY ? (top + ((dh - 1 - row) | 0)) | 0 : (top + row) | 0;
@@ -315,6 +328,72 @@ const drawImage: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   }
   return 1;
 };
+
+/** Whether `v` (a sum of two ints, exact as a double) is an int. */
+const isInt = (v: number): boolean => v >= -2147483648 && v <= 2147483647;
+
+/**
+ * drawImageN's rows drawn by one call of the C module's kernel, when every row is whole: what the row loop below would
+ * draw, row by row in its order (each row as spanPixels draws it), with the dirty area it would leave; true when drawn.
+ * False, with nothing drawn, for a call whose rows the loop must take one by one (a rule other than SRC, SRC_OVER or
+ * XOR, a span or source row that would be cut or decline, sums outside int range), or when C refuses.
+ *
+ * The rows draw `R`, the clip's intersection with the whole image's rectangle (x, top, dw, dh): each row inside it is
+ * its intersection with that row's span, the same columns, and each outside draws nothing. The source rows run from
+ * `stride * sy + sx` by `stride`, the destination's from `R.y * width + R.x` by `width` (from R's last row back with
+ * flipY, the order the loop draws them in), and each is checked here for the first and last rows, as exact sums: the
+ * loop's int arithmetic gives the same numbers, since they lie in int range.
+ */
+function drawWhole(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number, top: number, dw: number, dh: number, src: JObject, stride: number, sx: number, sy: number, flipX: boolean, flipY: boolean): boolean {
+  const g = graphicsSlots(cls);
+  const clip = getRef(self, g.actualClip);
+  const buf = getRef(self, g.backBuffer);
+  const dirty = getRef(self, g.dirty);
+  if (clip === null || buf === null || !canAddDirty(t, dirty)) return false;
+  const xor = getRef(self, g.xorColor);
+  let op: number;
+  let extraAlpha = 0;
+  let value = 0;
+  if (xor !== null) {
+    const slot = colorValueSlot(classOf(xor));
+    if (slot === null) return false;
+    value = getInt(xor, slot);
+    op = BLEND_XOR;
+  } else {
+    const composite = getRef(self, g.composite);
+    if (composite === null) return false;
+    const c = compositeSlots(classOf(composite));
+    const rule = getInt(composite, c.rule);
+    if (rule !== SRC && rule !== SRC_OVER) return false;
+    op = rule === SRC ? BLEND_SRC : BLEND_SRC_OVER;
+    extraAlpha = getFloat(composite, c.extraAlpha);
+  }
+  if (dw <= 0 || dh <= 0 || !isInt(x + dw) || !isInt(top + dh)) return false;
+  if (!intersect(jvm, clip, x, top, dw, dh)) return false;
+  const rx = span.x;
+  const ry = span.y;
+  const rw = span.width;
+  const rh = span.height;
+  if (rw <= 0 || rh <= 0 || rx < 0 || ry < 0) return false;
+  // no row's source is cut: rows 0 and dh - 1, and so every row between
+  const srcLength = arrayLength(src);
+  const from0 = stride * sy + sx;
+  const fromLast = stride * (dh - 1 + sy) + sx;
+  if (!(from0 >= 0 && from0 + dw <= srcLength && fromLast >= 0 && fromLast + dw <= srcLength)) return false;
+  // no row of R passes the back buffer: its first and last
+  const width = getInt(self, g.width);
+  const bufLength = arrayLength(buf);
+  const d0 = ry * width + rx;
+  const dLast = (ry + rh - 1) * width + rx;
+  if (!(d0 >= 0 && d0 + rw <= bufLength && dLast >= 0 && dLast + rw <= bufLength)) return false;
+  // the first row drawn: R's first, or with flipY its last
+  const r0 = flipY ? top + dh - ry - rh : ry - top;
+  const y0 = flipY ? ry + rh - 1 : ry;
+  const srcAt = stride * (r0 + sy) + sx + (rx - x);
+  if (!kernelBlend(jvm.module!, buf, y0 * width + rx, flipY ? -width : width, src, srcAt, stride, rw, rh, op | (flipX ? BLEND_FLIP_X : 0), extraAlpha, value)) return false;
+  addDirty(dirty, span);
+  return true;
+}
 
 /** BDRootWindow's fields. */
 const rootWindowSlots = perClass((cls) => ({ width: slotOf(cls, 'width', 'I'), height: slotOf(cls, 'height', 'I'), backBuffer: slotOf(cls, 'backBuffer', '[I') }));

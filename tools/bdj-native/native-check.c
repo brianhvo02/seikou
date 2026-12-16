@@ -12,8 +12,10 @@
  * calls of System.arraycopy and String.charAt the loop finishes itself, then with forged arguments it must leave to
  * TypeScript without reaching past the top, and over one that calls a native, whose marker frame the loop pushes and
  * bdj_native_done pops (with forged threads it must refuse); runs the kernels (CRC-32 and Adler-32 through zlib) over
- * arrays laid out by hand and with forged arrays and ranges they must refuse; and compares the module's fmod and fmodf (fmod.c) with this machine's C
- * library over a million operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
+ * arrays laid out by hand and with forged arrays and ranges they must refuse; runs the drawing kernels (draw.c) over
+ * the whole alpha table, whose hash must be the TypeScript's, over back buffers drawn onto themselves, and with forged
+ * arrays and ranges; and compares the module's fmod and fmodf (fmod.c) with this machine's C library over a million
+ * operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -1890,6 +1892,236 @@ __attribute__((noinline)) static void check_streams(uint32_t first) {
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
+/* One forged call of check_drawing: blend(dst, dst_at, dst_step, src, src_at, src_step, width, height, op), or bdj_fill
+ * (dst, dst_at, width, op) when height is -9; and the code it must answer. */
+struct draw_case { uint32_t dst; int32_t dst_at, dst_step; uint32_t src; int32_t src_at, src_step, width, height; uint32_t op; int32_t code; };
+
+/*
+ * The pixels the alpha table of check_drawing must leave, hashed (FNV-1a by words); tests/bdj/native-kernels.test.ts
+ * computes the same table with graphics.ts's TypeScript and expects the same number, so the two agree.
+ */
+#define ALPHA_TABLE_HASH 0xaa0dc865u
+
+/* applyComposite as a reference of this file's own: the float product rounded once from its exact double. */
+static uint32_t ref_composite(uint32_t rgb, float extra) {
+  float a = (float)((double)(rgb >> 24) * (double)extra);
+  int32_t i = a != a ? 0 : a >= 2147483647.0f ? INT32_MAX : a <= -2147483648.0f ? INT32_MIN : (int32_t)a;
+  return ((uint32_t)i << 24) | (rgb & 0x00ffffffu);
+}
+
+/* alphaBlend as a reference of this file's own, in 64-bit signed arithmetic. */
+static uint32_t ref_alpha_blend(uint32_t dest, uint32_t src) {
+  int64_t as = src >> 24, ad = dest >> 24;
+  if (as == 0) return dest;
+  if (as == 255) return src;
+  if (ad == 0) return src;
+  int64_t r = (int64_t)((src >> 16) & 255) * as * 255, g = (int64_t)((src >> 8) & 255) * as * 255, b = (int64_t)(src & 255) * as * 255;
+  ad = ad * (255 - as);
+  as = as * 255 + ad;
+  r = (r + (int64_t)((dest >> 16) & 255) * ad) / as;
+  g = (g + (int64_t)((dest >> 8) & 255) * ad) / as;
+  b = (b + (int64_t)(dest & 255) * ad) / as;
+  r = r < 255 ? r : 255;
+  g = g < 255 ? g : 255;
+  b = b < 255 ? b : 255;
+  ad = as / 255 < 255 ? as / 255 : 255;
+  return (uint32_t)(ad << 24 | r << 16 | g << 8 | b);
+}
+
+/* The rows bdj_blend draws, as graphics.ts draws them, over `dst` and `src` (which may be the same) in this process. */
+static void ref_blend(uint32_t *dst, int64_t dst_at, int64_t dst_step, const uint32_t *src, int64_t src_at, int64_t src_step, int64_t width, int64_t height, uint32_t op, float extra, uint32_t xor_value) {
+  int flip = (op & BDJ_BLEND_FLIP_X) != 0;
+  uint32_t kind = op & ~(uint32_t)BDJ_BLEND_FLIP_X;
+  for (int64_t k = 0; k < height; k++) {
+    for (int64_t i = 0; i < width; i++) {
+      int64_t d = dst_at + k * dst_step + (flip ? width - 1 - i : i);
+      uint32_t v = src[src_at + k * src_step + i];
+      dst[d] = kind == BDJ_BLEND_XOR ? dst[d] ^ (xor_value ^ v) : kind == BDJ_BLEND_SRC ? ref_composite(v, extra) : ref_alpha_blend(dst[d], ref_composite(v, extra));
+    }
+  }
+}
+
+/*
+ * The drawing kernels (bdj_blend, bdj_fill; draw.c) over int[]s laid out by hand at `first` with a class directory of
+ * their own: every source alpha against every destination alpha under SRC_OVER and SRC for seven extra alphas (NaN, a
+ * negative and one over 1 among them), hashed against the TypeScript's table; a back buffer drawn onto itself, rows
+ * one above, on or below and columns one either side, under every flip, against this file's own reference; fills; and
+ * forged arrays, operations and ranges, each refused with its code, the block as it was, in no time for a height of
+ * 2^30, and no access of any call at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_drawing(uint32_t first) {
+  enum { INTS_ID = 3, FLOATS_ID, BYTES_ID, TABLE_ID };
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t end = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  const struct { uint32_t id, flags, element_bytes; } kinds[] = {
+    {INTS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY, 4},
+    {FLOATS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 4},
+    {BYTES_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 1},
+    {TABLE_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY, 4},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t rec = bdj_class_record(kinds[k].id);
+    set_word(rec + BDJ_CLASS_FLAGS, kinds[k].flags);
+    set_word(rec + BDJ_CLASS_ELEMENT_BYTES, kinds[k].element_bytes);
+  }
+  set_word(BDJ_HEAP_TOP, end);
+  enum { N = 65536, W = 24, H = 10 };
+  uint32_t src = bdj_alloc(16 + 4 * N), dst = bdj_alloc(16 + 4 * N), buf = bdj_alloc(16 + 4 * W * H);
+  uint32_t floats = bdj_alloc(16 + 64), bytes = bdj_alloc(16 + 64), table = bdj_alloc(16 + 64), holder = bdj_alloc(16 + 256);
+  const uint32_t made[][3] = {{src, INTS_ID, N}, {dst, INTS_ID, N}, {buf, INTS_ID, W * H}, {floats, FLOATS_ID, 16},
+                              {bytes, BYTES_ID, 64}, {table, TABLE_ID, 16}, {holder, INTS_ID, 64}};
+  for (unsigned k = 0; k < sizeof made / sizeof made[0]; k++) {
+    if (made[k][0] == 0) fail("the drawing check's arrays could not be allocated", k);
+    set_word(made[k][0] + BDJ_OBJECT_CLASS, made[k][1]);
+    set_word(made[k][0] + BDJ_OBJECT_LENGTH, made[k][2]);
+  }
+  /* an int[] header with a length that fits, inside the holder's elements: no start bit */
+  uint32_t forged = holder + 16 + 64;
+  set_word(forged + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(forged + BDJ_OBJECT_LENGTH, 8);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  uint32_t *srcp = (uint32_t *)(block + src + 16), *dstp = (uint32_t *)(block + dst + 16), *bufp = (uint32_t *)(block + buf + 16);
+  uint32_t *initial = malloc(4 * N), *want = malloc(4 * N);
+  if (initial == NULL || want == NULL) {
+    fail("no memory for the drawing check", 0);
+    return;
+  }
+
+  /* the alpha table, its colours from the generator the TypeScript test uses */
+  uint32_t x = 20261215;
+  for (uint32_t i = 0; i < N; i++) {
+    x = x * 1664525u + 1013904223u;
+    srcp[i] = (i & 255u) << 24 | x >> 8;
+    x = x * 1664525u + 1013904223u;
+    initial[i] = (i >> 8) << 24 | x >> 8;
+  }
+  static const uint32_t extra_bits[] = {0x3f800000u, 0, 0x3f000000u, 0x3f7fffffu, 0x7fc00000u, 0xbf800000u, 0x40400000u};
+  uint32_t h = 0x811c9dc5u;
+  unsigned wrong = 0;
+  for (unsigned e = 0; e < sizeof extra_bits / sizeof extra_bits[0]; e++) {
+    for (unsigned o = 0; o < 2; o++) {
+      uint32_t op = o == 0 ? BDJ_BLEND_SRC_OVER : BDJ_BLEND_SRC;
+      memcpy(dstp, initial, 4 * N);
+      memcpy(want, initial, 4 * N);
+      if (bdj_blend(dst, 0, 256, src, 0, 256, 256, 256, op, extra_bits[e], 0) != BDJ_KERNEL_OK) fail("a blend of the alpha table was refused", e);
+      ref_blend(want, 0, 256, srcp, 0, 256, 256, 256, op, bits_float(extra_bits[e]), 0);
+      for (uint32_t i = 0; i < N; i++) {
+        if (dstp[i] != want[i]) wrong++;
+        h = (h ^ dstp[i]) * 0x01000193u;
+      }
+    }
+  }
+  if (wrong != 0) fail("the alpha table differs from this file's reference", wrong);
+  if (h != ALPHA_TABLE_HASH) fail("the alpha table's hash is not the TypeScript's", h);
+
+  /* a back buffer drawn onto itself */
+  unsigned aliased = 0;
+  for (int d_row = -1; d_row <= 1; d_row++) {
+    for (int d_col = -1; d_col <= 1; d_col++) {
+      for (unsigned flips = 0; flips < 4; flips++) {
+        for (uint32_t op = BDJ_BLEND_SRC; op <= BDJ_BLEND_XOR; op++) {
+          for (uint32_t i = 0; i < W * H; i++) {
+            x = x * 1664525u + 1013904223u;
+            uint32_t a = (x >> 30) == 0 ? 0 : (x >> 30) == 1 ? 255 : (x >> 22) & 255;
+            bufp[i] = want[i] = a << 24 | (x & 0xffffffu);
+          }
+          int flip_y = (flips & 2) != 0;
+          int32_t width = W - 8, height = H - 4, src_at = 2 * W + 3;
+          int32_t dst_at = (flip_y ? 2 + d_row + height - 1 : 2 + d_row) * W + 3 + d_col, dst_step = flip_y ? -W : W;
+          uint32_t full = op | ((flips & 1) ? BDJ_BLEND_FLIP_X : 0);
+          if (bdj_blend(buf, dst_at, dst_step, buf, src_at, W, width, height, full, 0x3f000000u, (int32_t)0x5a5a5a5au) != BDJ_KERNEL_OK) fail("a blend onto itself was refused", aliased);
+          ref_blend(want, dst_at, dst_step, want, src_at, W, width, height, full, 0.5f, 0x5a5a5a5au);
+          if (memcmp(bufp, want, 4 * W * H) != 0) fail("a back buffer drawn onto itself differs from the reference", aliased);
+          aliased++;
+        }
+      }
+    }
+  }
+
+  /* fills */
+  for (uint32_t op = BDJ_BLEND_SRC; op <= BDJ_BLEND_XOR; op++) {
+    memcpy(want, bufp, 4 * W * H);
+    uint32_t colour = 0x80402010u + op;
+    if (bdj_fill(buf, 5, 100, op, (int32_t)colour) != BDJ_KERNEL_OK) fail("a fill was refused", op);
+    for (uint32_t i = 5; i < 105; i++) want[i] = op == BDJ_BLEND_SRC ? colour : op == BDJ_BLEND_XOR ? want[i] ^ colour : ref_alpha_blend(want[i], colour);
+    if (memcmp(bufp, want, 4 * W * H) != 0) fail("a fill differs from the reference", op);
+  }
+
+  /* forged arguments (struct draw_case) */
+  /* (kept static: the table is larger than a frame may be) */
+  static struct draw_case cases[48];
+  unsigned n = 0;
+  cases[n++] = (struct draw_case){0, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, 0, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){forged, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, forged, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){floats, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, floats, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){bytes, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){table, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){top, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, top + 8, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf + 8, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf + 4, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){BDJ_STREAM_ARENA, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){first - 8, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, 1, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, 1, 1, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_FLIP_X, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC | 0x80000000u, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, -1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, -1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, -1, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, W * H - 4, 0, buf, 0, 0, 5, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, INT32_MAX, 0, buf, 0, 0, 2, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 0x40000000, buf, 0, 1, 1, 5, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 1, buf, 0, 0x40000000, 1, 5, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 8, INT32_MAX, buf, 0, 1, 1, 3, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 10, -4, buf, 0, 1, 1, 4, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 10, INT32_MIN, buf, 0, 1, 1, 2, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 1, buf, 0, 1, 1, 1 << 30, BDJ_BLEND_SRC_OVER, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 1, buf, 0, 1, 1, INT32_MAX, BDJ_BLEND_XOR, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, 1 << 30, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 3, buf, 0, 4, 4, 2, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 4, buf, 8, -3, 4, 2, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){floats, 0, 0, 0, 0, 0, 1, -9, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){forged, 0, 0, 0, 0, 0, 1, -9, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, 0, 0, 0, 1, -9, BDJ_BLEND_SRC | BDJ_BLEND_FLIP_X, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, -1, 0, 0, 0, 0, 1, -9, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 0, 0, 0, 0, -1, -9, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, INT32_MAX, 0, 0, 0, 0, 2, -9, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  const unsigned CASES = n;
+  uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
+  uint8_t area[BDJ_RESULT_BYTES];
+  memcpy(area, block + BDJ_HEAP_RESULT, sizeof area);
+  unsigned refused = 0;
+  for (unsigned k = 0; k < CASES; k++) {
+    bdj_trace_max = 0;
+    int32_t c = cases[k].height == -9 ? bdj_fill(cases[k].dst, cases[k].dst_at, cases[k].width, cases[k].op, 0)
+                                       : bdj_blend(cases[k].dst, cases[k].dst_at, cases[k].dst_step, cases[k].src, cases[k].src_at, cases[k].src_step, cases[k].width,
+                                                   cases[k].height, cases[k].op, 0x3f800000u, 0);
+    if (bdj_trace_max >= top) fail("a drawing kernel read or wrote at or past the top", k);
+    if (c != cases[k].code) fail("a drawing kernel handed a forged argument answered the wrong code", k);
+    else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused drawing kernel wrote the result area", k);
+    else refused++;
+  }
+  if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused drawing kernel changed the block", 0);
+  if (failures == 0) {
+    printf("native-check: drawing: the alpha table (every source alpha against every destination alpha, 7 extra alphas, SRC and SRC_OVER) hashes as the TypeScript's; %u back buffers drawn onto themselves and 3 fills as the reference; %u forged arrays, operations and ranges refused with their codes, the block unchanged, no access at or past the top\n", aliased, refused);
+  }
+  free(initial);
+  free(want);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 int main(void) {
   /* 8-aligned, zeroed, laid out as Block lays out a new block of MAX_BYTES at most, all of it there from the start */
   block = calloc(1, MAX_BYTES);
@@ -1911,6 +2143,7 @@ int main(void) {
   check_collect(first);
   check_kernels(first);
   check_streams(first);
+  check_drawing(first);
   check_fmod();
 
   static uint32_t at_of[LIVE], n_of[LIVE];

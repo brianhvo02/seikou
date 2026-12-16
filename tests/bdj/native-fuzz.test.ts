@@ -31,7 +31,11 @@
  * A fourth part calls the kernel exports (CRC-32 and Adler-32 over a byte[]) with array references at random offsets
  * around real objects of every kind, past HEAP_TOP, and inside byte[]s over headers written there, and with ranges of
  * every sign and size: each call must answer the refusal an independent check of the reference and range gives, or
- * the right sum, and the block from the end of its header to HEAP_TOP must hash the same before and after.
+ * the right sum, and the block from the end of its header to HEAP_TOP must hash the same before and after. A fifth
+ * calls the drawing kernels (bdj_blend, bdj_fill) the same way, over int[]s, headers forged in them, other arrays,
+ * the stream arena and past the top, with rows inside, cut and wrapping and the destination often the source: each
+ * must answer the refusal an independent check gives, and the block must then equal a model of it on which
+ * graphics.ts's own blend drew the rows of every call that was not refused, nothing else.
  *
  * BDJ_FUZZ_METHODS sets how many methods (default 20,000), BDJ_FUZZ_OBJECT_METHODS how many of the second kind
  * (default 5,000), BDJ_FUZZ_CALL_METHODS how many of the third (default 1,200) and BDJ_FUZZ_REF_CALL_METHODS how many of its natives' (default 400), BDJ_FUZZ_SEED the seed.
@@ -55,7 +59,7 @@ import type { JValue } from '@seikou/bdj/jvm/values';
 import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  NATIVE_AREA, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, KERNEL_BAD_ARGUMENT, NATIVE_AREA, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
@@ -63,6 +67,7 @@ import {
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { codeFor, codeRejection, forceMidWorkCollections, methodRecordAt } from '@seikou/bdj/jvm/native/tables';
 import { resultWord } from '@seikou/bdj/jvm/native/kernels';
+import { alphaBlend, applyComposite } from '@seikou/bdj/jvm/natives/intrinsics/graphics';
 import { adler32, crc32 } from '@seikou/bdj/jvm/zip';
 import { closeStream, openStream, type NativeStream } from '@seikou/bdj/jvm/native/streams';
 import { createNativeThread, growNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, slotAddress } from '@seikou/bdj/jvm/native/threads-native';
@@ -1522,5 +1527,183 @@ describe('inflate streams handed forged handles, arrays and ranges', () => {
     expect(wrong, 'calls').toEqual([]);
     for (const k of ['ok', 'bad stream', 'bad array', 'bad range']) expect(counts[k] ?? 0, k).toBeGreaterThan(400);
     for (const s of streams) closeStream(s);
+  }, 300_000);
+});
+
+describe('drawing kernels handed forged arrays and ranges', () => {
+  beforeAll(async () => {
+    dropHeap();
+    await freshHeap();
+  }, 120_000);
+
+  it('10,000 seeded calls answer the refusal an independent check gives, or change exactly the destination rows TypeScript draws', () => {
+    const r = rng(SEED ^ 0x64726177);
+    const intClass = jvm.loader.arrayOf(jvm.loader.primitive('I'));
+    const others = [
+      jvm.loader.arrayOf(jvm.loader.primitive('F')),
+      jvm.loader.arrayOf(jvm.loader.primitive('B')),
+      jvm.loader.arrayOf(jvm.loader.primitive('J')),
+      jvm.loader.arrayOf(jvm.bootClass('java/lang/Object')),
+    ];
+    const anyInt = (): number => (r(0x10000) * 0x10000 + r(0x10000)) | 0;
+    const pixel = (): number => ((([0, 255, r(256)][r(3)]! << 24) | (r(0x10000) * 0x100 + r(0x100))) | 0);
+    const arrays: number[] = [];
+    const objects: number[] = [];
+    const forged: number[] = [];
+    for (let k = 0; k < 300; k++) {
+      const pick = r(10);
+      if (pick < 7) {
+        const n = r(10) === 0 ? 0 : 1 + r(200);
+        const a = jvm.heap.newArray(intClass, n);
+        for (let i = 0; i < n; i++) I32[((a + 16) >>> 2) + i] = pixel();
+        arrays.push(a);
+        objects.push(a);
+        // int[] headers written inside its elements: int[]'s class id and a length that fits, or any length
+        for (let at = a + 16; at + 16 <= a + 16 + 4 * n; at += 8) {
+          if (r(12) !== 0) continue;
+          I32[at >>> 2] = intClass.classId;
+          I32[(at >>> 2) + 3] = r(2) === 0 ? r(64) : anyInt();
+          forged.push(at);
+        }
+      } else if (pick < 9) objects.push(jvm.heap.newArray(others[r(others.length)]!, r(40)));
+      else objects.push(jvm.heap.newObject(jvm.bootClass('java/lang/Object')));
+    }
+    const top = U32[HEAP_TOP >>> 2]!;
+    const first = U32[HEAP_MARKS >>> 2]! + U32[HEAP_MARKS_BYTES >>> 2]!;
+    const starts = U32[HEAP_STARTS >>> 2]!;
+    /** The int[]'s length when `ref` is one, by this file's own reading of the block; -1 otherwise. */
+    const intArrayLength = (ref: number): number => {
+      if (ref < first || ref % 8 !== 0 || ref + 16 > top) return -1;
+      if (((U8[starts + (ref >>> 6)]! >>> ((ref >>> 3) & 7)) & 1) === 0) return -1;
+      if (U32[ref >>> 2] !== intClass.classId) return -1;
+      const n = U32[(ref >>> 2) + 3]!;
+      return n <= 0x7fffffff && ref + 16 + 4 * n <= top ? n : -1;
+    };
+    const pickRef = (): number => {
+      const where = r(20);
+      return where < 12 ? arrays[r(arrays.length)]!
+        : where < 14 ? objects[r(objects.length)]!
+        : where < 16 ? (objects[r(objects.length)]! + 4 * (r(33) - 16)) >>> 0
+        : where < 17 ? forged[r(forged.length)]! + (r(3) === 0 ? 4 * (r(5) - 2) : 0)
+        : where < 18 ? STREAM_ARENA + 8 * r(4096)
+        : where < 19 ? top + 8 * r(64) - (r(4) === 0 ? 8 : 0)
+        : anyInt() >>> 0;
+    };
+    // a model of the block: the bytes the calls may leave, drawn by graphics.ts's own blend on a copy
+    const model = Uint8Array.from(U8.subarray(0, top));
+    const modelInts = new Int32Array(model.buffer, 0, top >>> 2);
+    /** The rows [at, at + width) + k * step, k below height, as graphics.ts draws them, on the model. */
+    const draw = (dst: number, dstAt: number, dstStep: number, src: number, srcAt: number, srcStep: number, width: number, height: number, op: number, extra: number, xor: number): void => {
+      const flipX = (op & BLEND_FLIP_X) !== 0;
+      const kind = op & ~BLEND_FLIP_X;
+      const d = (dst + 16) >>> 2;
+      const s = (src + 16) >>> 2;
+      for (let k = 0; k < height; k++) {
+        for (let i = 0; i < width; i++) {
+          const at = d + dstAt + k * dstStep + (flipX ? width - 1 - i : i);
+          const v = modelInts[s + srcAt + k * srcStep + i]!;
+          modelInts[at] = kind === BLEND_XOR ? modelInts[at]! ^ (xor ^ v) : kind === BLEND_SRC ? applyComposite(v, extra) : alphaBlend(modelInts[at]!, applyComposite(v, extra));
+        }
+      }
+    };
+    const inside = (at: number, step: number, count: number, rows: number, n: number): boolean => {
+      const last = at + (rows - 1) * step;
+      return at >= 0 && at + count <= n && last >= 0 && last + count <= n;
+    };
+    const f32 = new Float32Array(1);
+    const u32 = new Uint32Array(f32.buffer);
+    const counts: Record<string, number> = {};
+    const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
+    const wrong: string[] = [];
+    for (let k = 0; k < 10_000 && wrong.length < 5; k++) {
+      const fill = r(5) === 0;
+      const opPick = r(40);
+      const op = opPick === 0 ? r(6) : opPick === 1 ? anyInt() >>> 0 : [BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR][r(3)]! | (!fill && r(2) === 0 ? BLEND_FLIP_X : 0);
+      const dst = pickRef();
+      const src = r(3) === 0 ? dst : pickRef();
+      const dn = intArrayLength(dst);
+      const sn = intArrayLength(src);
+      const n0 = Math.max(Math.min(dn < 0 ? 64 : dn, sn < 0 ? 64 : sn), 0);
+      const shape = r(10);
+      let width: number;
+      let height: number;
+      let dstAt: number;
+      let dstStep: number;
+      let srcAt: number;
+      let srcStep: number;
+      if (shape < 7) {
+        // mostly inside both: rows of up to the shorter length, strides that keep every row in
+        width = r(Math.min(n0, 70) + 1);
+        height = r(5);
+        const fit = (n: number): [number, number] => {
+          const len = n < 0 ? 64 : n;
+          const rows = Math.max(height, 1);
+          // a stride of at least the width (rows apart), now and then one below it (rows that overlap)
+          const most = Math.floor((len - width) / (rows - 1));
+          const step = rows === 1 ? r(3) - 1 : r(8) === 0 ? r(Math.max(width, 1)) : (r(2) === 0 ? 1 : -1) * (Math.min(width, most) + r(Math.max(most - width, 0) + 1));
+          const span = (rows - 1) * Math.abs(step);
+          const lo = step < 0 ? span : 0;
+          const at = lo + r(Math.max(len - width - span, 0) + 1);
+          return [at, step];
+        };
+        [dstAt, dstStep] = fit(dn);
+        [srcAt, srcStep] = fit(sn);
+        if (shape === 6) {
+          // one thing pushed out
+          const which = r(6);
+          if (which === 0) dstAt = -1 - r(4);
+          else if (which === 1) srcAt += n0 + r(4);
+          else if (which === 2) width = -1 - r(4);
+          else if (which === 3) height = -1 - r(4);
+          else if (which === 4) dstStep = 0x40000000 * (1 + r(3));
+          else height = 1 << (20 + r(11));
+        }
+      } else {
+        width = r(3) === 0 ? anyInt() : r(80);
+        height = r(3) === 0 ? anyInt() : r(3) === 0 ? 1 << 30 : r(6);
+        dstAt = r(2) === 0 ? anyInt() : r(80);
+        srcAt = r(2) === 0 ? anyInt() : r(80);
+        dstStep = r(2) === 0 ? anyInt() : r(9) - 4;
+        srcStep = r(2) === 0 ? anyInt() : r(9) - 4;
+      }
+      const extra = (u32[0] = [0x3f800000, 0x3f000000, 0, 0x7fc00000, 0xbf800000, 0x40400000, anyInt() >>> 0][r(7)]!, f32[0]!);
+      const xor = anyInt();
+      const kind = op & ~BLEND_FLIP_X;
+      const validOp = fill ? op === BLEND_SRC || op === BLEND_SRC_OVER || op === BLEND_XOR : kind === BLEND_SRC || kind === BLEND_SRC_OVER || kind === BLEND_XOR;
+      const want = fill
+        ? !validOp ? KERNEL_BAD_ARGUMENT : dn < 0 ? KERNEL_BAD_ARRAY : dstAt < 0 || width < 0 || dstAt + width > dn ? KERNEL_BAD_RANGE : KERNEL_OK
+        : !validOp ? KERNEL_BAD_ARGUMENT
+        : dn < 0 || sn < 0 ? KERNEL_BAD_ARRAY
+        : width < 0 || height < 0 ? KERNEL_BAD_RANGE
+        : height === 0 ? KERNEL_OK
+        : height > 1 && (Math.abs(dstStep) < width || Math.abs(srcStep) < width) ? KERNEL_BAD_ARGUMENT
+        : !inside(dstAt, dstStep, width, height, dn) || !inside(srcAt, srcStep, width, height, sn) ? KERNEL_BAD_RANGE
+        : KERNEL_OK;
+      count(want === KERNEL_OK ? (src === dst && !fill ? 'ok, the same array' : 'ok') : want === KERNEL_BAD_ARGUMENT ? 'bad argument' : want === KERNEL_BAD_ARRAY ? 'bad array' : 'bad range');
+      const what = fill ? `call ${k}: fill(${dst}, ${dstAt}, ${width}, ${op}, ${xor})` : `call ${k}: blend(${dst}, ${dstAt}, ${dstStep}, ${src}, ${srcAt}, ${srcStep}, ${width}, ${height}, ${op}, ${u32[0]}, ${xor})`;
+      const t0 = performance.now();
+      const code = fill ? native.fill(dst, dstAt, width, op, xor) : native.blend(dst, dstAt, dstStep, src, srcAt, srcStep, width, height, op, u32[0]!, xor);
+      if (performance.now() - t0 > 50) wrong.push(`${what} took ${performance.now() - t0} ms`);
+      if (code !== want) {
+        wrong.push(`${what} answered ${code}, not ${want}`);
+        continue;
+      }
+      if (code === KERNEL_OK) {
+        if (fill) {
+          const d = (dst + 16) >>> 2;
+          for (let i = dstAt; i < dstAt + width; i++) modelInts[d + i] = op === BLEND_SRC ? xor : op === BLEND_XOR ? modelInts[d + i]! ^ xor : alphaBlend(modelInts[d + i]!, xor);
+        } else draw(dst, dstAt, dstStep, src, srcAt, srcStep, width, height, op, extra, xor);
+      }
+      // nothing but the rows drawn changed, anywhere in the block below the top
+      if (Buffer.compare(model, U8.subarray(0, top)) !== 0) {
+        let at = 0;
+        while (model[at] === U8[at]) at++;
+        wrong.push(`${what}: the block differs from the model first at ${at}`);
+        break;
+      }
+    }
+    console.log(`native drawing fuzz: ${JSON.stringify(counts)}`);
+    expect(wrong, 'calls').toEqual([]);
+    for (const k of ['ok', 'ok, the same array', 'bad argument', 'bad array', 'bad range']) expect(counts[k] ?? 0, k).toBeGreaterThan(300);
   }, 300_000);
 });

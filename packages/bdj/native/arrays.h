@@ -8,7 +8,7 @@
  * reference that is the start of a live allocation (its bit in the start bitmap set, which a header forged inside
  * another object's elements never has), inside the objects (BDJ_REF_OK), not a table object, whose class is a live
  * array class of primitives with the element size the kernel reads (never a reference array; never a boolean[] for
- * bytes), and whose elements by its length word lie below HEAP_TOP (BDJ_SPAN_OK); and, for a range, only for one
+ * bytes; bdj_int_array_length also refuses a float[]), and whose elements by its length word lie below HEAP_TOP (BDJ_SPAN_OK); and, for a range, only for one
  * whose start and count are not negative and end inside the length, in 64-bit arithmetic that cannot wrap. The loop
  * itself takes a reference into the middle of an object (bdj.h); a kernel must not, or a forged header would let it
  * write outside the object it was handed. Any other answer is a refusal (a KERNEL_ code of the layout), and the kernel
@@ -47,6 +47,16 @@ static inline uint32_t bdj_array_length(uint32_t ref, uint32_t element_bytes, ui
   uint32_t n = bdj_u32(ref + BDJ_OBJECT_LENGTH);
   if (n > (uint32_t)INT32_MAX) return BDJ_KERNEL_BAD_ARRAY;
   if (!BDJ_SPAN_OK(top, (uint64_t)ref + BDJ_OBJECT_HEADER_BYTES, (uint64_t)n * element_bytes)) return BDJ_KERNEL_BAD_ARRAY;
+  *length = n;
+  return BDJ_KERNEL_OK;
+}
+
+/* The array at `ref` checked as bdj_array_length does for an int[] (CLASS_IS_INT_ARRAY; a float[] is refused). */
+static inline uint32_t bdj_int_array_length(uint32_t ref, uint32_t *length) {
+  uint32_t n;
+  uint32_t code = bdj_array_length(ref, 4, &n);
+  if (code != BDJ_KERNEL_OK) return code;
+  if ((bdj_u32(bdj_live_class(bdj_u32(ref + BDJ_OBJECT_CLASS)) + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_INT_ARRAY) == 0) return BDJ_KERNEL_BAD_ARRAY;
   *length = n;
   return BDJ_KERNEL_OK;
 }

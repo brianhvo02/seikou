@@ -112,6 +112,15 @@ its TypeScript half (the clip, the `Area`'s monitor, the source clamp); C adds i
 before it writes. CLEAR and any rule the intrinsic does not know stay in TypeScript. The dirty `Area` is still
 updated by TypeScript.
 
+As built: `bdj_blend` takes the rows as a start and a stride in each array (a negative destination stride for a
+flipped image) and checks the first and last rows in 64 bits, so a height of 2^30 is refused at once; it refuses a
+call of more than one row whose rows overlap in either array (a stride smaller than the width), so that no call does
+more than one pass over each array; and it takes only an `int[]` (a class flag the tables set, `CLASS_IS_INT_ARRAY`,
+since a `float[]` has the same element size). `drawImageN` hands C the whole image in one call when every row is
+whole (each row's span uncut by the source and inside the back buffer, the clip's intersection with the image the
+same columns on every row); otherwise, and for `drawSpanN`'s pixels, one call a row. The one float multiply is
+compiled with `FP_CONTRACT OFF` and the file refuses to build unless floats are evaluated as floats.
+
 This file is derived from libbluray, as `intrinsics/graphics.ts` is: LGPL-2.1-or-later, with the porting and
 copyright lines and an entry in `packages/bdj/NOTICE`. So is the plane copy below, which derives from
 `graphics-plane.ts`. `npm run licence-check` reads only TypeScript paths from a NOTICE today and learns the native
@@ -292,3 +301,28 @@ Start-up figures are medians of three runs, before and after alternating; the ow
 The default TypeScript mode, which never reads a jar through C (`sh tools/bdj-bench/run-jsc.sh`, three alternating
 runs): warm medians 1,316, 1,347 and 1,343 ms before, 1,330, 1,338 and 1,340 ms after; cold 404, 415 and 418 ms
 before, 410, 414 and 410 ms after.
+
+**Image and span drawing in C.** Before is the jars' item above (its figures measured again beside these); each run
+also pressed one key once the first menu was still (`KEY=right` on BDJ_DISC_A, a focus move: on this bench's first
+menu no other single key changes the plane; `KEY=ok` on BDJ_DISC_B, into a new menu page). Java times are medians of
+three alternating runs without a profile; own times medians of three with `PROFILE=natives`.
+
+| | BDJ_DISC_A before | after | BDJ_DISC_B before | after |
+|---|---|---|---|---|
+| open to the first playlist call, wall | 8,609 ms | 7,320 ms | 2,184 ms | 2,200 ms |
+| of it, Java time | 6,139 ms | 4,314 ms | 1,903 ms | 1,918 ms |
+| `drawImageN` own time to the first playlist call | 1,984 ms | 32.5 ms | not called | not called |
+| `drawImageN` own time to the end of the key's change (321/437 and 90/134 calls) | 3,103 ms | 48.6 ms | 1,455 ms | 18.1 ms |
+| `drawSpanN(IIII)` own time to the first playlist call (about 28,800 calls either way) | 79.5 ms | 129.8 ms | 2.4 ms | 3.2 ms |
+| `drawSpanN(IIII)` own time to the end of the key's change | 91.8 ms | 159.8 ms | 29.5 ms | 37.3 ms |
+| the key's change, Java time | 17.7 ms | 12.6 ms | 4,116 ms | 2,856 ms |
+
+More `drawImageN` calls after than before: the bench's end comes 1.5 s after the plane goes still, and the faster run
+draws more animation frames by then. The span drawing's own time rose by about 1.7 µs a call at the same call count,
+and stayed the same (122 ms to the first playlist call, one run) with the fill kernel bypassed altogether, so it is not
+the C call; its cause is not known. BDJ_DISC_B's `ok` change is still mostly natives this item leaves alone (inflate,
+`setPixels`, `updateGraphicN`, `produceImage`); its wall time (about 19 s) is the bench's pacing.
+
+The default TypeScript mode, which never calls the drawing kernels (`sh tools/bdj-bench/run-jsc.sh`, three
+alternating runs): warm medians 1,376, 1,419 and 1,379 ms before, 1,371, 1,407 and 1,369 ms after; cold 423, 433 and
+423 ms before, 426, 428 and 422 ms after.

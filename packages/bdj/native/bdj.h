@@ -268,6 +268,27 @@ int32_t bdj_inflate_reset(uint32_t handle);
  */
 int32_t bdj_inflate_close(uint32_t handle);
 
+/*
+ * Rows of pixels from the int[] at `src` drawn into the int[] at `dst` (which may be the same array), as libbluray's
+ * BDGraphicsBase.drawSpanN draws each (draw.c): row k, from 0 to `height` - 1 in that order, writes the `width`
+ * elements from index `dst_at` + k * `dst_step` from the `width` from `src_at` + k * `src_step`. `op` is BLEND_SRC,
+ * BLEND_SRC_OVER or BLEND_XOR, plus BLEND_FLIP_X to write each row from its end back; `extra_alpha_bits` is the
+ * AlphaComposite's extra alpha as a float's bits, `xor_value` the XOR colour. KERNEL_OK; or a refusal, writing nothing:
+ * KERNEL_BAD_ARGUMENT for another `op` or, with more than one row, a stride smaller than `width` in either array (rows
+ * that overlap: a call is never more than one pass over each array), KERNEL_BAD_ARRAY for a reference that is not an
+ * int[] (arrays.h), and KERNEL_BAD_RANGE for a negative `width` or `height` or a row of either array outside it,
+ * checked for the first and last rows in 64 bits before anything is written.
+ */
+int32_t bdj_blend(uint32_t dst, int32_t dst_at, int32_t dst_step, uint32_t src, int32_t src_at, int32_t src_step, int32_t width, int32_t height,
+                  uint32_t op, uint32_t extra_alpha_bits, int32_t xor_value);
+
+/*
+ * One colour along the `length` elements from index `at` of the int[] at `dst` (draw.c): BLEND_SRC sets them,
+ * BLEND_SRC_OVER blends `colour` over each, BLEND_XOR xors each with it. KERNEL_OK; or a refusal, writing nothing:
+ * KERNEL_BAD_ARGUMENT for another `op`, KERNEL_BAD_ARRAY or KERNEL_BAD_RANGE as arrays.h answers them.
+ */
+int32_t bdj_fill(uint32_t dst, int32_t at, int32_t length, uint32_t op, int32_t colour);
+
 #ifndef __wasm__
 /*
  * A native build: registers the allocator inflate streams take their state and window from (`take`, STREAM_SLOT_BYTES

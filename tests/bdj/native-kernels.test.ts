@@ -16,17 +16,18 @@ import { crc32 as nodeCrc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass } from '@seikou/bdj/jvm/loader';
-import { bytes } from '@seikou/bdj/jvm/object';
+import { bytes, ints } from '@seikou/bdj/jvm/object';
 import { I32, U32, U8, collectDue, resetHeap } from '@seikou/bdj/jvm/store';
 import type { JArray } from '@seikou/bdj/jvm/values';
 import { ZipArchive, adler32, crc32, inflateAll } from '@seikou/bdj/jvm/zip';
 import { DataFormat, ZInflater } from '@seikou/bdj/jvm/natives/zip';
-import { kernelAdler32, kernelCounts, kernelCrc32, resetKernelCounts, resultWord } from '@seikou/bdj/jvm/native/kernels';
+import { kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, resetKernelCounts, resultWord } from '@seikou/bdj/jvm/native/kernels';
+import { alphaBlend, applyComposite } from '@seikou/bdj/jvm/natives/intrinsics/graphics';
 import {
   INFLATE_MESSAGES, closeStream, closeStreamsOf, jarInflater, jarStream, openStream, openStreamCount, streamInflate, streamReset, type NativeStream,
 } from '@seikou/bdj/jvm/native/streams';
 import {
-  HEAP_CLASS_DIRECTORY, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_RESULT, HEAP_STREAM_SLOTS, HEAP_TOP, INFLATE_WINDOW_BYTES, KERNEL_BAD_ARGUMENT,
+  BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, HEAP_CLASS_DIRECTORY, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_RESULT, HEAP_STREAM_SLOTS, HEAP_TOP, INFLATE_WINDOW_BYTES, KERNEL_BAD_ARGUMENT,
   KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_SUM, STREAM_ARENA, STREAM_ARENA_BYTES, STREAM_SLOTS,
   STREAM_SLOT_BYTES, STREAMS_COLLECT_AT, STREAMS_MAX, TABLE_PAYLOAD,
 } from '@seikou/bdj/jvm/native/layout';
@@ -212,6 +213,290 @@ describe('forged arguments', () => {
     expect(resultWord(RESULT_SUM) >>> 0).toBe(0x12345678);
     expect(m.crc32(0, arr, 0, 256)).toBe(KERNEL_OK);
     expect(resultWord(RESULT_SUM) >>> 0).toBe(crc32(new Uint8Array(bytes(arr).buffer, bytes(arr).byteOffset, 256)));
+  });
+});
+
+/** A float's bits, and the float with given bits. */
+const f32 = new Float32Array(1);
+const u32 = new Uint32Array(f32.buffer);
+const bitsOf = (v: number): number => ((f32[0] = v), u32[0]!);
+const floatOf = (bits: number): number => ((u32[0] = bits), f32[0]!);
+
+/** FNV-1a, by words, of the pixels the alpha table below must leave; native-check.c holds the same number. */
+const ALPHA_TABLE_HASH = 0xaa0dc865;
+
+/** The extra alphas the drawing tests use: 1, 0, 0.5, the float below 1, NaN, -1 and 3 (by their bits). */
+const EXTRA_ALPHA_BITS = [0x3f800000, 0, 0x3f000000, 0x3f7fffff, 0x7fc00000, 0xbf800000, 0x40400000] as const;
+
+/**
+ * BDGraphicsBase.drawSpanN's rows as graphics.ts's spanPixels draws each, in its order, over plain arrays (`src` may be
+ * `dst`): what bdj_blend must leave.
+ */
+function referenceBlend(dst: Int32Array, dstAt: number, dstStep: number, src: Int32Array, srcAt: number, srcStep: number, width: number, height: number, op: number, extraAlpha: number, xor: number): void {
+  const flipX = (op & BLEND_FLIP_X) !== 0;
+  const kind = op & ~BLEND_FLIP_X;
+  for (let k = 0; k < height; k++) {
+    const d0 = dstAt + k * dstStep;
+    const s0 = srcAt + k * srcStep;
+    if (kind === BLEND_XOR) {
+      if (flipX) for (let i = 0; i < width; i++) dst[d0 + width - 1 - i] ^= xor ^ src[s0 + i]!;
+      else for (let i = 0; i < width; i++) dst[d0 + i] ^= xor ^ src[s0 + i]!;
+    } else if (kind === BLEND_SRC) {
+      if (flipX) for (let i = 0; i < width; i++) dst[d0 + width - 1 - i] = applyComposite(src[s0 + i]!, extraAlpha);
+      else for (let i = 0; i < width; i++) dst[d0 + i] = applyComposite(src[s0 + i]!, extraAlpha);
+    } else if (flipX) {
+      for (let i = 0; i < width; i++) {
+        const d = d0 + width - 1 - i;
+        dst[d] = alphaBlend(dst[d]!, applyComposite(src[s0 + i]!, extraAlpha));
+      }
+    } else {
+      for (let i = 0; i < width; i++) dst[d0 + i] = alphaBlend(dst[d0 + i]!, applyComposite(src[s0 + i]!, extraAlpha));
+    }
+  }
+}
+
+describe('drawing', () => {
+  let intClass: JClass;
+  beforeAll(() => {
+    intClass = jvm.loader.arrayOf(jvm.loader.primitive('I'));
+  });
+  const intArray = (values: ArrayLike<number>): JArray => {
+    const a = jvm.heap.newArray(intClass, values.length);
+    ints(a).set(values);
+    return a;
+  };
+  /** A seeded pixel, its alpha often 0 or 255. */
+  const pixel = (r: (n: number) => number): number => {
+    const a = [0, 255, r(256)][r(3)]!;
+    return ((a << 24) | (r(0x10000) * 0x100 + r(0x100))) | 0;
+  };
+
+  it('every source alpha against every destination alpha, for each extra alpha, under SRC and SRC_OVER: TypeScript\'s pixels', () => {
+    // pixel i: the source's alpha i & 255 and the destination's i >> 8, the colours from a linear congruential generator
+    // (the native check makes the same table and expects the same hash)
+    let x = 20261215;
+    const next = (): number => (x = (Math.imul(x, 1664525) + 1013904223) >>> 0);
+    const srcValues = new Int32Array(65536);
+    const dstValues = new Int32Array(65536);
+    for (let i = 0; i < 65536; i++) {
+      srcValues[i] = ((i & 255) << 24) | (next() >>> 8);
+      dstValues[i] = ((i >>> 8) << 24) | (next() >>> 8);
+    }
+    const src = intArray(srcValues);
+    const dst = intArray(dstValues);
+    resetKernelCounts();
+    let h = 0x811c9dc5;
+    let wrong = 0;
+    for (const bits of EXTRA_ALPHA_BITS) {
+      for (const op of [BLEND_SRC_OVER, BLEND_SRC]) {
+        ints(dst).set(dstValues);
+        expect(kernelBlend(m, dst, 0, 256, src, 0, 256, 256, 256, op, floatOf(bits), 0)).toBe(true);
+        const want = dstValues.slice();
+        referenceBlend(want, 0, 256, srcValues, 0, 256, 256, 256, op, floatOf(bits), 0);
+        const got = ints(dst);
+        for (let i = 0; i < 65536; i++) {
+          if (got[i] !== want[i]) wrong++;
+          h = Math.imul(h ^ want[i]!, 0x01000193);
+        }
+      }
+    }
+    expect(wrong).toBe(0);
+    // the table's hash, which tools/bdj-native/native-check.c expects of the native build
+    expect(h >>> 0).toBe(ALPHA_TABLE_HASH);
+    expect(kernelCounts().handled.blend).toBe(EXTRA_ALPHA_BITS.length * 2);
+  });
+
+  it('XOR, every flip, widths 1 to 70, rows forward and back, seeded extra alphas: TypeScript\'s pixels', () => {
+    const r = rng(0xd7a1);
+    resetKernelCounts();
+    let calls = 0;
+    for (let width = 1; width <= 70; width++) {
+      for (const op of [BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR]) {
+        for (const flip of [0, BLEND_FLIP_X]) {
+          const height = 1 + r(4);
+          const dstStride = width + r(5);
+          const srcStride = width + r(5);
+          const dstValues = Int32Array.from({ length: dstStride * (height + 1) + r(4) }, () => pixel(r));
+          const srcValues = Int32Array.from({ length: srcStride * (height + 1) + r(4) }, () => pixel(r));
+          const back = r(2) === 1;
+          const dstAt = (back ? height - 1 : 0) * dstStride + r(dstStride - width + 1);
+          const srcAt = r(srcStride - width + 1);
+          const extra = r(3) === 0 ? floatOf(EXTRA_ALPHA_BITS[r(EXTRA_ALPHA_BITS.length)]!) : Math.fround(r(1000) / 999);
+          const xor = (r(0x10000) * 0x10000 + r(0x10000)) | 0;
+          const dst = intArray(dstValues);
+          const src = intArray(srcValues);
+          expect(kernelBlend(m, dst, dstAt, back ? -dstStride : dstStride, src, srcAt, srcStride, width, height, op | flip, extra, xor)).toBe(true);
+          referenceBlend(dstValues, dstAt, back ? -dstStride : dstStride, srcValues, srcAt, srcStride, width, height, op | flip, extra, xor);
+          expect(Array.from(ints(dst)), `width ${width} op ${op | flip}`).toEqual(Array.from(dstValues));
+          expect(Array.from(ints(src))).toEqual(Array.from(srcValues));
+          calls++;
+        }
+      }
+    }
+    expect(kernelCounts().handled.blend).toBe(calls);
+  });
+
+  it('a back buffer drawn onto itself, rows one above or below and columns one either side, every flip: as the TypeScript loop leaves it', () => {
+    const W = 24;
+    const H = 10;
+    const r = rng(0xa11a5);
+    const width = W - 8;
+    const height = H - 4;
+    let overlapping = 0;
+    let cases = 0;
+    for (const dRow of [-1, 0, 1]) {
+      for (const dCol of [-1, 0, 1]) {
+        for (const flipX of [0, BLEND_FLIP_X]) {
+          for (const flipY of [false, true]) {
+            for (const op of [BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR]) {
+              for (const extra of [1, 0.5, Math.fround(0.3)]) {
+                const values = Int32Array.from({ length: W * H }, () => pixel(r));
+                const buf = intArray(values);
+                const srcAt = 2 * W + 3;
+                // the destination's first row: the source's moved by dRow and dCol, or with flipY the last of them
+                const dstAt = (flipY ? 2 + dRow + height - 1 : 2 + dRow) * W + 3 + dCol;
+                const dstStep = flipY ? -W : W;
+                const xor = (r(0x10000) * 0x10000 + r(0x10000)) | 0;
+                expect(kernelBlend(m, buf, dstAt, dstStep, buf, srcAt, W, width, height, op | flipX, extra, xor)).toBe(true);
+                referenceBlend(values, dstAt, dstStep, values, srcAt, W, width, height, op | flipX, extra, xor);
+                expect(Array.from(ints(buf)), `rows ${dRow}, columns ${dCol}, flips ${flipX} ${flipY}, op ${op}, extra ${extra}`).toEqual(Array.from(values));
+                if (dRow !== 0 || dCol !== 0 || flipX !== 0 || flipY) overlapping++;
+                cases++;
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(cases).toBe(3 * 3 * 2 * 2 * 3 * 3);
+    expect(overlapping).toBeGreaterThan(300);
+  });
+
+  it('bdj_fill sets, blends and xors one colour as drawSpanN\'s colour form does', () => {
+    const r = rng(0xf111);
+    resetKernelCounts();
+    for (let k = 0; k < 300; k++) {
+      const values = Int32Array.from({ length: 1 + r(80) }, () => pixel(r));
+      const a = intArray(values);
+      const at = r(values.length + 1);
+      const length = r(values.length - at + 1);
+      const op = [BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR][k % 3]!;
+      const colour = pixel(r);
+      expect(kernelFill(m, a, at, length, op, colour)).toBe(true);
+      for (let i = at; i < at + length; i++) values[i] = op === BLEND_SRC ? colour : op === BLEND_XOR ? values[i]! ^ colour : alphaBlend(values[i]!, colour);
+      expect(Array.from(ints(a)), `case ${k}`).toEqual(Array.from(values));
+    }
+    expect(kernelCounts().handled.fill).toBe(300);
+  });
+
+  it('forged arrays, operations and ranges are refused with their codes, the block and the result area as they were', () => {
+    const target = intArray(Int32Array.from({ length: 64 }, (_, i) => i * 0x01010101));
+    const other = intArray(new Int32Array(16));
+    const floats = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('F')), 16);
+    const longs = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('J')), 16);
+    const byteArr = byteArray(new Uint8Array(256));
+    const objects = jvm.heap.newArray(jvm.loader.arrayOf(jvm.bootClass('java/lang/Object')), 16);
+    const plain = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+    // int[] headers written inside an int[]'s elements: one that fits, one far too long
+    const holder = intArray(new Int32Array(128));
+    const forged = (holder + 16 + 64) >>> 0;
+    const forgedLong = (holder + 16 + 256) >>> 0;
+    I32[forged >>> 2] = intClass.classId;
+    I32[(forged >>> 2) + 3] = 8;
+    I32[forgedLong >>> 2] = intClass.classId;
+    I32[(forgedLong >>> 2) + 3] = 0x7fffffff;
+    const top = U32[HEAP_TOP >>> 2]!;
+    const table = U32[HEAP_CLASS_DIRECTORY >>> 2]! - TABLE_PAYLOAD;
+    const one = bitsOf(1);
+    const badRefs: readonly (readonly [string, number])[] = [
+      ['null', 0],
+      ['an int[] header forged in an int[] (no start bit)', forged],
+      ['a forged header with a huge length', forgedLong],
+      ['the top', top],
+      ['past the top', top + 64],
+      ['the last word', 0xfffffff8],
+      ['misaligned', target + 4],
+      ['in the middle of the array', target + 8],
+      ['the header', 64],
+      ['the start bitmap', HEAP_HEADER_BYTES],
+      ['the stream arena', STREAM_ARENA],
+      ['a slot of the stream arena', STREAM_ARENA + 3 * STREAM_SLOT_BYTES],
+      ['a table object', table],
+      ['a float[]', floats],
+      ['a long[]', longs],
+      ['a byte[]', byteArr],
+      ['an Object[]', objects],
+      ['an Object', plain],
+    ];
+    type Call = readonly [what: string, call: () => number, code: number];
+    const calls: Call[] = [];
+    for (const [what, ref] of badRefs) {
+      calls.push([`blend into ${what}`, () => m.blend(ref, 0, 0, target, 0, 0, 1, 1, BLEND_SRC, one, 0), KERNEL_BAD_ARRAY]);
+      calls.push([`blend from ${what}`, () => m.blend(target, 0, 0, ref, 0, 0, 1, 1, BLEND_SRC_OVER, one, 0), KERNEL_BAD_ARRAY]);
+      calls.push([`fill ${what}`, () => m.fill(ref, 0, 1, BLEND_XOR, -1), KERNEL_BAD_ARRAY]);
+    }
+    const blend = (dstAt: number, dstStep: number, srcAt: number, srcStep: number, width: number, height: number, op = BLEND_SRC): number =>
+      m.blend(target, dstAt, dstStep, other, srcAt, srcStep, width, height, op, one, 0);
+    calls.push(
+      ['an operation of 0', () => blend(0, 0, 0, 0, 1, 1, 0), KERNEL_BAD_ARGUMENT],
+      ['CLEAR', () => blend(0, 0, 0, 0, 1, 1, 1), KERNEL_BAD_ARGUMENT],
+      ['an operation of 5', () => blend(0, 0, 0, 0, 1, 1, 5), KERNEL_BAD_ARGUMENT],
+      ['a flip alone', () => blend(0, 0, 0, 0, 1, 1, BLEND_FLIP_X), KERNEL_BAD_ARGUMENT],
+      ['another high bit', () => blend(0, 0, 0, 0, 1, 1, BLEND_SRC | 0x200), KERNEL_BAD_ARGUMENT],
+      ['the operation before the arrays', () => m.blend(0, 0, 0, 0, 0, 0, 1, 1, 7, one, 0), KERNEL_BAD_ARGUMENT],
+      ['a fill flipped', () => m.fill(target, 0, 1, BLEND_SRC | BLEND_FLIP_X, 0), KERNEL_BAD_ARGUMENT],
+      ['a fill of CLEAR', () => m.fill(target, 0, 1, 1, 0), KERNEL_BAD_ARGUMENT],
+      ['a negative width', () => blend(0, 0, 0, 0, -1, 1), KERNEL_BAD_RANGE],
+      ['a negative height', () => blend(0, 0, 0, 0, 1, -1), KERNEL_BAD_RANGE],
+      ['the most negative width', () => blend(0, 0, 0, 0, -0x80000000, 1), KERNEL_BAD_RANGE],
+      ['a negative destination start', () => blend(-1, 0, 0, 0, 1, 1), KERNEL_BAD_RANGE],
+      ['a negative source start', () => blend(0, 0, -1, 0, 1, 1), KERNEL_BAD_RANGE],
+      ['a row past the destination\'s end', () => blend(60, 0, 0, 0, 5, 1), KERNEL_BAD_RANGE],
+      ['a row past the source\'s end', () => blend(0, 0, 12, 0, 5, 1), KERNEL_BAD_RANGE],
+      ['a start whose row wraps', () => blend(0x7fffffff, 0, 0, 0, 2, 1), KERNEL_BAD_RANGE],
+      ['the last row past the end', () => blend(0, 16, 0, 4, 4, 5), KERNEL_BAD_RANGE],
+      ['a destination stride that wraps on the last row', () => blend(0, 0x40000000, 0, 1, 1, 5), KERNEL_BAD_RANGE],
+      ['a source stride that wraps on the last row', () => blend(0, 1, 0, 0x40000000, 1, 5), KERNEL_BAD_RANGE],
+      ['a stride whose product wraps to a row inside', () => blend(8, 0x7fffffff, 0, 1, 1, 3), KERNEL_BAD_RANGE],
+      ['the last row before the start', () => blend(10, -4, 0, 1, 1, 4), KERNEL_BAD_RANGE],
+      ['the most negative stride', () => blend(10, -0x80000000, 0, 1, 1, 2), KERNEL_BAD_RANGE],
+      ['a height of 2^30 over arrays of 64 and 16', () => blend(0, 1, 0, 1, 1, 1 << 30), KERNEL_BAD_RANGE],
+      ['the largest height', () => blend(0, 1, 0, 1, 1, 0x7fffffff), KERNEL_BAD_RANGE],
+      ['a height of 2^30 on one row, strides 0', () => blend(0, 0, 0, 0, 1, 1 << 30), KERNEL_BAD_ARGUMENT],
+      ['destination rows that overlap', () => blend(0, 3, 0, 4, 4, 2), KERNEL_BAD_ARGUMENT],
+      ['source rows that overlap, backwards', () => blend(0, 4, 8, -3, 4, 2), KERNEL_BAD_ARGUMENT],
+      ['the most negative stride and a width past it', () => m.blend(target, 0, -0x80000000, other, 0, 4, 4, 2, BLEND_SRC, one, 0), KERNEL_BAD_RANGE],
+      ['a fill at a negative index', () => m.fill(target, -1, 1, BLEND_SRC, 0), KERNEL_BAD_RANGE],
+      ['a fill of a negative length', () => m.fill(target, 0, -1, BLEND_SRC, 0), KERNEL_BAD_RANGE],
+      ['a fill past the end', () => m.fill(target, 60, 5, BLEND_SRC, 0), KERNEL_BAD_RANGE],
+      ['a fill whose end wraps', () => m.fill(target, 0x7fffffff, 2, BLEND_SRC, 0), KERNEL_BAD_RANGE],
+    );
+    const area = (): number[] => Array.from(U32.subarray(HEAP_RESULT >>> 2, (HEAP_RESULT + RESULT_BYTES) >>> 2));
+    for (let i = 0; i < RESULT_BYTES / 4; i++) U32[(HEAP_RESULT >>> 2) + i] = 0x5a5a5a5a ^ i;
+    const sentinel = area();
+    const before = blockHash();
+    const arena = Uint8Array.from(U8.subarray(STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES));
+    for (const [what, call, code] of calls) {
+      const t0 = performance.now();
+      expect(call(), what).toBe(code);
+      // a refusal is decided from the first and last rows, never by walking the rows
+      expect(performance.now() - t0, `${what}: time`).toBeLessThan(50);
+      expect(area(), `the result area after ${what}`).toEqual(sentinel);
+    }
+    expect(blockHash()).toBe(before);
+    expect(Buffer.compare(arena, U8.subarray(STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES))).toBe(0);
+    resetKernelCounts();
+    expect(kernelBlend(m, target, 0, 0, floats, 0, 0, 1, 1, BLEND_SRC, 1, 0)).toBe(false);
+    expect(kernelFill(m, floats, 0, 1, BLEND_SRC, 0)).toBe(false);
+    expect(kernelCounts().refused.blend).toBe(1);
+    expect(kernelCounts().refused.fill).toBe(1);
+    // the edges allowed: nothing to draw, a row ending at the end, the last row at the start
+    expect(blend(0, 0, 0, 0, 0, 0)).toBe(KERNEL_OK);
+    expect(blend(64, 1, 16, 1, 0, 1)).toBe(KERNEL_OK);
+    expect(blend(0, 0x7fffffff, 0, 0x7fffffff, 1, 0)).toBe(KERNEL_OK);
+    expect(blend(60, -20, 12, -4, 4, 4)).toBe(KERNEL_OK);
+    expect(m.fill(target, 64, 0, BLEND_SRC, 0)).toBe(KERNEL_OK);
+    expect(area()).toEqual(sentinel);
   });
 });
 

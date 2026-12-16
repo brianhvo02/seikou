@@ -42,6 +42,7 @@ import {
   CLASS_IS_ARRAY,
   CLASS_IS_BOOLEAN_ARRAY,
   CLASS_IS_CHAR_ARRAY,
+  CLASS_IS_INT_ARRAY,
   CLASS_IS_STRING,
   CLASS_STRING_FIELDS,
   C_CALL_APPEND_STRING,
@@ -277,6 +278,7 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
     if (c.componentType && !c.componentType.isPrimitive) flags |= CLASS_IS_REF_ARRAY;
     if (c.componentType?.isPrimitive && c.componentType.descriptor === 'Z') flags |= CLASS_IS_BOOLEAN_ARRAY;
     if (c.componentType?.isPrimitive && c.componentType.descriptor === 'C') flags |= CLASS_IS_CHAR_ARRAY;
+    if (c.componentType?.isPrimitive && c.componentType.descriptor === 'I') flags |= CLASS_IS_INT_ARRAY;
     if (c.name === 'java/lang/String' && c.loader === null) flags |= CLASS_IS_STRING;
     const supers: number[] = [];
     for (let s = c.superClass; s; s = s.superClass) supers.unshift(s.classId);
