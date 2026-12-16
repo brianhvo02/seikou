@@ -1,6 +1,6 @@
 # Menus restored on resume
 
-Status: approved by the owner on 2026-12-16; the plan is docs/superpowers/plans/2026-12-16-menu-state-resume.md.
+Status: parked by the owner on 2026-12-16, not built. The design is approved as written and its plan is `docs/superpowers/plans/2026-12-16-menu-state-resume.md`; with pop-up menus always coming back closed, what is left (a long menu loop resuming on the page it was left on) was judged not worth its weight until a disc shows the need.
 
 ## 1. Intent
 
