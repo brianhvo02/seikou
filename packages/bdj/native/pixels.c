@@ -30,7 +30,7 @@ static inline int pixels_strided_inside(int32_t at, int32_t step, int32_t count,
  * The source pixels of bdj_pixels_direct and bdj_pixels_indexed: a byte[] with PIXELS_BYTES, else an int[], and
  * `count` of them from `at` inside it; KERNEL_OK with the first one's offset in *first, or a refusal.
  */
-static inline __attribute__((always_inline)) uint32_t pixels_source(uint32_t src, int32_t at, int32_t count, uint32_t flags, uint32_t *first) {
+static inline uint32_t pixels_source(uint32_t src, int32_t at, int32_t count, uint32_t flags, uint32_t *first) {
   uint32_t length;
   uint32_t code = (flags & BDJ_PIXELS_BYTES) != 0 ? bdj_array_length(src, 1, &length) : bdj_int_array_length(src, &length);
   if (code != BDJ_KERNEL_OK) return code;
@@ -40,7 +40,7 @@ static inline __attribute__((always_inline)) uint32_t pixels_source(uint32_t src
 }
 
 /* The int[] `dst` and its `count` elements from `at`: KERNEL_OK with the first one's offset in *first, or a refusal. */
-static inline __attribute__((always_inline)) uint32_t pixels_destination(uint32_t dst, int32_t at, int32_t count, uint32_t *first) {
+static inline uint32_t pixels_destination(uint32_t dst, int32_t at, int32_t count, uint32_t *first) {
   uint32_t length;
   uint32_t code = bdj_int_array_length(dst, &length);
   if (code != BDJ_KERNEL_OK) return code;

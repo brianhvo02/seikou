@@ -31,7 +31,7 @@
  * A fourth part calls the kernel exports (CRC-32 and Adler-32 over a byte[]) with array references at random offsets
  * around real objects of every kind, past HEAP_TOP, and inside byte[]s over headers written there, and with ranges of
  * every sign and size: each call must answer the refusal an independent check of the reference and range gives, or
- * the right sum, and the block from the end of its header to HEAP_TOP must hash the same before and after. A fifth
+ * the right sum, and the block below HEAP_TOP but the result area must hash the same before and after. A fifth
  * calls the drawing kernels (bdj_blend, bdj_fill) the same way, over int[]s, headers forged in them, other arrays,
  * the stream arena and past the top, with rows inside, cut and wrapping and the destination often the source: each
  * must answer the refusal an independent check gives, and the block must then equal a model of it on which
@@ -40,6 +40,8 @@
  * them, boolean[]s and other arrays, with shifts, masks, kinds, column steps and ranges of every sign and size, the
  * destination often the source: each must answer the refusal an independent check gives, and the block must then
  * equal a model on which this file converted the pixels of every call that was not refused, in the kernels' order.
+ * Every part that compares the block across calls leaves out the module's C stack, which any export may write (a
+ * frame of a function clang did not inline), and only it: where it lies is read from the module (nativeStackRange).
  *
  * BDJ_FUZZ_METHODS sets how many methods (default 20,000), BDJ_FUZZ_OBJECT_METHODS how many of the second kind
  * (default 5,000), BDJ_FUZZ_CALL_METHODS how many of the third (default 1,200) and BDJ_FUZZ_REF_CALL_METHODS how many of its natives' (default 400), BDJ_FUZZ_SEED the seed.
@@ -64,7 +66,7 @@ import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
   BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, PIXELS_BYTES, PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, KERNEL_BAD_ARGUMENT, NATIVE_AREA, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
-  HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
+  HEAP_MARKS_BYTES, HEAP_RESULT, RESULT_BYTES, STREAM_SLOT_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
 } from '@seikou/bdj/jvm/native/layout';
@@ -76,7 +78,7 @@ import { adler32, crc32 } from '@seikou/bdj/jvm/zip';
 import { closeStream, openStream, type NativeStream } from '@seikou/bdj/jvm/native/streams';
 import { createNativeThread, growNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, slotAddress } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../helpers/jvm-asm';
-import { apartFromJarSlot, readNativeModule } from '../helpers/bdj-native';
+import { apartFromJarSlot, nativeStackRange, readNativeModule } from '../helpers/bdj-native';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const BOOT = [
@@ -335,11 +337,18 @@ function makeMethod(r: (n: number) => number, name: string, entries: readonly En
 let native: WasmNativeModule;
 let jvm: Jvm;
 let thread: JThread;
+/**
+ * Where the module's C stack lies, [from, to) (nativeStackRange): every export may write there, a frame of a function
+ * clang did not inline included, so the parts that compare the block across calls leave this range out, and only it.
+ */
+let stack: readonly [number, number];
 
 /** A heap, module, virtual machine and native thread of their own, made afresh. */
 async function freshHeap(): Promise<void> {
   resetHeap();
-  native = await loadNativeModule(readNativeModule(), heapBlockSizes(SIZES));
+  const bytes = readNativeModule();
+  stack = nativeStackRange(bytes);
+  native = await loadNativeModule(bytes, heapBlockSizes(SIZES));
   createHeapOn(SIZES, backingOf(native.memory));
   const clock = new VirtualClock();
   jvm = new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native });
@@ -361,6 +370,18 @@ afterAll(dropHeap);
 function describeMethod(cls: string, am: AsmMethod): string {
   const code = (am.code ?? []).map((b) => (typeof b === 'number' ? b.toString(16).padStart(2, '0') : JSON.stringify('c' in b ? b.c : b.c1, (_k, v: unknown) => (typeof v === 'bigint' ? `${v}n` : v)))).join(' ');
   return `${cls}.${am.name} [${code}] max_locals ${am.maxLocals} max_stack ${am.maxStack}`;
+}
+
+/** The first offset below `top` at which `model` and the block differ, the C stack left out; -1 when they agree. */
+function differsApartFromStack(model: Uint8Array, top: number): number {
+  const [s0, s1] = stack;
+  for (const [a, b] of [[0, Math.min(s0, top)], [Math.min(s1, top), top]] as const) {
+    if (Buffer.compare(model.subarray(a, b), U8.subarray(a, b)) === 0) continue;
+    let at = a;
+    while (model[at] === U8[at]) at++;
+    return at;
+  }
+  return -1;
 }
 
 /** The canary for slot `i`: two words no instruction of these methods writes by chance. */
@@ -1209,11 +1230,12 @@ describe('random call graphs and exception tables through the driver', () => {
     };
     const wrong: string[] = [];
     let ran = 0;
-    // the header past the allocator's words: the result area, the C module's static data, the stream arena
+    // the header past the allocator's words: the result area, the C module's static data (below its stack), the stream
+    // arena
     const header = (): number => {
       let h = 0x811c9dc5;
       // the class path's stream slot aside: every class the JVM loads changes it
-      for (const [from, to] of apartFromJarSlot(jvm, [[HEAP_STARTS, HEAP_MARKS_BYTES + 4], [NATIVE_AREA, NATIVE_AREA + 4096], [STREAM_ARENA, HEAP_HEADER_BYTES]])) {
+      for (const [from, to] of apartFromJarSlot(jvm, [[HEAP_STARTS, HEAP_MARKS_BYTES + 4], [NATIVE_AREA, stack[0]], [STREAM_ARENA, HEAP_HEADER_BYTES]])) {
         for (let i = from; i < to; i++) h = Math.imul(h ^ U8[i]!, 0x01000193);
       }
       return h >>> 0;
@@ -1369,9 +1391,14 @@ describe('kernel exports handed forged arrays and ranges', () => {
     const top = U32[HEAP_TOP >>> 2]!;
     const first = U32[HEAP_MARKS >>> 2]! + U32[HEAP_MARKS_BYTES >>> 2]!;
     const starts = U32[HEAP_STARTS >>> 2]!;
+    // the whole block below the top but the C stack and the result area (where the sums are written)
     const hash = (): number => {
       let h = 0x811c9dc5;
-      for (let i = HEAP_HEADER_BYTES; i < top; i++) h = Math.imul(h ^ U8[i]!, 0x01000193);
+      for (let i = 0; i < top; i++) {
+        if (i === stack[0]) i = stack[1];
+        if (i === HEAP_RESULT) i = HEAP_RESULT + RESULT_BYTES;
+        h = Math.imul(h ^ U8[i]!, 0x01000193);
+      }
       return h >>> 0;
     };
     /** The byte[]'s length when `ref` is one, by this file's own reading of the block; -1 otherwise. */
@@ -1510,13 +1537,14 @@ describe('inflate streams handed forged handles, arrays and ranges', () => {
         continue;
       }
       const after = U8.subarray(0, top);
-      // what may change: the result area on success, the output range, the stream's state
-      const may: [number, number][] = [];
+      // what may change: the C stack; on success the result area, the output range, the stream's slot and window
+      const may: [number, number][] = [[stack[0], stack[1]]];
       if (code === KERNEL_OK) {
         const written = resultWord(RESULT_OUT) >>> 0;
         const consumed = resultWord(RESULT_IN) >>> 0;
         if (written > outLen || consumed > inLen) wrong.push(`${what}: wrote ${written}, consumed ${consumed}`);
-        may.push([0, HEAP_HEADER_BYTES], [outRef + 16 + outOff, outRef + 16 + outOff + outLen], [windowOf(handle), windowOf(handle) + 16 + INFLATE_WINDOW_BYTES]);
+        const slot = STREAM_ARENA + (handle - 1) * STREAM_SLOT_BYTES;
+        may.push([HEAP_RESULT, HEAP_RESULT + RESULT_BYTES], [slot, slot + STREAM_SLOT_BYTES], [outRef + 16 + outOff, outRef + 16 + outOff + outLen], [windowOf(handle), windowOf(handle) + 16 + INFLATE_WINDOW_BYTES]);
       }
       may.sort((a, b) => a[0] - b[0]);
       let at = 0;
@@ -1698,10 +1726,9 @@ describe('drawing kernels handed forged arrays and ranges', () => {
           for (let i = dstAt; i < dstAt + width; i++) modelInts[d + i] = op === BLEND_SRC ? xor : op === BLEND_XOR ? modelInts[d + i]! ^ xor : alphaBlend(modelInts[d + i]!, xor);
         } else draw(dst, dstAt, dstStep, src, srcAt, srcStep, width, height, op, extra, xor);
       }
-      // nothing but the rows drawn changed, anywhere in the block below the top
-      if (Buffer.compare(model, U8.subarray(0, top)) !== 0) {
-        let at = 0;
-        while (model[at] === U8[at]) at++;
+      // nothing but the rows drawn changed, anywhere in the block below the top but the C stack
+      const at = differsApartFromStack(model, top);
+      if (at >= 0) {
         wrong.push(`${what}: the block differs from the model first at ${at}`);
         break;
       }
@@ -1881,10 +1908,9 @@ describe('pixel kernels handed forged arrays, shifts, kinds and ranges', () => {
         continue;
       }
       if (code === KERNEL_OK) apply();
-      // nothing but the pixels converted changed, anywhere in the block below the top
-      if (Buffer.compare(model, U8.subarray(0, top)) !== 0) {
-        let at = 0;
-        while (model[at] === U8[at]) at++;
+      // nothing but the pixels converted changed, anywhere in the block below the top but the C stack
+      const at = differsApartFromStack(model, top);
+      if (at >= 0) {
         wrong.push(`${what}: the block differs from the model first at ${at}`);
         break;
       }
