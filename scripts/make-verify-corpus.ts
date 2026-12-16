@@ -193,13 +193,13 @@ const ILOAD = 0x15, ILOAD_0 = 0x1a, ILOAD_1 = 0x1b, ILOAD_3 = 0x1d, LLOAD_0 = 0x
 const ALOAD_0 = 0x2a, ALOAD_1 = 0x2b, ALOAD_2 = 0x2c, ALOAD_3 = 0x2d;
 const IALOAD = 0x2e, LALOAD = 0x2f, DALOAD = 0x31, AALOAD = 0x32, BALOAD = 0x33;
 const ISTORE = 0x36, ISTORE_0 = 0x3b, ISTORE_1 = 0x3c, ISTORE_2 = 0x3d, LSTORE_0 = 0x3f, LSTORE_1 = 0x40, ISTORE_3 = 0x3e, FSTORE_0 = 0x43;
-const ASTORE_0 = 0x4b, ASTORE_1 = 0x4c, ASTORE_2 = 0x4d, ASTORE_3 = 0x4e;
+const ASTORE = 0x3a, ASTORE_0 = 0x4b, ASTORE_1 = 0x4c, ASTORE_2 = 0x4d, ASTORE_3 = 0x4e;
 const IASTORE = 0x4f, AASTORE = 0x53, CASTORE = 0x55;
 const POP = 0x57, POP2 = 0x58, DUP = 0x59, DUP_X1 = 0x5a, DUP_X2 = 0x5b, DUP2 = 0x5c, SWAP = 0x5f;
 const IADD = 0x60, LADD = 0x61, FADD = 0x62, DADD = 0x63, IMUL = 0x68, IDIV = 0x6c, INEG = 0x74, LSHL = 0x79, IINC = 0x84;
 const I2L = 0x85, I2F = 0x86, L2I = 0x88, F2D = 0x8d, D2F = 0x90, I2B = 0x91;
 const LCMP = 0x94, FCMPL = 0x95, DCMPG = 0x98;
-const IFEQ = 0x99, IFNE = 0x9a, IF_ICMPEQ = 0x9f, IF_ICMPLT = 0xa1, IF_ICMPGE = 0xa2, IF_ACMPEQ = 0xa5;
+const IFEQ = 0x99, IFNE = 0x9a, IF_ICMPEQ = 0x9f, IF_ICMPNE = 0xa0, IF_ICMPLT = 0xa1, IF_ICMPGE = 0xa2, IF_ACMPEQ = 0xa5;
 const GOTO = 0xa7, JSR = 0xa8, RET = 0xa9;
 const IRETURN = 0xac, LRETURN = 0xad, DRETURN = 0xaf, ARETURN = 0xb0, RETURN = 0xb1;
 const GETSTATIC = 0xb2, PUTSTATIC = 0xb3, GETFIELD = 0xb4, PUTFIELD = 0xb5;
@@ -579,6 +579,99 @@ function cases(): CaseSpec[] {
       L('end'), RETURN,
       L('h'), POP, RET, 1,
     ], { handlers: [['hs', 'he', 'h', null]] }),
+  );
+
+  // A return address that outlived its activation with a type still on it: the subroutine has one ret and every
+  // site agrees about the slot, so nothing but the address being stale can refuse these. Each counts in local 0
+  // and stops, should it ever run.
+  add(
+    one('stale-address-copy-after-return', 'subroutine', 47, '()V', [
+      ICONST_0, ISTORE_0, J(JSR, 's'), L('a'), ILOAD_0, J(IFNE, 'end'), IINC, 0, 1, RET, 2, L('end'), RETURN,
+      L('s'), DUP, ASTORE_1, ASTORE_2, RET, 1,
+    ]),
+    one('stale-address-in-another-subroutine', 'subroutine', 49, '()V', [
+      ICONST_0, ISTORE_0, J(JSR, 's'), ILOAD_0, J(IFNE, 'end'), IINC, 0, 1, J(JSR, 't'), L('end'), RETURN,
+      L('s'), DUP, ASTORE_1, ASTORE_2, RET, 1,
+      L('t'), POP, RET, 2,
+    ]),
+    one('stale-address-merged-with-null', 'subroutine', 45, '()V', [J(JSR, 's'), RETURN, L('s'), ASTORE_1, ICONST_0, J(IFEQ, 'x'), ACONST_NULL, ASTORE_1, L('x'), RET, 1]),
+    one('stale-address-left-on-stack', 'subroutine', 47, '()V', [J(JSR, 's'), POP, RETURN, L('s'), DUP, ASTORE_1, RET, 1]),
+    one('stale-address-stored-after-return', 'subroutine', 49, '()V', [J(JSR, 's'), ASTORE_2, RETURN, L('s'), DUP, ASTORE_1, RET, 1]),
+    one('ret-without-jsr', 'subroutine', 47, '()V', [ACONST_NULL, ASTORE_0, RET, 0]),
+  );
+  // which subroutine a ret returns from, and from where a subroutine may be called
+  {
+    /** Counts a step in local 0 and leaves the method after twenty: no case here can run for ever. */
+    const guard: Item[] = [IINC, 0, 1, ILOAD_0, BIPUSH, 20, J(IF_ICMPGE, 'bail')];
+    add(
+      one('subroutine-ret-two-levels-and-own', 'subroutine', 45, '()V', [J(JSR, 's1'), RETURN, L('s1'), ASTORE_0, ICONST_0, J(IFNE, 'x'), J(JSR, 's2'), L('x'), RET, 0, L('s2'), ASTORE_1, RET, 0]),
+      one('subroutine-called-from-two-levels', 'subroutine', 47, '()V', [J(JSR, 's'), J(JSR, 't'), RETURN, L('t'), ASTORE_2, J(JSR, 's'), RET, 2, L('s'), ASTORE_1, RET, 1]),
+      one('subroutine-mutual-recursion', 'subroutine', 49, '()V', [
+        ICONST_0, ISTORE_0, J(JSR, 'a'), J(JSR, 's'), RETURN,
+        L('a'), ASTORE_1, ...guard, ILOAD_0, ICONST_1, J(IF_ICMPNE, 'ax'), J(JSR, 's'), L('ax'), ...guard, RET, 1,
+        L('s'), ASTORE_2, ...guard, ILOAD_0, ICONST_2, J(IF_ICMPNE, 'sx'), J(JSR, 'a'), L('sx'), ...guard, RET, 2,
+        L('bail'), RETURN,
+      ]),
+      // a subroutine left by a goto to code that calls it again, as a `continue` in a finally block does
+      one('subroutine-called-again-after-leaving', 'subroutine', 45, '()V', [
+        ICONST_0, ISTORE_0, L('top'), J(JSR, 't'), J(GOTO, 'x'),
+        L('t'), ASTORE_1, IINC, 0, 1, ILOAD_0, ICONST_1, J(IF_ICMPEQ, 'x'), RET, 1,
+        L('x'), ILOAD_0, ICONST_3, J(IF_ICMPLT, 'top'), RETURN,
+      ]),
+      // code after a subroutine that is left by a goto, reached from outside it too, calls another subroutine
+      one('subroutine-called-after-leaving-another', 'subroutine', 47, '()V', [
+        ICONST_0, ISTORE_0, ILOAD_0, J(IFNE, 'out'), J(JSR, 'a'), J(GOTO, 'out'),
+        L('a'), ASTORE_1, ILOAD_0, J(IFEQ, 'out'), RET, 1,
+        L('out'), J(JSR, 's'), RETURN, L('s'), ASTORE_2, RET, 2,
+      ]),
+      // the outer subroutine's address stays on the stack while the inner one runs
+      one('subroutine-address-on-stack-across-inner', 'subroutine', 49, '()V', [J(JSR, 's1'), RETURN, L('s1'), J(JSR, 's2'), ASTORE_0, RET, 0, L('s2'), ASTORE_1, RET, 1]),
+      one('subroutine-ret-wide', 'subroutine', 45, '()V', [J(JSR, 's'), RETURN, L('s'), WIDE, ASTORE, 1, 0x2c, WIDE, RET, 1, 0x2c], { maxLocals: 0x12d }),
+      // a local the subroutine only reads: two classes at its two calls, used as its own class after the first
+      one('subroutine-local-read-two-classes', 'subroutine', 47, '()V', [
+        ICONST_1, INVOKESTATIC, integerOf, ASTORE_2, J(JSR, 's'), ALOAD_2, INVOKEVIRTUAL, C(['method', 'java/lang/Integer', 'intValue', '()I']), POP,
+        LCONST_1, INVOKESTATIC, longOf, ASTORE_2, J(JSR, 's'), RETURN,
+        L('s'), ASTORE_1, ALOAD_2, INVOKEVIRTUAL, C(['method', 'java/lang/Number', 'intValue', '()I']), POP, RET, 1,
+      ]),
+      // an object not yet initialised, kept across a subroutine in a local and on the stack
+      one('new-across-subroutine-in-local', 'subroutine', 49, '()V', [NEW, C(['class', OBJ]), ASTORE_2, J(JSR, 's'), ALOAD_2, INVOKESPECIAL, objInit, RETURN, L('s'), ASTORE_1, RET, 1]),
+      one('new-across-subroutine-on-stack', 'subroutine', 45, '()V', [NEW, C(['class', OBJ]), J(JSR, 's'), INVOKESPECIAL, objInit, RETURN, L('s'), ASTORE_1, RET, 1]),
+      one('new-initialised-by-subroutine', 'subroutine', 47, '()I', [NEW, C(['class', OBJ]), ASTORE_2, J(JSR, 's'), ALOAD_2, INVOKEVIRTUAL, hashCode, IRETURN, L('s'), ASTORE_1, ALOAD_2, INVOKESPECIAL, objInit, RET, 1]),
+      one('new-initialised-twice-around-subroutine', 'subroutine', 49, '()V', [
+        NEW, C(['class', OBJ]), DUP, ASTORE_2, ASTORE_3, J(JSR, 's'), ALOAD_3, INVOKESPECIAL, objInit, RETURN,
+        L('s'), ASTORE_1, ALOAD_2, INVOKESPECIAL, objInit, ACONST_NULL, ASTORE_3, RET, 1,
+      ]),
+      initCase('constructor-super-inside-subroutine', 45, [J(JSR, 's'), RETURN, L('s'), ASTORE_1, ALOAD_0, INVOKESPECIAL, objInit, RET, 1], {}, 2),
+      initCase('constructor-super-after-subroutine', 47, [J(JSR, 's'), ALOAD_0, INVOKESPECIAL, objInit, RETURN, L('s'), ASTORE_1, RET, 1], {}, 2),
+      one('new-on-stack-into-subroutine-without-ret', 'subroutine', 47, '()V', [NEW, C(['class', OBJ]), J(JSR, 's'), RETURN, L('s'), ASTORE_1, INVOKESPECIAL, objInit, RETURN]),
+      one('new-in-local-read-by-subroutine', 'subroutine', 49, '()V', [NEW, C(['class', OBJ]), ASTORE_2, J(JSR, 's'), ALOAD_2, INVOKESPECIAL, objInit, RETURN, L('s'), ASTORE_1, ALOAD_2, POP, RET, 1]),
+      initCase('this-on-stack-across-subroutine', 45, [ALOAD_0, J(JSR, 's'), INVOKESPECIAL, objInit, RETURN, L('s'), ASTORE_1, RET, 1], {}, 2),
+      // subroutines called from inside another: twice from the same one, and one that never returns from two levels
+      one('subroutine-called-twice-inside-another', 'subroutine', 47, '()V', [J(JSR, 't'), RETURN, L('t'), ASTORE_2, J(JSR, 's'), J(JSR, 's'), RET, 2, L('s'), ASTORE_1, RET, 1]),
+      one('subroutine-without-ret-called-from-two-levels', 'subroutine', 49, '()V', [
+        ICONST_0, ISTORE_0, ILOAD_0, J(IFNE, 'direct'), J(JSR, 't'), RETURN, L('direct'), J(JSR, 's'), RETURN,
+        L('t'), ASTORE_2, ILOAD_0, J(IFEQ, 'ts'), RET, 2, L('ts'), J(JSR, 's'), RETURN,
+        L('s'), ASTORE_1, RETURN,
+      ]),
+      // the operand stack where a subroutine's two calls meet
+      one('subroutine-sites-different-depths', 'subroutine', 49, '()V', [J(JSR, 's'), ICONST_0, J(JSR, 's'), POP, RETURN, L('s'), ASTORE_1, RET, 1]),
+      one('subroutine-sites-different-stack-types', 'subroutine', 45, '()V', [ICONST_0, J(JSR, 's'), POP, ACONST_NULL, J(JSR, 's'), POP, RETURN, L('s'), ASTORE_1, RET, 1]),
+      one('subroutine-sites-stack-classes-merge', 'subroutine', 47, '()I', [
+        ICONST_1, INVOKESTATIC, integerOf, J(JSR, 's'), POP, LCONST_1, INVOKESTATIC, longOf, J(JSR, 's'), INVOKEVIRTUAL, C(['method', 'java/lang/Number', 'intValue', '()I']), IRETURN,
+        L('s'), ASTORE_1, RET, 1,
+      ]),
+    );
+  }
+  // the operand stack where two paths meet: the same depth, another type (the merge family's cases are about locals)
+  add(
+    one('merge-stack-int-and-reference-unused', 'merge', 49, '()I', fork([ICONST_1], [ACONST_NULL], [POP, ICONST_0, IRETURN])),
+    one('merge-stack-int-and-reference-used', 'merge', 45, '()I', fork([ICONST_1], [ACONST_NULL], [IRETURN])),
+    one('merge-stack-int-and-float-unused', 'merge', 47, '()I', fork([ICONST_1], [FCONST_1], [POP, ICONST_0, IRETURN])),
+    one('merge-stack-long-and-two-ints-unused', 'merge', 49, '()I', fork([LCONST_1], [ICONST_1, ICONST_1], [POP2, ICONST_0, IRETURN])),
+    one('merge-stack-two-news-unused', 'merge', 45, '()I', fork([NEW, C(['class', OBJ])], [NEW, C(['class', OBJ])], [POP, ICONST_0, IRETURN])),
+    one('merge-stack-new-and-null-unused', 'merge', 47, '()I', fork([NEW, C(['class', OBJ])], [ACONST_NULL], [POP, ICONST_0, IRETURN])),
+    one('merge-stack-siblings-as-superclass', 'merge', 49, '()I', fork([ICONST_1, INVOKESTATIC, integerOf], [LCONST_1, INVOKESTATIC, longOf], [INVOKEVIRTUAL, C(['method', 'java/lang/Number', 'intValue', '()I']), IRETURN])),
+    one('merge-stack-depths-differ-in-loop', 'merge', 45, '()V', [ICONST_0, ISTORE_0, L('top'), ICONST_1, IINC, 0, 1, ILOAD_0, ICONST_2, J(IF_ICMPLT, 'top'), RETURN]),
   );
 
   // -- protected (4.10.1.8): Base in corpus/pa, the case's class in corpus/pb extends it --

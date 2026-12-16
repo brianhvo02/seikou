@@ -348,8 +348,9 @@ are kept at branch targets and handler entries and recomputed between them.
 
 Each instruction's rule is chapter 6's: what it requires of the operands and what it leaves. A method starts with
 its descriptor's types in its locals. Two states merge slot by slot: equal types stay, two references become their
-nearest common superclass (section 7.4), anything else becomes unusable, and stacks of different depths are a
-rejection. A handler's entry takes the locals of every instruction its range covers and one stack slot of its catch
+nearest common superclass (section 7.4), anything else in a local becomes unusable, and stacks of different depths,
+or with a slot whose two types have nothing in common, are a rejection (HotSpot refuses these whether or not the
+slot is used; section 13). A handler's entry takes the locals of every instruction its range covers and one stack slot of its catch
 type, which must be a `Throwable`. Only reachable code is typed, as inference has always done; unreachable code has
 passed the first two passes and never runs.
 
@@ -389,9 +390,17 @@ this invariant, and the rules below are what make it provable:
   allowed by the same rule: the invariant holds for the outer subroutine, and the inner ones' addresses die with
   it.
 - An instruction reached with two different lists (a subroutine left by `goto`, by falling into shared code, or
-  never left by `ret` at all, as in the methods measured with none) takes their longest common prefix. The
-  subroutines dropped are abandoned: their return addresses become unusable, and what they touched stays counted as
-  touched for the subroutines that remain. (The specification does not say; the author's call.)
+  never left by `ret` at all, as in the methods measured with none) takes the subroutines both lists hold, in the
+  order both have them. The subroutines dropped are abandoned: their return addresses become unusable, and what
+  either path touched stays counted as touched for the subroutines that remain. (The specification does not say;
+  the author's call. The longest common prefix, the first design, was not kept: with it the verdict depended on
+  the order instructions were visited in, because a `jsr` met first with a longer list hands the subroutine a
+  list that a later, shorter one shares no prefix with. Dropping a subroutine from anywhere in the list only
+  forgets, so the invariant holds of the ones that stay.)
+- A local is touched when it is read or written (HotSpot was measured to count a read: a local of two classes at
+  two calls, only read by the subroutine, has the classes' common type after it, not each call's own).
+- An unusable return address is still a value: it may be popped, copied and stored, as HotSpot allows; only `ret`
+  refuses it.
 - A handler's entry is such a merge over every instruction its range covers. A handler wholly inside a subroutine
   keeps the subroutine and may `ret`; one whose range also covers code outside drops it.
 
@@ -400,6 +409,13 @@ and S is in the list only while that activation has neither returned nor been ab
 invariant proved, the interpreters need no test at `ret` for the proof to hold. The C loop keeps its ret targets
 bitmap and the TypeScript interpreter gains it, as defence only (the author's call): the bitmap allows any address
 after any `jsr` and proves nothing itself.
+
+Three rules more are not needed by the proof; they are there because HotSpot was measured to refuse the shape, and
+accepting what it refuses is a bug: a subroutine has one `ret` instruction; a subroutine that has a `ret` is called
+from inside the same subroutines at every `jsr`; an object not yet initialised may not be on the stack at a `jsr` or
+`ret`, and one in a local the subroutine touched is unusable after it. A `jsr S` met with S in its list is judged on
+the lists the flow ends with, since a later path may drop S there (a subroutine called again after it was left by
+`goto`).
 
 When HotSpot accepts a shape these rules cannot prove, the anti-goal wins: the method is refused, and stage 1
 counts such methods among the 421 distinct ones. A difference in that direction is listed case by case in the
@@ -927,14 +943,13 @@ On 2026-12-16.
     the boot loader already holds first) must not take a name the jars lack, or a missing class gains instances
     and a library class that could not link becomes linkable.
   - **The run-time facts** must never answer a class as one with no instances; only `jarFacts` does.
-  - **Subroutines (7.3)** owe the six `valid` cases the comparison names and requires to answer `unsupported`:
-    `finally-jsr-valid`, `subroutine-nested`, `subroutine-shared`, `subroutine-jsr-w`,
-    `subroutine-local-untouched`, `subroutine-local-untouched-two-types`.
+  - **Subroutines (7.3)** owed the six `valid` cases the comparison required to answer `unsupported`; they are
+    compared now (below).
   - **Access checks (7.6)** owe `protected-not-subclass`, which HotSpot refuses with `IllegalAccessError` at
     resolution and the verifier rightly accepts, beside the family `access` (`class-not-public-other-package`,
     `final-field-put-other-class`, `package-method-other-package`, `private-field-read`, `private-method-call`).
-- Calls made while building: a stack slot whose two paths disagree becomes unusable instead of failing the merge
-  (7.2; its corpus cases come with the subroutine work's); the protected rule tells a run-time package by the
+- Calls made while building: a stack slot whose two paths disagree became unusable instead of failing the merge
+  (7.2) until the subroutine work measured HotSpot on it and made it a rejection (below); the protected rule tells a run-time package by the
   class's name, since the facts carry no loader, and applies when the member's declaring class is in another
   package.
 - Where the verifier accepts more than the specification's text, each on the safe side, and what it leans on:
@@ -953,7 +968,45 @@ On 2026-12-16.
   - `invokespecial` of a method (not a constructor) through a reference that names any interface passes, whether
     or not the class implements it, because an interface is `Object` to the verifier. It leans on what every
     interface-typed value leans on: the run-time checks of 7.7 and method resolution at the call.
-  - `VerifyInput.major` is not read yet: `invokedynamic`, and `ldc` of a class, method type or method handle, are
-    typed the same at every version. Whether the instruction or constant exists at the class file's version is
+  - `VerifyInput.major` is read for one rule only (`jsr`, `jsr_w` and `ret` from version 51 are `jsr-version`):
+    `invokedynamic`, and `ldc` of a class, method type or method handle, are typed the same at every version. Whether the instruction or constant exists at the class file's version is
     left to the class-level checks (7.6) and to resolution.
 
+**Subroutines: `jsr`, `jsr_w` and `ret`** (2026-12-16).
+
+- `verify/subroutines.ts` holds the lists; `flow.ts` the rules of 7.3, with the proof they rest on at its top.
+  `verifyCode` answers `unsupported` only for a method over the work or frame budget.
+- The corpus grew from 236 to 272 cases (276 class files; HotSpot accepts 84): 28 subroutine probes and 8 on
+  stacks that meet with different types. 243 are compared (every family but `access`, `class` and `missing`) and
+  all agree, with **no case refused on purpose**: 156 refused with `VerifyError`, 79 accepted, 7 `ClassFormatError`
+  refused as `structure`, 1 accepted where HotSpot throws `IllegalAccessError`. No verdict recorded before changed.
+- What HotSpot 8 was measured to do, each a corpus case, where the specification's text does not decide:
+  - refuses a second `ret` instruction for one subroutine, and a subroutine with a `ret` called from inside
+    different subroutines; accepts the same without a `ret`;
+  - counts a read as touching a local;
+  - refuses an uninitialised object on the stack at a `jsr`, and one in a local the subroutine read; accepts one
+    in a local the subroutine leaves alone, and `this` of a constructor on the stack;
+  - lets a dead return address be popped or stored, and refuses a `ret` through it or through a copy;
+  - accepts a subroutine called again after being left by `goto`, a `ret` across two levels, a call of a
+    subroutine after another was left without a `ret`;
+  - refuses stack slots of int and reference, int and float, long and two ints, two `new`s, a `new` and null
+    where paths meet, used or not; accepts two classes there as their superclass.
+- The class library: 31,693 accepted, 0 refused, 427 skipped (90 classes that cannot link), no method unsupported;
+  the most work for one method is still 95,783 (the stricter stack merge and the new leaders moved nothing: the
+  library has no `jsr`).
+- The disc library (176 discs, 59,516 distinct classes, run from a scratch script that prints counts only): of
+  the **421 distinct methods with `jsr` or `ret`, 418 are accepted and none is refused by a subroutine rule**
+  (`return-address`, `recursive-jsr`, `subroutine`, `stack-merge`, `uninitialised`, `unsupported`: 0 each). The
+  other 3 are refused for reasons methods without subroutines are refused for too (1 `not-assignable`, 2
+  `handler-type`; they stay refused with reads not counted as touching, so no subroutine rule is behind them). Of
+  518,383 methods without, the stricter stack merge refuses none (`stack-merge`: 0). The most work for a method
+  with a subroutine is 280,537; for any method 852,363.
+- Cost: a `jsr`, the instruction after it and a `ret` each keep a frame, and a return is worked out from two kept
+  frames, so nested subroutines cost frames and not paths. A nest of k subroutines, each called twice from the one
+  outside it (2^k paths down), measured 1,634 units of work at k = 4, 10,218 at 8, 79,714 at 16, 844,917 at 32
+  and 9,593,752 at 64 (about k^3.4; 13 ms at 64); from 100 deep it is refused as `unsupported` at the work budget
+  (16,777,216 plus one step), and at 3,000 deep at the frame budget, each in under 12 ms.
+- Defence in depth, found by removing each rule and running the tests: the rule that an address is dead as a value
+  once its activation ended, and the rule that `ret` and `jsr` look for the subroutine in the list, each catch
+  what the other does; removing either alone changes no verdict of any test (only the refusal's wording). Both are
+  kept.

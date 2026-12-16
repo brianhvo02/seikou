@@ -40,7 +40,46 @@
  * pass of a loop is never taken for the one a later constructor call initialises, and no rule about backward
  * branches is needed.
  *
- * Subroutines (jsr, jsr_w, ret) are refused as unsupported where the flow reaches one.
+ * Subroutines (jsr, jsr_w, ret; 4.10.2.5). Every frame has the list of subroutines its instruction is inside
+ * (subroutines.ts), each with the locals read or written since it was entered. A return address is typed by its
+ * subroutine. What makes the merge at a ret sound is that the ret goes to the instruction after the jsr that began
+ * the activation it leaves; a type that names only the subroutine does not say so, so this is what is kept true of
+ * every frame, and what each rule below is there for:
+ *
+ *   for each subroutine S of a frame's list there is one execution of a jsr S, the activation, such that every slot
+ *   typed "return address of S" holds the address after that jsr, and every local not marked in S's level holds the
+ *   value it had when that jsr ran. The same holds of the frame at that jsr, for each subroutine of its list, with
+ *   the locals marked there or in S's level left out; and so on outward.
+ *
+ * - Only jsr makes a return address. It gives the subroutine's first instruction the frame with the address pushed
+ *   and S added to the list; every older slot typed as an address of S is dead there (T_DEAD_ADDRESS: it may be
+ *   moved, stored and thrown away, and no ret takes it), so the new activation's address is the only one.
+ * - Every instruction that reads or writes a local marks it in every level of the list.
+ * - Where paths meet, the list is the subroutines both paths are inside; a slot that held an address of a
+ *   subroutine dropped there is dead. Dropping only forgets. So a subroutine left by a branch, or by an exception
+ *   to a handler that also covers code outside it, is simply no longer in the list, and its addresses return
+ *   nowhere. A frame holds a usable return address only of a subroutine in its list.
+ * - ret needs a local typed as a usable address of a subroutine S of the list. Its successors are the instructions
+ *   after every jsr S reached. Each takes that jsr's list; the locals not marked in S's level as that jsr's frame
+ *   has them (their values are the same as when it ran, by the invariant); the marked ones and the stack as the
+ *   ret's frame has them. Of the return addresses the ret's frame holds, one stays usable only if its subroutine
+ *   comes before S in the ret's list and is in the jsr's list too: then it is the same activation's on both
+ *   sides. S's own, and those of subroutines entered inside S, are dead: an address is usable until its
+ *   activation ends and never after. A ret through an outer subroutine's address from an inner one leaves both.
+ * - jsr S with S in the list is refused (recursive-jsr), judged on the frames the flow ends with: a jsr met early
+ *   with S still in its list is not followed, and passes if a later path drops S there.
+ *
+ * Three rules more are no part of that proof. They refuse what HotSpot 8 was measured to refuse (as a black box;
+ * tests/bdj/verify/hotspot.json), so that nothing it refuses is accepted here: a subroutine has one ret instruction
+ * (`subroutine`); a subroutine that has a ret is called from inside the same subroutines at every jsr
+ * (`subroutine`); and an object not yet initialised may not be on the stack at a jsr or a ret, nor stay usable in a
+ * local the subroutine touched. Stack slots that meet must have a type in common (4.10.2.2), which also keeps a
+ * usable address from meeting anything but an address.
+ *
+ * Following a jsr and a ret costs frames, not paths: a jsr, the instruction after it and a ret are leaders, the
+ * ret's return to one jsr is worked out from the two frames kept there, again whenever either changes, and every
+ * word of it is counted. A nest of k subroutines each called twice (2^k ways down) costs about k^3.4; the budget
+ * refuses it somewhere between 64 and 100 deep.
  *
  * Cost. Each kept frame is max_locals + max_stack words; a method whose frames together would pass FRAME_BUDGET
  * words is refused as unsupported rather than run out of memory. That bounds memory only. Time is not bounded by the
@@ -77,9 +116,13 @@
 import type { CpEntry } from '../classfile';
 import { OPCODE_LENGTH, checkStructure, returnOpcode } from '../native/code-check';
 import {
-  ClassTable, OBJECT, T_DOUBLE, T_DOUBLE2, T_FLOAT, T_INT, T_LONG, T_LONG2, T_NULL, T_TOP, T_UNINIT_THIS, assignableWord,
-  isClassWord, isReturnWord, isUninitWord, legalClassName, mergeWord, uninitWord, wordPayload,
+  ClassTable, OBJECT, T_DEAD_ADDRESS, T_DOUBLE, T_DOUBLE2, T_FLOAT, T_INT, T_LONG, T_LONG2, T_NULL, T_TOP, T_UNINIT_THIS, assignableWord,
+  isAddressWord, isClassWord, isReturnWord, isUninitWord, legalClassName, mergeWord, returnWord, uninitWord, wordPayload,
 } from './state';
+import {
+  NO_SUBROUTINES, enterSubroutine, leaveByRet, levelWords, mergeLists, sameSubroutines, subroutineAt, touchLocal, touched,
+  type ListMerge,
+} from './subroutines';
 import type { ClassFacts, ClassInfo, VerifyInput, VerifyReason, VerifyVerdict } from './types';
 
 /** The most words the frames kept for one method may take together. */
@@ -164,7 +207,7 @@ const packageOf = (name: string): string => name.slice(0, Math.max(0, name.lastI
  * Verifies a method by type inference: accepted, refused with a reason and a pc, or `load` with the name of a class
  * that must be loaded before a verdict can be reached (the method is then verified again from its start). It is a
  * pure function of the method and of what `facts` answers; it loads nothing and never throws for bad input. jsr,
- * jsr_w and ret are refused as `unsupported` where the code can reach one. The structural check runs first, unless
+ * jsr_w and ret are verified below class file version 51 and refused as `jsr-version` from it. The structural check runs first, unless
  * the caller gives its answer for this very method as `checked` (the flow writes into that answer's `starts`, so it
  * serves one verification). An answer is used only when `checkStructure` made it from this method: the same code,
  * constant pool and exception table (the very arrays), the same sizes, descriptor and hooked gotos. Any other
@@ -390,6 +433,20 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
    */
   let epoch = 1;
   const stored: number[] = [];
+  /** The words of one level of a subroutine list (subroutines.ts). */
+  const LW = levelWords(maxLocals);
+  /** The subroutines the carried frame is inside, outermost first: the carry's own copy, written as locals are touched. */
+  let subs: Int32Array = NO_SUBROUTINES;
+  /**
+   * Marks local `i` as touched in every subroutine the carried frame is inside: read or written (4.10.2.5 counts
+   * both). A local marked for the first time is listed in `stored` as a written one is, so that a handler's entry
+   * hears of it.
+   */
+  const touch = (i: number): void => {
+    if (subs.length === 0) return;
+    spent.work += subs.length / LW;
+    if (touchLocal(subs, LW, i)) stored.push(i);
+  };
 
   const push = (w: number): void => {
     if (sp >= maxStack) fail('stack-overflow', `more than max_stack ${maxStack}`);
@@ -464,6 +521,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       if (before === T_LONG || before === T_DOUBLE) {
         locals[i - 1] = T_TOP;
         stored.push(i - 1);
+        touch(i - 1);
       }
     }
   };
@@ -472,6 +530,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     spoilBefore(i);
     locals[i] = w;
     stored.push(i);
+    touch(i);
   };
   const setLocal2 = (i: number, w: number, second: number): void => {
     local(i, 2);
@@ -479,16 +538,20 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     locals[i] = w;
     locals[i + 1] = second;
     stored.push(i, i + 1);
+    touch(i);
+    touch(i + 1);
   };
   const loadLocal = (kind: number, i: number): void => {
     const t = LOCAL_KIND[kind]!;
     local(i, t === T_LONG || t === T_DOUBLE ? 2 : 1);
     const w = locals[i]!;
+    touch(i);
     if (t === T_INT || t === T_FLOAT) {
       if (w !== t) fail('wrong-type', `local ${i} is not ${t === T_INT ? 'an int' : 'a float'}`);
       push(t);
     } else if (t === T_LONG || t === T_DOUBLE) {
       if (w !== t || locals[i + 1] !== t + 1) fail('wrong-type', `local ${i} is not a whole ${t === T_LONG ? 'long' : 'double'}`);
+      touch(i + 1);
       push2(t, t + 1);
     } else {
       if (!anyReference(w)) fail('wrong-type', `local ${i} is not a reference`);
@@ -510,9 +573,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       popDouble();
       setLocal2(i, T_DOUBLE, T_DOUBLE2);
     } else {
-      // astore takes a reference of any kind, or a return address
+      // astore takes a reference of any kind, or a return address (a dead one too: it is stored, and returns nowhere)
       const w = pop();
-      if (!anyReference(w) && !isReturnWord(w)) fail('wrong-type', 'a reference is needed');
+      if (!anyReference(w) && !isAddressWord(w)) fail('wrong-type', 'a reference is needed');
       setLocal(i, w);
     }
   };
@@ -629,24 +692,41 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
   const FLAGS = SP + 1;
   const frameWords = SP + 2;
   const frames = new Map<number, Int32Array>();
+  /** The subroutine list kept with each frame of `frames`. */
+  const lists = new Map<number, Int32Array>();
+  /** The words the kept lists took when they were made: counted against FRAME_BUDGET with the frames. */
+  let listWords = 0;
+  const listMerge: ListMerge = { changed: false, work: 0 };
   const queued = new Uint8Array(n);
   const work: number[] = [];
 
-  /** Merges the carried locals and the stack `stk` of `depth` slots into the frame kept at leader `to`. */
-  const mergeInto = (to: number, stk: Int32Array, depth: number): void => {
-    spent.work += maxLocals + depth + 1;
-    // one instruction may merge into many places (a switch's targets, the handlers over it)
+  /**
+   * Merges a frame into the one kept at leader `to`: the locals `loc`, the stack `stk` of `depth` slots, whether
+   * a constructor was called (`flag`) and the subroutine list `list`.
+   *
+   * Stack slots must have a type in common (4.10.2.2): two classes always have, an int and a reference have not,
+   * and that refuses the method. Locals that have none become unusable.
+   *
+   * The lists merge to the subroutines both are inside (subroutines.ts). A subroutine dropped from the kept list
+   * is abandoned on some path here: no slot keeps a usable return address of it. So a frame holds a usable return
+   * address only of a subroutine its list holds.
+   */
+  const mergeInto = (to: number, loc: Int32Array, stk: Int32Array, depth: number, flag: number, list: Int32Array): void => {
+    spent.work += maxLocals + depth + 1 + list.length;
+    // one instruction may merge into many places (a switch's targets, the handlers over it, a ret's every jsr)
     if (spent.work > WORK_BUDGET) budget();
     let kept = frames.get(to);
     if (kept === undefined) {
       if (depth > maxStack) throw new Refuse('stack-overflow', to, `more than max_stack ${maxStack}`);
-      if ((frames.size + 1) * frameWords > FRAME_BUDGET) throw new Refuse('unsupported', to, 'the method needs more frames than the verifier keeps');
+      if ((frames.size + 1) * frameWords + listWords + list.length > FRAME_BUDGET) throw new Refuse('unsupported', to, 'the method needs more frames than the verifier keeps');
       kept = new Int32Array(frameWords);
-      kept.set(locals);
+      for (let i = 0; i < maxLocals; i++) kept[i] = loc[i]!;
       for (let i = 0; i < depth; i++) kept[maxLocals + i] = stk[i]!;
       kept[SP] = depth;
-      kept[FLAGS] = thisInit;
+      kept[FLAGS] = flag;
       frames.set(to, kept);
+      lists.set(to, list.length === 0 ? NO_SUBROUTINES : list.slice());
+      listWords += list.length;
       queued[to] = 1;
       work.push(to);
       return;
@@ -655,7 +735,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     let changed = false;
     for (let i = 0; i < maxLocals; i++) {
       const a = kept[i]!;
-      const b = locals[i]!;
+      const b = loc[i]!;
       if (a !== b && a !== T_TOP) {
         const m = mergeWord(a, b, classes);
         if (m !== a) {
@@ -669,8 +749,10 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     for (let i = 0; i < depth; i++) {
       const a = kept[maxLocals + i]!;
       const b = stk[i]!;
-      if (a !== b && a !== T_TOP) {
+      if (a !== b) {
         const m = mergeWord(a, b, classes);
+        if (classes.needed !== null || classes.refused !== null) load();
+        if (m === T_TOP) throw new Refuse('stack-merge', to, `stack slot ${i} has types with nothing in common where paths meet`);
         if (m !== a) {
           kept[maxLocals + i] = m;
           changed = true;
@@ -678,16 +760,35 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       }
     }
     if (classes.needed !== null || classes.refused !== null) load();
-    if (kept[FLAGS] === 1 && thisInit === 0) {
+    if (kept[FLAGS] === 1 && flag === 0) {
       kept[FLAGS] = 0;
       changed = true;
+    }
+    const keptList = lists.get(to)!;
+    if (keptList.length > 0) {
+      const merged = mergeLists(keptList, list, LW, listMerge);
+      spent.work += listMerge.work;
+      if (listMerge.changed) changed = true;
+      if (merged !== keptList) {
+        lists.set(to, merged);
+        // a subroutine was dropped: its return addresses are dead here
+        spent.work += maxLocals + depth;
+        for (let i = 0, end = maxLocals + depth; i < end; i++) {
+          const w = kept[i]!;
+          if (isReturnWord(w)) {
+            spent.work += merged.length / LW;
+            if (subroutineAt(merged, LW, wordPayload(w)) < 0) kept[i] = T_DEAD_ADDRESS;
+          }
+        }
+      }
+      if (spent.work > WORK_BUDGET) budget();
     }
     if (changed && queued[to] === 0) {
       queued[to] = 1;
       work.push(to);
     }
   };
-  const branch = (to: number): void => mergeInto(to, stack, sp);
+  const branch = (to: number): void => mergeInto(to, locals, stack, sp, thisInit, subs);
 
   // ---- leaders: branch and switch targets, handlers' entries ----
 
@@ -705,8 +806,26 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     if (op === 0xcb) return 3;
     return OPCODE_LENGTH[op]!;
   };
+  /** The jsr and jsr_w instructions of the method by the subroutine each calls (its target). */
+  const sitesOf = new Map<number, number[]>();
   for (let at = 0; at < n; at += lengthAt(at)) {
     const op = code[at]!;
+    if (op === 0xa8 || op === 0xc9 || op === 0xa9 || (op === 0xc4 && code[at + 1] === 0xa9)) {
+      // 4.9.1: none of the three may appear from version 51, reached or not
+      if (input.major >= 51) {
+        pc = at;
+        fail('jsr-version', 'jsr, jsr_w and ret are not allowed from class file version 51');
+      }
+      // a jsr, the instruction after it and a ret each keep a frame: a ret merges the two frames into the third
+      starts[at]! |= LEADER;
+      if (op === 0xa8 || op === 0xc9) {
+        const target = at + (op === 0xa8 ? s2(at + 1) : s4(at + 1));
+        const sites = sitesOf.get(target);
+        if (sites === undefined) sitesOf.set(target, [at]);
+        else sites.push(at);
+        if (at + lengthAt(at) < n) starts[at + lengthAt(at)]! |= LEADER;
+      }
+    }
     if ((op >= 0x99 && op <= 0xa8) || op === 0xc6 || op === 0xc7 || op === 0xcb) starts[at + s2(at + 1)]! |= LEADER;
     else if (op === 0xc8 || op === 0xc9) starts[at + s4(at + 1)]! |= LEADER;
     else if (op === 0xaa || op === 0xab) {
@@ -762,7 +881,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         mergedEpoch[i] = epoch;
         mergedStored[i] = end;
         caught[0] = catches[i]!;
-        mergeInto(h.handlerPc, caught, 1);
+        mergeInto(h.handlerPc, locals, caught, 1, thisInit, subs);
         continue;
       }
       const from = mergedStored[i]!;
@@ -786,6 +905,12 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         }
       }
       if (classes.needed !== null || classes.refused !== null) load();
+      // what was touched since is touched in every subroutine the entry is still inside (each is one of the carried frame's)
+      const inside = lists.get(h.handlerPc)!;
+      if (inside.length > 0) {
+        spent.work += (end - from) * (inside.length / LW);
+        for (let j = from; j < end; j++) if (touchLocal(inside, LW, stored[j]!)) changed = true;
+      }
       if (changed && queued[h.handlerPc] === 0) {
         queued[h.handlerPc] = 1;
         work.push(h.handlerPc);
@@ -902,6 +1027,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       const i = code[at + 1]!;
       local(i, 1);
       if (locals[i] !== T_INT) fail('wrong-type', `local ${i} is not an int`);
+      touch(i);
       return at + 3;
     }
     if (op >= 0x85 && op <= 0x93) {
@@ -939,8 +1065,12 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         if (hooked?.has(at) !== true) fail('structure', 'an undefined opcode');
         branch(at + s2(at + 1));
         return -1;
-      case 0xa8: case 0xc9: case 0xa9: // jsr, jsr_w, ret
-        return fail('unsupported', 'subroutines are not verified');
+      case 0xa8: // jsr
+        return jsr(at, at + s2(at + 1));
+      case 0xc9: // jsr_w
+        return jsr(at, at + s4(at + 1));
+      case 0xa9: // ret
+        return ret(at, code[at + 1]!);
       case 0xaa: { // tableswitch
         popInt();
         const p = (at + 4) & ~3;
@@ -1053,9 +1183,10 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         if (sub === 0x84) {
           local(i, 1);
           if (locals[i] !== T_INT) fail('wrong-type', `local ${i} is not an int`);
+          touch(i);
           return at + 6;
         }
-        if (sub === 0xa9) return fail('unsupported', 'subroutines are not verified');
+        if (sub === 0xa9) return ret(at, i);
         if (sub >= 0x15 && sub <= 0x19) loadLocal(sub - 0x15, i);
         else if (sub >= 0x36 && sub <= 0x3a) storeLocal(sub - 0x36, i);
         else fail('structure', 'wide of an instruction it does not widen');
@@ -1220,10 +1351,145 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     if (sig.ret !== VOID) pushTyped(sig.ret);
   };
 
+  // ---- subroutines: jsr, ret, and what the instruction after a jsr is given ----
+
+  /** For each subroutine (by the pc it starts at), the pc of the one ret that returns from it, plus 1; 0 while none was met. */
+  const retOf = new Int32Array(n);
+  /** 1 for a jsr last followed with its own subroutine in its list: refused at the end unless a later frame cleared it. */
+  const recursive = new Uint8Array(n);
+  const contLocals = new Int32Array(maxLocals);
+  const contStack = new Int32Array(maxStack);
+
+  /**
+   * jsr and jsr_w at `at`, calling the subroutine that starts at `sub`. The subroutine's first instruction takes
+   * the frame with the return address pushed and the subroutine added to the list. Any slot that already held a
+   * return address of this subroutine is dead there: an earlier activation's address does not become this one's.
+   * An object not yet initialised may not be on the stack. A jsr met with its own subroutine in the list is not
+   * followed; it is refused when the flow ends, unless the list it is left with by then holds it no longer (the
+   * subroutine was left by a branch on every path here).
+   */
+  const jsr = (at: number, sub: number): number => {
+    spent.work += subs.length / LW + maxLocals + sp;
+    if (subroutineAt(subs, LW, sub) >= 0) {
+      recursive[at] = 1;
+      return -1;
+    }
+    recursive[at] = 0;
+    const address = returnWord(sub);
+    for (let i = 0; i < sp; i++) {
+      const w = stack[i]!;
+      if (isUninitWord(w)) fail('uninitialised', 'an object not yet initialised is on the stack at a jsr');
+      if (w === address) stack[i] = T_DEAD_ADDRESS;
+    }
+    for (let i = 0; i < maxLocals; i++) if (locals[i] === address) locals[i] = T_DEAD_ADDRESS;
+    push(address);
+    const entered = enterSubroutine(subs, LW, sub);
+    spent.work += entered.length;
+    mergeInto(sub, locals, stack, sp, thisInit, entered);
+    // the subroutine's ret was met before this jsr's frame was what it is now: its return here is worked out again
+    const back = retOf[sub]!;
+    if (back !== 0) returnTo(back - 1, at);
+    return -1;
+  };
+
+  /**
+   * ret at `at` through local `i`: the local holds a usable return address of a subroutine of the list, and the
+   * instruction after every jsr of that subroutine the flow has reached is a successor. A subroutine has one ret:
+   * a second ret instruction that returns from it is refused.
+   */
+  const ret = (at: number, i: number): number => {
+    local(i, 1);
+    const w = locals[i]!;
+    if (!isReturnWord(w)) return fail('return-address', `local ${i} holds no return address a ret may go through`);
+    const sub = wordPayload(w);
+    spent.work += subs.length / LW + sp;
+    if (subroutineAt(subs, LW, sub) < 0) return fail('return-address', `local ${i} holds the return address of a subroutine this code is not inside`);
+    for (let k = 0; k < sp; k++) if (isUninitWord(stack[k]!)) fail('uninitialised', 'an object not yet initialised is on the stack at a ret');
+    const had = retOf[sub]!;
+    if (had !== 0 && had !== at + 1) return fail('subroutine', `the subroutine at pc ${sub} has more than one ret (pc ${had - 1} and pc ${at})`);
+    retOf[sub] = at + 1;
+    const sites = sitesOf.get(sub);
+    if (sites !== undefined) {
+      for (const site of sites) {
+        spent.work++;
+        if (frames.has(site)) returnTo(at, site);
+      }
+    }
+    return -1;
+  };
+
+  /**
+   * Gives the instruction after the jsr at `site` the frame a return by the ret at `back` leaves, from the two
+   * frames kept at those instructions. Nothing is given while the two do not fit (the ret's frame no longer holds
+   * an address of the jsr's subroutine, or the jsr's list holds its own subroutine): whichever is wrong is followed
+   * again, or the method is refused.
+   *
+   * The frame: the jsr's list, each level with what the subroutine touched added. A local the subroutine did not
+   * touch has the type it had at the jsr, since its value is the same; one it touched, and the stack, the type at
+   * the ret. A return address at the ret stays usable only for a subroutine that was entered before this one in
+   * the ret's list and that the jsr is inside as well: this subroutine's, and those of subroutines entered inside
+   * it, are dead. An object not yet initialised stays one only in an untouched local that is still that at the
+   * ret (nothing in the subroutine made another by the same `new` or called a constructor on it), and a local
+   * that held one at the jsr and was touched is unusable, whatever the subroutine did with it; `this` of a
+   * constructor is initialised when it is at the ret.
+   */
+  const returnTo = (back: number, site: number): void => {
+    const from = frames.get(back);
+    const call = frames.get(site);
+    if (from === undefined || call === undefined) return;
+    const wide = code[site] === 0xc9;
+    const sub = site + (wide ? s4(site + 1) : s2(site + 1));
+    const to = site + (wide ? 5 : 3);
+    const fromList = lists.get(back)!;
+    const callList = lists.get(site)!;
+    const depth = from[SP]!;
+    spent.work += maxLocals + depth + fromList.length / LW + callList.length / LW;
+    if (spent.work > WORK_BUDGET) budget();
+    if (from[code[back] === 0xc4 ? u2(back + 2) : code[back + 1]!] !== returnWord(sub)) return;
+    const level = subroutineAt(fromList, LW, sub);
+    if (level < 0 || subroutineAt(callList, LW, sub) >= 0) return;
+    if (to >= n) {
+      pc = site;
+      fail('structure', 'the code falls off its end');
+    }
+    /** A return address of the ret's frame as the caller has it. */
+    const address = (w: number): number => {
+      spent.work += fromList.length / LW + callList.length / LW;
+      const outer = subroutineAt(fromList, LW, wordPayload(w));
+      return outer >= 0 && outer < level && subroutineAt(callList, LW, wordPayload(w)) >= 0 ? w : T_DEAD_ADDRESS;
+    };
+    const initialised = from[FLAGS] === 1;
+    for (let i = 0; i < maxLocals; i++) {
+      let w: number;
+      if (touched(fromList, LW, level, i)) {
+        w = from[i]!;
+        if (isReturnWord(w)) w = address(w);
+        else if (isUninitWord(w) || isUninitWord(call[i]!)) w = T_TOP;
+      } else {
+        w = call[i]!;
+        if (w === T_UNINIT_THIS) w = initialised ? own : from[i] === w ? w : T_TOP;
+        else if (isUninitWord(w)) {
+          if (from[i] !== w) w = T_TOP;
+        } else if (isReturnWord(w)) {
+          spent.work += callList.length / LW;
+          if (subroutineAt(callList, LW, wordPayload(w)) < 0) w = T_DEAD_ADDRESS;
+        }
+      }
+      contLocals[i] = w;
+    }
+    for (let i = 0; i < depth; i++) {
+      const w = from[maxLocals + i]!;
+      contStack[i] = isReturnWord(w) ? address(w) : w;
+    }
+    const list = leaveByRet(fromList, callList, LW, level);
+    spent.work += list.length;
+    mergeInto(to, contLocals, contStack, depth, from[FLAGS]! | call[FLAGS]!, list);
+  };
+
   // ---- the flow ----
 
   pc = 0;
-  mergeInto(0, stack, 0);
+  mergeInto(0, locals, stack, 0, thisInit, subs);
   while (work.length > 0) {
     let at = work.pop()!;
     queued[at] = 0;
@@ -1232,7 +1498,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     sp = kept[SP]!;
     for (let i = 0; i < sp; i++) stack[i] = kept[maxLocals + i]!;
     thisInit = kept[FLAGS]!;
-    spent.work += maxLocals + sp;
+    const inside = lists.get(at)!;
+    subs = inside.length === 0 ? NO_SUBROUTINES : inside.slice();
+    spent.work += maxLocals + sp + inside.length;
     epoch++;
     stored.length = 0;
     for (;;) {
@@ -1244,10 +1512,28 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       if (next < 0) break;
       if (next >= n) fail('structure', 'the code falls off its end');
       if ((starts[next]! & LEADER) !== 0) {
-        mergeInto(next, stack, sp);
+        mergeInto(next, locals, stack, sp, thisInit, subs);
         break;
       }
       at = next;
     }
+  }
+
+  // ---- what only the frames the flow ends with can say ----
+
+  for (const [sub, sites] of sitesOf) {
+    let first: Int32Array | null = null;
+    for (const site of sites) {
+      const list = lists.get(site);
+      if (list === undefined) continue;
+      pc = site;
+      spent.work += 1 + list.length / LW;
+      if (recursive[site] === 1) fail('recursive-jsr', `jsr of the subroutine at pc ${sub} from inside it`);
+      // a subroutine that returns is called from inside the same subroutines everywhere
+      if (retOf[sub] === 0) continue;
+      if (first === null) first = list;
+      else if (!sameSubroutines(first, list, LW)) fail('subroutine', `the subroutine at pc ${sub} returns and is called from inside different subroutines`);
+    }
+    budget();
   }
 }

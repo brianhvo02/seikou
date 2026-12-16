@@ -210,9 +210,12 @@ describe('verifyCode: one accepted and one refused method for each reason', () =
     expect(accepted(verify([...nullOf('p/Base'), GETFIELD, f, POP, RETURN], { className: 'q/Stranger' }))).toBe(true);
   });
 
-  it('unsupported: jsr and ret, where the code can reach them', () => {
+  it('return-address, and the ret targets of a method with a jsr (the subroutine rules are in subroutines.test.ts)', () => {
     // 0 jsr 4; 3 return; 4 astore_0; 5 ret 0
-    expect(refused(verify([JSR, 0, 4, RETURN, ASTORE_0, RET, 0]))).toEqual({ reason: 'unsupported', pc: 0 });
+    const reached = verify([JSR, 0, 4, RETURN, ASTORE_0, RET, 0]);
+    expect(reached.ok === true && reached.retTargets !== null).toBe(true);
+    // 0 jsr 4; 3 return; 4 pop; 5 ret 0
+    expect(refused(verify([JSR, 0, 4, RETURN, POP, RET, 0]))).toEqual({ reason: 'return-address', pc: 5 });
     // 0 return; 1 jsr 5; 4 return; 5 astore_0; 6 ret 0
     const v = verify([RETURN, JSR, 0, 4, RETURN, ASTORE_0, RET, 0]);
     expect(v.ok === true && v.retTargets !== null).toBe(true);

@@ -67,6 +67,21 @@ describe('the verifier corpus', () => {
       'private-field-read': 'java.lang.IllegalAccessError',
       'methodref-names-interface': 'java.lang.IncompatibleClassChangeError',
       'finally-jsr-valid': 'accept',
+      // the subroutine rules are held to these: what HotSpot refuses and the proof alone would not
+      'subroutine-two-rets': 'java.lang.VerifyError',
+      'subroutine-ret-two-levels-and-own': 'java.lang.VerifyError',
+      'subroutine-called-from-two-levels': 'java.lang.VerifyError',
+      'subroutine-without-ret-called-from-two-levels': 'accept',
+      'subroutine-local-read-two-classes': 'java.lang.VerifyError',
+      'new-across-subroutine-on-stack': 'java.lang.VerifyError',
+      'new-in-local-read-by-subroutine': 'java.lang.VerifyError',
+      'merge-stack-int-and-reference-unused': 'java.lang.VerifyError',
+      // and what it accepts that a narrower rule would refuse
+      'subroutine-called-again-after-leaving': 'accept',
+      'subroutine-called-after-leaving-another': 'accept',
+      'subroutine-address-on-stack-across-inner': 'accept',
+      'stale-address-stored-after-return': 'accept',
+      'subroutine-ret-two-levels': 'accept',
     });
   });
 
@@ -80,23 +95,21 @@ describe('the verifier corpus', () => {
     const lib = fileURLToPath(new URL('../../packages/bdj-classlib/', import.meta.url));
     // the boot class path's order (runtime.ts)
     const library = ['libbluray-j2se.jar', 'libbluray-awt-j2se.jar', 'rt-bdj.jar'].map((j) => new Uint8Array(readFileSync(lib + j)));
-    /** The families whose verdicts later rules give: subroutines, access at resolution, class-level rules, missing classes. */
-    const LATER: readonly CaseFamily[] = ['subroutine', 'access', 'class', 'missing'];
+    /** The families whose verdicts later rules give: access at resolution, class-level rules, missing classes. */
+    const LATER: readonly CaseFamily[] = ['access', 'class', 'missing'];
     /**
-     * The cases of family `valid` whose method is a subroutine (a jsr or jsr_w and its ret): they belong with the
-     * subroutine family's rules and are compared with it. Until then the verifier answers `unsupported` for each,
-     * which the test below holds it to, so that none of them is passed over unseen.
+     * Cases HotSpot accepts and the verifier refuses on purpose, one by one, each with the reason it is refused for:
+     * a shape whose safety the subroutine rules do not prove. A case the verifier accepts and HotSpot refuses is
+     * never listed: it fails the comparison, whatever it is.
      */
-    const VALID_SUBROUTINES: readonly string[] = [
-      'finally-jsr-valid', 'subroutine-nested', 'subroutine-shared', 'subroutine-jsr-w', 'subroutine-local-untouched', 'subroutine-local-untouched-two-types',
-    ];
+    const REFUSED_ON_PURPOSE: Readonly<Record<string, string>> = {};
     /**
      * Cases of the family `class` the verifier answers already: a class or a superclass named as an array type, which
      * it refuses as `structure` because `this` would be an array. HotSpot calls each class file malformed, so they
      * are compared by the rule for malformed class files, like any other.
      */
     const CLASS_NAMES: readonly string[] = ['class-named-int-array', 'class-named-object-array', 'superclass-named-array'];
-    const later = (c: VerifyCase): boolean => (LATER.includes(c.family) && !CLASS_NAMES.includes(c.id)) || VALID_SUBROUTINES.includes(c.id);
+    const later = (c: VerifyCase): boolean => LATER.includes(c.family) && !CLASS_NAMES.includes(c.id);
 
     /**
      * Our verdict on a case as HotSpot's is recorded: the case's class is verified whole, every method with code,
@@ -140,19 +153,23 @@ describe('the verifier corpus', () => {
           : theirs === 'java.lang.VerifyError' ? verdict === 'refuse'
           : theirs === 'java.lang.ClassFormatError' ? verdict !== 'accept'
           : verdict === 'accept';
+        const onPurpose = REFUSED_ON_PURPOSE[c.id];
+        if (onPurpose !== undefined) {
+          // listed: HotSpot accepts it and ours refuses it, for the reason listed and no other
+          if (theirs !== 'accept' || verdict !== 'refuse' || !new RegExp(`^\\S+ pc \\d+: ${onPurpose}: `).test(why)) disagreements.push(`${c.id}: listed as refused on purpose for ${onPurpose}; HotSpot ${theirs}, ours ${verdict} ${why}`);
+          continue;
+        }
         if (!agree) disagreements.push(`${c.id}: HotSpot ${theirs}, ours ${verdict} ${why}`);
       }
       console.log(`verify-corpus: ${compared.length} cases compared (HotSpot / ours): ${JSON.stringify(counts)}`);
       expect(disagreements).toEqual([]);
-      expect(compared.length).toBe(cases.length - cases.filter((c) => LATER.includes(c.family)).length - VALID_SUBROUTINES.length + CLASS_NAMES.length);
-      expect(compared.length).toBe(185);
+      expect(compared.length).toBe(cases.length - cases.filter((c) => LATER.includes(c.family)).length + CLASS_NAMES.length);
+      expect(compared.length).toBe(243);
     });
 
-    it('answers unsupported for the valid subroutines, and for nothing else it is compared on', () => {
+    it('answers unsupported for no case it is compared on', () => {
       const cases: VerifyCase[] = JSON.parse(read('cases.json'));
-      const unsupported = cases.filter((c) => (!LATER.includes(c.family) || CLASS_NAMES.includes(c.id)) && /: unsupported: /.test(ours(c).why)).map((c) => c.id);
-      expect(unsupported).toEqual([...VALID_SUBROUTINES]);
-      expect(cases.filter((c) => VALID_SUBROUTINES.includes(c.id)).every((c) => c.family === 'valid')).toBe(true);
+      expect(cases.filter((c) => !later(c) && /: unsupported: /.test(ours(c).why)).map((c) => c.id)).toEqual([]);
     });
 
     it('refuses each class file HotSpot calls malformed as structure', () => {
@@ -168,6 +185,45 @@ describe('the verifier corpus', () => {
         expect(verdict, c.id).toBe('refuse');
         expect(why, c.id).toMatch(/^\S+ pc \d+: structure: /);
       }
+    });
+
+    it('lists no case as refused on purpose that is not one, and refuses each subroutine case for its own reason', () => {
+      const cases: VerifyCase[] = JSON.parse(read('cases.json'));
+      expect(Object.keys(REFUSED_ON_PURPOSE).filter((id) => !cases.some((c) => c.id === id))).toEqual([]);
+      const why = (id: string): string => ours(cases.find((c) => c.id === id)!).why.replace(/^\S+ pc \d+: ([a-z-]+):.*$/, '$1');
+      const expected: Readonly<Record<string, string>> = {
+        'jsr-version-51': 'jsr-version',
+        'ret-through-int': 'return-address',
+        'ret-address-loaded': 'wrong-type',
+        'ret-without-jsr': 'return-address',
+        'subroutine-two-rets': 'subroutine',
+        'subroutine-ret-two-levels-and-own': 'subroutine',
+        'subroutine-called-from-two-levels': 'subroutine',
+        'subroutine-recursive': 'recursive-jsr',
+        'subroutine-local-touched': 'wrong-type',
+        'subroutine-local-read-two-classes': 'not-assignable',
+        'subroutine-handler-across-rets': 'return-address',
+        'stale-address-in-local': 'return-address',
+        'stale-address-on-stack': 'return-address',
+        'stale-address-by-dup': 'return-address',
+        'stale-address-through-handler': 'return-address',
+        'stale-address-copy-after-return': 'return-address',
+        'stale-address-in-another-subroutine': 'return-address',
+        'stale-address-merged-with-null': 'return-address',
+        'new-across-subroutine-on-stack': 'uninitialised',
+        'new-on-stack-into-subroutine-without-ret': 'uninitialised',
+        'new-initialised-by-subroutine': 'wrong-type',
+        'new-in-local-read-by-subroutine': 'wrong-type',
+        'subroutine-sites-different-depths': 'stack-merge',
+        'subroutine-sites-different-stack-types': 'stack-merge',
+        'merge-stack-int-and-reference-unused': 'stack-merge',
+        'merge-stack-int-and-float-unused': 'stack-merge',
+        'merge-stack-long-and-two-ints-unused': 'stack-merge',
+        'merge-stack-two-news-unused': 'stack-merge',
+        'merge-stack-new-and-null-unused': 'stack-merge',
+        'merge-stack-depths-differ-in-loop': 'stack-merge',
+      };
+      expect(Object.fromEntries(Object.keys(expected).map((id) => [id, why(id)]))).toEqual(expected);
     });
 
     it('refuses the cases the corpus is built around for the reason each was written for', () => {

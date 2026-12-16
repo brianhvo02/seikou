@@ -28,8 +28,13 @@ import type { CodeInput } from '../native/code-check';
  * - `handler-type`: a catch type that is no `Throwable`;
  * - `protected`: a protected member of a superclass in another package used on an object that is not of the current
  *   class (4.10.1.8);
- * - `return-address`, `recursive-jsr`, `subroutine`, `jsr-version`: the subroutine rules;
- * - `unsupported`: a rule the verifier does not implement.
+ * - `stack-merge` also: two paths meet with a stack slot whose types have nothing in common;
+ * - `return-address`: a ret through a local that holds no return address of a subroutine the code is still inside;
+ * - `recursive-jsr`: a jsr of a subroutine from inside it;
+ * - `subroutine`: a subroutine with more than one ret instruction, or one that returns and is called from inside
+ *   different subroutines;
+ * - `jsr-version`: jsr, jsr_w or ret in a class file of version 51 or later;
+ * - `unsupported`: the method needs more work or more frames than the verifier spends on one.
  */
 export type VerifyReason =
   | 'structure' | 'stack-underflow' | 'stack-overflow' | 'stack-merge' | 'local-range' | 'wrong-type' | 'not-assignable'
