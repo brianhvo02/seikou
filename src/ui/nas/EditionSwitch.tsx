@@ -16,8 +16,9 @@ interface EditionSwitchProps {
 }
 
 /**
- * The editions of a season of two or more, one button each with its name and languages, the shown one checked; a
- * click on another saves the pick. Nothing for a season of one edition.
+ * The editions of a season of two or more, one button each with its name and languages, the shown one checked, and
+ * "Matches" on those the library's filters matched; a click on another saves the pick. Nothing for a season of one
+ * edition.
  */
 export function EditionSwitch({ titleId, season, onPick }: EditionSwitchProps): ReactElement | null {
   const [busy, setBusy] = useState<string | null>(null);
@@ -50,11 +51,19 @@ export function EditionSwitch({ titleId, season, onPick }: EditionSwitchProps): 
               className={e.shown ? 'edition-option selected' : 'edition-option'}
               data-testid="edition-option"
               data-key={e.key}
+              data-match={e.matches === true ? 'true' : undefined}
               disabled={busy !== null && busy !== e.key}
               onClick={() => pick(e)}
             >
-              <span className="edition-option-label" data-testid="edition-label" lang={nameLang(e.label)}>
-                {e.label}
+              <span className="edition-option-head">
+                <span className="edition-option-label" data-testid="edition-label" lang={nameLang(e.label)}>
+                  {e.label}
+                </span>
+                {e.matches === true && (
+                  <span className="tag edition-match" data-testid="edition-match">
+                    Matches
+                  </span>
+                )}
               </span>
               {languages && (
                 <span className="title-muted" data-testid="edition-languages">

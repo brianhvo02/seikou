@@ -16,6 +16,9 @@ import { ownerListing, subtitleTarget } from './subtitle-model';
 import { displayName, seasonCounts, seasonGroups, seasonLabel, secondaryName, titleMeta } from './title-model';
 import { JoinTitlePanel } from './JoinTitlePanel';
 import { nameLang } from '../name-lang';
+import { anyFilter, type OfferFilters } from '@seikou/nas/offers';
+import { languageName } from './edition-model';
+import { countryName } from './filter-model';
 
 /** The later end of a join key (`<earlier id>~><later id>`): the later series' id. */
 const joinLaterId = (key: string): string => key.slice(key.indexOf('~>') + 2);
@@ -34,6 +37,21 @@ interface SeriesScreenProps {
   readonly owner?: OwnerFiling;
   /** On a movie's or music title's season of two or more editions: saves this person's pick and shows the title again with it. */
   readonly onPickEdition?: (edition: EditionSummary) => Promise<void>;
+  /** The library's filters the title was asked for with: a line says so, and the matching editions are marked. */
+  readonly filters?: OfferFilters;
+  /** Shows the title as the person normally sees it, without the filters. */
+  readonly onShowAll?: () => void;
+}
+
+/** "Showing editions with Japanese audio, English subtitles, from Japan.": the filters set, in that order. */
+function filterLine(filters: OfferFilters): string {
+  const parts = [
+    ...(filters.audio !== undefined ? [`${languageName(filters.audio)} audio`] : []),
+    ...(filters.subtitles !== undefined ? [`${languageName(filters.subtitles)} subtitles`] : []),
+  ];
+  const withParts = parts.length > 0 ? ` with ${parts.join(', ')}` : '';
+  const from = filters.country !== undefined ? `${parts.length > 0 ? ',' : ''} from ${countryName(filters.country)}` : '';
+  return `Showing editions${withParts}${from}.`;
 }
 
 /**
@@ -42,7 +60,7 @@ interface SeriesScreenProps {
  * back. A movie or music title of two or more editions has the edition switch above its discs, and owners get the
  * Editions section on any title that has editions.
  */
-export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle, onOpen, owner, onPickEdition }: SeriesScreenProps): ReactElement {
+export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle, onOpen, owner, onPickEdition, filters, onShowAll }: SeriesScreenProps): ReactElement {
   const { title } = detail;
   const name = displayName(title);
   const native = secondaryName(title);
@@ -217,6 +235,25 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
             <FansubEpisodePanel nas={movieOwner.nas} target={target} manifestOf={manifestOf} tracks={movieFansubs} mark={Object.values(fansub?.episodes ?? {})[0]} onChanged={reload} />
           )}
         </>
+      )}
+      {filters !== undefined && anyFilter(filters) && (
+        <div className="split-line filter-line" data-testid="filter-line">
+          <span>{filterLine(filters)}</span>
+          {onShowAll && (
+            <button
+              type="button"
+              className="subtitle-add"
+              data-testid="filter-line-clear"
+              onClick={(e) => {
+                // the button goes with the line: the focus goes to the title's name, which stays
+                e.currentTarget.closest('section')?.querySelector<HTMLElement>('[data-focus-heading]')?.focus();
+                onShowAll();
+              }}
+            >
+              Show all
+            </button>
+          )}
+        </div>
       )}
       {isSeries ? (
         <div className="season-groups">

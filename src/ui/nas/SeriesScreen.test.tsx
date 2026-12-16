@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { SeasonDetail, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
+import type { EditionSummary, SeasonDetail, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
+import type { OfferFilters } from '@seikou/nas/offers';
 import type { NasClient } from './nas-client';
 import { SeriesScreen } from './SeriesScreen';
 
@@ -212,5 +213,55 @@ describe('a joined title', () => {
     expect(row.tagName).not.toBe('BUTTON');
     fireEvent.click(row);
     expect(onTitle).not.toHaveBeenCalled();
+  });
+});
+
+describe('a title asked for with filters', () => {
+  const edition = (key: string, label: string, over: Partial<EditionSummary> = {}): EditionSummary => ({
+    key, label, region: null, publisher: null, catalogueNumbers: [], languages: { audio: ['jpn'], subtitles: [] }, discCount: 1, preferred: false, shown: false, ...over,
+  });
+  const MOVIE: TitleDetail = {
+    ...DETAIL,
+    title: { ...TITLE, kind: 'movie' },
+    seasons: [{ ...season('tmdb:mv5#movie', 1, null, null), editions: [edition('set:jp', 'Japan', { region: 'JP', shown: true, preferred: true, matches: false }), edition('set:us', 'US', { region: 'US', matches: true })] }],
+  };
+  function showWith(detail: TitleDetail, filters: OfferFilters, onShowAll = vi.fn()): typeof onShowAll {
+    const nas = { admin: {} } as unknown as NasClient;
+    render(
+      <SeriesScreen nas={nas} detail={detail} onBack={() => {}} onSeason={() => {}} onExtras={() => {}} onTitle={() => {}} onOpen={() => {}}
+        onPickEdition={async () => {}} filters={filters} onShowAll={onShowAll} />,
+    );
+    return onShowAll;
+  }
+
+  it('says which editions it shows, only the parts set, in order', () => {
+    showWith(DETAIL, { audio: 'jpn', subtitles: 'eng', country: 'JP' });
+    expect(screen.getByTestId('filter-line').textContent).toContain('Showing editions with Japanese audio, English subtitles, from Japan.');
+    cleanup();
+    showWith(DETAIL, { subtitles: 'eng' });
+    expect(screen.getByTestId('filter-line').textContent).toContain('Showing editions with English subtitles.');
+    cleanup();
+    showWith(DETAIL, { country: 'US' });
+    expect(screen.getByTestId('filter-line').textContent).toContain('Showing editions from United States.');
+  });
+
+  it('shows no line without filters', () => {
+    showWith(DETAIL, {});
+    expect(screen.queryByTestId('filter-line')).toBeNull();
+  });
+
+  it('Show all asks for the title without them', () => {
+    const onShowAll = showWith(DETAIL, { audio: 'jpn' });
+    fireEvent.click(screen.getByTestId('filter-line-clear'));
+    expect(screen.getByTestId('filter-line-clear').textContent).toBe('Show all');
+    expect(onShowAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks the matching editions in the switch', () => {
+    showWith(MOVIE, { country: 'US' });
+    const options = screen.getAllByTestId('edition-option');
+    expect(options.map((o) => o.getAttribute('data-match'))).toEqual([null, 'true']);
+    expect(within(options[1]!).getByTestId('edition-match').textContent).toBe('Matches');
+    expect(within(options[0]!).queryByTestId('edition-match')).toBeNull();
   });
 });
