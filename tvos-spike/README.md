@@ -160,26 +160,132 @@ its still and the film played on after it. Swipes (the touch surface, the phone'
 
 ## The BD-J loop in C
 
-Seikou's BD-J virtual machine is gaining an instruction loop in C (`packages/bdj/native/`) that runs over the same
-block of memory as the TypeScript side; in browsers it is a WebAssembly module, and here it is compiled into the app
-(`Sources/NativeLoop.swift`; only `exports.c` is compiled, since it includes the loop, the allocator and `fmod.c`, with
-the flags of `tools/bdj-native/native-check.sh`). The C reaches the block only at its start plus a 32-bit offset, so at
-most 4 GiB and 16 bytes past it. At launch, before any JavaScript context exists, the app reserves 4 GiB + 64 KiB of
-address space that faults on access, so that code corrupting the block can reach nothing else of the process's; the
-system grants that once (with it held, the `--reserve` probe is granted no second 4 GiB, so that launch leaves the
-block unreserved). A refusal leaves native mode off and says so; it is never fatal.
+Seikou's BD-J virtual machine has an instruction loop in C (`packages/bdj/native/`) that runs over the same block of
+memory as the TypeScript side, with the heavy natives in C beside it: zlib's inflate (vendored, unmodified) for
+`Inflater` and the class library's jars, image and span drawing, pixels through a colour model, PNG rows, and the copy
+of Java's back buffer into the graphics plane. In browsers it is a WebAssembly module; here it is compiled into the
+app (`project.yml`: `exports.c`, which includes the module's other C files, with the flags of
+`tools/bdj-native/native-check.sh`, and zlib's six files as that script compiles them). Both are built with `Z_PREFIX`,
+which renames zlib's functions (`z_inflate` and so on): the app also links the system's zlib for the TypeScript mode's
+`Inflater` (`Sources/Zlib.swift`), and the module's copy, built with `Z_SOLO`, must not stand in for it.
 
-The first 2 GiB less 64 KiB of the reservation are opened read-write and handed to JavaScript as one `ArrayBuffer`
-without a copy. A buffer made that way cannot grow, so the heap is laid out with its size at its maximum from the
-start (about 100 MB for the constrained profile, 265 MB for the desktop's); pages it never writes cost nothing. The
-module's functions go to JavaScript as `__bdjNative` through the JavaScriptCore C API, numbers in and numbers out, and
-`js/native-module.ts` makes from them the `NativeModule` the TypeScript side uses for the WebAssembly one, refusing C
-compiled from another layout version than the script's.
+The app is a native host as the Mac's benchmark host is (`tools/bdj-bench/native-host/`), and does what the design
+asks of one (`docs/superpowers/specs/2026-12-15-bdj-natives-in-c-design.md`, 4.3a). `Sources/NativeLoop.swift` mirrors
+that host's `main.swift` function for function (the Mac host is a script whose state is its own top-level code, so
+the two are kept in step by hand); the TypeScript that makes a `NativeModule` of it is the Mac host's own
+(`tools/bdj-bench/native-host/native-module.ts`, through `js/native-module.ts`), and so are the counters around the
+loop (`host.c`, compiled into the app).
+
+- **The reservation.** At launch, before any JavaScript context exists, the app reserves 4 GiB + 64 KiB of address
+  space that faults on access and attaches the module to its start (`bdj_attach`). The C reaches the block only at its
+  start plus a 32-bit offset, so code corrupting the block can reach nothing else of the process's. JavaScript opens
+  the block's bytes once, at the heap's maximum (`open`), as one `ArrayBuffer` over that memory without a copy; the
+  rest stays a guard. The system grants that once (with it held, the `--reserve` probe is granted no second 4 GiB, so
+  that launch leaves the block unreserved). A refusal leaves native mode off and says so; it is never fatal.
+- **The inflate streams' memory.** `bdj_stream_memory` is given `malloc` and `free`: zlib's state lives outside the
+  reservation, where no Java reference can name it. Discarding the heap closes every stream still open
+  (`onHeapDiscard` in the package, which calls the module's `inflate_close`).
+- **The plane.** The app maps the BD-J graphics plane itself (`plane_open`), records its pointer and size, and copies
+  Java's back buffer into it in C (`plane_copy`); JavaScript passes only the Java array and the rectangle. Each BD-J
+  session gets that plane made new (`sessionPlane`).
+
+**Native mode** is the default whenever the block was reserved: the heap goes on the app's block at the BD-J boot, at
+the sizes the runtime asks for, Java's threads run on the C loop, and the natives call C. The app's own Swift loops
+for inflate, span and image drawing, the PNG CRC and the plane copy are left out then; `isBackBufferClear` and PNG
+unfiltering (which the package has no intrinsic for) and `Arrays.fill` keep the app's. `--bdj-ts` runs BD-J on the
+TypeScript interpreter with the app's Swift loops, as before, for comparison. `--jit-off` turns JavaScriptCore's JIT
+off in the simulator (the Apple TV has none); the app logs whether the JIT is on at every launch.
 
 `--native-smoke` (`js/native-smoke.ts`) lays the constrained profile's heap on the block, has the C allocator and
 TypeScript's take turns over 20,000 objects and checks the block's header, then runs a hand-assembled sum loop of 54
-million instructions through the C loop (by the test driver, `native/driver.ts`) and through the TypeScript interpreter.
-Measured 2026-12-14 on the Apple TV 4K (2nd generation), tvOS 27.2.1: the right sum from both, 3.1 ns an instruction
-in C and 86 ns in the TypeScript interpreter, 27 times as long. In the tvOS simulator on the Mac, where JavaScript
-has its JIT: 0.9 ns in C, 2.1 ns in TypeScript. The WebAssembly audio decoders and a disc's playback ran as before
-with the block reserved. Java's threads do not run on the loop here: that needs a driver in the scheduler.
+million instructions through the C loop and through the TypeScript interpreter. Measured 2026-12-14 on the Apple TV
+4K (2nd generation), tvOS 27.2.1, before the natives were in C: the right sum from both, 3.1 ns an instruction in C
+and 86 ns in the TypeScript interpreter, 27 times as long.
+
+`--script bench` runs the conformance programs Arith, Strings, Collections and Sorted three times each, checking every
+run's output against what HotSpot prints (`tests/bdj/conformance/*.out`, bundled), and logs the C loop's exits by
+kind after the boot and each program. `--script interp [--bench-args "<rounds> [micro|each|count]"]` runs the Mac
+host's own benchmark (`tools/bdj-bench/interp-bench.ts`, nine conformance programs checked against HotSpot, cold and
+warm rounds, then a counted warm round with the exits by kind and the time of JavaScript each kind costs), bundled as
+the Mac host bundles it (`build-js.sh`, with `js/interp-host.js` standing in for that host's functions).
+
+### In the tvOS simulator, 2026-12-16
+
+Simulator figures: it runs on the Mac's CPU (an M-series Mac), so its times are the Mac's, not the television's.
+Release build, `--jit-off` (a counting loop 3.95 ns a turn: the JIT off), Apple TV 4K (4th generation) simulator,
+tvOS 27.2.
+
+- `--native-smoke`: the block reserved (4,096 MB), the heap on it (100 MB open), the plane copy offered and the
+  streams in host memory; the self-test right; 10,000 allocations by C and 10,000 by TypeScript, none refused, the
+  block's header valid; the sum right from both, 0.72 ns an instruction in C and 27.05 in TypeScript (37 times).
+- `--script bench`: every output right in native mode and in the TypeScript mode (4 programs, 3 runs each).
+- `--script interp --bench-args 5`, beside the Mac host run the same day (`sh tools/bdj-bench/native-host/run.sh 5`;
+  `sh tools/bdj-bench/run-jsc.sh 5` for the TypeScript mode), medians of five rounds, all outputs right in all four:
+
+  | | simulator | Mac host |
+  |---|---|---|
+  | C loop, cold | 291 ms | 277 ms |
+  | C loop, warm | 151 ms | 146 ms |
+  | TypeScript interpreter, cold | 435 ms | 395 ms (jsc shell) |
+  | TypeScript interpreter, warm | 1,321 ms | 1,296 ms (jsc shell) |
+  | counted warm round: instructions, calls of the C loop | 20.03 M, 25,795 | the same |
+  | ns an instruction in C; ns of JavaScript an exit | 2.67; 3,754 | 2.71; 3,571 |
+  | exits by kind | CALL 22,863, BUDGET 1,920, NO_ROOM 360, RETURNED 300, THROW_NEW 220, MONITOR 60, RESOLVE 52, THROW 20 | the same |
+
+- `--disc disc-bdj-menu` (`fixtures/synthetic/disc-bdj-menu`, packed into `build/disc-bdj-menu.pack`) with
+  `--key-after 15 down`: in native mode the heap on the block, the plane copy in C, the menu drawn 2.3 s after the
+  start (Java busy 1.0 s of it; 4.48 M instructions in C, one collection), and the focus move drawn 170 to 252 ms after
+  the key (3 drawings). In the TypeScript mode the same menu 2.6 s after the start (Java 1.5 s), the move 158 to
+  241 ms (2 drawings). This disc's Java is small: it shows that native mode plays a BD-J menu here, not how fast.
+
+A Debug build runs the app's Swift loops unoptimised: there `isBackBufferClear` alone took 233 ms for three calls on
+that disc. Measure with a Release build.
+
+## For the television session (plan Task 11, steps 3 and 4)
+
+This needs the owner at the Apple TV; nothing here has been run on it since the natives moved into C.
+
+**Build and install.** On the Mac, in `tvos-spike/`:
+
+1. `sh build-js.sh && xcodegen generate` (after any change to the scripts or `project.yml`).
+2. Build for the device in Release, signed with your team (the team id is read from the git-ignored
+   `build/team.txt`):
+   `xcodebuild -project SeikouSpike.xcodeproj -scheme SeikouSpike -sdk appletvos -configuration Release -derivedDataPath build/dd -allowProvisioningUpdates DEVELOPMENT_TEAM="$(cat build/team.txt)" build`
+   (built and signed this way on 2026-12-16).
+3. Install it: `xcrun devicectl device install app --device "<the Apple TV's name>" build/dd/Build/Products/Release-appletvos/SeikouSpike.app`
+   (or in Xcode: Product > Scheme > Edit Scheme > Run > Build Configuration: Release, then run on the Apple TV).
+4. Launch it with its log on the Mac:
+   `xcrun devicectl device process launch --device "<the Apple TV's name>" --console --terminate-existing dev.seikou.spike.bench -- <arguments>`
+   (or set the arguments in the scheme and read Xcode's console). Keep each run's log.
+
+**First, a check that native mode is on there:** launch with `--native-smoke`, then `--script interp`. Expect
+`native block: 4096 MB reserved`, `JIT is off`, `selftest ok`, both sums right, `all outputs right` and a `bench exit 0`.
+Note the C loop's cold and warm figures and the counted round's exits by kind beside the simulator's above.
+
+**The two BD-J discs** (BDJ_DISC_A and BDJ_DISC_B), from the NAS the app is paired with: open each from the Library
+screen, or launch with `--nas-disc <id>` (`npx tsx js/nas.mts discs` on the Mac lists the discs by id and size). Then once each with
+`--bdj-ts` added, for the TypeScript mode beside it. Press the keys that drew the slow menu changes before (on
+BDJ_DISC_B `right`, then `ok` into its menu page; on BDJ_DISC_A `right`, `ok` and `up`), waiting for the menu to be
+still before each. What the app logs:
+
+- `BD-J: native mode (the C loop, natives in C)` and `BD-J: the heap on the app's block …, plane copy in C, inflate
+  state in host memory`: native mode is on. `BD-J: TypeScript mode (…)` says why it is not.
+- `BD-J: first drawing <s> s after the start (Java busy <s> s of it)`: the start-up time and Java's share of it, against
+  the spec's 25 s and 19 s. The next line, `BD-J start-up: C loop … calls, … M instructions; exits <kind> <count>
+  (<ms of JavaScript>), …; collections <n> (<ms>)`, is where that time went.
+- After each key: `drawing <ms> ms after the key (Java <ms> ms)` for each drawing in the eight seconds after it, then
+  `BD-J change after <key>: <n> drawings, the first … and the last … ms after the key, <rate> a second from the first
+  to the last; Java <ms> ms` and the same exits and collections line for the change. Before: 8 to 10 frames a second.
+- Every five seconds, `BD-J natives:` (the natives that took over half a millisecond a call) and `BD-J: longest Java
+  turn`.
+
+**The gates (plan Task 11, step 4).** On the lagging disc (BDJ_DISC_B): its menu change comes at 25 drawings a
+second or better (the `BD-J change after ok` rate), and its Java start-up work is under 5 s (the `Java busy` of the
+first drawing). Write the figures into the spec's section 8 beside the Mac host's.
+
+**If a gate fails,** record from the same runs: the `BD-J start-up` and `BD-J change after` lines (exits per kind with
+their JavaScript time, the C loop's own time and instructions, collections and their time), the `BD-J natives` lines,
+and the same disc's `--bdj-ts` lines. An exit kind above 5% of a menu frame's time is what the plan's next step
+(Task 12, step 3) would move into C; report to the owner before going on.
+
+The app never asks for local-network access and runs no server; its NAS reads go through the pairing it already has.
