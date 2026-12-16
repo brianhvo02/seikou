@@ -742,8 +742,9 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   slower than the TypeScript interpreter's (56 against 42 ms). The C loop also trusts bytecode it has checked only for
   its structure: reference values that bytecode stores into fields, statics and arrays are not type-checked, a
   title's code can name members its access rules should hide, and a collection that meets a value made up as a
-  reference stops the runtime as a corrupt heap. A typed bytecode verifier, a later stage the owner chose to land
-  before the branch merges, closes these. *Revisit when* that verifier has landed and the C module is weighed for
+  reference stops the runtime as a corrupt heap or writes over the runtime's own records in the block. The TypeScript
+  interpreter reads the same block and trusts the same bytecode, so this holds with the module off too. A typed
+  bytecode verifier, a later stage the owner chose to land before the branch merges, closes these for both. *Revisit when* that verifier has landed and the C module is weighed for
   browsers.
 - **Some of BD-J's drawing and image work stays in TypeScript with the C module on.** Only the common cases moved
   into C: the `DirectColorModel` with eight contiguous bits a component (and no premultiplied alpha) and the
