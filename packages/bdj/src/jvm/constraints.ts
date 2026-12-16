@@ -86,22 +86,41 @@ export class LoadingConstraints {
    * under its name: a set that would hold it and already gives the name a class, or admits none, is a violation too.
    */
   recordAll(pairs: readonly (readonly [string, LoaderKey, LoaderKey])[], fresh?: { readonly name: string; readonly loader: LoaderKey }): string | null {
-    const undo: [Map<LoaderKey, Group>, LoaderKey, Group | undefined][] = [];
-    let violation: string | null = null;
-    for (const [name, a, b] of pairs) {
-      if (a === b) continue;
-      violation = this.merge(name, a, b, undo);
-      if (violation !== null) break;
-    }
-    if (violation === null && fresh !== undefined) violation = this.defined(fresh.name, fresh.loader, null);
-    if (violation !== null) {
-      for (let i = undo.length - 1; i >= 0; i--) {
-        const [map, loader, was] = undo[i]!;
+    return this.recordUndoable(pairs, fresh).violation;
+  }
+
+  /**
+   * `recordAll`, answering as well a function that undoes what it recorded (nothing, after a violation), for a caller
+   * whose own work may still fail after it. Whatever is thrown while the pairs are recorded (the bootstrap loader's
+   * answer may be out of memory) undoes them before it goes on.
+   */
+  recordUndoable(
+    pairs: readonly (readonly [string, LoaderKey, LoaderKey])[],
+    fresh?: { readonly name: string; readonly loader: LoaderKey },
+  ): { readonly violation: string | null; readonly undo: () => void } {
+    const log: [Map<LoaderKey, Group>, LoaderKey, Group | undefined][] = [];
+    const undo = (): void => {
+      for (let i = log.length - 1; i >= 0; i--) {
+        const [map, loader, was] = log[i]!;
         if (was === undefined) map.delete(loader);
         else map.set(loader, was);
       }
+      log.length = 0;
+    };
+    let violation: string | null = null;
+    try {
+      for (const [name, a, b] of pairs) {
+        if (a === b) continue;
+        violation = this.merge(name, a, b, log);
+        if (violation !== null) break;
+      }
+      if (violation === null && fresh !== undefined) violation = this.defined(fresh.name, fresh.loader, null);
+    } catch (e) {
+      undo();
+      throw e;
     }
-    return violation;
+    if (violation !== null) undo();
+    return { violation, undo };
   }
 
   /**

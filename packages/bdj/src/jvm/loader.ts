@@ -670,15 +670,55 @@ function maximallySpecific(ifaces: ReadonlySet<JClass>, key: string, allowAbstra
 export function selectMethod(receiver: JClass, resolved: JMethod): JMethod | null {
   const hit = receiver.dispatch.get(resolved);
   if (hit) return hit;
+  const selected = selectUncached(receiver, resolved);
+  if (selected) receiver.dispatch.set(resolved, selected);
+  return selected;
+}
+
+/** selectMethod's choice, made afresh and not cached. */
+function selectUncached(receiver: JClass, resolved: JMethod): JMethod | null {
   const key = resolved.name + resolved.desc;
   let selected: JMethod | null = null;
   for (let c: JClass | null = receiver; c && !selected; c = c.superClass) {
     const m = c.methods.get(key);
     if (m && !m.isStatic) selected = m;
   }
-  selected ??= maximallySpecific(receiver.allInterfaces(), key, false);
-  if (selected) receiver.dispatch.set(resolved, selected);
-  return selected;
+  return selected ?? maximallySpecific(receiver.allInterfaces(), key, false);
+}
+
+/**
+ * Every pair of a method the interpreters may run for a call on an instance of `cls` and the method the call was
+ * resolved to, where the two differ: what each way of selecting answers, asked of the same code the interpreters ask.
+ * invokevirtual of a class's method `d` runs `cls.vtable[d.vtableIndex]`; invokeinterface, and invokevirtual of a
+ * method an interface declares, run selectMethod's choice; invokespecial of a superclass's method from a subclass of
+ * `cls` runs `cls.findMethod` (the subclass's superclass being `cls`). So the pairs are: for each instance method of
+ * every superclass, the vtable's entry at its index; for each instance method of `cls` and every superclass,
+ * findMethod's answer for its name and descriptor; for each method of every superinterface, selectMethod's choice. An
+ * interface is never a receiver's class and gives none. (§5.3.4's constraints for overriding, taken from what runs.)
+ */
+export function selections(cls: JClass): [selected: JMethod, resolved: JMethod][] {
+  const pairs: [JMethod, JMethod][] = [];
+  if (cls.isInterface || cls.isPrimitive || cls.componentType !== null) return pairs;
+  const instance = (m: JMethod): boolean => !m.isStatic && (m.access & ACC_PRIVATE) === 0 && m.name !== '<init>' && m.name !== '<clinit>';
+  for (let c: JClass | null = cls; c !== null; c = c.superClass) {
+    for (const d of c.methods.values()) {
+      if (!instance(d)) continue;
+      if (c !== cls && d.vtableIndex >= 0) {
+        const v = cls.vtable[d.vtableIndex];
+        if (v !== undefined && v !== d) pairs.push([v, d]);
+      }
+      const s = cls.findMethod(d.name, d.desc);
+      if (s !== null && s !== d) pairs.push([s, d]);
+    }
+  }
+  for (const i of cls.allInterfaces()) {
+    for (const im of i.methods.values()) {
+      if (im.isStatic || (im.access & ACC_PRIVATE) !== 0 || im.name === '<clinit>') continue;
+      const s = selectUncached(cls, im);
+      if (s !== null && s !== im) pairs.push([s, im]);
+    }
+  }
+  return pairs;
 }
 
 /**
@@ -779,8 +819,13 @@ export class Loader {
   private bootAnswer(name: string): BootAnswer {
     const hit = this.boot.get(name);
     if (hit !== undefined) return hit;
-    if (bootGeneratedName(name, null)) return null;
     if (this.bootNever.has(name)) return 'none';
+    // the jars first: a name they hold is theirs, whatever its shape
+    if (this.bootPath.find(`${name}.class`) === null) {
+      if (bootGeneratedName(name, null)) return null;
+      this.bootNever.add(name);
+      return 'none';
+    }
     let c: JClass | null;
     try {
       c = this.loadBoot(name);
@@ -895,6 +940,13 @@ export class Loader {
         if (ret === null || ret === undefined) return this.jvm.throwNew('java/lang/NoClassDefFoundError', name);
         const c = nativeData(ret as JObject) as JClass;
         if (this.jvm.verify !== 'off') {
+          // a second load of the name by this loader, in flight beside the first (another thread, or a loadClass that
+          // loads the name through itself), ended first and was recorded: code resolved since holds its class, so the
+          // loader cannot now be said to give the name another
+          const before = this.byLoader.get(loader)?.get(name);
+          if (before !== undefined && before !== c && this.jvm.refuse({ kind: 'loading-constraint', reason: 'initiated-twice', classHash: classHash(c) })) {
+            return this.jvm.throwNew('java/lang/LinkageError', `loader constraint violated: the class loader was already given another class named ${externalName(name)}`);
+          }
           // the loader gives the name a class: the constraints on what it may give it (§5.3.4)
           const violation = this.constraints.defined(name, loader, c);
           if (violation !== null && this.jvm.refuse({ kind: 'loading-constraint', reason: 'class-loaded', classHash: classHash(c) })) {
@@ -1168,14 +1220,31 @@ export class Loader {
     this.defining.delete(busy);
     if (origin === 'other' && this.jvm.verify !== 'off') this.checkSupertypes(file, superClass, interfaces, loader, protectionDomain, host, hash);
     if (!fromBootJars && this.jvm.verify !== 'off') this.checkFinals(file, superClass, loader, hash);
-    if (!fromBootJars && this.jvm.verify !== 'off') this.checkConstraints(file, superClass, interfaces, loader, key === name, hash);
     const isInterface = (file.access & ACC_INTERFACE) !== 0;
     const objectClass = name === 'java/lang/Object' ? null : this.objectClass();
+    let made: JClass;
     try {
-      return this.linked(this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass, origin, host));
+      made = this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass, origin, host);
     } catch (e) {
       if (e instanceof NoRoomForStatics) this.forget(e.cls);
-      if (e instanceof NoRoomForStatics || e instanceof NoRoomForTables) throw this.jvm.heap.outOfMemory();
+      if (e instanceof NoRoomForStatics) throw this.jvm.heap.outOfMemory();
+      throw e;
+    }
+    // what the class made is held to: nothing but this loader's class list has it yet, and it leaves that when refused
+    let undo = (): void => {};
+    if (!fromBootJars && this.jvm.verify !== 'off') {
+      try {
+        undo = this.checkConstraints(made, key === name, hash);
+      } catch (e) {
+        this.forget(made);
+        throw e;
+      }
+    }
+    try {
+      return this.linked(made);
+    } catch (e) {
+      undo();
+      if (e instanceof NoRoomForTables) throw this.jvm.heap.outOfMemory();
       throw e;
     }
   }
@@ -1241,75 +1310,30 @@ export class Loader {
   }
 
   /**
-   * The loading constraints of a class about to be made (§5.3.4), from anywhere but the boot jars, when the JVM
-   * verifies anything: for each method of it that overrides a superclass's, and each method of a superinterface it
-   * implements (by a method of its own, a superclass's, or a superinterface's default), declared by a class of another
-   * loader, each class name of the descriptor must be one class to both loaders; and, for a class found by its name
-   * (`named`), the name must be free for its loader to give a new class. Recorded all or none; a violation is a refusal
-   * of kind `loading-constraint` (`override` or `class-defined`), LinkageError when the JVM verifies.
+   * The loading constraints of a class just made (§5.3.4), from anywhere but the boot jars, when the JVM verifies
+   * anything, before anything but the loader's class list has it: for a class found by its name (`named`), its loader
+   * must be free to give the name a new class (a refusal `class-defined`); and for every pair of a method the
+   * interpreters may select on an instance of it and the method a call was resolved to (selections), declared by
+   * classes of two loaders, each class name of the descriptor must be one class to both (`override`). Recorded all or
+   * none; a refusal is LinkageError when the JVM verifies. Answers what undoes the record, for a link that fails after.
    */
-  private checkConstraints(
-    file: ClassFile,
-    superClass: JClass | null,
-    interfaces: readonly JClass[],
-    loader: JObject | null,
-    named: boolean,
-    hash: string | undefined,
-  ): void {
-    const pairs: [string, JObject | null, JObject | null][] = [];
-    const across = (desc: string, a: JObject | null, b: JObject | null): void => {
-      if (a !== b) for (const n of descriptorNames(desc)) pairs.push([n, a, b]);
+  private checkConstraints(cls: JClass, named: boolean, hash: string | undefined): () => void {
+    const refuse = (reason: string, violation: string): void => {
+      if (this.jvm.refuse({ kind: 'loading-constraint', reason, classHash: hash ?? NO_HASH })) throw this.error('java/lang/LinkageError', violation);
     };
-    const pkg = packageOf(file.name);
-    const own = new Map<string, boolean>();
-    for (const m of file.methods) {
-      const key = m.name + m.desc;
-      own.set(key, (m.access & ACC_STATIC) === 0);
-      if ((m.access & (ACC_STATIC | ACC_PRIVATE)) !== 0 || m.name === '<init>' || m.name === '<clinit>') continue;
-      for (let c: JClass | null = superClass; c !== null; c = c.superClass) {
-        const sm = c.methods.get(key);
-        if (sm === undefined || (sm.access & (ACC_STATIC | ACC_PRIVATE)) !== 0) continue;
-        if ((sm.access & (ACC_PUBLIC | ACC_PROTECTED)) !== 0 || (c.loader === loader && packageOf(c.name) === pkg)) across(m.desc, loader, c.loader);
-      }
+    // asked first, and alone: `defined` with no class records nothing
+    const taken = named ? this.constraints.defined(cls.name, cls.loader, null) : null;
+    if (taken !== null) refuse('class-defined', taken);
+    const pairs: [string, JObject | null, JObject | null][] = [];
+    for (const [selected, resolved] of selections(cls)) {
+      const a = selected.cls.loader;
+      const b = resolved.cls.loader;
+      if (a !== b) for (const n of descriptorNames(resolved.desc)) pairs.push([n, a, b]);
     }
-    if ((file.access & ACC_INTERFACE) === 0) {
-      const inherited = superClass?.allInterfaces() ?? new Set<JClass>();
-      const all = new Set<JClass>(inherited);
-      for (const i of interfaces) {
-        all.add(i);
-        for (const j of i.allInterfaces()) all.add(j);
-      }
-      for (const i of all) {
-        for (const im of i.methods.values()) {
-          if ((im.access & (ACC_STATIC | ACC_PRIVATE)) !== 0 || im.name === '<clinit>') continue;
-          const key = im.name + im.desc;
-          if (own.get(key) === true) {
-            across(im.desc, loader, i.loader);
-            continue;
-          }
-          // an interface the superclass has already: its implementations were constrained as the superclass linked
-          if (inherited.has(i)) continue;
-          let impl: JMethod | undefined;
-          for (let c: JClass | null = superClass; c !== null && impl === undefined; c = c.superClass) {
-            const sm = c.methods.get(key);
-            if (sm !== undefined && !sm.isStatic) impl = sm;
-          }
-          if (impl !== undefined) across(im.desc, impl.cls.loader, i.loader);
-          else {
-            for (const j of all) {
-              const dm = j.methods.get(key);
-              if (dm !== undefined && !dm.isAbstract && (dm.access & (ACC_STATIC | ACC_PRIVATE)) === 0) across(im.desc, j.loader, i.loader);
-            }
-          }
-        }
-      }
-    }
-    if (pairs.length === 0 && !named) return;
-    const violation = this.constraints.recordAll(pairs, named ? { name: file.name, loader } : undefined);
-    if (violation === null) return;
-    // which rule: the new class itself (its name already constrained to another class), or an override
-    const reason = named && this.constraints.defined(file.name, loader, null) !== null ? 'class-defined' : 'override';
-    if (this.jvm.refuse({ kind: 'loading-constraint', reason, classHash: hash ?? NO_HASH })) throw this.error('java/lang/LinkageError', violation);
+    if (pairs.length === 0) return () => {};
+    const { violation, undo } = this.constraints.recordUndoable(pairs, named && taken === null ? { name: cls.name, loader: cls.loader } : undefined);
+    if (violation !== null) refuse('override', violation);
+    return undo;
   }
 
   /**

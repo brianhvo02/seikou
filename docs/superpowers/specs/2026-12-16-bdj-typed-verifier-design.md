@@ -896,12 +896,29 @@ On 2026-12-16.
   JVM verifies anything (`count` or `on`; under `off` it stays empty). Per class name, sets of loaders that must give
   the name one class, closed under transitivity, each with the class one of them gives it. Recorded, all or none,
   when a field or method reference resolves to a member a class of another loader declares (each class name of the
-  member's descriptor; a signature-polymorphic method takes none), and as a class links, for each method that
-  overrides a superclass's or implements a superinterface's (its own, a superclass's or a default) declared by a
-  class of another loader. Checked then, and whenever a loader of a set comes to give the name a class: at a
-  definition (before the class is made, so a refused one leaves nothing behind) and when a Java loader's `loadClass`
-  answers. Refusals: `loading-constraint/field-reference`, `method-reference`, `override`, `class-defined`,
-  `class-loaded`; LinkageError under `on`. A refused resolution is not cached and records nothing.
+  member's descriptor; a signature-polymorphic method takes none), and as a class links, for every pair of a method
+  the interpreters may select on an instance of it and a method a call may have resolved to, declared by classes of
+  two loaders (each class name of the resolved method's descriptor). The pairs come from `selections` (loader.ts),
+  which asks the code the interpreters select with: for each instance method of every superclass, the class's vtable
+  entry at its index (invokevirtual); for each instance method of the class and every superclass, `findMethod` of
+  its name (invokespecial from a subclass); for each method of every superinterface, inherited ones included,
+  `selectMethod`'s choice (invokeinterface, invokevirtual of an interface's method, the C loop's interface tables,
+  reflection). Every declaration up the hierarchy is paired with what the new class selects for it, so a default
+  method taking the place of an inherited interface's method, a superclass's method satisfying a new interface, and
+  an override two levels up with a class of a third loader between are all constrained; an abstract class is checked
+  again at each subclass, and an interface, never a receiver's class, records none. `I.super.m()` is an invokespecial
+  resolved to the default itself, so the resolution's constraint covers it. The check runs after the class is made
+  and before anything but its loader's class list has it; a refusal forgets it, and a link failing after the record
+  undoes the record. Checked then, and whenever a loader of a set comes to give the name a class: at a definition
+  and when a Java loader's `loadClass` answers. Refusals: `loading-constraint/field-reference`, `method-reference`,
+  `override`, `class-defined`, `class-loaded`, `initiated-twice`; LinkageError under `on`. A refused resolution is not
+  cached and records nothing.
+- **A second answer for a name.** Two loads of one name by one loader can be in flight at once (another thread, or a
+  `loadClass` that loads the name through itself, for `resolveIn` and `Class.forName` look for a recorded answer only
+  before a load starts). When the later one ends first and is recorded, code resolved since holds its class, so a
+  different answer from the earlier load is refused (`initiated-twice`) and the first record kept; under `count` it is
+  counted and, as under `off`, replaces the record. A loader defining a name twice is LinkageError in every mode
+  (5.3.5); `findLoadedClass` reads the same record.
 - **The class library's missing names (way 1 of 7.4).** The bootstrap loader's side of a constraint is decided as it
   joins one: the class it has, else the class it loads from the jars then (defined and linked, never initialised, no
   Java code asked), else "none can ever be loaded" when the jars lack the name or its class cannot link (the jars are
@@ -927,6 +944,16 @@ On 2026-12-16.
 - BDJ_DISC_A and BDJ_DISC_B started through `tests/bdj/replay-player.ts` to their second playlist selection, under
   `BDJ_VERIFY=count` and `on`, in both interpreters: **nothing refused**, the same selections as with the switch off
   (ret [1,1]), start-up times within the run-to-run spread (A 7.1 to 8.6 s, B 3.2 to 3.7 s).
+- What the "none can ever be loaded" rule refuses beyond 5.3.4, in the reviewer's words: any disc whose loader defines
+  a class under a name the trimmed jars lack or cannot link and links to a library member whose descriptor mentions
+  it, including passing only null or ignoring the return value, and loaders linked transitively. The owner is
+  deciding the policy.
+- **Open route until the verifier runs in the interpreters:** `handlerFor` (interpreter.ts) decides an exception
+  handler's catch type by its name, not by resolving it in the catching class's loader. A class of loader 2 thrown
+  into loader 1's code is caught by a handler naming that class, and once loader 1 defines its own class of the name
+  the handler's code, verified against loader 1's class, reads the caught object's fields at loader 1's layout (the
+  reviewer's probe reads an int from an Object field). Resolving the catch type, which the verifier's integration
+  brings, closes it.
 - Owed: method handles resolved by `MethodHandleNatives.resolve` (natives/invoke.ts) record no constraint between the
   lookup's types and the member's declaring loader (5.4.3.5); the corpus owes HotSpot's verdict on two-loader cases
   (a parameter, a return, a field, an override, a definition after the link), which its one-loader oracle cannot run.
