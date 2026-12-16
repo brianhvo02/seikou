@@ -221,7 +221,7 @@ export interface TitleSummary {
   readonly languages?: DiscLanguages | null;
   /** True when one of the title's discs holds a 3D picture; absent otherwise, and from a NAS older than it. */
   readonly threeD?: boolean;
-  /** True when one of the title's discs is a DVD; absent otherwise, and from a NAS older than it. */
+  /** True when one of the title's season discs is a DVD (extras left out, unless the title has nothing else); absent otherwise, and from a NAS older than it. */
   readonly dvd?: boolean;
   /**
    * The distinct facts (languages and country) of the title's editions, season by season, for the library's filters;

@@ -10,6 +10,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 - **Filter the library by language and country:** **Audio**, **Subtitles** and **Country** pickers under the search box narrow the NAS library to titles with a release that fits, each choice showing how many titles it leaves. Filters set together must fit one release. A title opened from a filtered list shows the matching release first, without changing the one you picked for yourself, and the filters stay in the address for Back, reloads and bookmarks. Needs the NAS updated.
 
+### Changed
+
+- **The DVD label on a title follows its main discs:** a title whose seasons are Blu-rays no longer shows **DVD** because a bonus disc is one. Each disc still shows its own label. Needs the NAS updated.
+
 ### Fixed
 
 - **Each season's own release details.** An edition tag used on two seasons, or a disc filed under two titles, now shows each place's own languages, country and name, where it showed the first place's for both. Needs the NAS updated.

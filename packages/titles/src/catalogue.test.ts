@@ -186,6 +186,33 @@ describe('buildCatalogue', () => {
     expect(copies.find((c) => c.folder === 'Ember Blade/S1D1 BD')).not.toHaveProperty('format');
   });
 
+  it('marks a title as a DVD for a DVD among its season discs, and not for a bonus DVD beside Blu-rays', () => {
+    const main = build({
+      entries: [S3, FILM, S1, S2],
+      evidence: [ev('media5/Ember Blade/S1D1', { format: 'dvd' }), ev('media5/Ember Blade/S1 Bonus')],
+      matches: [filed('media5/Ember Blade/S1D1', 'anilist:300', 1, 1), filed('media5/Ember Blade/S1 Bonus', 'anilist:300', 1, null, true)],
+    });
+    expect(main.detail('anilist:300')!.title.dvd).toBe(true);
+    const bonus = build({
+      entries: [S3, FILM, S1, S2],
+      evidence: [ev('media5/Ember Blade/S1D1'), ev('media5/Ember Blade/S1 Bonus', { format: 'dvd' }), ev('media5/Ember Blade/Box Bonus', { format: 'dvd' })],
+      matches: [filed('media5/Ember Blade/S1D1', 'anilist:300', 1, 1), filed('media5/Ember Blade/S1 Bonus', 'anilist:300', 1, null, true)],
+      owner: owner({ [id('media5/Ember Blade/Box Bonus')]: { kind: 'extras', titleId: 'anilist:300', season: null } }),
+    });
+    expect(bonus.detail('anilist:300')!.title).not.toHaveProperty('dvd');
+    expect(bonus.detail('anilist:300')!.seasons[0]!.extras[0]!.copies[0]!.format).toBe('dvd');
+  });
+
+  it('marks a title whose only discs are bonus DVDs as a DVD', () => {
+    const cat = build({
+      entries: [S3, FILM, S1, S2],
+      evidence: [ev('media5/Ember Blade/Box Bonus', { format: 'dvd' })],
+      matches: [],
+      owner: owner({ [id('media5/Ember Blade/Box Bonus')]: { kind: 'extras', titleId: 'anilist:300', season: null } }),
+    });
+    expect(cat.detail('anilist:300')!.title.dvd).toBe(true);
+  });
+
   it('marks an HD DVD copy with its format', () => {
     const cat = build({
       entries: [S3, FILM, S1, S2],

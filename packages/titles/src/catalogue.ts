@@ -1307,6 +1307,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       };
     });
     const extras = slots(b.extras);
+    const main = [...b.seasons.values()].flatMap((s) => s.discs);
     const placed = [...[...b.seasons.values()].flatMap((s) => [...s.discs, ...s.extras]), ...b.extras];
     const release = releases.get(b.id);
     const summary: TitleSummary = {
@@ -1320,7 +1321,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       own: b.own,
       dynamicRange: bestDynamicRange(placed.map((p) => p.e.dynamicRange)),
       ...(placed.some((p) => p.e.threeD === true) ? { threeD: true } : {}),
-      ...(placed.some((p) => p.e.format === 'dvd') ? { dvd: true } : {}),
+      // a bonus DVD beside Blu-rays does not make the title a DVD; a title of nothing but extras is what its extras are
+      ...((main.length > 0 ? main : placed).some((p) => p.e.format === 'dvd') ? { dvd: true } : {}),
       ...titleLanguages([...b.seasons.values()].flatMap((s) => s.discs.map((p) => p.e.languages))),
       ...(b.kind !== 'music' ? titleOffers(shownSeasons) : {}),
       ...(release ? { music: release.music } : {}),
