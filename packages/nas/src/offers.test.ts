@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { describe, expect, it } from 'vitest';
+import { anyFilter, namesLanguage, offerMatches, readOfferFilters, writeOfferFilters, type TitleOffer } from './offers';
+
+const JP: TitleOffer = { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' };
+const US: TitleOffer = { audio: ['jpn', 'eng'], subtitles: ['eng'], country: 'US' };
+const NONE: TitleOffer = { audio: ['jpn'], subtitles: [], country: null };
+
+describe('offerMatches', () => {
+  it('matches every offer when no filter is set', () => {
+    expect(offerMatches(JP, {})).toBe(true);
+    expect(offerMatches(NONE, {})).toBe(true);
+  });
+
+  it('matches an audio language alone', () => {
+    expect(offerMatches(US, { audio: 'eng' })).toBe(true);
+    expect(offerMatches(JP, { audio: 'eng' })).toBe(false);
+  });
+
+  it('matches a subtitle language alone', () => {
+    expect(offerMatches(JP, { subtitles: 'jpn' })).toBe(true);
+    expect(offerMatches(US, { subtitles: 'jpn' })).toBe(false);
+  });
+
+  it('matches a country alone, and never an offer with no country', () => {
+    expect(offerMatches(US, { country: 'US' })).toBe(true);
+    expect(offerMatches(JP, { country: 'US' })).toBe(false);
+    expect(offerMatches(NONE, { country: 'JP' })).toBe(false);
+  });
+
+  it('needs every set filter true of the one offer', () => {
+    expect(offerMatches(US, { audio: 'eng', subtitles: 'eng', country: 'US' })).toBe(true);
+    expect(offerMatches(US, { audio: 'eng', subtitles: 'jpn', country: 'US' })).toBe(false);
+    expect(offerMatches(JP, { audio: 'jpn', subtitles: 'jpn', country: 'US' })).toBe(false);
+  });
+
+  it('compares codes as given', () => {
+    expect(offerMatches(JP, { audio: 'JPN' })).toBe(false);
+    expect(offerMatches(JP, { country: 'jp' })).toBe(false);
+  });
+});
+
+describe('anyFilter', () => {
+  it('is true when one filter is set', () => {
+    expect(anyFilter({})).toBe(false);
+    expect(anyFilter({ audio: 'jpn' })).toBe(true);
+    expect(anyFilter({ subtitles: 'eng' })).toBe(true);
+    expect(anyFilter({ country: 'JP' })).toBe(true);
+  });
+});
+
+describe('readOfferFilters', () => {
+  it('reads the three parameters', () => {
+    expect(readOfferFilters(new URLSearchParams('audio=jpn&subs=eng&country=JP'))).toEqual({ audio: 'jpn', subtitles: 'eng', country: 'JP' });
+    expect(readOfferFilters(new URLSearchParams(''))).toEqual({});
+  });
+
+  it('lower-cases a language and upper-cases a country before testing the shape', () => {
+    expect(readOfferFilters(new URLSearchParams('audio=JPN&country=jp'))).toEqual({ audio: 'jpn', country: 'JP' });
+  });
+
+  it('drops a malformed value', () => {
+    expect(readOfferFilters(new URLSearchParams('audio=ja'))).toEqual({});
+    expect(readOfferFilters(new URLSearchParams('audio=japan'))).toEqual({});
+    expect(readOfferFilters(new URLSearchParams('subs=e1g'))).toEqual({});
+    expect(readOfferFilters(new URLSearchParams('country=JPN'))).toEqual({});
+    expect(readOfferFilters(new URLSearchParams('country=1X'))).toEqual({});
+    expect(readOfferFilters(new URLSearchParams('audio=ja&subs=eng&country=JPN'))).toEqual({ subtitles: 'eng' });
+  });
+});
+
+describe('writeOfferFilters', () => {
+  it('round-trips through readOfferFilters', () => {
+    const params = new URLSearchParams('q=kite');
+    const filters = { audio: 'jpn', subtitles: 'eng', country: 'JP' };
+    writeOfferFilters(params, filters);
+    expect(params.get('q')).toBe('kite');
+    expect(readOfferFilters(params)).toEqual(filters);
+  });
+
+  it('deletes the keys that are not set', () => {
+    const params = new URLSearchParams('audio=jpn&subs=eng&country=JP&q=kite');
+    writeOfferFilters(params, { subtitles: 'fra' });
+    expect(params.has('audio')).toBe(false);
+    expect(params.has('country')).toBe(false);
+    expect(params.get('subs')).toBe('fra');
+    expect(params.get('q')).toBe('kite');
+  });
+});
+
+describe('namesLanguage', () => {
+  it('is false for the codes that name no language', () => {
+    for (const code of ['und', 'zxx', 'mis', 'mul']) expect(namesLanguage(code)).toBe(false);
+    expect(namesLanguage('jpn')).toBe(true);
+    expect(namesLanguage('eng')).toBe(true);
+  });
+});

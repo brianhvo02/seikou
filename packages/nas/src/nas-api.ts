@@ -1,6 +1,7 @@
 /** Types shared by the NAS server and the app. No runtime code. */
 import type { DynamicRange } from './dynamic-range';
 import type { EncodeTitle } from './encode-title';
+import type { TitleOffer } from './offers';
 
 /**
  * One disc of the NAS library, as `GET discs` lists it (server to app).
@@ -222,6 +223,11 @@ export interface TitleSummary {
   readonly threeD?: boolean;
   /** True when one of the title's discs is a DVD; absent otherwise, and from a NAS older than it. */
   readonly dvd?: boolean;
+  /**
+   * The distinct facts (languages and country) of the title's editions, season by season, for the library's filters;
+   * absent when there are none, and from a NAS older than it.
+   */
+  readonly offers?: readonly TitleOffer[];
 }
 /** One copy of a disc in a title (server to app). */
 export interface DiscRef {
@@ -350,6 +356,8 @@ export interface EditionSummary {
   readonly discCount: number;
   readonly preferred: boolean;
   readonly shown: boolean;
+  /** Whether the edition has every filter the detail was asked for with; present only on a detail asked for with filters. */
+  readonly matches?: boolean;
 }
 /**
  * `GET admin/editions/<titleId>`: a title's editions season by season, each season's as `SeasonDetail.editions` lists
