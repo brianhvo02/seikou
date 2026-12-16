@@ -63,7 +63,7 @@ Owner tools. On a title with two or more editions, the **Editions** section of t
 
 HDR discs carry a badge: **DV** (Dolby Vision), **HDR10+** or **HDR10**, as the disc itself records it. A title shows the best of its discs, so a film you have on UHD and on Blu-ray shows the UHD's badge, and each disc in its list shows its own. The folder browser and the screen before playing show the same badges beside **UHD** and **ISO**. On the same line a title shows **3D** when one of its discs is a 3D Blu-ray and **DVD** when one is a DVD, and each disc in its list shows its own (**HD DVD**, **VCD** and **SVCD** too). A 3D disc plays as its 2D picture.
 
-Each disc in a season lists its languages: a speaker marks a language it has audio in, a caption box one it has subtitles in, and after four the rest are counted. On the library grid a title shows every language of its discs as short codes, filled for audio and outlined for subtitles (point at one for its name); the list view spells them out. These come from the disc's longest title, and a NAS on an older version sends none.
+Each disc in a season lists its languages: a speaker marks a language it has audio in, a caption box one it has subtitles in, and after four the rest are counted. On the library grid a title shows every language of its discs as short codes, filled for audio and outlined for subtitles (point at one for its name); the list view spells them out. These come from the disc's main title (on a DVD or HD DVD, its longest), and a NAS on an older version sends none.
 
 If the owner has not opened the library to everyone, you see the folders only. Owners also see an **Unsorted** shelf (discs the NAS could not file) and a settings button.
 

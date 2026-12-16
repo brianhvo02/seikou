@@ -234,7 +234,7 @@ export interface DiscRef {
   readonly displayName: string | null;
   /** The disc's main title's HDR format from its CLPI, null for SDR; absent from a NAS older than it. */
   readonly dynamicRange?: DynamicRange | null;
-  /** The audio and subtitle languages of the disc's longest title; absent when unknown, and from a NAS older than it. */
+  /** The audio and subtitle languages of the disc's main title; absent when unknown, and from a NAS older than it. */
   readonly languages?: DiscLanguages | null;
   /** `dvd` for a DVD, `hddvd` for an HD DVD; absent for a Blu-ray, and from a NAS older than DVD support. */
   readonly format?: 'dvd' | 'hddvd' | 'vcd' | 'svcd';

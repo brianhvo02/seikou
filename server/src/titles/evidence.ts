@@ -161,8 +161,8 @@ async function evidenceOf<F extends { path: string; size: number }>(
   playlists.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const { segments, catalogueNumbers: catalogue } = pathFacts(entry, discTitles.map((t) => t.name));
   const dynamicRange = await mainTitleDynamicRange(parsed, files, read);
-  const languages = longestPlaylistLanguages(playlists, parsed);
-  return { discId: entry.id, path: entry.path, fingerprint: contentHash(streamsOf(files)), discTitles, segments, catalogueNumbers: catalogue, playlists, dynamicRange, languages, threeD: files.some((f) => STEREO.test(f.path)) };
+  const languages = mainTitleLanguages(playlists, parsed, files);
+  return { discId: entry.id, path: entry.path, fingerprint: contentHash(streamsOf(files)), discTitles, segments, catalogueNumbers: catalogue, playlists, dynamicRange, languages, languagesFrom: 'main-title', threeD: files.some((f) => STEREO.test(f.path)) };
 }
 
 /** The distinct language codes of `streams`, in stream order, with the unnamed ones left out. */
@@ -179,6 +179,22 @@ function longestPlaylistLanguages(playlists: readonly DiscEvidence['playlists'][
   for (const p of playlists) if (best === null || p.durationS > best.durationS) best = p;
   const stn = parsed.find((c) => c.id === best?.id)?.mpls.playItems[0]?.stn;
   return stn ? { audio: codesOf(stn.audio), subtitles: codesOf(stn.pg) } : null;
+}
+
+/**
+ * The audio and subtitle language codes of a Blu-ray's main title (the one the dynamic range is read from), from its
+ * first play item: the longest playlist is often a reel of menu or bonus clips, which names few of the film's
+ * languages. A disc with no playlist that could play answers for its longest one.
+ */
+function mainTitleLanguages(
+  playlists: readonly DiscEvidence['playlists'][number][],
+  parsed: readonly MainTitleCandidate[],
+  files: readonly { readonly path: string }[],
+): DiscEvidence['languages'] {
+  const paths = new Set(files.map((f) => f.path));
+  const main = playableMainTitle(parsed, (path) => paths.has(path) || paths.has(`BDMV/BACKUP/${path.slice('BDMV/'.length)}`));
+  const stn = main?.mpls.playItems[0]?.stn;
+  return stn ? { audio: codesOf(stn.audio), subtitles: codesOf(stn.pg) } : longestPlaylistLanguages(playlists, parsed);
 }
 
 /**

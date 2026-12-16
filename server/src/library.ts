@@ -65,7 +65,10 @@ export class Library {
    * scan that reaches them, and saved without the field until then, so a restart doesn't take the stand-in as read.
    */
   private unreadRange = new Set<string>();
-  /** Discs whose cached evidence is from before 3D, or the parts of each playlist, were recorded: the next scan reads them again. */
+  /**
+   * Blu-rays whose cached evidence is from before 3D or the parts of each playlist were recorded, or whose languages
+   * are not yet the main title's: the next scan reads them again.
+   */
   private unread3d = new Set<string>();
   private evidenceList: { readonly from: ReadonlyMap<string, DiscEvidence>; readonly list: readonly DiscEvidence[] } | null = null;
   /** During a scan: the evidence it started with, and what it has gathered so far. */
@@ -109,7 +112,7 @@ export class Library {
           discs.push(disc);
           if (validEvidence(ev, disc)) {
             evidence.set(disc.id, ev);
-            if (ev.format === undefined && (ev.threeD === undefined || ev.playlists.some((p) => p.items === undefined))) this.unread3d.add(disc.id);
+            if (ev.format === undefined && (ev.threeD === undefined || ev.languagesFrom === undefined || ev.playlists.some((p) => p.items === undefined))) this.unread3d.add(disc.id);
           }
           else if (isRecord(ev) && !('dynamicRange' in ev && 'languages' in ev) && validEvidence({ dynamicRange: null, languages: null, ...ev }, disc)) {
             evidence.set(disc.id, { dynamicRange: null, languages: null, ...(ev as Partial<DiscEvidence>) } as DiscEvidence);
@@ -670,6 +673,8 @@ function validEvidence(ev: unknown, disc: DiscEntry): ev is DiscEvidence {
     (ev.languages === null || (isRecord(ev.languages) && isStrings(ev.languages.audio) && isStrings(ev.languages.subtitles))) &&
     // evidence cached before 3D was recorded lacks the field, and is read again
     (ev.threeD === undefined || typeof ev.threeD === 'boolean') &&
+    // evidence cached before a Blu-ray's languages were its main title's lacks the mark, and is read again
+    (ev.languagesFrom === undefined || ev.languagesFrom === 'main-title') &&
     // a disc that is no Blu-ray says so in its evidence, and only such a disc
     ev.format === (disc.format === 'bdmv' ? undefined : disc.format)
   );
