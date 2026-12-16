@@ -87,9 +87,15 @@ The exits these calls take stay as they are. Their overhead is about 2.5 µs eac
 work: 26,803 inflate calls on BDJ_DISC_A's start-up cost about 70 ms of exits for 2.4 s of work removed.
 
 The TypeScript bodies stay as the implementation of the default mode and of any call C refuses. A JVM without the C
-module never reaches the new code. A JVM with the module uses the C functions whichever interpreter runs its threads
-(the C loop, or the TypeScript interpreter over the module's memory, which is how the Mac host times the TypeScript
-engine).
+module never calls C. A JVM with the module uses the C functions whichever interpreter runs its threads (the C loop,
+or the TypeScript interpreter over the module's memory, which is how the Mac host times the TypeScript engine).
+
+As built, the default mode changed in these ways. The TypeScript inflater follows zlib's rules for incomplete and
+over-subscribed Huffman codes, so a malformed jar or zip stream can be refused or accepted differently than before,
+and its error messages are zlib's. An `Inflater` gets its native state at its first `inflateBytes`, not at `init`. The
+`Inflater`s a collection's sweep finds dead are dropped from the natives' table after that sweep. Every loop hook is
+guarded on each call (`guardedHook`): it runs only while each reference local it names is null or a live array of
+exactly its kind, and declines otherwise.
 
 ### 4.2 What C is handed, and what it checks
 
@@ -123,10 +129,11 @@ whole (each row's span uncut by the source and inside the back buffer, the clip'
 same columns on every row); otherwise, and for `drawSpanN`'s pixels, one call a row. The one float multiply is
 compiled with `FP_CONTRACT OFF` and the file refuses to build unless floats are evaluated as floats.
 
-This file is derived from libbluray, as `intrinsics/graphics.ts` is: LGPL-2.1-or-later, with the porting and
-copyright lines and an entry in `packages/bdj/NOTICE`. So is the plane copy below, which derives from
-`graphics-plane.ts`. `npm run licence-check` reads the native directory's C files from a NOTICE as well as its
-TypeScript paths.
+`draw.c` is derived from libbluray, as `intrinsics/graphics.ts` is: LGPL-2.1-or-later, with the porting and
+copyright lines and an entry under libbluray's derived files in `packages/bdj/NOTICE`. So is the plane copy below
+(`plane.c`), which derives from libbluray's `_updateGraphic` through `graphics-plane.ts`. `npm run licence-check` reads
+a NOTICE's `native/*.c` entries, relative to the package's root, as well as its TypeScript paths, and checks each
+file's header as it checks theirs.
 
 **Pixels through a colour model** (`BDImageConsumer.setPixels` hook). TypeScript looks at the model once per call. Two
 cases go to C: a `DirectColorModel` in sRGB, not premultiplied, whose masks are each eight contiguous bits with a
@@ -218,7 +225,9 @@ every read when the stream or its arrays cannot be had, run in TypeScript), and 
 WebAssembly it holds one of the 64 slots, and three `byte[]` (the two of 32 KiB in `Jvm.pinned`, and its window,
 kept by the streams' root source while it is open) stay alive in both collectors. It belongs to no `Inflater`, so no
 collection closes it; its open is not one the streams count towards asking for a collection, and natively it is part
-of the count the next ask is measured from, so it never brings a collection forward. A read resets the stream,
+of the count the next ask is measured from, so its open never makes the streams ask for a collection. Its arrays (and
+in WebAssembly its window: 96 KiB in all, 64 KiB natively) are allocated from the heap at that first read like any
+other allocation, and count towards the heap's own collections as any allocation does. A read resets the stream,
 copies the entry in 32 KiB pieces, inflates each into the output array and takes its CRC there, and answers nothing
 (leaving the entry to TypeScript, whose checks then decide) unless zlib ends the stream with exactly the entry's size.
 A read allocates nothing, loads no class and runs no Java, so it is safe wherever a class is loaded.
@@ -360,7 +369,7 @@ Start-up figures are medians of three runs, before and after alternating; the ow
 | `PNGImageDecoder.update_crc`, own time (119 calls on A; none on B by then) | 12 ms | 12 ms | not called | not called |
 
 The default TypeScript mode, which never reads a jar through C (`sh tools/bdj-bench/run-jsc.sh`, three alternating
-runs): warm medians 1,316, 1,347 and 1,343 ms before, 1,330, 1,338 and 1,340 ms after; cold 404, 415 and 418 ms
+runs, each figure one run's median over its own rounds): warm 1,316, 1,347 and 1,343 ms before, 1,330, 1,338 and 1,340 ms after; cold 404, 415 and 418 ms
 before, 410, 414 and 410 ms after.
 
 **Image and span drawing in C.** Before is the jars' item above (its figures measured again beside these); each run
@@ -385,7 +394,7 @@ the C call; its cause is not known. BDJ_DISC_B's `ok` change is still mostly nat
 `setPixels`, `updateGraphicN`, `produceImage`); its wall time (about 19 s) is the bench's pacing.
 
 The default TypeScript mode, which never calls the drawing kernels (`sh tools/bdj-bench/run-jsc.sh`, three
-alternating runs): warm medians 1,376, 1,419 and 1,379 ms before, 1,371, 1,407 and 1,369 ms after; cold 423, 433 and
+alternating runs, each figure one run's median over its own rounds): warm 1,376, 1,419 and 1,379 ms before, 1,371, 1,407 and 1,369 ms after; cold 423, 433 and
 423 ms before, 426, 428 and 422 ms after.
 
 **Pixels and PNG rows.** On the Mac host, JavaScriptCore's JIT off, Java on the C loop, medians of three runs
@@ -412,7 +421,7 @@ call 5.2 and 4.6 µs, within the spread of the profiled runs). The views were no
 kernels brought, which remains unexplained.
 
 The default TypeScript mode, which never calls the pixel kernels (`sh tools/bdj-bench/run-jsc.sh`, three
-alternating runs): warm medians 1,390, 1,341 and 1,339 ms before, 1,354, 1,335 and 1,355 ms after; cold 429, 414 and
+alternating runs, each figure one run's median over its own rounds): warm 1,390, 1,341 and 1,339 ms before, 1,354, 1,335 and 1,355 ms after; cold 429, 414 and
 416 ms before, 415, 411 and 417 ms after.
 
 With the hook's reference locals read as references on the C loop (8-bit grey and palette rows then packed in C
@@ -442,7 +451,7 @@ it has settled, and on BDJ_DISC_B after the `ok` change, is the same with the C 
 TypeScript interpreter and the TypeScript copy.
 
 The default TypeScript mode, which never calls the plane copy (`sh tools/bdj-bench/run-jsc.sh`, three alternating
-runs): warm medians 1,317, 1,313 and 1,335 ms before, 1,318, 1,320 and 1,340 ms after; cold 400, 407 and 411 ms
+runs, each figure one run's median over its own rounds): warm 1,317, 1,313 and 1,335 ms before, 1,318, 1,320 and 1,340 ms after; cold 400, 407 and 411 ms
 before, 406, 410 and 415 ms after.
 
 **Against the goals.** On the Mac host, JavaScriptCore's JIT off, Java on the C loop (`ENGINE=c`), medians of three
@@ -464,15 +473,15 @@ after each key is the same on the C loop as on the TypeScript interpreter.
 | 3. BDJ_DISC_B, the same | 2,469 ms | 1,838 ms | at most 2,000 ms | yes |
 | 4. Plane hashes, goldens, intrinsic tests, both modes | | unchanged | unchanged | yes |
 | 5. Default mode, JavaScriptCore (`run-jsc.sh`), cold / warm | 414 / 1,311 ms | 411 / 1,315 ms | no slower | yes |
-| 5. Default mode, Node (`interp-bench.ts`), cold / warm | 43 / 105 ms | 42 / 105 ms | no slower | yes |
+| 5. Default mode, Node (`interp-bench.ts`), cold / warm, one run each (not a median of three) | 43 / 105 ms | 42 / 105 ms | no slower | yes |
 
 The wall time to the first playlist call went from 10,564 to 6,145 ms on BDJ_DISC_A and from 2,739 to 2,111 ms on
 BDJ_DISC_B; most of what is left on BDJ_DISC_A is the disc waiting for its playlist's time. The runs: start-up
 8,664, 8,557 and 8,538 ms before, 2,395, 2,383 and 2,397 ms after (BDJ_DISC_A); 2,469, 2,491 and 2,451 ms before,
-1,842, 1,832 and 1,838 ms after (BDJ_DISC_B). BDJ_DISC_B's `ok`: 5,477, 5,437 and 5,475 ms before, 792, 788 and
-797 ms after. BDJ_DISC_A's `ok`: 668, 665 and 662 ms before, 129, 131 and 128 ms after; `up`: 800, 784 and 797 ms
+1,842, 1,832 and 1,838 ms after (BDJ_DISC_B). BDJ_DISC_B's `ok`: 5,477, 5,436.5 and 5,475 ms before, 792, 788 and
+797 ms after. BDJ_DISC_A's `ok`: 668, 665 and 662 ms before, 129, 130 and 128 ms after; `up`: 800, 784 and 797 ms
 before, 115, 116 and 118 ms after. The `right` moves take 17 to 18 ms before and 11 to 13 ms after on both discs.
-`run-jsc.sh`, the medians of its three runs: cold 404, 414 and 421 ms before, 406, 411 and 412 ms after; warm 1,304,
+`run-jsc.sh`, three runs, each figure one run's median over its own rounds: cold 404, 414 and 421 ms before, 406, 411 and 412 ms after; warm 1,304,
 1,311 and 1,340 ms before, 1,312, 1,326 and 1,315 ms after.
 
 In Node with its JIT, for the later decision about browsers (one run of each, before and after):

@@ -494,7 +494,9 @@ export function registerZipNatives(natives: NativeTable): void {
       const inLen = getInt(o, slots.len);
       if (e.stream !== null) {
         const a = streamInflate(e.stream, buf, buf === null ? 0 : inOff, buf === null ? 0 : inLen, b as JArray, off as number, len as number);
-        // only a forged window makes C refuse, and zlib answers nothing but these for a stream set up as this one is
+        // C refuses, having written nothing, a forged window, an input range the Inflater's buf, off and len fields name
+        // that is not inside a byte[] (reflection can set them), and an output that is no byte[]: Java sees InternalError.
+        // Otherwise zlib answers nothing but these for a stream set up as this one is
         if (a.code !== 0) return jvm.throwNew('java/lang/InternalError', `inflate: the C module refused the call (${a.code})`);
         if (a.zlib === Z_DATA_ERROR) {
           if (a.message === null) return jvm.throwNew('java/lang/InternalError', 'inflate: zlib ended with a message not on the list');

@@ -633,7 +633,10 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
   const generic = polymorphicMethod(owner, name);
   if (!generic) return null;
   if (name !== 'invoke' && name !== 'invokeExact' && !inInvokePackage(caller)) {
-    // package-private in java.lang.invoke, as the JDK declares them: a call from elsewhere fails resolution
+    // package-private in java.lang.invoke, as the JDK declares them: a call from elsewhere fails resolution. This test
+    // is not a boundary and can be got round (Unsafe.defineClass with a null loader defines a java/lang/invoke class,
+    // and invokespecial on Unsafe accepts an unrelated receiver); what keeps a forged handle or MemberName from being
+    // used is the class tests linkTo and invokeBasic make on them, on every path
     throw new PendingThrow('java/lang/IllegalAccessError', `tried to access method ${externalName(generic.cls.name)}.${name}${desc} from class ${externalName(caller.name)}`);
   }
   const { ret } = parseMethodDescriptor(desc);

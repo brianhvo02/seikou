@@ -97,6 +97,8 @@
 
 ### Task 2: Inflate streams for `Inflater`
 
+As built, stream state is not a Java `byte[]` in a 4096-entry table: see the design's section 4.3 ("A stream has two parts"), where zlib's structures live in host memory natively and in a 64-slot arena in the heap's header in WebAssembly, with only the window a Java `byte[]`.
+
 **Files:** Create `packages/bdj/src/jvm/native/streams.ts`, `tests/bdj/native-natives.test.ts`. Modify `streams.c`, `exports.c`, `bdj.h`, `layout.json`, `module.ts`, `natives/zip.ts`, `jvm/zip.ts` (messages), `jvm.ts` (`dispose(d)` at `jvm.ts:161` closes the JVM's streams; `Jvm.owner`), `native-check.c`, `native-kernels.test.ts`, `native-fuzz.test.ts`, the seven places of each export.
 
 Why dispose is here and not with the sweep in Task 3: without it, every disposed test JVM's state arrays stay rooted and the suites run out of heap.
