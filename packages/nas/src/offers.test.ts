@@ -77,6 +77,15 @@ describe('readOfferFilters', () => {
   });
 });
 
+describe('readOfferFilters and codes that name no language', () => {
+  it('drops und, zxx, mis and mul, so an address can never set one', () => {
+    for (const code of ['und', 'zxx', 'mis', 'mul', 'UND']) {
+      expect(readOfferFilters(new URLSearchParams(`audio=${code}`))).toEqual({});
+      expect(readOfferFilters(new URLSearchParams(`subs=${code}&country=JP`))).toEqual({ country: 'JP' });
+    }
+  });
+});
+
 describe('writeOfferFilters', () => {
   it('round-trips through readOfferFilters', () => {
     const params = new URLSearchParams('q=kite');

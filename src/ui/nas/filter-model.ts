@@ -56,23 +56,14 @@ export function filterOptions(titles: readonly TitleSummary[], filters: OfferFil
   return options.sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value));
 }
 
-/** The country namer, made once; null where the browser can't name regions. */
+/** The country namer, made once; null where the runtime can't name regions. */
 let regionNames: Intl.DisplayNames | null | undefined;
 
-/** The page's language: the browser's where there is one (workers and tests may have no `navigator`), else English. */
-function pageLanguage(): string {
-  try {
-    return typeof navigator !== 'undefined' && typeof navigator.language === 'string' && navigator.language !== '' ? navigator.language : 'en';
-  } catch {
-    return 'en';
-  }
-}
-
-/** A country's name in the page's language, the code where there is none. */
+/** A country's name in English, as the language names are, the code where there is none. */
 export function countryName(code: string): string {
   if (regionNames === undefined) {
     try {
-      regionNames = new Intl.DisplayNames([pageLanguage(), 'en'], { type: 'region', fallback: 'code' });
+      regionNames = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'code' });
     } catch {
       regionNames = null;
     }

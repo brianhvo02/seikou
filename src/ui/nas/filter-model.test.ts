@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { TitleSummary } from '@seikou/nas/nas-api';
 import type { TitleOffer } from '@seikou/nas/offers';
 import { countryName, filterOptions, filterTitles, filtersAvailable } from './filter-model';
@@ -111,8 +111,19 @@ describe('filterOptions', () => {
 });
 
 describe('countryName', () => {
+  it('names a country in English, like the language names, whatever the browser language', async () => {
+    vi.stubGlobal('navigator', { language: 'ja-JP', languages: ['ja-JP'] });
+    vi.resetModules();
+    try {
+      const fresh = await import('./filter-model');
+      expect(fresh.countryName('US')).toBe('United States');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('names a country, the code where there is no name', () => {
-    expect(countryName('JP')).toMatch(/Japan|日本/);
+    expect(countryName('JP')).toBe('Japan');
     expect(countryName('Q1')).toBe('Q1');
   });
 });

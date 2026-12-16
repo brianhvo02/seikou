@@ -71,7 +71,8 @@ export function anyFilter(filters: OfferFilters): boolean {
 
 /**
  * Reads `audio`, `subs`, `country`; drops a malformed value. A value of ASCII letters only is lower-cased (a language)
- * or upper-cased (a country) before its shape is tested.
+ * or upper-cased (a country) before its shape is tested. A language code that names no language (`namesLanguage`) is
+ * dropped too, since no picker ever offers one.
  * @internal
  */
 export function readOfferFilters(params: URLSearchParams): OfferFilters {
@@ -83,8 +84,8 @@ export function readOfferFilters(params: URLSearchParams): OfferFilters {
   const subtitles = ascii('subs')?.toLowerCase();
   const country = ascii('country')?.toUpperCase();
   return {
-    ...(audio !== undefined && LANGUAGE.test(audio) ? { audio } : {}),
-    ...(subtitles !== undefined && LANGUAGE.test(subtitles) ? { subtitles } : {}),
+    ...(audio !== undefined && LANGUAGE.test(audio) && namesLanguage(audio) ? { audio } : {}),
+    ...(subtitles !== undefined && LANGUAGE.test(subtitles) && namesLanguage(subtitles) ? { subtitles } : {}),
     ...(country !== undefined && COUNTRY.test(country) ? { country } : {}),
   };
 }
