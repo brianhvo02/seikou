@@ -2021,6 +2021,56 @@ describe('TitleService editions', () => {
     expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).toEqual(picked);
     s.close();
   });
+
+  describe('titleDetail with filters', () => {
+    // the first set is Japanese (preferred for an AniList title), the second American
+    const regional = async (): Promise<TitleService> => {
+      const owner = new OwnerStore(dir);
+      const place = (discs: readonly DiscEvidence[], key: string, region: string): void =>
+        discs.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key, region } }));
+      place(SET_A, 'kite-a', 'JP');
+      place(SET_B, 'kite-b', 'US');
+      const s = service({ evidence: () => [...SET_A, ...SET_B], anilist: fake({}, [KITE]), owner });
+      await s.runNow();
+      return s;
+    };
+    const marks = (d: TitleDetail): [string, boolean, boolean | undefined][] => d.seasons[0]!.editions.map((e) => [e.key, e.shown, e.matches]);
+
+    it('shows and marks the matching edition, and leaves the unfiltered detail as it was', async () => {
+      const s = await regional();
+      const shared = s.titleDetail('anilist:990', {})!;
+      expect(marks(shared)).toEqual([['kite-a', true, undefined], ['kite-b', false, undefined]]);
+      const filtered = s.titleDetail('anilist:990', {}, { country: 'US' })!;
+      expect(marks(filtered)).toEqual([['kite-a', false, false], ['kite-b', true, true]]);
+      expect(filtered.seasons[0]!.discs).toHaveLength(3);
+      // answered from the cache the second time
+      expect(s.titleDetail('anilist:990', {}, { country: 'US' })).toBe(filtered);
+      // the next unfiltered call, and one with no filter set, answer exactly as before
+      expect(s.titleDetail('anilist:990', {})).toEqual(shared);
+      expect(s.titleDetail('anilist:990', {}, {})).toEqual(shared);
+      expect(s.catalogue().detail('anilist:990')).toEqual(shared);
+      // a person's pick that does not match gives way; the same filters with another pick are built apart
+      expect(marks(s.titleDetail('anilist:990', { 'anilist:990': 'kite-a' }, { country: 'US' })!)).toEqual([['kite-a', false, false], ['kite-b', true, true]]);
+      expect(marks(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' }, { country: 'JP' })!)).toEqual([['kite-a', true, true], ['kite-b', false, false]]);
+      expect(marks(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })!)).toEqual([['kite-a', false, undefined], ['kite-b', true, undefined]]);
+      s.close();
+    });
+
+    it('keeps its cache within its bound', async () => {
+      const s = await regional();
+      const first = s.titleDetail('anilist:990', {}, { country: 'US' })!;
+      // sixteen more filtered details push the first one out
+      const countries = Array.from({ length: 16 }, (_, i) => `X${String.fromCharCode(65 + i)}`);
+      const built = countries.map((country) => s.titleDetail('anilist:990', {}, { country })!);
+      expect(s.titleDetail('anilist:990', {}, { country: countries.at(-1)! })).toBe(built.at(-1));
+      const again = s.titleDetail('anilist:990', {}, { country: 'US' })!;
+      expect(again).not.toBe(first);
+      expect(again).toEqual(first);
+      // the oldest left in turn
+      expect(s.titleDetail('anilist:990', {}, { country: countries[0]! })).not.toBe(built[0]);
+      s.close();
+    });
+  });
 });
 
 describe('TitleService places on a disc', () => {

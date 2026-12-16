@@ -15,6 +15,7 @@ import { nasTitleId } from '@seikou/nas/encode-title';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
 import type { EncodeNames } from '@seikou/titles/encode-catalogue';
 import { normalizeTitle } from '@seikou/nas/title-text';
+import { anyFilter, type OfferFilters } from '@seikou/nas/offers';
 import { isCode, replaceAtomically } from '@seikou/titles/atomic-json';
 import type { LibraryRoot } from '../config';
 import type { Library } from '../library';
@@ -57,7 +58,7 @@ const REFRESH_MS = 30 * DAY_MS;
 const SEARCH_CACHE_MS = 30 * DAY_MS;
 /** How often the timer checks whether a retry or refresh is due. */
 const TICK_MS = DAY_MS;
-/** The most title details built with a viewer's edition pick kept between rebuilds (`TitleService.titleDetail`). */
+/** The most title details built with a viewer's edition pick or filters kept between rebuilds (`TitleService.titleDetail`). */
 const MAX_PICK_BUILDS = 16;
 /** Entries loaded per PREQUEL/SEQUEL chain, at most, so a long franchise can't make one disc fetch without end; it is also the place a TMDB entry takes in the encodes' walk order (the last). */
 const MAX_CHAIN_ENTRIES = 30;
@@ -1501,10 +1502,12 @@ export class TitleService {
   /**
    * A title's detail as one viewer sees it: with `picks` (title id to edition key, the person's player settings) naming
    * an edition one of its seasons holds and doesn't already show, the seasons holding it show it; else the shared
-   * detail. Such a detail comes from a build with that one pick, made on first use and kept until the next rebuild (at
-   * most `MAX_PICK_BUILDS`), so the shared catalogue, other viewers and the fansub units never see a pick.
+   * detail. With `filters` set (`anyFilter`), every edition of a season that lists editions says whether it matches
+   * them, and a season whose shown edition does not match shows its first matching one; nothing is saved. Such a
+   * detail comes from a build with that one pick and those filters, made on first use and kept until the next rebuild
+   * (at most `MAX_PICK_BUILDS`), so the shared catalogue, other viewers and the fansub units never see a pick or a filter.
    */
-  titleDetail(titleId: string, picks: Readonly<Record<string, string>>): TitleDetail | null {
+  titleDetail(titleId: string, picks: Readonly<Record<string, string>>, filters?: OfferFilters): TitleDetail | null {
     const shared = this.built.detail(titleId);
     if (!shared || !this.input) return shared;
     const id = shared.title.id;
@@ -1512,10 +1515,17 @@ export class TitleService {
     // tag can join an edition in one season and be an edition of its own in another
     const pick = Object.hasOwn(picks, id) ? picks[id]! : null;
     const built = this.built;
-    if (pick === null || !shared.seasons.some((s) => s.editions.some((e) => e.key === built.editionKey(id, s.id, pick) && !e.shown))) return shared;
-    const cacheKey = `${id}\n${pick}`;
+    const picked = pick !== null && shared.seasons.some((s) => s.editions.some((e) => e.key === built.editionKey(id, s.id, pick) && !e.shown));
+    // filters mark editions, so they need a build only where a season lists them
+    const filtered = filters !== undefined && anyFilter(filters) && shared.seasons.some((s) => s.editions.length > 0) ? filters : null;
+    if (!picked && filtered === null) return shared;
+    const cacheKey = [id, picked ? pick : '', filtered?.audio ?? '', filtered?.subtitles ?? '', filtered?.country ?? ''].join('\n');
     if (this.pickBuilds.has(cacheKey)) return this.pickBuilds.get(cacheKey)!;
-    const detail = buildCatalogue({ ...this.input, editionPick: (t) => (t === id ? pick : null) }).detail(id);
+    const detail = buildCatalogue({
+      ...this.input,
+      ...(picked ? { editionPick: (t: string) => (t === id ? pick : null) } : {}),
+      ...(filtered !== null ? { editionFilters: (t: string) => (t === id ? filtered : null) } : {}),
+    }).detail(id);
     this.pickBuilds.set(cacheKey, detail);
     while (this.pickBuilds.size > MAX_PICK_BUILDS) this.pickBuilds.delete(this.pickBuilds.keys().next().value!);
     return detail;

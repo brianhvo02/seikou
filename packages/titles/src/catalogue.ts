@@ -9,7 +9,7 @@ import type {
   UnsortedSuggestion,
 } from '@seikou/nas/nas-api';
 import { bestDynamicRange } from '@seikou/nas/dynamic-range';
-import { namesLanguage, type TitleOffer } from '@seikou/nas/offers';
+import { anyFilter, namesLanguage, offerMatches, type OfferFilters, type TitleOffer } from '@seikou/nas/offers';
 import type { DiscDbHit } from './discdb';
 import { discEpisodeCount, foundEpisodeCount, guessEpisodes } from './episodes';
 import type { EpisodeShare } from './episodes';
@@ -140,6 +140,8 @@ export interface CatalogueInput {
   readonly firstSeen: (discId: string) => number;
   /** The edition key the viewer picked for a title, else null: a season holding it shows it instead of the preferred one. */
   readonly editionPick?: (titleId: string) => string | null;
+  /** Filters a title's detail was asked with: each of its seasons shows its first matching edition when the one it would show does not match, and every edition says whether it matches. */
+  readonly editionFilters?: (titleId: string) => OfferFilters | null;
   /**
    * False builds every season as one set, as before editions were sorted: for comparing the two. Default true.
    * @internal
@@ -1144,7 +1146,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   /**
    * What a season shows: with two or more editions, the shown edition's discs and extras (the viewer's pick where the
    * season holds it, else the preferred edition) and every edition summed up, the preferred one first and the others
-   * in the order they formed; else all of them and no editions.
+   * in the order they formed; else all of them and no editions. With filters for the title (`editionFilters`), every
+   * edition says whether it matches them, and a shown edition that does not gives way to the first that does.
    * `slotCount` counts the disc and extras slots of every edition.
    */
   const showEditions = (b: TitleBuild, s: SeasonBuild): { discs: Placed[]; extras: Placed[]; editions: EditionSummary[]; slotCount: number } => {
@@ -1157,7 +1160,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const eds = [...byTime.filter((ed) => ed.key === preferred), ...byTime.filter((ed) => ed.key !== preferred)];
     const asked = input.editionPick?.(b.id) ?? null;
     const pick = asked !== null ? keyIn(s, asked) : null;
-    const shown = pick !== null && keys.includes(pick) ? pick : preferred;
+    const filters = input.editionFilters?.(b.id) ?? null;
+    // with filters, each edition is tested by the facts its offer is made of
+    const matching = filters !== null && anyFilter(filters)
+      ? new Set(eds.filter((ed) => offerMatches(editionOffer(ed), filters)).map((ed) => ed.key))
+      : null;
+    const unfiltered = pick !== null && keys.includes(pick) ? pick : preferred;
+    const shown = matching === null || matching.has(unfiltered) ? unfiltered : (eds.find((ed) => matching.has(ed.key))?.key ?? unfiltered);
     let slotCount = 0;
     const editions = eds.map((ed): EditionSummary => {
       const discCount = slots(of(s.discs, ed.key)).length;
@@ -1166,7 +1175,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       const built = ed.label === builtLabel(ed.region, new Set(ed.discs.map((x) => x.e.fingerprint ?? `id:${x.e.discId}`)).size);
       return {
         key: ed.key, label: built ? builtLabel(ed.region, discCount) : ed.label, region: ed.region, publisher: ed.publisher, catalogueNumbers: ed.catalogueNumbers, languages: ed.languages,
-        discCount, preferred: ed.key === preferred, shown: ed.key === shown,
+        discCount, preferred: ed.key === preferred, shown: ed.key === shown, ...(matching !== null ? { matches: matching.has(ed.key) } : {}),
       };
     });
     return { discs: of(s.discs, shown), extras: of(s.extras, shown), editions, slotCount };
@@ -1183,9 +1192,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     for (const s of seasons) {
       const keys = [...new Set([...s.discs, ...s.extras].flatMap((p) => (p.edition !== undefined ? [p.edition] : [])))];
       for (const ed of keys.map((k) => editionByKey.get(k)!).sort(byFirstSeen)) {
-        const offer: TitleOffer = {
-          audio: ed.languages.audio.filter(namesLanguage), subtitles: ed.languages.subtitles.filter(namesLanguage), country: ed.region,
-        };
+        const offer = editionOffer(ed);
         if (offer.audio.length === 0 && offer.subtitles.length === 0 && offer.country === null) continue;
         const key = JSON.stringify(offer);
         if (seen.has(key)) continue;
@@ -1421,6 +1428,14 @@ const byFirstSeen = (a: Edition, b: Edition): number => a.firstSeen - b.firstSee
 
 /** Codes that name no language. */
 const NO_LANGUAGE = new Set(['und', 'zxx', 'mis', 'mul']);
+
+/**
+ * An edition's facts for the library's filters: its audio and subtitle codes, those that name no language left out,
+ * and its country. A title's offers and a filtered detail's `matches` both read an edition through this.
+ */
+function editionOffer(ed: Edition): TitleOffer {
+  return { audio: ed.languages.audio.filter(namesLanguage), subtitles: ed.languages.subtitles.filter(namesLanguage), country: ed.region };
+}
 
 /** An edition's region for the preferred-edition rule: its own, else Japan for Japanese audio only, US for English audio. */
 function preferenceRegion(ed: Edition): string | null {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnerChoice, OwnTitle, TitleSummary } from '@seikou/nas/nas-api';
+import type { OfferFilters } from '@seikou/nas/offers';
 import { anilistSeries, artIdOf } from './catalogue';
 import type { Catalogue, FolderCover } from './catalogue';
 import { build, entry, ev, id, LR1, LR2, LR_ONE, LR_PARTS, LR_SPLIT, LR_TWO, lrByVolume, lrListed, lrVols, owner, pl } from './catalogue-fixtures';
@@ -1561,6 +1562,54 @@ describe('editions', () => {
       const cat = build({ entries: [S3, FILM, S1, S2], evidence: [ev('media5/Ashfall/BD')], matches: [filed('media5/Ashfall/BD', 'anilist:500', null, null)] });
       expect(cat.titles.find((t) => t.id === 'anilist:500')).toBeDefined();
       expect(offersOf(cat, 'anilist:500')).toBeUndefined();
+    });
+  });
+
+  describe('a detail asked for with filters', () => {
+    const matchesOf = (s: { editions: readonly { key: string; shown: boolean; matches?: boolean }[] }) =>
+      s.editions.map((e) => [e.key, e.shown, e.matches]);
+    const filtered = (filters: OfferFilters, extra: Partial<Parameters<typeof build>[0]> = {}) =>
+      kite({ editionFilters: (t) => (t === 'anilist:990' ? filters : null), ...extra }).detail('anilist:990')!.seasons[0]!;
+
+    it('keeps the preferred edition when it matches, and marks every edition', () => {
+      expect(matchesOf(filtered({ country: 'JP' }))).toEqual([[jpKey, true, true], [usKey, false, false]]);
+    });
+
+    it('shows the first matching edition when the preferred one does not match', () => {
+      const season = filtered({ audio: 'eng' });
+      expect(matchesOf(season)).toEqual([[jpKey, false, false], [usKey, true, true]]);
+      expect(season.discs.flatMap((d) => d.copies.map((c) => c.discId))).toEqual(us.map((d) => d.discId));
+      // the preferred edition stays the preferred one
+      expect(season.editions.map((e) => e.preferred)).toEqual([true, false]);
+    });
+
+    it('shows the preferred edition when none matches', () => {
+      expect(matchesOf(filtered({ country: 'FR' }))).toEqual([[jpKey, true, false], [usKey, false, false]]);
+    });
+
+    it('needs one edition to meet every filter: two filters met by different editions match none', () => {
+      // Japanese subtitles are on the Japanese set, the US country on the other
+      expect(matchesOf(filtered({ subtitles: 'jpn', country: 'US' }))).toEqual([[jpKey, true, false], [usKey, false, false]]);
+    });
+
+    it("overrides a person's pick that does not match, for this detail only", () => {
+      expect(matchesOf(filtered({ country: 'JP' }, { editionPick: () => usKey }))).toEqual([[jpKey, true, true], [usKey, false, false]]);
+      // a pick that matches stays shown
+      expect(matchesOf(filtered({ audio: 'jpn' }, { editionPick: () => usKey }))).toEqual([[jpKey, false, true], [usKey, true, true]]);
+      // without filters the pick is shown as before
+      expect(matchesOf(kite({ editionPick: () => usKey }).detail('anilist:990')!.seasons[0]!)).toEqual([[jpKey, false, undefined], [usKey, true, undefined]]);
+    });
+
+    it('sets no matches field without filters, nor for another title', () => {
+      for (const season of [kite().detail('anilist:990')!.seasons[0]!, kite({ editionFilters: () => null }).detail('anilist:990')!.seasons[0]!]) {
+        expect(season.editions.every((e) => !('matches' in e))).toBe(true);
+      }
+    });
+
+    it('leaves a season of one edition as it is', () => {
+      const season = kite({ evidence: jp, editionFilters: () => ({ country: 'US' }) }).detail('anilist:990')!.seasons[0]!;
+      expect(season.editions).toEqual([]);
+      expect(season.discs.flatMap((d) => d.copies.map((c) => c.discId))).toEqual(jp.map((d) => d.discId));
     });
   });
 

@@ -5,6 +5,7 @@
  * @internal
  */
 import type { OwnerChoice, OwnTitle } from '@seikou/nas/nas-api';
+import type { OfferFilters } from '@seikou/nas/offers';
 import { buildCatalogue } from './catalogue';
 import type { Catalogue, FolderCover } from './catalogue';
 import type { DiscDbHit } from './discdb';
@@ -70,6 +71,7 @@ export function build(input: {
   joinLinks?: readonly string[];
   firstSeen?: Record<string, number>;
   editionPick?: (titleId: string) => string | null;
+  editionFilters?: (titleId: string) => OfferFilters | null;
   editions?: boolean;
 }): Catalogue {
   return buildCatalogue({
@@ -87,6 +89,7 @@ export function build(input: {
     joinLinks: new Set(input.joinLinks ?? []),
     firstSeen: (discId) => input.firstSeen?.[discId] ?? input.addedAt?.[discId] ?? 0,
     ...(input.editionPick ? { editionPick: input.editionPick } : {}),
+    ...(input.editionFilters ? { editionFilters: input.editionFilters } : {}),
     ...(input.editions !== undefined ? { editions: input.editions } : {}),
   });
 }
