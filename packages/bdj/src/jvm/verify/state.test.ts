@@ -330,4 +330,62 @@ describe('what the facts answer', () => {
     expect(classes.lookup('p/X')).toBeNull();
     expect(classes.refused).not.toBeNull();
   });
+
+  it('refuses a class whose fields contradict each other', () => {
+    const text = mk('p/Text', OBJECT_INFO);
+    const contradictions: readonly ClassInfo[] = [
+      mk('p/G', null, { opaque: true, isInterface: true }),
+      mk('p/G', text, { isInterface: true }),
+      mk('p/G', null, { isInterface: true }),
+      mk('p/G', OBJECT_INFO, { component: text }),
+      mk('p/G', null, { opaque: true, component: text }),
+      mk('java/lang/Object', null, { opaque: true }),
+      mk('java/lang/Object', null, { isInterface: true }),
+      mk('[I', null, { opaque: true }),
+      mk('p/G', OBJECT_INFO, { opaque: true }),
+    ];
+    for (const [i, g] of contradictions.entries()) {
+      const classes = tableOf([text]);
+      expect(classes.admit(g, null), String(i)).toBe(false);
+      expect(classes.refused, String(i)).not.toBeNull();
+    }
+    for (const g of [mk('p/G', OBJECT_INFO, { isInterface: true }), mk('p/G', null, { opaque: true }), mk('a.b', null, { opaque: true }), mk('p/G', text)]) {
+      const classes = tableOf([text]);
+      expect(classes.admit(g, null), g.name).toBe(true);
+      expect(classes.refused).toBeNull();
+    }
+  });
+
+  it('refuses a merge over a chain that changed after it was admitted: an opaque class or an interface on it, or no end', () => {
+    type Loose = { -readonly [K in keyof ClassInfo]: ClassInfo[K] };
+    const gone = mk('p/Gone', null, { opaque: true });
+    const iface = mk('p/I', OBJECT_INFO, { isInterface: true });
+    for (const what of ['opaque', 'interface', 'cycle', 'cycle above'] as const) {
+      const up = mk('p/Up', OBJECT_INFO);
+      const x: Loose = mk('p/X', up);
+      const w: Loose = mk('p/W', up);
+      const classes = tableOf([up, x, w, gone, iface]);
+      expect(classes.lookup('p/X')).toBe(x);
+      expect(classes.lookup('p/W')).toBe(w);
+      expect(classes.lookup('p/Gone')).toBe(gone);
+      expect(classes.lookup('p/I')).toBe(iface);
+      if (what === 'cycle') x.superclass = x;
+      else if (what === 'cycle above') (up as Loose).superclass = up;
+      else x.superclass = w.superclass = what === 'opaque' ? gone : iface;
+      const merged = mergeWord(classes.word('p/X'), classes.word('p/W'), classes);
+      expect(classes.refused, what).not.toBeNull();
+      expect(merged === 0 || merged === classes.object, what).toBe(true);
+      // and assignability over the same chain ends
+      const again = tableOf([up, x, w, gone, iface]);
+      if (what.startsWith('cycle')) {
+        again.lookup('p/W');
+        const sound = mk('p/Up2', OBJECT_INFO);
+        x.superclass = sound;
+        again.lookup('p/X');
+        x.superclass = x;
+        expect(assignable(again.word('p/X'), w, again), what).not.toBe(true);
+        expect(again.refused, what).not.toBeNull();
+      }
+    }
+  });
 });

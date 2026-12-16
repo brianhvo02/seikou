@@ -724,4 +724,52 @@ describe('verifyCode: what the facts answer is held to the shape of a class', ()
       expect(verifyCode(cloneArray, factsOf([sub, base], {}, () => declarer)), declarer.name).toMatchObject(structure);
     }
   });
+
+  it('refuses an opaque class that is an interface, and an interface over another class than Object: either would let any value be any class', () => {
+    const text = mk('p/Text', OBJECT_INFO);
+    const string = mk('java/lang/String', OBJECT_INFO);
+    // aload_0; areturn
+    const pass = (desc: string): VerifyInput => raw([ALOAD_0, ARETURN], { desc });
+    for (const g of [mk('p/G', null, { opaque: true, isInterface: true }), mk('p/G', text, { isInterface: true })]) {
+      const facts = factsOf([ME, text, string, g]);
+      // anything is assignable to an interface; a value of an opaque class, or of a class under p/Text, is a p/Text
+      expect(verifyCode(pass('(Ljava/lang/String;)Lp/G;'), facts)).toMatchObject(structure);
+      expect(verifyCode(pass('(Lp/G;)Lp/Text;'), facts)).toMatchObject(structure);
+    }
+    // the honest ones: an interface takes anything and is no p/Text; an opaque class takes nothing and is anything
+    const honest = factsOf([ME, text, string, mk('p/G', OBJECT_INFO, { isInterface: true }), mk('p/Gone', null, { opaque: true })]);
+    expect(accepted(verifyCode(pass('(Ljava/lang/String;)Lp/G;'), honest))).toBe(true);
+    expect(refused(verifyCode(pass('(Lp/G;)Lp/Text;'), honest))).toEqual({ reason: 'return-type', pc: 1 });
+    expect(refused(verifyCode(pass('(Ljava/lang/String;)Lp/Gone;'), honest))).toEqual({ reason: 'return-type', pc: 1 });
+    expect(accepted(verifyCode(pass('(Lp/Gone;)Lp/Text;'), honest))).toBe(true);
+  });
+
+  it('accepts nothing, and ends, when a class\'s superclass changes after it was answered', () => {
+    const text = mk('p/Text', OBJECT_INFO);
+    const up = mk('p/Up', OBJECT_INFO);
+    const gone = mk('p/Gone', null, { opaque: true });
+    const iface = mk('p/I', OBJECT_INFO, { isInterface: true });
+    for (const what of ['opaque', 'interface', 'cycle', 'array'] as const) {
+      for (let after = 1; after <= 16; after++) {
+        let reads = 0;
+        let walked = 0;
+        const shifty = (name: string): ClassInfo => {
+          const made = { name, isInterface: false, component: null, opaque: false } as ClassInfo;
+          Object.defineProperty(made, 'superclass', {
+            get: (): ClassInfo => {
+              if (walked++ > 1e6) throw new Error('a walk that does not end');
+              return reads++ < after ? up : what === 'opaque' ? gone : what === 'interface' ? iface : what === 'array' ? mk('[I', OBJECT_INFO) : made;
+            },
+          });
+          return made;
+        };
+        const facts = factsOf([ME, text, up, gone, iface, shifty('p/X'), shifty('p/W')]);
+        // the merged value returned as a p/Text, and used as an int[]: neither is what p/Up is
+        expect(verifyCode({ ...merged([ARETURN]), desc: '(I)Lp/Text;' }, facts).ok, `${what} after ${after}`).not.toBe(true);
+        reads = 0;
+        walked = 0;
+        expect(verifyCode(merged([ICONST_0, IALOAD, POP]), facts).ok, `${what} after ${after}`).not.toBe(true);
+      }
+    }
+  });
 });

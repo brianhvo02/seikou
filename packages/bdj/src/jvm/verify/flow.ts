@@ -168,7 +168,9 @@ const packageOf = (name: string): string => name.slice(0, Math.max(0, name.lastI
  * the caller gives its answer for this very method as `checked` (the flow writes into that answer's `starts`, so it
  * serves one verification). An answer is used only when `checkStructure` made it from this method: the same code,
  * constant pool and exception table (the very arrays), the same sizes, descriptor and hooked gotos. Any other
- * answer is passed over and the check runs here, so no method is typed on another's structural guarantees.
+ * answer is passed over and the check runs here, so no method is typed on another's structural guarantees. The
+ * arrays are told by identity, not by what they hold: nothing may write `code` between the check and the
+ * verification, so both run after the pass that puts the class library's loop hooks into the code as it loads.
  */
 export function verifyCode(input: VerifyInput, facts: ClassFacts, checked?: StructureVerdict): VerifyVerdict {
   return verifyCodeCounted(input, facts, checked).verdict;

@@ -875,7 +875,13 @@ On 2026-12-16.
     class answered under another name than asked; a chain through an interface or an opaque class, or one that
     never ends (which walked for ever). The protected rule still tells a package by the declaring class's name,
     now a checked class name; the loader is not in `ClassInfo`. The walk is counted by the names' lengths; the
-    library's largest work count is unchanged at 95,783.
+    library's largest work count is unchanged at 95,783. A class's fields may not contradict each other either
+    (the fifth review: an opaque interface took any value in, as an interface, and gave it out as any class, as
+    an opaque class): an opaque class is no interface, is not Object and has no array's name; an interface's
+    superclass is Object; no class answered has a component. A `ClassInfo`'s fields never change once answered
+    (`types.ts` says so); the verifier does not lean on that for an accept: `admit` reads each superclass once,
+    a merge refuses an opaque class or an interface it meets on a chain, and no walk of a chain is longer than
+    the number of classes admitted.
   - `new` counts `max_locals + sp` for its scan, so a method of 65,535 locals is refused for the budget after
     about 255 `new`s. The disc-library run must report any method this refuses.
   - `FRAME_BUDGET` is 4,194,304 words (16 MB) for one method: the number of leaders reached times
@@ -887,7 +893,13 @@ On 2026-12-16.
   - **Before the verifier enters the player** (the stage that puts it in both interpreters): count the descriptor
     bytes the structural pass reads against the work budget, or cap a constant's and a class file's size where a
     class is defined; run the structural pass once for a method, handing its answer to `verifyCode`; bound the
-    process-wide `descriptorSlots` cache or scope it to a class.
+    process-wide `descriptorSlots` cache or scope it to a class. A handed-in structural answer is tied to its
+    method by the identity of the `code`, constant pool and exception table arrays, not by what they hold, so
+    nothing may write `code` between the check and the verification: both run after the load-time pass that
+    puts the loop hooks in. And `jarFacts` does not make a class whose superclass is an interface opaque (it
+    links by the jars' names alone), so a method whose verification looks such a class up is refused as
+    `structure`; the run-time facts will answer the same for one this loader linked. The counting run over the
+    disc library reports every `structure` refusal that is about a class's shape.
   - **A class's name is checked where the class is defined**, owed by that stage and by the loader work: neither
     `parseClassFile` nor `Loader.define` checks that `this_class` and `super_class` are class names (4.2.1), and
     `ClassLoader.defineClass` with a null name takes the file's. A class named `[I` made `this` an `int[]` to the

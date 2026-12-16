@@ -49,7 +49,8 @@ export type VerifyVerdict =
 
 /**
  * What the verifier knows of a loaded class. There is one object per class: the verifier compares classes by
- * identity, never by name, since a name means different classes to different loaders.
+ * identity, never by name, since a name means different classes to different loaders. A ClassInfo's fields never
+ * change once it was answered: the verifier checks a class's shape once and walks its superclasses many times.
  */
 export interface ClassInfo {
   /**
@@ -57,6 +58,7 @@ export interface ClassInfo {
    * verifier never asks for one, and never takes one as a class or as a superclass.
    */
   readonly name: string;
+  /** Whether it is an interface. An interface's superclass is `java/lang/Object`; an opaque class is never one. */
   readonly isInterface: boolean;
   /**
    * The superclass; null for `java/lang/Object` and for an opaque class, and for nothing else. A superclass is
@@ -64,14 +66,15 @@ export interface ClassInfo {
    * ends at Object.
    */
   readonly superclass: ClassInfo | null;
-  /** An array class's component when that is a class or an array; null otherwise. */
+  /** An array class's component when that is a class or an array; null otherwise, so null for every class and interface. */
   readonly component: ClassInfo | null;
   /**
    * A class that cannot be loaded and is known never to be, so that it has no instances: a value of its type is
    * treated as null is (assignable to every reference type, merging with another class to that class), and only
    * null or a value of an opaque class is assignable to it. Only facts made from jars (`jarFacts`) answer one, for
    * code verified where no loader runs; the facts of a running machine never do: there a class that does not load
-   * is `unloaded`, and nothing is assumed about it.
+   * is `unloaded`, and nothing is assumed about it. An opaque class is no interface, has no superclass and is
+   * not Object.
    */
   readonly opaque: boolean;
 }
@@ -84,6 +87,11 @@ export interface ClassInfo {
  * `lookup`'s to the name asked; a method whose verification meets an answer that breaks it is refused as
  * `structure`. Facts made from a running machine must therefore never give a class whose superclass is an array
  * type (a class file whose super_class names one must not link) or an interface.
+ *
+ * Answers are stable: a ClassInfo's fields never change once it was answered, and a name is answered with the
+ * same class every time within one verification. The verifier does not lean on it for an accept (a chain that
+ * changed after it was checked is refused where a merge meets it, and no walk is longer than the classes
+ * answered), but facts that break it get refusals that mean nothing.
  */
 export interface ClassFacts {
   /**

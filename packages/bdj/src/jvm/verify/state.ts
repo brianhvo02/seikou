@@ -268,9 +268,15 @@ export class ClassTable {
     return TAG_CLASS | this.arrayIndex(word & PAYLOAD_MASK);
   }
 
-  private refuse(why: string): false {
+  /** Gives up on the facts: sets `refused` to `why` unless it is set already. Answers false. */
+  refuse(why: string): false {
     this.refused ??= why;
     return false;
+  }
+
+  /** How many classes were admitted: no chain of superclasses of an admitted class is longer. */
+  get admittedCount(): number {
+    return this.admitted.size;
   }
 
   /**
@@ -281,6 +287,13 @@ export class ClassTable {
    * distance, is a class of that shape that is neither opaque nor an interface, so the chain is one of classes with
    * classes' names, ends at a class named Object, and does end: a chain that comes back to itself is refused at the
    * first class met twice. Each class is walked once a table, counted by its name's length.
+   *
+   * No class's fields may contradict each other, since each rule here leans on one field and another rule on
+   * another: an opaque class is no interface (anything is assignable to an interface, and a value of an opaque
+   * class is taken as any class: together any value would be any class), is not Object and has no array type's
+   * name; an interface's superclass is Object and nothing else (its chain is walked like a class's, so an
+   * interface under a class would make any value that class); and no class answered has a component, which only
+   * an array class has.
    */
   admit(info: ClassInfo, asked: string | null): boolean {
     if (this.refused !== null) return false;
@@ -288,19 +301,28 @@ export class ClassTable {
     if (this.admitted.has(info)) return true;
     const walked = new Set<ClassInfo>();
     let c: ClassInfo | null = info;
-    for (; c !== null && !this.admitted.has(c); c = c.superclass) {
+    while (c !== null && !this.admitted.has(c)) {
       if (walked.has(c)) return this.refuse(`the superclasses of ${info.name} come back to ${c.name}`);
       walked.add(c);
       const name = c.name;
+      // read once: what is checked is what is walked
+      const up: ClassInfo | null = c.superclass;
       this.steps += 1 + name.length;
+      if (c.component !== null) return this.refuse(`${name} is answered as a class and has an array's component`);
       if (c.opaque) {
         if (c !== info) return this.refuse(`a superclass of ${info.name} is a class that cannot be loaded`);
-        if (c.superclass !== null) return this.refuse(`${name} cannot be loaded and has a superclass`);
+        if (up !== null) return this.refuse(`${name} cannot be loaded and has a superclass`);
+        if (c.isInterface) return this.refuse(`${name} cannot be loaded and is an interface`);
+        if (name === OBJECT || isArrayName(name)) return this.refuse(`${name} is answered as a class that cannot be loaded`);
       } else {
-        if (c !== info && c.isInterface) return this.refuse(`a superclass of ${info.name} is an interface`);
         if (!legalClassName(name)) return this.refuse(`a class of the chain of ${info.name} has a name that is no class name`);
-        if ((name === OBJECT) !== (c.superclass === null)) return this.refuse(`the superclasses of ${info.name} do not end at ${OBJECT}`);
+        if ((name === OBJECT) !== (up === null)) return this.refuse(`the superclasses of ${info.name} do not end at ${OBJECT}`);
+        if (c.isInterface) {
+          if (c !== info) return this.refuse(`a superclass of ${info.name} is an interface`);
+          if (up === null || up.name !== OBJECT) return this.refuse(`the interface ${name} has another superclass than ${OBJECT}`);
+        }
       }
+      c = up;
     }
     // the walk met a class admitted before, with its chain: here it is a superclass
     if (c !== null && c !== info && (c.opaque || c.isInterface)) return this.refuse(`a superclass of ${info.name} is no class that can be one`);
@@ -363,23 +385,27 @@ export class ClassTable {
  * one all the same, which ends the walk there).
  */
 function commonSuperclass(a: ClassInfo, b: ClassInfo, classes: ClassTable): number {
-  let da = 0;
-  let db = 0;
-  for (let c: ClassInfo | null = a; c !== null; c = c.superclass) da++;
-  for (let c: ClassInfo | null = b; c !== null; c = c.superclass) db++;
-  classes.steps += da + db;
-  let x: ClassInfo | null = a;
-  let y: ClassInfo | null = b;
-  for (; da > db; da--) x = x!.superclass;
-  for (; db > da; db--) y = y!.superclass;
-  while (x !== null && y !== null && x !== y) {
-    x = x.superclass;
-    y = y.superclass;
+  const ca = chainOf(a, classes);
+  if (ca === null) return 0;
+  const cb = chainOf(b, classes);
+  if (cb === null) return 0;
+  classes.steps += ca.length + cb.length;
+  // the two chains end alike from their common class up
+  let i = ca.length;
+  let j = cb.length;
+  while (i > 0 && j > 0 && ca[i - 1] === cb[j - 1]) {
+    i--;
+    j--;
   }
-  if (y === null) x = null;
   // the common class is named to the method's loader: a superclass that loader gives another class for is passed over
-  for (; x !== null; x = x.superclass) {
+  for (; i < ca.length; i++) {
+    const x = ca[i]!;
     classes.steps++;
+    // both chains were admitted as chains of classes: one that holds anything else now has changed since
+    if (x.opaque || x.isInterface) {
+      classes.refuse(`a superclass of ${a.name} is no class that can be one`);
+      return 0;
+    }
     const word = classes.wordOf(x);
     if (word === classes.object) return word;
     const named = classes.info(word);
@@ -387,6 +413,24 @@ function commonSuperclass(a: ClassInfo, b: ClassInfo, classes: ClassTable): numb
     if (named === x) return word;
   }
   return classes.object;
+}
+
+/**
+ * An admitted class and its superclasses, nearest first, each superclass read once; null, with `refused` set, when
+ * the walk passes more classes than were admitted: every class of an admitted chain was admitted, so a longer walk
+ * is over a chain that changed since and may never end.
+ */
+function chainOf(of: ClassInfo, classes: ClassTable): ClassInfo[] | null {
+  const limit = classes.admittedCount;
+  const chain: ClassInfo[] = [];
+  for (let c: ClassInfo | null = of; c !== null; c = c.superclass) {
+    if (chain.length >= limit) {
+      classes.refuse(`the superclasses of ${of.name} are more than the classes answered`);
+      return null;
+    }
+    chain.push(c);
+  }
+  return chain;
 }
 
 /** The merge of two different class words; 0, with `needed` or `refused` set, when a class must be loaded first or the facts cannot be used. */
@@ -448,9 +492,15 @@ function assignableToInfo(from: number, to: ClassInfo, classes: ClassTable): boo
   // a value of an opaque class is null; nothing else may enter a slot of an opaque class
   if (fi.opaque) return true;
   if (to.opaque) return false;
+  // an admitted chain holds only admitted classes: a longer walk is over one that changed since and may never end
+  let left = classes.admittedCount;
   for (let c: ClassInfo | null = fi; c !== null; c = c.superclass) {
     classes.steps++;
     if (c === to) return true;
+    if (left-- === 0) {
+      classes.refuse(`the superclasses of ${fi.name} are more than the classes answered`);
+      return 'unloaded';
+    }
   }
   return false;
 }
