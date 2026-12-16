@@ -675,8 +675,10 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
     if (r instanceof Invoke) {
       const inv = r;
       const m = inv.method;
-      // what a native hands on may come from fields and arrays Java code wrote: null or objects only, whatever the
-      // target, before a lock is taken on its receiver or anything runs (VerifyError, as entering the method would)
+      // A reference our own TypeScript hands on is an internal error under stress (checkArgs, first: the run stops
+      // loudly); one that is no object otherwise, a value Java code may have written into a field or an array, is
+      // VerifyError for the thread, whatever the target, before a lock is taken on its receiver or anything runs.
+      if (STRESS) checkArgs(m, inv.args);
       const bad = forgedArgument(m, inv.args);
       if (bad !== 0) {
         const e = jvm.throwNew('java/lang/VerifyError', `${externalName(m.cls.name)}.${m.name}${m.desc} given ${bad | 0} as a reference, which is no object`).exception;
@@ -698,7 +700,6 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
           r = inv.onThrow ? inv.onThrow(locked) : new ThrowResult(locked);
           continue;
         }
-        if (STRESS) checkArgs(m, inv.args);
         // its marker on top of every slot in use while it runs, as the TypeScript interpreter's callNative lays it;
         // the arguments held while the marker may need a collection, then in the native's own scope
         const mark = t.held.length;
@@ -750,7 +751,6 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
       }
       if (m.intrinsic !== undefined && m.argSlots === inv.args.length && n.depth() < MAX_FRAMES) {
         // one slot per argument (no long or double), so the arguments are laid out as on an operand stack
-        if (STRESS) checkArgs(m, inv.args);
         t.quiet++;
         let v;
         try {
@@ -774,7 +774,6 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
         r = thrown(jvm.throwNew('java/lang/StackOverflowError').exception);
         continue;
       }
-      if (STRESS) checkArgs(m, inv.args);
       // a collection may make room for the method's code or its frame: the arguments are held until they are in it
       const mark = t.held.length;
       for (const a of inv.args) hold(t, a);

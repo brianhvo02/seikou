@@ -21,7 +21,7 @@ import type { Jvm, JvmOptions } from '@seikou/bdj/jvm/jvm';
 import type { JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, PendingThrow } from '@seikou/bdj/jvm/interpreter';
 import { bytes, setRefAt } from '@seikou/bdj/jvm/object';
-import { U32, U8, allocate } from '@seikou/bdj/jvm/store';
+import { STRESS, U32, U8, allocate } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import type { JArray, JValue } from '@seikou/bdj/jvm/values';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
@@ -203,9 +203,11 @@ beforeAll(async () => {
   const reflNatives: Record<string, (...a: never[]) => JValue | undefined> = {};
   reflNatives[`${REFL}.c(Ljava/lang/Object;)V`] = record('c');
   const reflMethod = (key: string): JMethod => jvm.loader.loadBoot(REFL)!.methods.get(key)!;
-  reflNatives[`${REFL}.pass(I)V`] = ((_ctx: unknown, n: number) => new Invoke(reflMethod('c(Ljava/lang/Object;)V'), [n], () => undefined)) as never;
+  // (as a native hands on a reference it read from a field Java code wrote: null as null, as getRef and refAt give it)
+  const asRead = (n: number): JValue => (n === 0 ? null : n);
+  reflNatives[`${REFL}.pass(I)V`] = ((_ctx: unknown, n: number) => new Invoke(reflMethod('c(Ljava/lang/Object;)V'), [asRead(n)], () => undefined)) as never;
   reflNatives[`${REFL}.passTo(I)I`] = ((_ctx: unknown, n: number) =>
-    new Invoke(reflMethod('b(Ljava/lang/Object;)V'), [n], () => 1, () => 2)) as never;
+    new Invoke(reflMethod('b(Ljava/lang/Object;)V'), [asRead(n)], () => 1, () => 2)) as never;
   jvm.natives.register(reflNatives as never);
   jvm.loader.define(REFL, assembleClass(REFL, [
     { name: 'c', desc: '(Ljava/lang/Object;)V', access: 0x0109 },
@@ -220,6 +222,20 @@ beforeAll(async () => {
       0x13, { c: ['class', REFL] }, 0x04, 0xbd, { c: ['class', CLASS] }, 0x59, ICONST_0, 0x13, { c: ['class', OBJ] }, 0x53,
       0xb6, { c: ['method', CLASS, 'getConstructor', '([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;'] },
       0x2a, 0xb6, { c: ['method', 'java/lang/reflect/Constructor', 'newInstance', '([Ljava/lang/Object;)Ljava/lang/Object;'] }, ARETURN,
+    ] },
+    // viaMethodWith(int) and viaCtorWith(int): the lookup first, then the array made and the int stored in it by
+    // aastore, and the reflective call at once, all in one method (no slice boundary between the store and the call)
+    { name: 'viaMethodWith', desc: '(I)Ljava/lang/Object;', access: 0x0009, maxLocals: 1, maxStack: 6, code: [
+      0x13, { c: ['class', REFL] }, 0x13, { c: ['string', 'c'] }, 0x04, 0xbd, { c: ['class', CLASS] }, 0x59, ICONST_0, 0x13, { c: ['class', OBJ] }, 0x53,
+      0xb6, { c: ['method', CLASS, 'getMethod', '(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;'] },
+      0x01, 0x04, 0xbd, { c: ['class', OBJ] }, 0x59, ICONST_0, ILOAD_0, 0x53,
+      0xb6, { c: ['method', 'java/lang/reflect/Method', 'invoke', '(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;'] }, ARETURN,
+    ] },
+    { name: 'viaCtorWith', desc: '(I)Ljava/lang/Object;', access: 0x0009, maxLocals: 1, maxStack: 5, code: [
+      0x13, { c: ['class', REFL] }, 0x04, 0xbd, { c: ['class', CLASS] }, 0x59, ICONST_0, 0x13, { c: ['class', OBJ] }, 0x53,
+      0xb6, { c: ['method', CLASS, 'getConstructor', '([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;'] },
+      0x04, 0xbd, { c: ['class', OBJ] }, 0x59, ICONST_0, ILOAD_0, 0x53,
+      0xb6, { c: ['method', 'java/lang/reflect/Constructor', 'newInstance', '([Ljava/lang/Object;)Ljava/lang/Object;'] }, ARETURN,
     ] },
     { name: 'b', desc: '(Ljava/lang/Object;)V', access: 0x0009, maxLocals: 1, maxStack: 1, code: [0x2a, 0xb8, { c: ['method', REFL, 'c', '(Ljava/lang/Object;)V'] }, RETURN] },
     { name: 'pass', desc: '(I)V', access: 0x0109 },
@@ -482,44 +498,77 @@ describe('arguments a native passes on (reflection, an Invoke it returns)', () =
     }
   });
 
-  it('that are no object are VerifyError from Method.invoke and Constructor.newInstance, not wrapped, and c never runs', async () => {
-    // an interior pointer stored by aastore (C's reference check for a store has no start bit), and a value outside
-    // the heap put in the array's element as a forged store would
-    // (an int[] whose first element is Object's class id: C's aastore reads that word as the class and takes it)
+  /** An interior pointer C's aastore takes: the first element of an int[] whose word there is Object's class id. */
+  function interiorPointer(): number {
     const live = kept.keep(allocate(jvm.loader.arrayOf(jvm.loader.primitive('I')).classId, 16, false));
     U32[(live + 16) >>> 2] = jvm.loader.loadBoot('java/lang/Object')!.classId;
-    const interior = live + 16;
-    const stored = await arrayHolding(interior);
-    expect(U32[(stored + 16) >>> 2]).toBe(interior);
-    const outside = await arrayHolding(0);
-    const past = top() + (1 << 20);
-    setRefAt(outside, 0, past as never);
-    // the arrays must not hold the forged values when a collection next runs (the collector would find the heap corrupt)
-    onTestFinished(() => {
-      setRefAt(stored, 0, null);
-      setRefAt(outside, 0, null);
-    });
-    for (const via of ['viaMethod', 'viaCtor']) {
-      for (const [label, holder, v] of [['an interior pointer', stored, interior], ['a value past the heap', outside, past]] as const) {
-        const n = counted();
-        const before = hash(HEADER);
-        const text = await run(REFL, via, '([Ljava/lang/Object;)Ljava/lang/Object;', [holder]);
-        expect(text, `${via}, ${label}`).toMatch(new RegExp(`^java\\.lang\\.VerifyError: argument 0 of z\\.Refl\\.(c|<init>)\\(Ljava/lang/Object;\\)V given ${v | 0}, which is no object`));
-        expect(text, `${via}, ${label}`).not.toMatch(/InvocationTargetException/);
-        expect(counted(), `${via}, ${label}`).toBe(n);
-        expect(hash(HEADER), `${via}, ${label}`).toBe(before);
-      }
+    return live + 16;
+  }
+  const verifyError = (v: number): RegExp => new RegExp(`^java\\.lang\\.VerifyError: argument 0 of z\\.Refl\\.(c|<init>)\\(Ljava/lang/Object;\\)V given ${v | 0}, which is no object`);
+
+  it('that are no object are VerifyError from Method.invoke and Constructor.newInstance, not wrapped, and c never runs', async () => {
+    // an interior pointer stored by aastore (C's reference check for a store has no start bit) and handed to the
+    // reflective call in the same method, as a title can: no collection sees the array in between, in any mode
+    const interior = interiorPointer();
+    for (const via of ['viaMethodWith', 'viaCtorWith']) {
+      const n = counted();
+      const before = hash(HEADER);
+      const text = await run(REFL, via, '(I)Ljava/lang/Object;', [interior]);
+      expect(text, via).toMatch(verifyError(interior));
+      expect(text, via).not.toMatch(/InvocationTargetException/);
+      expect(counted(), via).toBe(n);
+      expect(hash(HEADER), via).toBe(before);
     }
   });
 
   it('that are no object in an Invoke a native returns are VerifyError, given to its continuation when it has one', async () => {
     const [, middle] = forgedValues().find(([label]) => label === 'the middle of a live object')!;
     const n = counted();
-    expect(await run(REFL, 'pass', '(I)V', [middle])).toMatch(new RegExp(`^java\\.lang\\.VerifyError: z\\.Refl\\.c\\(Ljava/lang/Object;\\)V given ${middle}`));
-    // to a bytecode method, with a continuation for a throw: the continuation takes the VerifyError
-    expect(await run(REFL, 'passTo', '(I)I', [middle])).toBe('returned 2');
+    // under stress a reference our own TypeScript hands on is checked first, an internal error that stops the run
+    if (STRESS) {
+      expect(await run(REFL, 'pass', '(I)V', [middle])).toBe(`${middle} is not a live object`);
+      expect(await run(REFL, 'passTo', '(I)I', [middle])).toBe(`${middle} is not a live object`);
+    } else {
+      expect(await run(REFL, 'pass', '(I)V', [middle])).toMatch(new RegExp(`^java\\.lang\\.VerifyError: z\\.Refl\\.c\\(Ljava/lang/Object;\\)V given ${middle}`));
+      // to a bytecode method, with a continuation for a throw: the continuation takes the VerifyError
+      expect(await run(REFL, 'passTo', '(I)I', [middle])).toBe('returned 2');
+    }
     expect(counted()).toBe(n);
     expect(await run(REFL, 'passTo', '(I)I', [0])).toBe('returned 1');
     expect(counted()).toBe(n + 1);
+  });
+
+  it('that are no object in an array a collection sees first end the run with the heap found corrupt (stress), else VerifyError', async () => {
+    // an interior pointer stored by aastore, and a value past the heap put in the element as a forged store would,
+    // each left in its array across a slice boundary. Without stress no collection runs before the reflective call,
+    // which throws VerifyError. Under stress one runs at the boundary, finds the element, and stops the run: what a
+    // title sees today when a collection meets a value it made up (only a verifier refusing the store prevents it).
+    const interior = interiorPointer();
+    const outside = await arrayHolding(0);
+    const past = top() + (1 << 20);
+    onTestFinished(() => setRefAt(outside, 0, null));
+    if (STRESS) {
+      // the collection at the end of the storing call's slice already meets the element: the array never comes back,
+      // and the heap is not to be trusted after (this test is the file's last)
+      const n = counted();
+      await expect(arrayHolding(interior)).rejects.toThrow(/is not a live object: the heap is corrupt/);
+      expect(counted()).toBe(n);
+      return;
+    }
+    const stored = await arrayHolding(interior);
+    onTestFinished(() => setRefAt(stored, 0, null));
+    expect(U32[(stored + 16) >>> 2]).toBe(interior);
+    setRefAt(outside, 0, past as never);
+    for (const via of ['viaMethod', 'viaCtor']) {
+      for (const [label, holder, v] of [['an interior pointer', stored, interior], ['a value past the heap', outside, past]] as const) {
+        const n = counted();
+        const before = hash(HEADER);
+        const text = await run(REFL, via, '([Ljava/lang/Object;)Ljava/lang/Object;', [holder]);
+        expect(text, `${via}, ${label}`).toMatch(verifyError(v));
+        expect(text, `${via}, ${label}`).not.toMatch(/InvocationTargetException/);
+        expect(counted(), `${via}, ${label}`).toBe(n);
+        expect(hash(HEADER), `${via}, ${label}`).toBe(before);
+      }
+    }
   });
 });
