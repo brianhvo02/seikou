@@ -1,5 +1,6 @@
 /*
- * The BD-J graphics plane: a SharedArrayBuffer the BD-J worker draws into and the engine worker reads.
+ * The BD-J graphics plane: a SharedArrayBuffer the BD-J worker draws into and the engine worker reads (on a native host,
+ * which runs both on one thread, a buffer over memory the host maps, which the C module's plane copy may write).
  *
  * updateGraphic is ported from libbluray, src/libbluray/bdj/native/org_videolan_Libbluray.c
  * (Java_org_videolan_Libbluray_updateGraphicN and _updateGraphic, the application-allocated buffer path) and
@@ -15,6 +16,7 @@
 
 import { PLANE_HEIGHT, PLANE_WIDTH } from '@seikou/engine/bdj-provider';
 import type { GraphicsPlaneReaderLike, PlaneRect } from '@seikou/engine/bdj-types';
+import type { PlaneRowsCopy } from './jvm/native/kernels';
 export type { PlaneRect } from '@seikou/engine/bdj-types';
 
 /** The plane's fixed size (bdj-provider.ts): the largest BD-J graphics configuration. A smaller plane keeps its pixels at the top left. */
@@ -43,24 +45,42 @@ const PIXELS = PLANE_WIDTH * PLANE_HEIGHT;
 const READER_LOCK_MS = 0;
 
 /**
+ * The plane buffer's layout, for a host that makes the buffer itself (a native host maps the plane's memory and hands
+ * it to the C plane copy): `headerBytes` of header, then `width` × `height` Int32 ARGB pixels, row-major, a row `width`
+ * pixels apart.
+ */
+export const PLANE_LAYOUT = { headerBytes: HEADER_BYTES, width: PLANE_WIDTH, height: PLANE_HEIGHT } as const;
+
+/**
  * A new plane buffer: the header (lock free, closed at 0 × 0, nothing dirty) and PLANE_WIDTH × PLANE_HEIGHT
  * transparent ARGB pixels, about 8 MB in all. The engine worker creates it and sends it to the BD-J worker at boot.
  */
 export function createGraphicsPlane(): SharedArrayBuffer {
   const buffer = new SharedArrayBuffer(HEADER_BYTES + PIXELS * 4);
+  initGraphicsPlane(buffer);
+  return buffer;
+}
+
+/**
+ * Writes a new plane's header defaults (nothing dirty) into `buffer`, a buffer of PLANE_LAYOUT's size that is zero, as a
+ * new one is (lock free, closed at 0 × 0, transparent pixels): for a host that makes the plane's memory itself. On one
+ * thread (a native host's) the buffer may be a plain ArrayBuffer: the writer and the reader then never find the lock
+ * held, so the lock's Atomics.wait, which only a shared buffer allows, is never reached.
+ */
+export function initGraphicsPlane(buffer: ArrayBufferLike): void {
+  if (buffer.byteLength < HEADER_BYTES + PIXELS * 4) throw new Error(`a graphics plane needs ${HEADER_BYTES + PIXELS * 4} bytes, not ${buffer.byteLength}`);
   const h = new Int32Array(buffer, 0, HEADER_WORDS);
   h[DIRTY_X0] = PLANE_WIDTH;
   h[DIRTY_Y0] = PLANE_HEIGHT;
   h[DIRTY_X1] = -1;
   h[DIRTY_Y1] = -1;
-  return buffer;
 }
 
 class PlaneViews {
   protected readonly header: Int32Array;
   protected readonly pixels: Int32Array;
 
-  constructor(readonly buffer: SharedArrayBuffer) {
+  constructor(readonly buffer: ArrayBufferLike) {
     this.header = new Int32Array(buffer, 0, HEADER_WORDS);
     this.pixels = new Int32Array(buffer, HEADER_BYTES, PIXELS);
   }
@@ -119,34 +139,43 @@ export class GraphicsPlaneWriter extends PlaneViews {
   /**
    * BD_ARGB_OVERLAY_DRAW with the copy into the application's buffer that precedes it: rows y0..y1, columns x0..x1
    * (inclusive) of `argb`, whose rows are `stride` pixels apart, to the same place in the plane. Clipped to the plane.
+   * With `copy` (a native host's C copy of the same array, kernels.ts planeRowsCopy) the rows are copied by it, and its
+   * count of opaque pixels is taken; when it answers null, having written nothing, the loop here copies them.
    */
-  draw(argb: Int32Array, stride: number, x0: number, y0: number, x1: number, y1: number): void {
+  draw(argb: Int32Array, stride: number, x0: number, y0: number, x1: number, y1: number, copy?: PlaneRowsCopy): void {
     const cx0 = Math.max(0, x0);
     const cy0 = Math.max(0, y0);
     const cx1 = Math.min(PLANE_WIDTH - 1, x1);
     const cy1 = Math.min(PLANE_HEIGHT - 1, y1);
     if (cx1 < cx0 || cy1 < cy0) return;
     this.held(() => {
-      const px = this.pixels;
-      const n = cx1 - cx0 + 1;
-      let opaque = 0;
-      for (let y = cy0; y <= cy1; y++) {
-        const src = y * stride + cx0;
-        if (src < 0 || src + n > argb.length) break; // GetIntArrayRegion's ArrayIndexOutOfBoundsException ends the copy
-        const dst = y * PLANE_WIDTH + cx0;
-        for (let i = 0; i < n; i++) {
-          const v = argb[src + i]!;
-          const was = px[dst + i]!;
-          if ((v ^ was) >>> 24 !== 0) opaque += (v >>> 24 !== 0 ? 1 : 0) - (was >>> 24 !== 0 ? 1 : 0);
-          px[dst + i] = v;
-        }
-      }
+      const counted = copy?.(stride, cx0, cy0, cx1, cy1) ?? null;
+      const opaque = counted ?? this.copyRows(argb, stride, cx0, cy0, cx1, cy1);
       Atomics.add(this.header, OPAQUE, opaque);
       this.px0 = Math.min(this.px0, cx0);
       this.py0 = Math.min(this.py0, cy0);
       this.px1 = Math.max(this.px1, cx1);
       this.py1 = Math.max(this.py1, cy1);
     });
+  }
+
+  /** draw's copy in TypeScript (the rectangle clipped): the change in the count of opaque pixels. */
+  private copyRows(argb: Int32Array, stride: number, cx0: number, cy0: number, cx1: number, cy1: number): number {
+    const px = this.pixels;
+    const n = cx1 - cx0 + 1;
+    let opaque = 0;
+    for (let y = cy0; y <= cy1; y++) {
+      const src = y * stride + cx0;
+      if (src < 0 || src + n > argb.length) break; // GetIntArrayRegion's ArrayIndexOutOfBoundsException ends the copy
+      const dst = y * PLANE_WIDTH + cx0;
+      for (let i = 0; i < n; i++) {
+        const v = argb[src + i]!;
+        const was = px[dst + i]!;
+        if ((v ^ was) >>> 24 !== 0) opaque += (v >>> 24 !== 0 ? 1 : 0) - (was >>> 24 !== 0 ? 1 : 0);
+        px[dst + i] = v;
+      }
+    }
+    return opaque;
   }
 
   /** BD_ARGB_OVERLAY_FLUSH: what was drawn since the last flush becomes the reader's. */
@@ -197,7 +226,7 @@ export class GraphicsPlaneWriter extends PlaneViews {
 /**
  * Java_org_videolan_Libbluray_updateGraphicN → _updateGraphic → bdpriv_bdj_osd_cb, with the plane as the
  * application-allocated buffer: no image means open (w, h > 0) or close; an image's dirty rectangle x0..y1 (inclusive)
- * is copied, clipped to the buffer, then drawn and flushed.
+ * is copied, clipped to the buffer, then drawn and flushed. `copy` is draw's: a native host's C copy of the same array.
  */
 export function updateGraphic(
   plane: GraphicsPlaneWriter,
@@ -208,6 +237,7 @@ export function updateGraphic(
   y0: number,
   x1: number,
   y1: number,
+  copy?: PlaneRowsCopy,
 ): void {
   /* nothing to draw ? */
   if (argb && (x1 < x0 || y1 < y0 || (x1 | y1) < 0)) return;
@@ -225,7 +255,7 @@ export function updateGraphic(
     if (x1 >= PLANE_WIDTH) x1 = PLANE_WIDTH - 1;
     /* no changed pixels ? */
     if (x1 < x0 || y1 < y0) return;
-    plane.draw(argb, width, x0, y0, x1, y1);
+    plane.draw(argb, width, x0, y0, x1, y1, copy);
     plane.flush();
   } finally {
     plane.unlock();
@@ -346,7 +376,7 @@ export class GraphicsPlaneReader extends PlaneViews implements GraphicsPlaneRead
  * GraphicsPlaneReader.hash without taking the lock, for a caller that holds it already (the writer at a flush): FNV-1a
  * 32 over the plane's ARGB words, as tools/bdj-trace prints it.
  */
-export function planeHash(buffer: SharedArrayBuffer): string {
+export function planeHash(buffer: ArrayBufferLike): string {
   const px = new Int32Array(buffer, HEADER_BYTES, PIXELS);
   let h = 0x811c9dc5;
   for (let i = 0; i < PIXELS; i++) {

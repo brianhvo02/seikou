@@ -16,7 +16,7 @@ import type { NativeResult } from '../interpreter';
 import { externalName, retrying } from '../loader';
 import type { JClass, JField } from '../loader';
 import type { Jvm } from '../jvm';
-import { arrayLength, bytes as byteArrayView, elements, getStatic, getValue, isRefArray, monitorOf, nativeData, refAt, setNativeData, setRefAt, setStatic, setValue, classOf } from '../object';
+import { arrayLength, bytes as byteArrayView, elements, getStatic, getValue, monitorOf, nativeData, refAt, setNativeData, setRefAt, setStatic, setValue, classOf } from '../object';
 import { JThread } from '../threads';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
@@ -40,17 +40,43 @@ export function staticFieldBase(jvm: Jvm, cls: JClass): JObject {
   return base;
 }
 
-/** The static field of `cls` in a slot: a static offset is a slot of the class's statics. */
-function staticFieldAt(cls: JClass, slot: number): JField {
+/** The static field of `cls` in a slot (a static offset is a slot of the class's statics), or undefined. */
+function staticFieldAt(cls: JClass, slot: number): JField | undefined {
   for (const f of cls.declaredFields) if (f.isStatic && f.slot === slot) return f;
-  throw new Error(`Unsafe: ${cls.name} has no static field at offset ${slot}`);
+  return undefined;
 }
 
-/** The instance field of an object's class in a slot: an instance offset is the field's slot. */
-function instanceFieldAt(obj: JObject, slot: number): JField {
-  const f = classOf(obj).instanceFields[slot];
-  if (!f) throw new Error(`Unsafe: ${classOf(obj).name} has no field at offset ${slot}`);
-  return f;
+/** Whether `i` is a whole number from 0 up to, not including, `n`. */
+function inRange(i: number, n: number): boolean {
+  return i >>> 0 === i && i < n;
+}
+
+/** Whether a field holds a reference (its descriptor names a class or an array). */
+function holdsRef(f: JField): boolean {
+  const c = f.desc.charCodeAt(0);
+  return c === 0x4c || c === 0x5b; // L [
+}
+
+/**
+ * The refusal of an access outside the object or memory it names, or of a kind the place does not hold (a reference
+ * read or written as a primitive or the other way round): java.lang.InternalError naming Unsafe and the offset.
+ */
+function refused(jvm: Jvm, what: 'offset' | 'address', offset: JValue): ThrowResult {
+  return jvm.throwNew('java/lang/InternalError', `Unsafe: bad ${what} ${String(offset)}`);
+}
+
+/**
+ * The field an access of kind `k` at `slot` of `obj`, of class `cls`, names: an instance field of its class (an
+ * instance offset is the field's slot), or a static field of the class a staticFieldBase object stands for; undefined
+ * when there is none, or when one holds a reference and `k` is not 'L', or the other way round.
+ */
+function fieldAt(obj: JObject, cls: JClass, slot: number, k: Kind): { readonly f: JField; readonly statics: JClass | null } | undefined {
+  const base = nativeData(obj);
+  const statics = base instanceof StaticBase ? base.cls : null;
+  // a negative, fractional or too large slot is no index of the list
+  const f = statics !== null ? staticFieldAt(statics, slot) : cls.instanceFields[slot];
+  if (f === undefined || holdsRef(f) !== (k === 'L')) return undefined;
+  return { f, statics };
 }
 
 /** Off-heap blocks per VM. */
@@ -121,38 +147,59 @@ function byteView(a: JArray): DataView {
   return new DataView(d.buffer, d.byteOffset, d.byteLength);
 }
 
-function get(jvm: Jvm, o: JValue, offset: bigint, k: Kind): JValue {
+/**
+ * The element index an access of kind `k` at `offset` of array `a`, whose component type is `component`, names (a
+ * byte[] or boolean[] read or written as a wider type takes as many bytes from the index on), or -1 when the access
+ * does not lie wholly inside the array's elements, or is a reference access of a primitive array or the other way round.
+ */
+function arrayIndex(a: JArray, component: JClass, offset: JValue, k: Kind): number {
+  const i = Number(offset);
+  const n = arrayLength(a);
+  if (!component.isPrimitive) return k === 'L' && inRange(i, n) ? i : -1;
+  if (k === 'L') return -1;
+  const d = component.descriptor;
+  return inRange(i, SIZES[k] > 1 && (d === 'B' || d === 'Z') ? n - SIZES[k] + 1 : n) ? i : -1;
+}
+
+function get(jvm: Jvm, o: JValue, offset: bigint, k: Kind): JValue | ThrowResult {
   if (o === null) {
-    const b = offHeap(jvm, offset, SIZES[k]);
-    if (!b) throw new Error(`Unsafe: bad address ${offset}`);
+    const b = typeof offset === 'bigint' ? offHeap(jvm, offset, SIZES[k]) : null;
+    if (!b) return refused(jvm, 'address', offset);
     return readView(b.view, b.offset, k);
   }
   const obj = o as JObject;
-  const i = Number(offset);
-  if (classOf(obj).componentType) {
+  // undefined for what is not a Java object (a forged reference to a table, say)
+  const cls = classOf(obj) as JClass | undefined;
+  if (cls === undefined) return refused(jvm, 'offset', offset);
+  if (cls.componentType) {
     const a = obj as JArray;
-    if (isRefArray(a)) return refAt(a, i);
+    const i = arrayIndex(a, cls.componentType, offset, k);
+    if (i < 0) return refused(jvm, 'offset', offset);
+    if (k === 'L') return refAt(a, i);
     const d = elements(a);
     if (d instanceof Int8Array && SIZES[k] > 1) return readView(byteView(a), i, k);
     return d[i]!;
   }
-  const base = nativeData(obj);
-  if (base instanceof StaticBase) return getStatic(base.cls, staticFieldAt(base.cls, i));
-  return getValue(obj, instanceFieldAt(obj, i));
+  const at = fieldAt(obj, cls, Number(offset), k);
+  if (at === undefined) return refused(jvm, 'offset', offset);
+  return at.statics !== null ? getStatic(at.statics, at.f) : getValue(obj, at.f);
 }
 
-function put(jvm: Jvm, o: JValue, offset: bigint, k: Kind, v: JValue): undefined {
+function put(jvm: Jvm, o: JValue, offset: bigint, k: Kind, v: JValue): undefined | ThrowResult {
   if (o === null) {
-    const b = offHeap(jvm, offset, SIZES[k]);
-    if (!b) throw new Error(`Unsafe: bad address ${offset}`);
+    const b = typeof offset === 'bigint' ? offHeap(jvm, offset, SIZES[k]) : null;
+    if (!b) return refused(jvm, 'address', offset);
     writeView(b.view, b.offset, k, v);
     return undefined;
   }
   const obj = o as JObject;
-  const i = Number(offset);
-  if (classOf(obj).componentType) {
+  const cls = classOf(obj) as JClass | undefined;
+  if (cls === undefined) return refused(jvm, 'offset', offset);
+  if (cls.componentType) {
     const a = obj as JArray;
-    if (isRefArray(a)) {
+    const i = arrayIndex(a, cls.componentType, offset, k);
+    if (i < 0) return refused(jvm, 'offset', offset);
+    if (k === 'L') {
       setRefAt(a, i, v as JObject | null);
       return undefined;
     }
@@ -161,16 +208,18 @@ function put(jvm: Jvm, o: JValue, offset: bigint, k: Kind, v: JValue): undefined
     else (d as unknown as JValue[])[i] = v;
     return undefined;
   }
-  const base = nativeData(obj);
-  if (base instanceof StaticBase) setStatic(base.cls, staticFieldAt(base.cls, i), v);
-  else setValue(obj, instanceFieldAt(obj, i), v);
+  const at = fieldAt(obj, cls, Number(offset), k);
+  if (at === undefined) return refused(jvm, 'offset', offset);
+  if (at.statics !== null) setStatic(at.statics, at.f, v);
+  else setValue(obj, at.f, v);
   return undefined;
 }
 
-function cas(jvm: Jvm, o: JValue, offset: JValue, k: Kind, expected: JValue, x: JValue): number {
-  if (get(jvm, o, offset as bigint, k) !== expected) return 0;
-  put(jvm, o, offset as bigint, k, x);
-  return 1;
+function cas(jvm: Jvm, o: JValue, offset: JValue, k: Kind, expected: JValue, x: JValue): number | ThrowResult {
+  const now = get(jvm, o, offset as bigint, k);
+  if (now instanceof ThrowResult) return now;
+  if (now !== expected) return 0;
+  return put(jvm, o, offset as bigint, k, x) ?? 1;
 }
 
 /** A field's offset is its slot in the object's fields or the class's statics. */
@@ -258,14 +307,24 @@ export function registerUnsafeNatives(table: NativeTable): void {
       return undefined;
     },
     'sun/misc/Unsafe.setMemory(Ljava/lang/Object;JJB)V': (ctx, _self, o, off, bytes, value) => {
-      for (let i = 0n; i < (bytes as bigint); i++) put(ctx.jvm, o, (off as bigint) + i, 'B', value);
+      for (let i = 0n; i < (bytes as bigint); i++) {
+        const r = put(ctx.jvm, o, (off as bigint) + i, 'B', value);
+        if (r !== undefined) return r;
+      }
       return undefined;
     },
     'sun/misc/Unsafe.copyMemory(Ljava/lang/Object;JLjava/lang/Object;JJ)V': (ctx, _self, src, so, dst, d0, bytes) => {
       const n = Number(bytes as bigint);
       const tmp: JValue[] = [];
-      for (let i = 0; i < n; i++) tmp.push(get(ctx.jvm, src, (so as bigint) + BigInt(i), 'B'));
-      for (let i = 0; i < n; i++) put(ctx.jvm, dst, (d0 as bigint) + BigInt(i), 'B', tmp[i]!);
+      for (let i = 0; i < n; i++) {
+        const v = get(ctx.jvm, src, (so as bigint) + BigInt(i), 'B');
+        if (v instanceof ThrowResult) return v;
+        tmp.push(v);
+      }
+      for (let i = 0; i < n; i++) {
+        const r = put(ctx.jvm, dst, (d0 as bigint) + BigInt(i), 'B', tmp[i]!);
+        if (r !== undefined) return r;
+      }
       return undefined;
     },
     'sun/misc/Unsafe.ensureClassInitialized(Ljava/lang/Class;)V': (ctx, _self, c) => {
@@ -290,8 +349,15 @@ export function registerUnsafeNatives(table: NativeTable): void {
       loader,
       pd,
     ) => {
+      if (b === null) return ctx.jvm.throwNew('java/lang/NullPointerException');
       const data = byteArrayView(b as JArray);
-      const bytes = new Uint8Array(data.buffer, data.byteOffset + (off as number), len as number).slice();
+      const start = off as number;
+      const count = len as number;
+      // the bytes must lie inside the array, as GetByteArrayRegion requires
+      if (!inRange(start, data.length + 1) || !inRange(count, data.length - start + 1)) {
+        return ctx.jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException', `Unsafe: bad offset ${start} or length ${count}`);
+      }
+      const bytes = new Uint8Array(data.buffer, data.byteOffset + start, count).slice();
       const internal = name === null ? ctx.jvm.loader.className(bytes) : internalName(jsStr(ctx.jvm, name));
       return retrying(() => ctx.jvm.mirror(ctx.jvm.loader.define(internal, bytes, loader as JObject | null, pd as JObject | null)));
     },

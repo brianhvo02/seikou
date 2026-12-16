@@ -18,6 +18,12 @@ const newJvm = (): Jvm => {
   return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {} });
 };
 
+/** A JVM the TypeScript interpreter runs whatever the environment asks: for what only that interpreter keeps (t.frames). */
+const tsJvm = (): Jvm => {
+  const clock = new VirtualClock();
+  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native: null });
+};
+
 /** Defines a class `T` with one static method `m` and calls it. */
 async function run1(desc: string, code: AsmMethod['code'], maxLocals?: number): Promise<unknown> {
   const jvm = newJvm();
@@ -120,7 +126,7 @@ describe('conversions', () => {
 
 describe('time slice', () => {
   it('execute returns budget on a spinning thread and keeps its place', () => {
-    const jvm = newJvm();
+    const jvm = tsJvm();
     jvm.loader.define('S', assembleClass('S', [{ name: 'spin', desc: '()V', code: [0xa7, 0, 0] }]), null, null);
     const t = jvm.threads.spawn(null, jvm.loader.loadBoot('S')!.methods.get('spin()V')!, []);
     expect(execute(jvm, t, 1000)).toBe('budget');
@@ -134,6 +140,11 @@ describe('quick forms', () => {
   const INSTANCE = 0x0001;
   const quickOp = (jvm: Jvm, cls: string, name: string, desc: string, pc: number): number =>
     jvm.loader.loadBoot(cls)!.findMethod(name, desc)!.quick![pc]!;
+  /**
+   * Whether the TypeScript interpreter runs `jvm`'s threads, so that its own quick forms and in-place calls are there
+   * to look at; what Java sees is checked whichever runs them.
+   */
+  const inTypeScript = (jvm: Jvm): boolean => !jvm.onLoop;
 
   /** A with an int and a long field and f() = 1; B extends A with f() = 2 and a call of A's f through invokespecial. */
   function defineShapes(jvm: Jvm): void {
@@ -165,9 +176,9 @@ describe('quick forms', () => {
       await jvm.callStatic('A', 'set', '(LA;)V', [a]);
       expect(await jvm.callStatic('A', 'wide', '(LA;J)J', [a, 2n ** 40n + BigInt(i), null])).toBe(2n ** 40n + BigInt(i));
     }
-    expect(quickOp(jvm, 'A', 'get', '(LA;)I', 1)).toBeGreaterThanOrEqual(0x100);
-    expect(quickOp(jvm, 'A', 'set', '(LA;)V', 3)).toBeGreaterThanOrEqual(0x100);
-    expect(quickOp(jvm, 'A', 'wide', '(LA;J)J', 2)).toBeGreaterThanOrEqual(0x100);
+    if (inTypeScript(jvm)) expect(quickOp(jvm, 'A', 'get', '(LA;)I', 1)).toBeGreaterThanOrEqual(0x100);
+    if (inTypeScript(jvm)) expect(quickOp(jvm, 'A', 'set', '(LA;)V', 3)).toBeGreaterThanOrEqual(0x100);
+    if (inTypeScript(jvm)) expect(quickOp(jvm, 'A', 'wide', '(LA;J)J', 2)).toBeGreaterThanOrEqual(0x100);
     await expect(jvm.callStatic('A', 'get', '(LA;)I', [null])).rejects.toThrow('java.lang.NullPointerException');
     await expect(jvm.callStatic('A', 'set', '(LA;)V', [null])).rejects.toThrow('java.lang.NullPointerException');
     await expect(jvm.callStatic('A', 'wide', '(LA;J)J', [null, 1n, null])).rejects.toThrow('java.lang.NullPointerException');
@@ -216,10 +227,10 @@ describe('quick forms', () => {
         expect(await jvm.callStatic('K', `sget${n}`, `()${d}`)).toBe(v);
       }
       const arg = wide ? [value, null] : [value];
-      expect(quickOp(jvm, 'K', `get${n}`, `(LK;)${d}`, 1)).toBe(qGet);
-      expect(quickOp(jvm, 'K', `set${n}`, `(LK;${d})V`, 2)).toBe(qPut);
-      expect(quickOp(jvm, 'K', `sget${n}`, `()${d}`, 0)).toBe(qSget);
-      expect(quickOp(jvm, 'K', `sput${n}`, `(${d})V`, 1)).toBe(qSput);
+      if (inTypeScript(jvm)) expect(quickOp(jvm, 'K', `get${n}`, `(LK;)${d}`, 1)).toBe(qGet);
+      if (inTypeScript(jvm)) expect(quickOp(jvm, 'K', `set${n}`, `(LK;${d})V`, 2)).toBe(qPut);
+      if (inTypeScript(jvm)) expect(quickOp(jvm, 'K', `sget${n}`, `()${d}`, 0)).toBe(qSget);
+      if (inTypeScript(jvm)) expect(quickOp(jvm, 'K', `sput${n}`, `(${d})V`, 1)).toBe(qSput);
       await expect(jvm.callStatic('K', `get${n}`, `(LK;)${d}`, [null])).rejects.toThrow('java.lang.NullPointerException');
       await expect(jvm.callStatic('K', `set${n}`, `(LK;${d})V`, [null, ...arg])).rejects.toThrow('java.lang.NullPointerException');
     }
@@ -237,8 +248,8 @@ describe('quick forms', () => {
       expect(await jvm.callStatic('A', 'call', '(LA;)I', [b])).toBe(2);
       expect(await jvm.callStatic('B', 'superF', '(LB;)I', [b])).toBe(1);
     }
-    expect(quickOp(jvm, 'A', 'call', '(LA;)I', 1)).toBeGreaterThanOrEqual(0x100);
-    expect(quickOp(jvm, 'B', 'superF', '(LB;)I', 1)).toBeGreaterThanOrEqual(0x100);
+    if (inTypeScript(jvm)) expect(quickOp(jvm, 'A', 'call', '(LA;)I', 1)).toBeGreaterThanOrEqual(0x100);
+    if (inTypeScript(jvm)) expect(quickOp(jvm, 'B', 'superF', '(LB;)I', 1)).toBeGreaterThanOrEqual(0x100);
     await expect(jvm.callStatic('A', 'call', '(LA;)I', [null])).rejects.toThrow('java.lang.NullPointerException');
     await expect(jvm.callStatic('B', 'superF', '(LB;)I', [null])).rejects.toThrow('java.lang.NullPointerException');
   });
@@ -264,9 +275,9 @@ describe('quick forms', () => {
     expect(await jvm.callStatic('U', 'bump', '()I')).toBe(9);
     expect(await jvm.callStatic('U', 'get', '()I')).toBe(9);
     expect(await jvm.callStatic('U', 'inits', '()I')).toBe(1);
-    expect(quickOp(jvm, 'U', 'five', '()I', 0)).toBeGreaterThanOrEqual(0x100);
-    expect(quickOp(jvm, 'U', 'get', '()I', 0)).toBeGreaterThanOrEqual(0x100);
-    expect(quickOp(jvm, 'U', 'bump', '()I', 5)).toBeGreaterThanOrEqual(0x100);
+    if (inTypeScript(jvm)) expect(quickOp(jvm, 'U', 'five', '()I', 0)).toBeGreaterThanOrEqual(0x100);
+    if (inTypeScript(jvm)) expect(quickOp(jvm, 'U', 'get', '()I', 0)).toBeGreaterThanOrEqual(0x100);
+    if (inTypeScript(jvm)) expect(quickOp(jvm, 'U', 'bump', '()I', 5)).toBeGreaterThanOrEqual(0x100);
   });
 
   it('a static access whose class fails to initialise is never quickened', async () => {
@@ -278,7 +289,7 @@ describe('quick forms', () => {
     jvm.loader.define('U', assembleClass('U', [{ name: 'get', desc: '()I', code: [GETSTATIC, { c: ['field', 'Bad', 'x', 'I'] }, IRETURN] }]), null, null);
     await expect(jvm.callStatic('U', 'get', '()I')).rejects.toThrow(/ExceptionInInitializerError/);
     await expect(jvm.callStatic('U', 'get', '()I')).rejects.toThrow('java.lang.NoClassDefFoundError');
-    expect(quickOp(jvm, 'U', 'get', '()I', 0)).toBe(GETSTATIC);
+    if (inTypeScript(jvm)) expect(quickOp(jvm, 'U', 'get', '()I', 0)).toBe(GETSTATIC);
   });
 
   it('a plain call made in place passes wide arguments and returns wide values like the first, slower one', async () => {
@@ -289,7 +300,7 @@ describe('quick forms', () => {
       { name: 'go', desc: '()J', code: [ICONST_2, LDC2_W, { c: ['long', 2n ** 40n] }, INVOKESTATIC, { c: ['method', 'W', 'add', '(IJ)J'] }, LRETURN] },
     ]), null, null);
     for (let i = 0; i < 3; i++) expect(await jvm.callStatic('W', 'go', '()J')).toBe(2n ** 40n + 2n);
-    expect(jvm.loader.loadBoot('W')!.findMethod('add', '(IJ)J')!.plain).toBe(true);
+    if (inTypeScript(jvm)) expect(jvm.loader.loadBoot('W')!.findMethod('add', '(IJ)J')!.plain).toBe(true);
   });
 
   it('an exception from a callee entered in place reaches the caller\'s handler with a clean stack', async () => {

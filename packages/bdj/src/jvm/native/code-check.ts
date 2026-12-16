@@ -246,8 +246,22 @@ export function fieldSlots(d: string): number | null {
   return f !== null && f.end === d.length ? f.slots : null;
 }
 
+/** descriptorSlots' answers by descriptor: a class's methods name the same few descriptors many times over. */
+const slotsByDescriptor = new Map<string, { readonly args: number; readonly ret: number } | null>();
+
 /** A method descriptor's argument slots (no receiver) and return slots (0 for V); null when `d` is not one. */
-export function descriptorSlots(d: string): { args: number; ret: number } | null {
+export function descriptorSlots(d: string): { readonly args: number; readonly ret: number } | null {
+  let slots = slotsByDescriptor.get(d);
+  if (slots === undefined) {
+    slots = parseDescriptorSlots(d);
+    // bounded, so that a disc's made-up descriptors cannot grow it for ever
+    if (slotsByDescriptor.size >= 16384) slotsByDescriptor.clear();
+    slotsByDescriptor.set(d, slots);
+  }
+  return slots;
+}
+
+function parseDescriptorSlots(d: string): { args: number; ret: number } | null {
   if (d.charCodeAt(0) !== 0x28) return null; // (
   let i = 1;
   let args = 0;
@@ -347,6 +361,8 @@ class Handlers {
   /** Enters, in exception-table order, every handler not entered yet whose range covers `at`. */
   enter(at: number, reach: (to: number, depth: number) => void): void {
     const { tree, size, starts, found, stack } = this;
+    // every handler entered, or none not entered covering `at`: nothing to search
+    if (tree[1]! <= at) return;
     // the handlers that start at or before `at`: the first `limit` in start order
     let lo = 0;
     let hi = starts.length;
@@ -384,6 +400,33 @@ class Handlers {
   }
 }
 
+/* The constant kinds each instruction takes, and the names its rejections give. */
+const LDC_TAGS: readonly string[] = ['int', 'float', 'string', 'class', 'mtype', 'mhandle'];
+const LDC2_TAGS: readonly string[] = ['long', 'double'];
+const CLASS_TAGS: readonly string[] = ['class'];
+const FIELD_TAGS: readonly string[] = ['fieldref'];
+const FIELD_NAMES: readonly string[] = ['getstatic', 'putstatic', 'getfield', 'putfield'];
+const INVOKE_NAMES: readonly string[] = ['invokevirtual', 'invokespecial', 'invokestatic', 'invokeinterface', 'invokedynamic'];
+const FIELD_WHAT: readonly string[] = FIELD_NAMES.map((n) => `a field for ${n}`);
+const INVOKE_WHAT: readonly string[] = INVOKE_NAMES.map((n) => `a method for ${n}`);
+const INVOKE_TAGS: readonly (readonly string[])[] = [['methodref'], ['methodref', 'imethodref'], ['methodref', 'imethodref'], ['imethodref'], ['indy']];
+
+/** The per-pc arrays of a check, kept for the next one (a check never runs inside another): grown, never shrunk. */
+const scratch = { start: new Uint8Array(0), pops: new Int32Array(0), pushes: new Int32Array(0), lengths: new Int32Array(0), depth: new Int32Array(0) };
+
+/** Whether instruction `op` may go somewhere other than the next instruction by a branch, a jsr or a switch (branches' cases). */
+const branchesFrom = (op: number): boolean => (op >= 0x99 && op <= 0xab) || (op >= 0xc6 && op <= 0xcb);
+
+/** Makes the scratch arrays room for code of `n` bytes. */
+function grow(n: number): void {
+  const size = Math.max(n, 2 * scratch.start.length, 1024);
+  scratch.start = new Uint8Array(size);
+  scratch.pops = new Int32Array(size);
+  scratch.pushes = new Int32Array(size);
+  scratch.lengths = new Int32Array(size);
+  scratch.depth = new Int32Array(size);
+}
+
 function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
   const { code, maxStack, maxLocals, handlers, cp } = input;
   const n = code.length;
@@ -403,9 +446,13 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
   const hooked = input.hookedGotos;
 
   // pass 1: instructions, their operands, locals and constants; each start's pops and pushes
-  const start = new Uint8Array(n);
-  const pops = new Int32Array(n);
-  const pushes = new Int32Array(n);
+  if (scratch.start.length < n) grow(n);
+  // scratch kept between checks: start cleared here; pops, pushes and lengths are read only at starts, each written first
+  const start = scratch.start;
+  start.fill(0, 0, n);
+  const pops = scratch.pops;
+  const pushes = scratch.pushes;
+  const lengths = scratch.lengths;
   const afterJsr: number[] = [];
   const local = (pc: number, index: number, slots: number): void => {
     if (index + slots > maxLocals) fail(`pc ${pc}: local ${index}${slots === 2 ? ' (two slots)' : ''} past max_locals ${maxLocals}`);
@@ -479,16 +526,16 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
     else if (op >= 0xac && op <= 0xb1) {
       if (op !== returns) wrongReturns.push(pc);
     } else if (op === 0x12 || op === 0x13) {
-      constant(pc, op === 0x12 ? u1(pc + 1) : u2(pc + 1), 'one ldc loads', ['int', 'float', 'string', 'class', 'mtype', 'mhandle']);
+      constant(pc, op === 0x12 ? u1(pc + 1) : u2(pc + 1), 'one ldc loads', LDC_TAGS);
       pop = 0;
       push = 1;
     } else if (op === 0x14) {
-      constant(pc, u2(pc + 1), 'one ldc2_w loads', ['long', 'double']);
+      constant(pc, u2(pc + 1), 'one ldc2_w loads', LDC2_TAGS);
       pop = 0;
       push = 2;
     } else if (op >= 0xb2 && op <= 0xb5) {
-      const names = ['getstatic', 'putstatic', 'getfield', 'putfield'];
-      const ref = constant(pc, u2(pc + 1), `a field for ${names[op - 0xb2]}`, ['fieldref']) as { nat: number };
+      const names = FIELD_NAMES;
+      const ref = constant(pc, u2(pc + 1), FIELD_WHAT[op - 0xb2]!, FIELD_TAGS) as { nat: number };
       const slots = fieldSlots(natDesc(pc, ref.nat));
       if (slots === null) fail(`pc ${pc}: bad descriptor for ${names[op - 0xb2]}`);
       const receiver = op >= 0xb4 ? 1 : 0;
@@ -496,9 +543,9 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
       pop = receiver + (op === 0xb3 || op === 0xb5 ? value : 0);
       push = op === 0xb2 || op === 0xb4 ? value : 0;
     } else if (op >= 0xb6 && op <= 0xba) {
-      const names = ['invokevirtual', 'invokespecial', 'invokestatic', 'invokeinterface', 'invokedynamic'];
-      const tags = [['methodref'], ['methodref', 'imethodref'], ['methodref', 'imethodref'], ['imethodref'], ['indy']][op - 0xb6]!;
-      const ref = constant(pc, u2(pc + 1), `a method for ${names[op - 0xb6]}`, tags) as { nat: number };
+      const names = INVOKE_NAMES;
+      const tags = INVOKE_TAGS[op - 0xb6]!;
+      const ref = constant(pc, u2(pc + 1), INVOKE_WHAT[op - 0xb6]!, tags) as { nat: number };
       const slots = descriptorSlots(natDesc(pc, ref.nat));
       if (slots === null) fail(`pc ${pc}: bad descriptor for ${names[op - 0xb6]}`);
       pop = slots!.args + (op === 0xb8 || op === 0xba ? 0 : 1);
@@ -506,12 +553,12 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
       if (op === 0xb9 && (u1(pc + 3) !== pop || u1(pc + 4) !== 0)) fail(`pc ${pc}: invokeinterface with count ${u1(pc + 3)} and ${u1(pc + 4)} for ${pop} argument slots`);
       if (op === 0xba && (u1(pc + 3) !== 0 || u1(pc + 4) !== 0)) fail(`pc ${pc}: invokedynamic with ${u1(pc + 3)} and ${u1(pc + 4)} where the format has zeros`);
     } else if (op === 0xbb || op === 0xbd || op === 0xc0 || op === 0xc1) {
-      constant(pc, u2(pc + 1), `a class for ${op === 0xbb ? 'new' : op === 0xbd ? 'anewarray' : op === 0xc0 ? 'checkcast' : 'instanceof'}`, ['class']);
+      constant(pc, u2(pc + 1), op === 0xbb ? 'a class for new' : op === 0xbd ? 'a class for anewarray' : op === 0xc0 ? 'a class for checkcast' : 'a class for instanceof', CLASS_TAGS);
     } else if (op === 0xbc) {
       const type = u1(pc + 1);
       if (type < 4 || type > 11) fail(`pc ${pc}: newarray of type ${type}`);
     } else if (op === 0xc5) {
-      constant(pc, u2(pc + 1), 'a class for multianewarray', ['class']);
+      constant(pc, u2(pc + 1), 'a class for multianewarray', CLASS_TAGS);
       const dims = u1(pc + 3);
       if (dims === 0) fail(`pc ${pc}: multianewarray of 0 dimensions`);
       pop = dims;
@@ -520,6 +567,7 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
       afterJsr.push(pc + length);
     }
     start[pc] = 1;
+    lengths[pc] = length;
     pops[pc] = pop;
     pushes[pc] = push;
     last = pc;
@@ -549,7 +597,8 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
       for (let i = 0, k = s4(p + 4); i < k; i++) visit(target(at, at + s4(p + 12 + 8 * i)));
     }
   };
-  for (let at = 0; at < n; at++) if (start[at] === 1) branches(at, () => {});
+  const none = (): void => {};
+  for (let at = 0; at < n; at += lengths[at]!) if (branchesFrom(u1(at))) branches(at, none);
   handlers.forEach((h, i) => {
     const onStart = (pcAt: number): boolean => pcAt >= 0 && pcAt < n && start[pcAt] === 1;
     const where = (what: string, v: number): string => `handler ${i}: ${what} ${v} ${v < 0 || v > n || (what !== 'end' && v === n) ? 'outside the code' : 'not on an instruction boundary'}`;
@@ -561,7 +610,8 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
 
   // pass 3: depths over reachable code
   const enterable = handlers.length === 0 ? null : new Handlers(handlers);
-  const depth = new Int32Array(n).fill(-1);
+  const depth = scratch.depth;
+  depth.fill(-1, 0, n);
   const work: number[] = [];
   const reach = (to: number, d: number): void => {
     if (d > maxStack) fail(`pc ${to}: depth ${d} past max_stack ${maxStack}`);
@@ -573,6 +623,8 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
       fail(`depths disagree at pc ${to}: ${had} and ${d}`);
     }
   };
+  let outDepth = 0;
+  const reachOut = (to: number): void => reach(to, outDepth);
   reach(0, 0);
   while (work.length > 0) {
     const at = work.pop()!;
@@ -583,13 +635,14 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
     if (out > maxStack) fail(`pc ${at}: depth ${out} past max_stack ${maxStack}`);
     if (enterable !== null) enterable.enter(at, reach);
     const op = u1(at);
-    branches(at, (to) => reach(to, out));
+    if (branchesFrom(op)) {
+      outDepth = out;
+      branches(at, reachOut);
+    }
     if (op === 0xa9 || (op === 0xc4 && u1(at + 1) === 0xa9)) {
       for (const to of afterJsr) reach(to, out);
     } else if (!isEnd(op) && op !== 0xa8 && op !== 0xc9) {
-      let next = at + 1;
-      while (next < n && start[next] === 0) next++;
-      reach(next, out);
+      reach(at + lengths[at]!, out);
     }
   }
 

@@ -15,7 +15,7 @@
  */
 
 import type { NativeTable } from '@seikou/bdj/jvm/natives/index';
-import { colorModelIntrinsics, directRGB } from './color-model';
+import { colorModelIntrinsics, directRGB, directShifts } from './color-model';
 import { jarTextIntrinsics, jarTextLoopHooks } from './jar-text';
 import { pngLoopHooks } from './png-rows';
 import { arrayListIntrinsics } from './array-list';
@@ -31,4 +31,5 @@ export function registerClassLibraryIntrinsics(table: NativeTable): void {
   table.hookLoops(jarTextLoopHooks);
   table.helpers.rectangleIntersection = rectangleIntersection;
   table.helpers.pixelConverters.set('java/awt/image/DirectColorModel', directRGB);
+  table.helpers.pixelShifts.set('java/awt/image/DirectColorModel', directShifts);
 }

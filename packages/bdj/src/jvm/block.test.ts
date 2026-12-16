@@ -171,7 +171,7 @@ describe('Block', () => {
   });
 
   it('rounds the maximum down to a multiple of 8', () => {
-    const max = HEAP_HEADER_BYTES + 4096;
+    const max = HEAP_HEADER_BYTES + 32768;
     const b = new Block({ initialBytes: 64, maxBytes: max + 1 });
     expect(b.alloc(max + 1)).toBe(0);
     let n = 0;
@@ -197,7 +197,7 @@ describe('Block', () => {
   });
 
   it('walks every live allocation in order, and lets the walk free the one it is given', () => {
-    const b = new Block({ initialBytes: 64, maxBytes: 1 << 20 });
+    const b = new Block({ initialBytes: 64, maxBytes: 1 << 21 });
     const next = rng(777);
     const live = new Map<number, number>();
     for (let i = 0; i < 2000; i++) {

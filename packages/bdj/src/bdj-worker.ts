@@ -20,7 +20,8 @@ import { BdjError } from './errors';
 import type { FreeType } from '@seikou/engine/fonts/freetype';
 import type { NativeTable } from './jvm/natives/index';
 import { GraphicsPlaneReader, GraphicsPlaneWriter } from './graphics-plane';
-import { BdjRuntime } from './runtime';
+import { BdjRuntime, runtimeHeapSizes } from './runtime';
+import { moduleForHeap } from './jvm/native/environment';
 import type { BdjRuntimeDeps } from './runtime';
 import { SharedRegisterView } from './shared-registers';
 import { StatusBlockReader } from './status-block';
@@ -192,6 +193,12 @@ export interface BdjWorkerOptions {
   readonly indexedDB?: IDBFactory;
   /** Tests only: BdjRuntimeDeps.jvm, the JVM's heap sizes and collection rate for the collector's stress runs. */
   readonly jvm?: BdjRuntimeDeps['jvm'];
+  /**
+   * The bytes of the C module (packages/bdj/native/bdj.wasm): given them, the worker loads the module at boot, makes
+   * the heap on its memory, and the module's instruction loop runs every Java thread (BdjRuntimeDeps.native).
+   * Without them the TypeScript interpreter runs them.
+   */
+  readonly nativeModule?: BufferSource;
 }
 
 /** Serves one BD-J session over `port`: boot, then title starts, events and call replies in arrival order. */
@@ -393,7 +400,9 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
       if (!store && options.createStore) unkept = true;
       const storeLoading = store ? io.track(loadScopes(store, reads, m.discId)) : Promise.resolve(null);
       planeView = new GraphicsPlaneReader(m.plane);
+      const native = options.nativeModule ? await moduleForHeap(options.nativeModule, runtimeHeapSizes(m.memory)) : undefined;
       rt = new BdjRuntime({
+        ...(native ? { native } : {}),
         disc: reads,
         discId: m.discId,
         classLibrary: m.classLibrary,

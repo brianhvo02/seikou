@@ -21,14 +21,17 @@ import { JavaThrowable } from './values';
 import type { JArray, JObject, JValue } from './values';
 import type { Vfs } from './vfs';
 import { classOf, getStatic, getValue, nativeData, setNativeData, setRef, setRefAt, setValue } from './object';
-import { addJvm, atSafePoint, collectNow, configureHeap, heapStats, removeJvm, setStress } from './store';
+import { addJvm, atSafePoint, collectNow, collectorStats, configureHeap, heapStats, removeJvm, setCollectorMode, setStress } from './store';
 import type { HeapSizes } from './store';
 import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 import type { NativeModule } from './native/module';
-import { closeTables, openTables, type JvmTables } from './native/tables';
+import { environmentModule } from './native/environment';
+import { closeTables, openTables, tableMirrorMade, type JvmTables } from './native/tables';
 import { frameCount, frameMethod, framePc } from './native/frames';
 import { closeNativeThreads } from './native/threads-native';
+import { closeStreamsOf, jarInflater } from './native/streams';
+import { kernelPngRow } from './native/kernels';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 
 /** What a Jvm is built from and how it reaches the outside world. */
@@ -73,13 +76,21 @@ export interface JvmOptions {
    */
   readonly collectEvery?: number;
   /**
-   * The C module whose memory backs the heap and, once a driver exists, runs Java code. Today such a Jvm still runs
-   * the TypeScript interpreter and only keeps the tables: each class's and method's record in the block
+   * The C module whose memory backs the heap and whose instruction loop runs every Java thread the scheduler runs
+   * (native/driver.ts executeNative), the Jvm keeping each class's and method's record in the block
    * (native/tables.ts). The process's heap must already be on the module's memory: `createHeapOn(sizes,
    * memoryBacking(native.memory))`, called once before the first such Jvm, on a memory made for
-   * `heapBlockSizes(sizes)`; the constructor throws otherwise. Without it the Jvm keeps no tables at all.
+   * `heapBlockSizes(sizes)`; the constructor throws otherwise. The mode is the process's, as the heap is: every Jvm
+   * alive at once is on the same module. Without it the Jvm keeps no tables and the TypeScript interpreter runs its
+   * threads, unless the environment asks for the C module (nativeFromEnvironment); null is the TypeScript interpreter
+   * whatever the environment asks (a test's reference run beside the C loop's).
    */
-  readonly native?: NativeModule;
+  readonly native?: NativeModule | null;
+  /**
+   * Tests of the tables: the Jvm keeps its records in the block of `native`, but the TypeScript interpreter runs every
+   * thread, as it ran them before the C loop could. Default false.
+   */
+  readonly typescriptThreads?: boolean;
 }
 
 /**
@@ -92,6 +103,39 @@ function stressFromEnvironment(): boolean {
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
   return env?.['BDJ_GC_STRESS'] === '1';
 }
+
+/**
+ * Tests only: `BDJ_NATIVE=1` in the environment (Node's `process.env`) runs every JVM made without `JvmOptions.native`
+ * on the C module (packages/bdj/native/bdj.wasm, read from the repository): the heap is made on a module's memory
+ * when it is next made, and every Java thread runs on the C loop, so an existing suite runs in that mode unchanged.
+ * Read once per JVM, at its construction, beside `BDJ_GC_STRESS`.
+ */
+function nativeFromEnvironment(): boolean {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  return env?.['BDJ_NATIVE'] === '1';
+}
+
+/**
+ * Tests only: `BDJ_GC_CROSSCHECK=1` in the environment makes every collection of a heap on the C module's memory run
+ * both collectors' markers and compare their marks before the C collector sweeps (store.setCollectorMode
+ * 'crosscheck'); with `BDJ_GC_CROSSCHECK_LOG=<prefix>` each JVM's disposal writes the process's collector counts
+ * (collector.ts collectorCounts) as JSON to `<prefix>.<process id>`, replacing what an earlier disposal wrote. Read at
+ * each JVM's construction.
+ */
+function crossCheckFromEnvironment(): void {
+  const proc = (globalThis as {
+    process?: { env?: Record<string, string | undefined>; pid?: number; getBuiltinModule?(name: string): unknown };
+  }).process;
+  if (proc?.env?.['BDJ_GC_CROSSCHECK'] !== '1') return;
+  setCollectorMode('crosscheck');
+  const log = proc.env['BDJ_GC_CROSSCHECK_LOG'];
+  const fs = proc.getBuiltinModule?.('node:fs') as { writeFileSync(path: string, data: string): void } | undefined;
+  if (log === undefined || fs === undefined) return;
+  logCrossChecks = () => fs.writeFileSync(`${log}.${proc.pid ?? 0}`, JSON.stringify(collectorStats()));
+}
+
+/** Writes the process's collector counts where BDJ_GC_CROSSCHECK_LOG says, or nothing. */
+let logCrossChecks: () => void = () => {};
 
 /** What the collector reads of one JVM, until the JVM is disposed. */
 class JvmRoots implements RootSource {
@@ -119,6 +163,8 @@ interface Disposal {
 function dispose(d: Disposal): void {
   if (d.disposed) return;
   d.disposed = true;
+  // the C module's inflate streams the JVM's natives opened: their slots and windows would otherwise stay taken
+  closeStreamsOf(d.token);
   removeJvm(d.token, d.roots, d.ids);
 }
 
@@ -154,23 +200,44 @@ export class Jvm {
   readonly pinned = new Set<JObject>();
   /** The records this JVM keeps in the block (native/tables.ts); undefined without `JvmOptions.native`. */
   readonly tables: JvmTables | undefined;
+  /**
+   * The C module the JVM was made with (`JvmOptions.native`, or the environment's), whose memory the heap is on;
+   * undefined without one. Natives hand it to native/kernels.ts, which runs their heavy work in C.
+   */
+  readonly module: NativeModule | undefined;
+  /** Whether the C loop runs this JVM's threads (their frames records in the block): with tables, unless `typescriptThreads`. */
+  readonly onLoop: boolean;
   private statusSlot = -1;
   private readonly disposal: Disposal;
+  /**
+   * The JVM's token in the process's heap, which what the JVM keeps outside it is tagged with (the C module's inflate
+   * streams, native/streams.ts) so that disposing the JVM can let it go.
+   */
+  readonly owner: object;
 
   constructor(readonly opts: JvmOptions) {
     configureHeap(opts.heapBytes);
+    const native = opts.native === undefined ? (nativeFromEnvironment() ? environmentModule() : undefined) : opts.native ?? undefined;
     // before anything else is registered: it throws when the heap is not on the module's memory
-    this.tables = opts.native !== undefined ? openTables(opts.native) : undefined;
+    this.tables = native !== undefined ? openTables(native) : undefined;
+    this.module = native;
+    this.onLoop = this.tables !== undefined && opts.typescriptThreads !== true;
     const stress = stressFromEnvironment();
     if (stress) setStress(true);
+    crossCheckFromEnvironment();
     this.disposal = { token: {}, roots: new JvmRoots(this), ids: [], disposed: false };
+    this.owner = this.disposal.token;
     addJvm(this.disposal.token, this.disposal.roots);
     // a JVM that cannot be built (an unreadable boot jar) leaves the heap as it found it: a half-built one's roots
     // cannot be read
     try {
       this.heap = new Heap(this);
-      this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b))), this.disposal.ids);
+      this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b)), native !== undefined ? jarInflater(this) : undefined), this.disposal.ids);
       this.natives = new NativeTable();
+      // the class library's PNG row hook reaches the C module only through this helper
+      if (native !== undefined) {
+        this.natives.helpers.packPngRow = (kind, row, spos, out, at, colInc, count, transparent) => kernelPngRow(native, kind, row, spos, out, at, colInc, count, transparent);
+      }
       registerBootstrapNatives(this.natives);
       registerSchedulerNatives(this.natives);
       registerJdkNatives(this.natives);
@@ -219,6 +286,7 @@ export class Jvm {
     this.threads.halt();
     this.threads.retire();
     this.natives.dispose();
+    logCrossChecks();
     if (this.tables !== undefined) {
       closeNativeThreads(this.tables);
       closeTables(this.tables);
@@ -403,6 +471,7 @@ export class Jvm {
       const loaderField = classClass.findField('classLoader', 'Ljava/lang/ClassLoader;');
       if (loaderField) setRef(m, loaderField.slot, cls.loader);
       cls.mirror = m;
+      if (this.tables !== undefined) tableMirrorMade(this.tables, cls);
     }
     return cls.mirror;
   }

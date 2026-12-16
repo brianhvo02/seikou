@@ -225,8 +225,11 @@ export type ToBdj =
       readonly registers: SharedArrayBuffer;
       /** The playback status block: the playback time in 45 kHz ticks and the UO mask, written by the engine. */
       readonly status: SharedArrayBuffer;
-      /** The graphics plane (graphics-plane.ts) Java's updateGraphicN draws into. */
-      readonly plane: SharedArrayBuffer;
+      /**
+       * The graphics plane (graphics-plane.ts) Java's updateGraphicN draws into: a SharedArrayBuffer in a browser; a
+       * native host that runs both sides on one thread may map the plane itself as a plain buffer.
+       */
+      readonly plane: ArrayBufferLike;
       /** Picked files, or a disc on the NAS (or the dev disc server), which the BD-J worker reads with its own RemoteSource. */
       readonly disc: DiscSpec;
       /** The BD-J worker's read-ahead budget for a NAS disc (the memory profile's bdjRemoteReadAheadBytes). */
@@ -336,7 +339,8 @@ export interface PlaneRect {
  * @internal
  */
 export interface GraphicsPlaneReaderLike {
-  readonly buffer: SharedArrayBuffer;
+  /** The plane's buffer: shared with the BD-J worker in a browser, the host's own mapping on a native host. */
+  readonly buffer: ArrayBufferLike;
   /** The version the last copyDirtyInto that copied anything took; -1 before the first. */
   copiedVersion(): number;
   flushCount(): number;
@@ -433,8 +437,8 @@ export interface BdjSessionDeps {
   readonly regs: SharedArrayBuffer;
   /** Writes the playback time and UO mask for the worker. */
   readonly status: StatusBlockWriterLike;
-  /** The graphics plane's shared buffer (createGraphicsPlane). */
-  readonly plane: SharedArrayBuffer;
+  /** The graphics plane's buffer (createGraphicsPlane; shared in a browser). */
+  readonly plane: ArrayBufferLike;
   /** bd_tell_time's position in 45 kHz ticks, published before selectPlaylist and seek reply. */
   readonly time45: () => bigint;
   /** The session is over because boot or the JVM failed, or the start-up timeout ran out (the player then falls back to the playlist picker). */

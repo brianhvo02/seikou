@@ -18,6 +18,7 @@
 import type { JObject } from '@seikou/bdj/jvm/values';
 import { classOf, floats, getInt, getRef, ints } from '@seikou/bdj/jvm/object';
 import { DECLINE, f2i, perClass, slotOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
+import { PIXELS_NO_ALPHA } from '@seikou/bdj/jvm/native/kernels';
 import type { IntrinsicFn } from '@seikou/bdj/jvm/natives/intrinsics/common';
 
 const slots = perClass((cls) => ({
@@ -69,6 +70,34 @@ export function directRGB(cm: JObject): ((pixel: number) => number) | null {
     const b = component(pixel, 2, masks, offsets, scale, premultiplied);
     return (a << 24) | (r << 16) | (g << 8) | b;
   };
+}
+
+/**
+ * For a DirectColorModel whose getRGB(int) takes each component as eight bits of the pixel, shifted down (is_sRGB set,
+ * isAlphaPremultiplied clear, and each component used, alpha only when supportsAlpha, with a mask of 0xff << offset,
+ * an offset from 0 to 24 and a scale factor of exactly 1): its offsets packed as red | green << 8 | blue << 16 |
+ * alpha << 24, alpha PIXELS_NO_ALPHA without one (unsigned). Null for any other model, whose pixels directRGB converts.
+ */
+export function directShifts(cm: JObject): number | null {
+  const s = slots(classOf(cm));
+  if (getInt(cm, s.isSRGB) === 0 || getInt(cm, s.isAlphaPremultiplied) !== 0) return null;
+  const supportsAlpha = getInt(cm, s.supportsAlpha) !== 0;
+  const masksArr = getRef(cm, s.maskArray);
+  const offsetsArr = getRef(cm, s.maskOffsets);
+  const scaleArr = getRef(cm, s.scaleFactors);
+  if (masksArr === null || offsetsArr === null || scaleArr === null) return null;
+  const masks = ints(masksArr);
+  const offsets = ints(offsetsArr);
+  const scale = floats(scaleArr);
+  const used = supportsAlpha ? 4 : 3;
+  if (masks.length < used || offsets.length < used || scale.length < used) return null;
+  let packed = supportsAlpha ? 0 : PIXELS_NO_ALPHA * 0x1000000;
+  for (let i = 0; i < used; i++) {
+    const offset = offsets[i]!;
+    if (offset < 0 || offset > 24 || masks[i] !== (0xff << offset) || scale[i] !== 1) return null;
+    packed += offset * 2 ** (8 * i);
+  }
+  return packed;
 }
 
 /** DirectColorModel.getRGB(int pixel) when is_sRGB; declines otherwise, and whenever the bytecode would throw. */

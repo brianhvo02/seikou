@@ -24,6 +24,8 @@ const BSM_DESC = '(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljav
 const m = (cls: string, name: string, desc: string): { c: Const } => ({ c: ['method', cls, name, desc] });
 const mh = (desc: string): { c: Const } => m('java/lang/invoke/MethodHandle', 'invokeExact', desc);
 const handle = (kind: number, ref: readonly ['field' | 'method' | 'imethod', string, string, string]): { c: Const } => ({ c: ['mhandle', kind, ref] });
+/** A class of the class library's java.lang.invoke package (boot-loaded), whose code may call MethodHandle.linkTo*. */
+const LINK = 'java/lang/invoke/MhLink';
 const TARGET = handle(REF_invokeStatic, ['method', 'Mh', 'target', '(I)I']);
 const INIT_OBJECT = [ALOAD_0, INVOKESPECIAL, m('java/lang/Object', '<init>', '()V')];
 
@@ -134,18 +136,27 @@ describe('method handles and invokedynamic', () => {
               INVOKEVIRTUAL, m('java/lang/StringBuilder', 'toString', '()Ljava/lang/String;'), ARETURN],
           },
           { name: 'getter', desc: '()I', code: [LDC_W, handle(REF_getField, ['field', 'MhObj', 'v', 'I']), ...newObj('MhObj'), INVOKEVIRTUAL, mh('(LMhObj;)I'), IRETURN] },
-          // MethodHandle.linkToInterface(receiver, the handle's MemberName), as a DirectMethodHandle's form calls it
-          ...(['wrongReceiver', 'noMethod'] as const).map((name) => ({
-            name,
-            desc: '()I',
-            code: [LDC_W, name === 'wrongReceiver' ? handle(REF_invokeInterface, ['imethod', 'MhIface', 'hello', '()I']) : handle(REF_invokeInterface, ['imethod', 'MhAbs', 'gone', '()I']),
-              INVOKEVIRTUAL, m('java/lang/invoke/MethodHandle', 'internalMemberName', '()Ljava/lang/invoke/MemberName;'), ASTORE_0,
-              ...newObj(name === 'wrongReceiver' ? 'java/lang/Object' : 'MhNoImpl'), ALOAD_0,
-              INVOKESTATIC, m('java/lang/invoke/MethodHandle', 'linkToInterface', '(Ljava/lang/Object;Ljava/lang/invoke/MemberName;)I'), IRETURN],
-          })),
           { name: 'staticGetter', desc: '()I', code: [LDC_W, handle(REF_getStatic, ['field', 'Mh', 'n', 'I']), INVOKEVIRTUAL, mh('()I'), IRETURN] },
         ],
         [['n', 'I']],
+      ),
+    );
+    // linkTo* is package-private in java.lang.invoke, as in the JDK: its callers are the package's own classes
+    define(
+      LINK,
+      assembleClass(
+        LINK,
+        [
+            // MethodHandle.linkToInterface(receiver, the handle's MemberName), as a DirectMethodHandle's form calls it
+            ...(['wrongReceiver', 'noMethod'] as const).map((name) => ({
+              name,
+              desc: '()I',
+              code: [LDC_W, name === 'wrongReceiver' ? handle(REF_invokeInterface, ['imethod', 'MhIface', 'hello', '()I']) : handle(REF_invokeInterface, ['imethod', 'MhAbs', 'gone', '()I']),
+                INVOKEVIRTUAL, m('java/lang/invoke/MethodHandle', 'internalMemberName', '()Ljava/lang/invoke/MemberName;'), ASTORE_0,
+                ...newObj(name === 'wrongReceiver' ? 'java/lang/Object' : 'MhNoImpl'), ALOAD_0,
+                INVOKESTATIC, m('java/lang/invoke/MethodHandle', 'linkToInterface', '(Ljava/lang/Object;Ljava/lang/invoke/MemberName;)I'), IRETURN],
+            })),
+        ],
       ),
     );
   }, 60_000);
@@ -185,8 +196,8 @@ describe('method handles and invokedynamic', () => {
   });
 
   it('linkToInterface checks the receiver and the selected method, as invokeinterface does', async () => {
-    await expect(call('Mh', 'wrongReceiver', '()I')).rejects.toThrow(/IncompatibleClassChangeError: Class java.lang.Object does not implement/);
-    await expect(call('Mh', 'noMethod', '()I')).rejects.toThrow(/AbstractMethodError: MhNoImpl.gone\(\)I/);
+    await expect(call(LINK, 'wrongReceiver', '()I')).rejects.toThrow(/IncompatibleClassChangeError: Class java.lang.Object does not implement/);
+    await expect(call(LINK, 'noMethod', '()I')).rejects.toThrow(/AbstractMethodError: MhNoImpl.gone\(\)I/);
   });
 
   it('every Java method the VM replaces natively exists with bytecode in rt-bdj.jar', () => {

@@ -7,8 +7,16 @@
  * loop (loop.c) over a method assembled by hand, a counting loop with arithmetic, to its return, in budget slices,
  * and over a second one in quick forms that allocates an object and an int array through the allocator, stores into
  * and loads from both, and over two that call, return and throw (a static call, an exception caught in the caller
- * and one that leaves the entry frame); and compares the module's fmod and fmodf (fmod.c) with this machine's C
- * library over a million operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
+ * and one that leaves the entry frame), and over two that take and give back monitors (recursive entries, a
+ * synchronized call, return and unwind, and the cases the loop must refuse or leave to TypeScript), and over one whose
+ * calls of System.arraycopy and String.charAt the loop finishes itself, then with forged arguments it must leave to
+ * TypeScript without reaching past the top, and over one that calls a native, whose marker frame the loop pushes and
+ * bdj_native_done pops (with forged threads it must refuse); runs the kernels (CRC-32 and Adler-32 through zlib) over
+ * arrays laid out by hand and with forged arrays and ranges they must refuse; runs the drawing kernels (draw.c) over
+ * the whole alpha table, whose hash must be the TypeScript's, over back buffers drawn onto themselves, and with forged
+ * arrays and ranges; runs the plane copy (plane.c) into a plane in this process's memory against a restatement of
+ * graphics-plane.ts's loop, and with forged planes, rectangles and arrays; and compares the module's fmod and fmodf (fmod.c) with this machine's C library over a million
+ * operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -168,7 +176,8 @@ static void check_loop(uint32_t first) {
   };
   const uint32_t n = 1000;
   uint32_t directory = first, chunk = first + 16, code = chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
-  uint32_t rec = code + 4 * sizeof SUM + 8, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  /* the thread's record and values 8-aligned, as the heap's table objects always are (the loop reads a slot as 64 bits) */
+  uint32_t rec = (code + 4 * sizeof SUM + 8 + 7) & ~7u, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
   uint32_t end = frames + 4 * BDJ_FRAME_RECORD_BYTES;
   set_word(directory, chunk);
   set_word(BDJ_HEAP_METHOD_DIRECTORY, directory);
@@ -239,7 +248,8 @@ static void check_objects(uint32_t first) {
   const uint32_t length = sizeof code_words / 4;
   uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
   uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
-  uint32_t rec = code + 4 * length + 8, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  /* 8-aligned, as in check_loop */
+  uint32_t rec = (code + 4 * length + 8 + 7) & ~7u, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
   uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
   uint8_t header[256];
   memcpy(header, block, sizeof header);
@@ -387,6 +397,147 @@ static void check_calls(uint32_t first) {
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
+/*
+ * Monitors in the loop alone, over two static methods laid out by hand with a monitor table of 4 entries: caller(n, o)
+ * enters o's monitor twice, calls callee(n, o) (static synchronized, on its class's mirror) inside a range whose
+ * handler catches anything, and leaves o's monitor twice, answering callee's value or -1; callee answers n + 1, or
+ * throws o when n is 0. Free monitors are taken and given back in C (the call and its return, the unwind through the
+ * synchronized frame), and a held count is entered and left again; a monitor another thread holds, a count at its
+ * limit, an entry index past the table and an entry naming another object each exit EXIT_MONITOR changing nothing;
+ * a release that must be handed on (MONITOR_QUEUED) leaves the return, and the unwind, to TypeScript. The block is left
+ * as it was.
+ */
+static void check_monitors(uint32_t first) {
+  const uint32_t CLASS_ID = 6, TOKEN = 7, OTHER = 9;
+  const uint32_t caller_words[] = {
+    0x2b, 0xc2, 0x2b, 0xc2,                         /*  0 aload_1 monitorenter aload_1 monitorenter */
+    0x1a, 0x2b, BDJ_QUICK_INVOKESTATIC, 2, 0,       /*  4 iload_0 aload_1 invokestatic callee */
+    0x2b, 0xc3, 0x2b, 0xc3, 0xac,                   /*  9 aload_1 monitorexit aload_1 monitorexit ireturn */
+    0x57, 0x2b, 0xc3, 0x2b, 0xc3, 0x10, 0xff, 0xac, /* 14 pop, the same exits, bipush -1 ireturn */
+  };
+  const uint32_t callee_words[] = {
+    0x1a, 0x9a, 0x00, 0x05, /* 0 iload_0 ifne +5 (6) */
+    0x2b, 0xbf,             /* 4 aload_1 athrow */
+    0x1a, 0x04, 0x60, 0xac, /* 6 iload_0 iconst_1 iadd ireturn */
+  };
+  const uint32_t nc = sizeof caller_words / 4, ne = sizeof callee_words / 4;
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, caller_code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t callee_code = caller_code + 4 * nc, table = callee_code + 4 * ne;
+  uint32_t monitors = (table + BDJ_HANDLER_BYTES + 7) & ~7u;
+  uint32_t rec = monitors + 4 * BDJ_MONITOR_ENTRY_BYTES, values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  for (uint32_t i = 0; i < nc; i++) set_word(caller_code + 4 * i, caller_words[i]);
+  for (uint32_t i = 0; i < ne; i++) set_word(callee_code + 4 * i, callee_words[i]);
+  set_word(table + BDJ_HANDLER_START, 4);
+  set_word(table + BDJ_HANDLER_END, 9);
+  set_word(table + BDJ_HANDLER_PC, 14);
+  set_word(table + BDJ_HANDLER_CATCH, 0);
+  uint32_t mc = bdj_method_record(1), me = bdj_method_record(2);
+  set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(mc + BDJ_METHOD_CODE, caller_code);
+  set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 2);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(mc + BDJ_METHOD_SHAPE, 2 | (1u << 16));
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 5);
+  set_word(mc + BDJ_METHOD_HANDLERS, table);
+  set_word(mc + BDJ_METHOD_HANDLER_COUNT, 1);
+  set_word(me + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | BDJ_METHOD_IS_SYNCHRONIZED);
+  set_word(me + BDJ_METHOD_CLASS, CLASS_ID);
+  set_word(me + BDJ_METHOD_CODE, callee_code);
+  set_word(me + BDJ_METHOD_CODE_LENGTH, ne);
+  set_word(me + BDJ_METHOD_MAX_LOCALS, 2);
+  set_word(me + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(me + BDJ_METHOD_SHAPE, 2 | (1u << 16));
+  set_word(me + BDJ_METHOD_FRAME_SLOTS, 4);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(rec + BDJ_THREAD_TOKEN, TOKEN);
+  set_word(BDJ_HEAP_TOP, end);
+  uint32_t o = bdj_alloc(16), mirror = bdj_alloc(16), stranger = bdj_alloc(16);
+  /* the class's mirror, and the monitor table: entry 1 is o's, entry 2 the mirror's, entry 3 another object's */
+  set_word(bdj_class_record(CLASS_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+  set_word(bdj_class_record(CLASS_ID) + BDJ_CLASS_MIRROR, mirror);
+  set_word(BDJ_HEAP_MONITORS, monitors);
+  set_word(BDJ_HEAP_MONITORS_CAPACITY, 4);
+  const uint32_t objects[3] = {o, mirror, stranger};
+  for (uint32_t i = 0; i < 3; i++) {
+    set_word(objects[i] + BDJ_OBJECT_MONITOR, i + 1);
+    set_word(monitors + (i + 1) * BDJ_MONITOR_ENTRY_BYTES + BDJ_MONITOR_OBJECT, objects[i]);
+  }
+  uint32_t eo = monitors + BDJ_MONITOR_ENTRY_BYTES, em = eo + BDJ_MONITOR_ENTRY_BYTES;
+  /* one case: the entries' owner, count and flags set, a run of caller(n, o), its exit and value */
+  struct { int32_t n; uint32_t o_owner, o_count, m_flags, o_index; int32_t exit; uint32_t depth; int32_t value; } cases[] = {
+    {5, 0, 0, 0, 1, BDJ_EXIT_RETURNED, 1, 6},                         /* a call and its return, all in C */
+    {0, 0, 0, 0, 1, BDJ_EXIT_RETURNED, 1, -1},                        /* an unwind through the synchronized frame */
+    {5, TOKEN, 3, 0, 1, BDJ_EXIT_RETURNED, 1, 6},                     /* held 3 times already: entered and left again */
+    {5, OTHER, 1, 0, 1, BDJ_EXIT_MONITOR, 1, 0},                      /* another thread holds it */
+    {5, TOKEN, UINT32_MAX, 0, 1, BDJ_EXIT_MONITOR, 1, 0},             /* its count at its limit */
+    {5, 0, 0, 0, 4, BDJ_EXIT_MONITOR, 1, 0},                          /* an index past the table */
+    {5, 0, 0, 0, 3, BDJ_EXIT_MONITOR, 1, 0},                          /* another object's entry */
+    {5, 0, 0, BDJ_MONITOR_QUEUED, 1, BDJ_EXIT_RETURNED, 2, 6},        /* the callee's last release must be handed on */
+    {0, 0, 0, BDJ_MONITOR_QUEUED, 1, BDJ_EXIT_THROW, 2, 0},           /* and so must the unwind's */
+  };
+  for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+    set_word(eo + BDJ_MONITOR_OWNER, cases[k].o_owner);
+    set_word(eo + BDJ_MONITOR_COUNT, cases[k].o_count);
+    set_word(em + BDJ_MONITOR_OWNER, 0);
+    set_word(em + BDJ_MONITOR_COUNT, 0);
+    set_word(em + BDJ_MONITOR_FLAGS, cases[k].m_flags);
+    set_word(o + BDJ_OBJECT_MONITOR, cases[k].o_index);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(rec + BDJ_THREAD_EXCEPTION, 0);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, 2);
+    set_word(frames + BDJ_FRAME_END, 5);
+    set_word(frames + BDJ_FRAME_FLAGS, 0);
+    bdj_slot_set_int(rec, 0, cases[k].n);
+    bdj_slot_set_ref(rec, 1, o);
+    uint8_t before[4 * BDJ_MONITOR_ENTRY_BYTES];
+    memcpy(before, block + monitors, sizeof before);
+    int32_t exit = bdj_run(rec, 1000);
+    uint32_t depth = bdj_thread_depth(rec);
+    if (exit != cases[k].exit || depth != cases[k].depth) {
+      fail("a monitor case exited otherwise", k);
+      continue;
+    }
+    if (exit == BDJ_EXIT_RETURNED && depth == 1) {
+      if (bdj_slot_int(rec, 0) != cases[k].value) fail("a monitor case's value is wrong", k);
+      if (word(eo + BDJ_MONITOR_OWNER) != cases[k].o_owner || word(eo + BDJ_MONITOR_COUNT) != cases[k].o_count) fail("o's monitor was not given back as it was", k);
+      if (word(em + BDJ_MONITOR_OWNER) != 0 || word(em + BDJ_MONITOR_COUNT) != 0) fail("the mirror's monitor was not given back", k);
+    } else if (exit == BDJ_EXIT_MONITOR) {
+      if (word(rec + BDJ_THREAD_EXIT_A) != BDJ_MONITOR_ENTER || word(rec + BDJ_THREAD_EXIT_B) != o || word(frames + BDJ_FRAME_PC) != 1) fail("a refused monitorenter's exit is wrong", k);
+      if (memcmp(before, block + monitors, sizeof before) != 0) fail("a refused monitorenter changed the table", k);
+    } else {
+      /* the callee's frame left to TypeScript, holding the mirror's monitor, which the loop did not give back */
+      uint32_t f = frames + BDJ_FRAME_RECORD_BYTES;
+      if (bdj_frame_flags(f) != BDJ_FRAME_HOLDS_LOCK || word(f + BDJ_FRAME_LOCK) != mirror) fail("the synchronized frame does not name its lock", k);
+      if (word(em + BDJ_MONITOR_OWNER) != TOKEN || word(em + BDJ_MONITOR_COUNT) != 1) fail("the mirror's monitor is not held once", k);
+      if (word(eo + BDJ_MONITOR_OWNER) != TOKEN || word(eo + BDJ_MONITOR_COUNT) != 2) fail("o's monitor is not held twice", k);
+      if (exit == BDJ_EXIT_THROW && word(rec + BDJ_THREAD_EXCEPTION) != o) fail("the exception is not pending", k);
+    }
+  }
+  printf("native-check: monitors entered, left, refused and left to TypeScript in the loop as the cases require\n");
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, stranger + 16 - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 /* The module's fmod and fmodf against this machine's C library, bit for bit (any NaN equal), on random bit patterns. */
 static void check_fmod(void) {
   uint64_t x = 0x9e3779b97f4a7c15ull;
@@ -408,6 +559,803 @@ static void check_fmod(void) {
 }
 
 /* Lays out `block`'s header as Block does for a new block of MAX_BYTES at most; answers the first object's offset. */
+/*
+ * Calls the loop finishes itself (METHOD_C_CALL), over a static method laid out by hand: caller(src, dst, s, i) calls
+ * System.arraycopy(src, 1, dst, 0, 3) (a native whose record names C_CALL_ARRAYCOPY) by QUICK_INVOKESTATIC, then
+ * s.charAt(i) (an intrinsic's record naming C_CALL_STRING_CHAR_AT) by QUICK_INVOKESPECIAL, and answers the char. src
+ * and dst are char[5] and s a String whose value is dst: both calls finish in C ('l'). Then each with a forged
+ * argument: a source length past the top, one whose bytes wrap 32 bits, a source reference whose header lies past the
+ * top, one misaligned, one below the first object, a destination that is no array, a String whose value has a forged
+ * length, and a String whose fields lie past the top. Each is left to TypeScript (EXIT_CALL naming the call,
+ * the destination as it was before the call), and no access of any run is made at or past the top. The block is left
+ * as it was.
+ */
+static void check_c_calls(uint32_t first) {
+  const uint32_t CHARS_ID = 3, STRING_ID = 4, CHAR_ID = 9;
+  const uint32_t caller_words[] = {
+    0x2a, 0x04, 0x2b, 0x03, 0x06, BDJ_QUICK_INVOKESTATIC, 2, 0, /*  0 aload_0 iconst_1 aload_1 iconst_0 iconst_3 arraycopy */
+    0x2c, 0x1d, BDJ_QUICK_INVOKESPECIAL, 3, 0,                 /*  8 aload_2 iload_3 charAt */
+    0xac,                                                      /* 13 ireturn */
+  };
+  const uint32_t nc = sizeof caller_words / 4;
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t rec = (code + 4 * nc + 7) & ~7u, values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  uint32_t chars = bdj_class_record(CHARS_ID), string = bdj_class_record(STRING_ID), prim = bdj_class_record(CHAR_ID);
+  set_word(prim + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_PRIMITIVE);
+  set_word(chars + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_CHAR_ARRAY);
+  set_word(chars + BDJ_CLASS_ELEMENT_BYTES, 2);
+  set_word(chars + BDJ_CLASS_COMPONENT, CHAR_ID);
+  set_word(string + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_STRING);
+  set_word(string + BDJ_CLASS_STRING_FIELDS, 16u | (24u << 16));
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  for (uint32_t i = 0; i < nc; i++) set_word(code + 4 * i, caller_words[i]);
+  uint32_t mc = bdj_method_record(1), copy = bdj_method_record(2), at = bdj_method_record(3);
+  set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(mc + BDJ_METHOD_CODE, code);
+  set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 4);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 4);
+  set_word(mc + BDJ_METHOD_SHAPE, 4 | (1u << 16));
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 10);
+  set_word(copy + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | BDJ_METHOD_IS_NATIVE | BDJ_METHOD_RETURNS_VOID);
+  set_word(copy + BDJ_METHOD_ARG_SLOTS, 5);
+  set_word(copy + BDJ_METHOD_SHAPE, 5);
+  set_word(copy + BDJ_METHOD_C_CALL, BDJ_C_CALL_ARRAYCOPY);
+  set_word(at + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_HAS_INTRINSIC);
+  set_word(at + BDJ_METHOD_CLASS, STRING_ID);
+  set_word(at + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(at + BDJ_METHOD_SHAPE, 2 | (1u << 16));
+  set_word(at + BDJ_METHOD_C_CALL, BDJ_C_CALL_STRING_CHAR_AT);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(BDJ_HEAP_TOP, end);
+  /* src "hello", dst, s (value dst), a second char[] for a forged length, and a String at the top whose fields lie past it */
+  uint32_t src = bdj_alloc(32), dst = bdj_alloc(32), s = bdj_alloc(32), other = bdj_alloc(32), tail = bdj_alloc(16);
+  const uint16_t hello[5] = {'h', 'e', 'l', 'l', 'o'};
+  const uint32_t arrays[3] = {src, dst, other};
+  for (int k = 0; k < 3; k++) {
+    set_word(arrays[k] + BDJ_OBJECT_CLASS, CHARS_ID);
+    set_word(arrays[k] + BDJ_OBJECT_LENGTH, 5);
+  }
+  memcpy(block + src + BDJ_OBJECT_HEADER_BYTES, hello, sizeof hello);
+  set_word(s + BDJ_OBJECT_CLASS, STRING_ID);
+  set_word(tail + BDJ_OBJECT_CLASS, STRING_ID);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != tail + 16) fail("the objects are not where the allocator puts them", top);
+  enum { CASES = 9 };
+  /* each case: the arguments, a forged length for src (0 for none), and the call it must be left at (0: none) */
+  struct { uint32_t src, dst, s, src_length, value, value_length, left_at; } cases[CASES] = {
+    {src, dst, s, 0, dst, 0, 0},
+    {src, dst, s, 0x7fffffffu, dst, 0, 2},
+    {src, dst, s, 0x80000000u, dst, 0, 2},
+    {top - 8, dst, s, 0, dst, 0, 2},
+    {src + 4, dst, s, 0, dst, 0, 2},
+    {first - 64, dst, s, 0, dst, 0, 2},
+    {src, s, s, 0, dst, 0, 2},
+    {src, dst, s, 0, other, 0xffffffffu, 3},
+    {src, dst, tail, 0, dst, 0, 3},
+  };
+  unsigned refused = 0;
+  for (int k = 0; k < CASES; k++) {
+    memset(block + dst + BDJ_OBJECT_HEADER_BYTES, 0, 10);
+    set_word(src + BDJ_OBJECT_LENGTH, cases[k].src_length != 0 ? cases[k].src_length : 5);
+    set_word(other + BDJ_OBJECT_LENGTH, cases[k].value_length != 0 ? cases[k].value_length : 5);
+    set_word(s + 16, cases[k].value);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, 4);
+    set_word(frames + BDJ_FRAME_END, 10);
+    bdj_slot_set_ref(rec, 0, cases[k].src);
+    bdj_slot_set_ref(rec, 1, cases[k].dst);
+    bdj_slot_set_ref(rec, 2, cases[k].s);
+    bdj_slot_set_int(rec, 3, 1);
+    bdj_trace_max = 0;
+    int32_t exit = bdj_run(rec, 1000);
+    if (bdj_trace_max >= top) fail("a C call read or wrote at or past the top", (unsigned)k);
+    int copied = memcmp(block + dst + BDJ_OBJECT_HEADER_BYTES, hello + 1, 6) == 0;
+    if (cases[k].left_at == 0) {
+      if (exit != BDJ_EXIT_RETURNED || bdj_slot_int(rec, 0) != 'l' || !copied) fail("the C calls did not finish", (unsigned)k);
+    } else if (exit != BDJ_EXIT_CALL || word(rec + BDJ_THREAD_EXIT_B) != cases[k].left_at) {
+      fail("a C call with a forged argument was not left to TypeScript", (unsigned)k);
+    } else if (copied != (cases[k].left_at == 3)) {
+      fail("a C call left to TypeScript changed the destination", (unsigned)k);
+    } else refused++;
+  }
+  if (refused == CASES - 1) {
+    printf("native-check: arraycopy and charAt finished in C; forged lengths, references and fields left to TypeScript, no access at or past the top\n");
+  }
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
+/* What one call of check_more_c_calls runs: the call, its arguments' loads (iload or lload of a local), whether it is
+ * an instance method, whether it answers a value. */
+typedef struct {
+  uint32_t call, nloads, loads[5][2], instance, answers;
+} c_case;
+
+/* Stand-ins in check_more_c_calls' table for the objects it allocates, resolved when a run starts. */
+enum { T_PLAIN = 0xf1000001u, T_REFS, T_S, T_CHARS, T_TAIL, T_TOP_8, T_REFS_4, T_LOW };
+
+/* How a run of check_more_c_calls must end: finished with its value, finished (any value), or left to TypeScript. */
+enum { FINISHED, FINISHED_ANY, LEFT };
+
+/* One run of check_more_c_calls: its call, its six locals (a long as two words, low first, in the slot of its first),
+ * an object word forged for the run (a stand-in and an offset, with the value), the room before a collection, the
+ * table class, and its end. */
+typedef struct {
+  uint32_t k, local[6], local_hi[6], forge_obj, forge_off, forge_value, room, table, end, want;
+} c_run;
+
+/*
+ * The C calls of String(char[], int, int), String.lastIndexOf, Unsafe's object accessors on reference arrays,
+ * Object.hashCode and the Float bits natives, each through a caller laid out by hand whose six locals are the call's
+ * arguments: with arguments it finishes (its answer, its stores, the new string's value checked), and with forged or
+ * unfinished ones it leaves to TypeScript (EXIT_CALL at the callee, the objects and the top as they were): an index
+ * past the array, a long index of more than 32 bits, an object that is no reference array or no String, a length past
+ * the top, a reference past the top, misaligned or below the objects, a table object, a count of 0 or past the chars,
+ * a negative offset, no room for the copy, a supplementary char, no identity hash yet, a NaN. No access of any run is
+ * made at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
+  const uint32_t REFS_ID = 3, STRING_ID = 4, CHARS_ID = 5, PLAIN_ID = 6, CHAR_ID = 9;
+  enum { I = 0x15, L = 0x16 };
+  static const c_case cases[] = {
+    /* 0 */ {BDJ_C_CALL_UNSAFE_GET_OBJECT, 3, {{I, 0}, {I, 1}, {L, 2}}, 1, 1},
+    /* 1 */ {BDJ_C_CALL_UNSAFE_PUT_OBJECT, 4, {{I, 0}, {I, 1}, {L, 2}, {I, 4}}, 1, 0},
+    /* 2 */ {BDJ_C_CALL_UNSAFE_CAS_OBJECT, 5, {{I, 0}, {I, 1}, {L, 2}, {I, 4}, {I, 5}}, 1, 1},
+    /* 3 */ {BDJ_C_CALL_STRING_FROM_CHARS, 4, {{I, 0}, {I, 1}, {I, 2}, {I, 3}}, 1, 0},
+    /* 4 */ {BDJ_C_CALL_STRING_LAST_INDEX_OF, 3, {{I, 0}, {I, 1}, {I, 2}}, 1, 1},
+    /* 5 */ {BDJ_C_CALL_OBJECT_HASH_CODE, 1, {{I, 0}}, 1, 1},
+    /* 6 */ {BDJ_C_CALL_INT_BITS_TO_FLOAT, 1, {{I, 0}}, 0, 1},
+    /* 7 */ {BDJ_C_CALL_FLOAT_TO_RAW_INT_BITS, 1, {{I, 0}}, 0, 1},
+  };
+  static const c_run runs[] = {
+    {0, {T_PLAIN, T_REFS, 2}, {0}, 0, 0, 0, 0, 0, FINISHED, T_S},
+    {0, {T_PLAIN, T_REFS, 0}, {0}, 0, 0, 0, 0, 0, FINISHED, 0},
+    {0, {T_PLAIN, T_REFS, 4}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {0, {T_PLAIN, T_REFS, 0}, {0, 0, 1}, 0, 0, 0, 0, 0, LEFT, 0},
+    {0, {T_PLAIN, T_S, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {0, {T_PLAIN, T_PLAIN, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {0, {T_PLAIN, T_REFS, 1}, {0}, T_REFS, BDJ_OBJECT_LENGTH, 0x7fffffffu, 0, 0, LEFT, 0},
+    {0, {T_PLAIN, T_TOP_8, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {0, {T_PLAIN, T_REFS_4, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {0, {T_PLAIN, T_LOW, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {0, {T_PLAIN, T_REFS, 2}, {0}, 0, 0, 0, 0, 1, LEFT, 0},
+    {0, {T_PLAIN, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {1, {T_PLAIN, T_REFS, 1, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 0, FINISHED_ANY, 0},
+    {1, {T_PLAIN, T_REFS, 4, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {1, {T_PLAIN, T_REFS, 0, 0, T_PLAIN}, {0, 0, 0x80000000u}, 0, 0, 0, 0, 0, LEFT, 0},
+    {1, {T_PLAIN, T_REFS, 1, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 1, LEFT, 0},
+    {2, {T_PLAIN, T_REFS, 2, 0, T_S, T_PLAIN}, {0}, 0, 0, 0, 0, 0, FINISHED, 1},
+    {2, {T_PLAIN, T_REFS, 3, 0, T_S, T_PLAIN}, {0}, 0, 0, 0, 0, 0, FINISHED, 0},
+    {2, {T_PLAIN, T_REFS, 5, 0, T_S, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {2, {T_PLAIN, T_CHARS, 0, 0, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {3, {T_S, T_CHARS, 1, 3}, {0}, 0, 0, 0, 0, 0, FINISHED_ANY, 0},
+    {3, {T_S, T_CHARS, 1, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {3, {T_S, T_CHARS, 3, 3}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {3, {T_S, T_CHARS, 0xffffffffu, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {3, {T_S, T_CHARS, 0, 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {3, {T_S, T_CHARS, 0x7fffffffu, 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {3, {T_S, T_CHARS, 0, 2}, {0}, T_CHARS, BDJ_OBJECT_LENGTH, 0x40000000u, 0, 0, LEFT, 0},
+    {3, {T_PLAIN, T_CHARS, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {3, {T_TAIL, T_CHARS, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {3, {T_S, T_REFS, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {3, {T_S, 0, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {3, {T_S, T_CHARS, 0, 2}, {0}, 0, 0, 0, 8, 0, LEFT, 0},
+    {4, {T_S, 'l', 10}, {0}, 0, 0, 0, 0, 0, FINISHED, 3},
+    {4, {T_S, 'l', 2}, {0}, 0, 0, 0, 0, 0, FINISHED, 2},
+    {4, {T_S, 'z', 4}, {0}, 0, 0, 0, 0, 0, FINISHED, 0xffffffffu},
+    {4, {T_S, 'h', 0xffffffffu}, {0}, 0, 0, 0, 0, 0, FINISHED, 0xffffffffu},
+    {4, {T_S, 'h', 0x80000000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0xffffffffu},
+    {4, {T_S, 'h', 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, FINISHED, 0},
+    {4, {T_S, 0x10000, 4}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {4, {T_S, 'l', 4}, {0}, T_CHARS, BDJ_OBJECT_LENGTH, 0x7fffffffu, 0, 0, LEFT, 0},
+    {4, {T_S, 'l', 4}, {0}, T_S, 16, T_TOP_8, 0, 0, LEFT, 0},
+    {4, {T_TAIL, 'l', 4}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_HASH, 0x1234, 0, 0, FINISHED, 0x1234},
+    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_HASH, 0x80000005u, 0, 0, FINISHED, 5},
+    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_HASH, 0x80000000u, 0, 0, LEFT, 0},
+    {5, {T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {5, {T_TOP_8}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_CLASS, 77, 0, 0, LEFT, 0},
+    {6, {0x3f800000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x3f800000u},
+    {6, {0x7f800000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x7f800000u},
+    {6, {0x7fc00000u}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {7, {0x80000000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x80000000u},
+    {7, {0xff800001u}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+  };
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t rec = (code + 4 * 16 + 7) & ~7u, values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  static uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  uint32_t refs_c = bdj_class_record(REFS_ID), string_c = bdj_class_record(STRING_ID), chars_c = bdj_class_record(CHARS_ID);
+  set_word(refs_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_REF_ARRAY);
+  set_word(refs_c + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(string_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_STRING);
+  set_word(string_c + BDJ_CLASS_STRING_FIELDS, 16u | (24u << 16));
+  set_word(chars_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_CHAR_ARRAY);
+  set_word(chars_c + BDJ_CLASS_ELEMENT_BYTES, 2);
+  set_word(chars_c + BDJ_CLASS_COMPONENT, CHAR_ID);
+  set_word(bdj_class_record(PLAIN_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+  set_word(bdj_class_record(CHAR_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_PRIMITIVE);
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  uint32_t mc = bdj_method_record(1), callee = bdj_method_record(2);
+  set_word(mc + BDJ_METHOD_CODE, code);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 6);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 6);
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 14);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(BDJ_HEAP_TOP, end);
+  /* refs (a reference array of 4), s (a String), chars "hello", a plain object, then a String at the top whose fields lie past it */
+  uint32_t refs = bdj_alloc(32), s = bdj_alloc(32), chars = bdj_alloc(32), plain = bdj_alloc(16), tail = bdj_alloc(16);
+  set_word(refs + BDJ_OBJECT_CLASS, REFS_ID);
+  set_word(refs + BDJ_OBJECT_LENGTH, 4);
+  set_word(s + BDJ_OBJECT_CLASS, STRING_ID);
+  set_word(s + 16, chars);
+  set_word(chars + BDJ_OBJECT_CLASS, CHARS_ID);
+  set_word(chars + BDJ_OBJECT_LENGTH, 5);
+  const uint16_t hello[5] = {'h', 'e', 'l', 'l', 'o'};
+  memcpy(block + chars + BDJ_OBJECT_HEADER_BYTES, hello, sizeof hello);
+  set_word(plain + BDJ_OBJECT_CLASS, PLAIN_ID);
+  set_word(tail + BDJ_OBJECT_CLASS, STRING_ID);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != tail + 16) fail("the objects are not where the allocator puts them", top);
+  const uint32_t stand_in[8] = {plain, refs, s, chars, tail, top - 8, refs + 4, first - 64};
+  static uint8_t before[256];
+  uint32_t span = top - refs;
+  if (span > sizeof before) fail("the objects take more than the check keeps", span);
+  unsigned passed = 0;
+  const unsigned nruns = sizeof runs / sizeof runs[0];
+  for (unsigned r = 0; r < nruns; r++) {
+    const c_run *run = &runs[r];
+    const c_case *c = &cases[run->k];
+#define RESOLVE(v) ((v) >= T_PLAIN && (v) <= T_LOW ? stand_in[(v) - T_PLAIN] : (v))
+    for (uint32_t i = 0; i < 4; i++) set_word(refs + BDJ_OBJECT_HEADER_BYTES + 4 * i, i == 2 ? s : 0);
+    uint32_t nc = 0, args = 0;
+    for (uint32_t i = 0; i < c->nloads; i++) {
+      set_word(code + 4 * nc++, c->loads[i][0]);
+      set_word(code + 4 * nc++, c->loads[i][1]);
+      args += c->loads[i][0] == L ? 2 : 1;
+    }
+    set_word(code + 4 * nc++, c->instance ? BDJ_QUICK_INVOKESPECIAL : BDJ_QUICK_INVOKESTATIC);
+    set_word(code + 4 * nc++, 2);
+    set_word(code + 4 * nc++, 0);
+    set_word(code + 4 * nc++, c->answers ? 0xac : 0xb1);
+    set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+    set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | (c->answers ? 0 : BDJ_METHOD_RETURNS_VOID));
+    set_word(mc + BDJ_METHOD_SHAPE, 6 | (c->answers << 16));
+    set_word(callee + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_HAS_INTRINSIC | (c->instance ? 0 : BDJ_METHOD_IS_STATIC) |
+                                            (c->answers ? 0 : BDJ_METHOD_RETURNS_VOID));
+    set_word(callee + BDJ_METHOD_CLASS, STRING_ID);
+    set_word(callee + BDJ_METHOD_ARG_SLOTS, args);
+    set_word(callee + BDJ_METHOD_SHAPE, args | (c->answers << 16));
+    set_word(callee + BDJ_METHOD_C_CALL, c->call);
+    uint32_t forge_at = run->forge_obj == 0 ? 0 : RESOLVE(run->forge_obj) + run->forge_off;
+    uint32_t forged_was = forge_at == 0 ? 0 : word(forge_at);
+    if (forge_at != 0) set_word(forge_at, RESOLVE(run->forge_value));
+    uint32_t room_was = word(BDJ_HEAP_ROOM), used_was = word(BDJ_HEAP_USED);
+    if (run->room != 0) set_word(BDJ_HEAP_ROOM, run->room);
+    set_word(BDJ_HEAP_TABLE_CLASS, run->table ? REFS_ID : 0);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, 6);
+    set_word(frames + BDJ_FRAME_END, 14);
+    set_word(frames + BDJ_FRAME_FLAGS, 0);
+    for (uint32_t i = 0; i < 6; i++) {
+      set_word(values + i * BDJ_SLOT_BYTES, RESOLVE(run->local[i]));
+      set_word(values + i * BDJ_SLOT_BYTES + 4, run->local_hi[i]);
+    }
+    memcpy(before, block + refs, span);
+    uint32_t top_before = word(BDJ_HEAP_TOP);
+    bdj_trace_max = 0;
+    int32_t exit = bdj_run(rec, 1000);
+    uint32_t top_after = word(BDJ_HEAP_TOP);
+    if (bdj_trace_max >= top_after) fail("a C call read or wrote at or past the top", r);
+    int same = memcmp(before, block + refs, span) == 0 && top_after == top_before;
+    int ok = 0;
+    if (run->end == LEFT) {
+      ok = exit == BDJ_EXIT_CALL && word(rec + BDJ_THREAD_EXIT_B) == 2 && same;
+      if (!ok) fail("a C call it must leave was not left to TypeScript as it was", r);
+    } else if (exit != BDJ_EXIT_RETURNED) {
+      fail("a C call it must finish was not finished", r);
+    } else if (run->end == FINISHED && word(values) != RESOLVE(run->want)) {
+      fail("a C call answered wrong", r);
+    } else if (run->k == 1 && word(refs + BDJ_OBJECT_HEADER_BYTES + 4) != plain) {
+      fail("Unsafe.putObject did not store", r);
+    } else if (run->k == 2 && run->want == 1 && word(refs + BDJ_OBJECT_HEADER_BYTES + 8) != plain) {
+      fail("Unsafe.compareAndSwapObject did not swap", r);
+    } else if (run->k == 2 && run->want == 0 && !same) {
+      fail("Unsafe.compareAndSwapObject changed what it did not swap", r);
+    } else if (run->k == 3) {
+      uint32_t copy = word(s + 16);
+      ok = copy == top_before && top_after == top_before + 24 && word(copy + BDJ_OBJECT_CLASS) == CHARS_ID &&
+           word(copy + BDJ_OBJECT_LENGTH) == 3 && memcmp(block + copy + BDJ_OBJECT_HEADER_BYTES, hello + 1, 6) == 0 &&
+           memcmp(block + chars + BDJ_OBJECT_HEADER_BYTES, hello, sizeof hello) == 0;
+      if (!ok) fail("String(char[], int, int) did not make its copy", r);
+    } else {
+      ok = 1;
+    }
+    if (ok) passed++;
+    /* put back what the run changed: the forgery, the room, the string's value, the copy */
+    if (forge_at != 0) set_word(forge_at, forged_was);
+    set_word(BDJ_HEAP_TABLE_CLASS, 0);
+    set_word(s + 16, chars);
+    if (top_after != top_before) {
+      memset(block + top_before, 0, top_after - top_before);
+      block[BDJ_HEAP_HEADER_BYTES + (top_before >> 6)] &= (uint8_t)~(1u << ((top_before >> 3) & 7));
+      set_word(BDJ_HEAP_TOP, top_before);
+    }
+    set_word(BDJ_HEAP_ROOM, room_was);
+    set_word(BDJ_HEAP_USED, used_was);
+#undef RESOLVE
+  }
+  if (passed == nruns) {
+    printf("native-check: String(char[], int, int), lastIndexOf, Unsafe's object accessors, Object.hashCode and the Float bits finished in C; forged indexes, lengths, references, a table object, no room and NaNs left to TypeScript, no access at or past the top\n");
+  } else {
+    fail("not every run of the further C calls passed", passed);
+  }
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
+/*
+ * A native's marker frame pushed by the loop and popped by bdj_native_done, over a caller laid out by hand: caller(a,
+ * b) calls native n(a, b) (static, (II)I), its arguments in slots 2 and 3 above its locals, and returns what it
+ * answers. The loop pushes the marker (the words threads-native.ts pushNativeMarker writes) and exits EXIT_CALL;
+ * bdj_native_done writes the value and the caller returns it. No marker is pushed for a synchronized native, one with an intrinsic, or when the frames area is full;
+ * and bdj_native_done changes nothing for a depth below 2 or past the frames area or the limit, slots over 2, a top
+ * frame that is no marker, or a caller whose frame has no room for the value or passes the values area. No access of
+ * any run is made at or past the top. Where no marker is pushed, the caller's record holds the instruction after the
+ * call as its next pc. The block is left as it was.
+ */
+static void check_native_marker(uint32_t first) {
+  const uint32_t caller_words[] = {
+    0x1a, 0x1b, BDJ_QUICK_INVOKESTATIC, 2, 0, /* 0 iload_0 iload_1 invokestatic n */
+    0xac,                                      /* 5 ireturn */
+  };
+  const uint32_t nc = sizeof caller_words / 4;
+  uint32_t methods = first, method_chunk = first + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t rec = (code + 4 * nc + 7) & ~7u, values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  for (uint32_t i = 0; i < nc; i++) set_word(code + 4 * i, caller_words[i]);
+  uint32_t mc = bdj_method_record(1), mn = bdj_method_record(2);
+  set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(mc + BDJ_METHOD_CODE, code);
+  set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 2);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(mc + BDJ_METHOD_SHAPE, 2 | (1u << 16));
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 4);
+  set_word(mn + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(mn + BDJ_METHOD_SHAPE, 2 | (1u << 16));
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(BDJ_HEAP_TOP, end);
+  const uint32_t native = BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | BDJ_METHOD_IS_NATIVE;
+  /* the thread at the caller's first instruction with arguments 40 and 2, and the native's flags and the frames area */
+  #define ENTER(flags, capacity)                                   \
+    do {                                                           \
+      set_word(mn + BDJ_METHOD_FLAGS, (flags));                    \
+      set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, (capacity));      \
+      set_word(rec + BDJ_THREAD_DEPTH, 1);                         \
+      memset(block + frames, 0xee, 2 * BDJ_FRAME_RECORD_BYTES);    \
+      set_word(frames + BDJ_FRAME_METHOD, 1);                      \
+      set_word(frames + BDJ_FRAME_BASE, 0);                        \
+      set_word(frames + BDJ_FRAME_PC, 0);                          \
+      set_word(frames + BDJ_FRAME_SP, 2);                          \
+      set_word(frames + BDJ_FRAME_END, 4);                         \
+      set_word(frames + BDJ_FRAME_FLAGS, 0);                       \
+      bdj_slot_set_int(rec, 0, 40);                                \
+      bdj_slot_set_int(rec, 1, 2);                                 \
+    } while (0)
+  bdj_trace_max = 0;
+  ENTER(native, 4);
+  int32_t exit = bdj_run(rec, 1000);
+  uint32_t marker = frames + BDJ_FRAME_RECORD_BYTES;
+  const uint32_t want_marker[9] = {2, 4, 4, 0, 0, 4, BDJ_FRAME_MARKER, 1, 0};
+  const uint32_t offsets[9] = {BDJ_FRAME_METHOD, BDJ_FRAME_BASE, BDJ_FRAME_SP, BDJ_FRAME_PC, BDJ_FRAME_NEXT_PC, BDJ_FRAME_END, BDJ_FRAME_FLAGS, BDJ_FRAME_RESULT_SLOTS, BDJ_FRAME_LOCK};
+  int marked = exit == BDJ_EXIT_CALL && word(rec + BDJ_THREAD_EXIT_A) == 2 && word(rec + BDJ_THREAD_EXIT_B) == 2 && bdj_thread_depth(rec) == 2 &&
+               word(frames + BDJ_FRAME_PC) == 2 && word(frames + BDJ_FRAME_NEXT_PC) == 5 && word(frames + BDJ_FRAME_SP) == 2 &&
+               bdj_thread_pc(rec) == 0 && bdj_thread_sp(rec) == 4 && bdj_thread_base(rec) == 4 && (int32_t)word(rec + BDJ_THREAD_BUDGET) == 997;
+  for (int i = 0; i < 9; i++) marked = marked && word(marker + offsets[i]) == want_marker[i];
+  if (!marked) fail("the loop did not push the native's marker as pushNativeMarker does", (unsigned)exit);
+  /* forged states first: each changes nothing */
+  static uint8_t before[64 * BDJ_SLOT_BYTES + 4 * BDJ_FRAME_RECORD_BYTES + 128];
+  #define SAME() (memcmp(before, block + rec, sizeof before) == 0)
+  struct { uint32_t at, value, slots, want; } forged[] = {
+    {rec + BDJ_THREAD_DEPTH, 1, 1, 1},
+    {rec + BDJ_THREAD_DEPTH, BDJ_THREAD_MAX_FRAMES + 1, 1, 1},
+    {rec + BDJ_THREAD_FRAMES_CAPACITY, 1, 1, 1},
+    {rec + BDJ_THREAD_DEPTH, 2, 3, 1},
+    {marker + BDJ_FRAME_FLAGS, 0, 1, 2},
+    {frames + BDJ_FRAME_SP, 4, 1, 3},
+    {frames + BDJ_FRAME_SP, 0xffffffffu, 2, 3},
+    {frames + BDJ_FRAME_END, 65, 1, 3},
+  };
+  unsigned refused = 0;
+  for (unsigned k = 0; k < sizeof forged / sizeof forged[0]; k++) {
+    uint32_t was = word(forged[k].at);
+    set_word(forged[k].at, forged[k].value);
+    memcpy(before, block + rec, sizeof before);
+    uint32_t r = bdj_native_done(rec, forged[k].slots, 7, 7);
+    if (r != forged[k].want || !SAME()) fail("bdj_native_done took a forged thread", k);
+    else refused++;
+    set_word(forged[k].at, was);
+  }
+  /* then the value: the caller returns it */
+  if (bdj_native_done(rec, 1, 42, 0) != 0 || bdj_thread_depth(rec) != 1 || bdj_slot_int(rec, 2) != 42 || word(values + 2 * BDJ_SLOT_BYTES + 4) != 0 ||
+      word(frames + BDJ_FRAME_SP) != 3 || word(frames + BDJ_FRAME_PC) != 5 || bdj_thread_pc(rec) != 5 || bdj_thread_sp(rec) != 3 || bdj_thread_base(rec) != 0) {
+    fail("bdj_native_done did not pop the marker and write the value", 0);
+  }
+  exit = bdj_run(rec, 1000);
+  if (exit != BDJ_EXIT_RETURNED || bdj_slot_int(rec, 0) != 42) fail("the caller did not return the native's value", (unsigned)exit);
+  /* no marker: a synchronized native, one with an intrinsic, a full frames area; the caller's next pc for TypeScript */
+  const uint32_t flags[3] = {native | BDJ_METHOD_IS_SYNCHRONIZED, native | BDJ_METHOD_HAS_INTRINSIC, native};
+  const uint32_t capacities[3] = {4, 4, 1};
+  for (int k = 0; k < 3; k++) {
+    ENTER(flags[k], capacities[k]);
+    exit = bdj_run(rec, 1000);
+    if (exit != BDJ_EXIT_CALL || bdj_thread_depth(rec) != 1 || word(frames + BDJ_FRAME_SP) != 4 || word(frames + BDJ_FRAME_PC) != 2 ||
+        word(frames + BDJ_FRAME_NEXT_PC) != 5 || word(marker) != 0xeeeeeeeeu) {
+      fail("the loop pushed a marker it must leave to TypeScript", (unsigned)k);
+    }
+  }
+  if (bdj_trace_max >= end) fail("a native's marker read or wrote at or past the top", bdj_trace_max);
+  if (refused == sizeof forged / sizeof forged[0]) {
+    printf("native-check: a native's marker pushed by the loop and popped with its value; forged threads refused, no marker where TypeScript takes the call, the instruction after it in the caller's record\n");
+  }
+  #undef ENTER
+  #undef SAME
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, 0);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 0);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, end - first);
+}
+
+/*
+ * The collector (collect.c) over objects laid out by hand, with the collection record, the shape entries and the roots
+ * written past the top as collector.ts writes them. Shapes: 1 a node of two slots whose slot 1 is a reference, 2 a
+ * reference array, 3 an int array, 4 a table (an untraced int array). Every collection is checked to read and write
+ * nothing at or past the block's size, and to leave the marks clear.
+ */
+enum { SHAPE_NODE = 1, SHAPE_REFS = 2, SHAPE_INTS = 3, SHAPE_TABLE = 4, SHAPE_IDS = 5 };
+
+/* What a collection answered: its result and the record's answers. */
+typedef struct {
+  uint32_t result, freed, freed_bytes, rescans, detail[4];
+} collected;
+
+/* A new object of shape `id` (`length` elements for an array) from the allocator, its header written. */
+static uint32_t gc_object(uint32_t id, uint32_t length) {
+  uint32_t bytes = id == SHAPE_NODE ? 32 : 16 + 4 * length;
+  uint32_t at = bdj_alloc(bytes);
+  if (at == 0) fail("no room for a collector check's object", id);
+  set_word(at + BDJ_OBJECT_CLASS, id);
+  if (id != SHAPE_NODE) set_word(at + BDJ_OBJECT_LENGTH, length);
+  return at;
+}
+
+/* Whether the object at `at` is live (its start bit set). */
+static int gc_live(uint32_t at) {
+  return (block[BDJ_HEAP_HEADER_BYTES + (at >> 6)] & (1u << ((at >> 3) & 7))) != 0;
+}
+
+/* The shape table's object (collector.ts keeps one): its payload holds the entries of SHAPE_IDS ids and one ref slot. */
+static uint32_t gc_table;
+
+/*
+ * Collects with the exact roots `exact` (and the shape table), the numbers `maybe` and the thread records `threads`,
+ * a mark stack of `capacity` words and the collection flags `flags`, in calls of `per_call` roots at most (all but
+ * the last with COLLECT_MORE), from scratch memory written at the top as collector.ts writes it (zeroed again
+ * afterwards); fails the check when any access reaches the block's size or the marks are left set.
+ */
+static collected gc_run_calls(const uint32_t *exact, uint32_t ne, const uint32_t *maybe, uint32_t nm, const uint32_t *threads, uint32_t nt, uint32_t capacity, uint32_t flags, uint32_t per_call) {
+  if (gc_table == 0 || !gc_live(gc_table)) {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+  }
+  uint32_t top = word(BDJ_HEAP_TOP);
+  uint32_t shapes = gc_table + 16, refs = shapes + SHAPE_IDS * BDJ_SHAPE_ENTRY_BYTES;
+  uint32_t record = top, thread_list = record + BDJ_COLLECT_RECORD_BYTES, roots = thread_list + 4 * nt, stack = roots + 4 * (ne + 1 + nm);
+  uint32_t end = stack + 4 * capacity;
+  set_word(shapes + SHAPE_NODE * 16 + BDJ_SHAPE_FLAGS, BDJ_SHAPE_KNOWN);
+  set_word(shapes + SHAPE_NODE * 16 + BDJ_SHAPE_SLOTS, 2);
+  set_word(shapes + SHAPE_NODE * 16 + BDJ_SHAPE_REFS, 0);
+  set_word(shapes + SHAPE_NODE * 16 + BDJ_SHAPE_REF_COUNT, 1);
+  set_word(refs, 1);
+  set_word(shapes + SHAPE_REFS * 16 + BDJ_SHAPE_FLAGS, BDJ_SHAPE_KNOWN | BDJ_SHAPE_REF_ELEMENTS | (4u << BDJ_SHAPE_ELEMENT_SHIFT));
+  set_word(shapes + SHAPE_INTS * 16 + BDJ_SHAPE_FLAGS, BDJ_SHAPE_KNOWN | (4u << BDJ_SHAPE_ELEMENT_SHIFT));
+  set_word(shapes + SHAPE_TABLE * 16 + BDJ_SHAPE_FLAGS, BDJ_SHAPE_KNOWN | (4u << BDJ_SHAPE_ELEMENT_SHIFT));
+  set_word(record + BDJ_COLLECT_FLAGS, flags);
+  set_word(record + BDJ_COLLECT_SHAPES, shapes);
+  set_word(record + BDJ_COLLECT_SHAPE_COUNT, SHAPE_IDS);
+  set_word(record + BDJ_COLLECT_REFS, refs);
+  set_word(record + BDJ_COLLECT_REF_COUNT, 1);
+  set_word(record + BDJ_COLLECT_THREADS, thread_list);
+  set_word(record + BDJ_COLLECT_THREAD_COUNT, nt);
+  set_word(record + BDJ_COLLECT_STACK, stack);
+  set_word(record + BDJ_COLLECT_STACK_CAPACITY, capacity);
+  for (uint32_t i = 0; i < nt; i++) set_word(thread_list + 4 * i, threads[i]);
+  set_word(roots, gc_table);
+  for (uint32_t i = 0; i < ne; i++) set_word(roots + 4 * (1 + i), exact[i]);
+  for (uint32_t i = 0; i < nm; i++) set_word(roots + 4 * (1 + ne + i), maybe[i]);
+  set_word(BDJ_HEAP_COLLECTION, record);
+  bdj_trace_max = 0;
+  collected c = {0};
+  /* the exact roots (the table first), then the maybe roots, `per_call` at a time; the threads with the first call */
+  uint32_t total = 1 + ne + nm, from = 0;
+  do {
+    uint32_t n = total - from < per_call ? total - from : per_call;
+    uint32_t e = from < 1 + ne ? (1 + ne - from < n ? 1 + ne - from : n) : 0;
+    uint32_t more = from + n < total ? BDJ_COLLECT_MORE : 0;
+    set_word(record + BDJ_COLLECT_FLAGS, flags | more);
+    set_word(record + BDJ_COLLECT_THREAD_COUNT, from == 0 ? nt : 0);
+    c.result = bdj_collect(roots + 4 * from, e, n - e);
+    from += n;
+  } while (c.result == BDJ_COLLECT_DONE && from < total);
+  if (bdj_trace_max >= MAX_BYTES - 3) fail("a collection read or wrote at or past the block's size", c.result);
+  c.freed = word(record + BDJ_COLLECT_FREED);
+  c.freed_bytes = word(record + BDJ_COLLECT_FREED_BYTES);
+  c.rescans = word(record + BDJ_COLLECT_RESCANS);
+  for (int k = 0; k < 4; k++) c.detail[k] = word(record + BDJ_COLLECT_DETAIL_A + 4 * k);
+  set_word(BDJ_HEAP_COLLECTION, 0);
+  memset(block + record, 0, (end < MAX_BYTES ? end : MAX_BYTES) - record);
+  if (c.result == BDJ_COLLECT_DONE && !gc_live(gc_table)) fail("a collection freed the shape table, an exact root", 0);
+  uint32_t bitmap = word(BDJ_HEAP_MARKS_BYTES);
+  if ((flags & BDJ_COLLECT_MARK_ONLY) == 0) {
+    for (uint32_t i = 0; i < bitmap; i++) {
+      if (block[word(BDJ_HEAP_MARKS) + i] != 0) {
+        fail("a collection left a mark set", c.result);
+        break;
+      }
+    }
+  }
+  return c;
+}
+
+static collected gc_run(const uint32_t *exact, uint32_t ne, const uint32_t *maybe, uint32_t nm, const uint32_t *threads, uint32_t nt, uint32_t capacity, uint32_t flags) {
+  return gc_run_calls(exact, ne, maybe, nm, threads, nt, capacity, flags, 0xffffffffu);
+}
+
+static void check_collect(uint32_t first) {
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  uint32_t bitmap = word(BDJ_HEAP_MARKS_BYTES);
+  unsigned passed = 0;
+  /* a chain kept by an exact root, a cycle and a large array lost, under stress and not, with a large and a tiny stack */
+  for (int round = 0; round < 4; round++) {
+    uint32_t stress = round & 1 ? BDJ_COLLECT_STRESS : 0, capacity = round < 2 ? 1024 : 1;
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+    uint32_t a = gc_object(SHAPE_NODE, 0), b = gc_object(SHAPE_NODE, 0), c = gc_object(SHAPE_REFS, 3);
+    uint32_t x = gc_object(SHAPE_NODE, 0), y = gc_object(SHAPE_NODE, 0), big = gc_object(SHAPE_INTS, 100);
+    uint32_t d = gc_object(SHAPE_NODE, 0), e = gc_object(SHAPE_NODE, 0);
+    set_word(a + 24, b);
+    set_word(b + 24, c);
+    set_word(c + 16, d);
+    set_word(c + 20, e);
+    set_word(c + 24, a);
+    set_word(x + 24, y);
+    set_word(y + 24, x);
+    uint32_t used = word(BDJ_HEAP_USED);
+    const uint32_t roots[1] = {a};
+    collected r = gc_run(roots, 1, NULL, 0, NULL, 0, capacity, stress);
+    int ok = r.result == BDJ_COLLECT_DONE && r.freed == 3 && r.freed_bytes == 64 + 416 && word(BDJ_HEAP_USED) == used - 480;
+    ok = ok && gc_live(a) && gc_live(b) && gc_live(c) && gc_live(d) && gc_live(e) && !gc_live(x) && !gc_live(y) && !gc_live(big);
+    /* address order: x then y onto the 32-byte list, big onto the large list */
+    ok = ok && word(BDJ_HEAP_HEADS + 16) == y && word(y) == x && word(BDJ_HEAP_LARGE_HEAD) == big && word(big + 4) == 416;
+    if (stress != 0) ok = ok && word(big + 8) == 0xddddddddu && block[y + 31] == 0xdd;
+    if (capacity == 1) ok = ok && r.rescans > 0;
+    if (!ok) fail("a collection did not keep exactly the reachable objects", (unsigned)round);
+    else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + first, 0, word(BDJ_HEAP_TOP) + 4096 - first);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+    set_word(BDJ_HEAP_TOP, first);
+  }
+  /* forged headers: each collection stops with its error, frees nothing it should not, and reads nothing past the size */
+  struct { uint32_t expect; } forged[6] = {{BDJ_COLLECT_PAST_TOP}, {BDJ_COLLECT_NO_SHAPE}, {BDJ_COLLECT_CORRUPT}, {BDJ_COLLECT_PAST_TOP}, {BDJ_COLLECT_COVERS}, {BDJ_COLLECT_BAD_ROOT}};
+  for (int k = 0; k < 6; k++) {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+    uint32_t a = gc_object(SHAPE_NODE, 0), arr = gc_object(SHAPE_REFS, 2), lost = gc_object(SHAPE_INTS, 2), after = gc_object(SHAPE_NODE, 0);
+    set_word(a + 24, arr);
+    uint32_t roots[2] = {a, after};
+    uint32_t flags = 0;
+    if (k == 0) set_word(arr + BDJ_OBJECT_LENGTH, 0x7fffffffu);   /* a reachable array past the top */
+    if (k == 1) set_word(arr + BDJ_OBJECT_CLASS, 999);           /* a class id with no shape */
+    if (k == 2) set_word(arr + 16, 12344);                       /* a reference that is no object */
+    if (k == 3) set_word(lost + BDJ_OBJECT_LENGTH, 0x40000000u); /* an unreachable array past the top */
+    if (k == 4) {                                                /* an unreachable array over the next object (stress) */
+      set_word(lost + BDJ_OBJECT_LENGTH, 6);
+      flags = BDJ_COLLECT_STRESS;
+    }
+    if (k == 5) roots[1] = a + 8;                                /* an exact root inside an object */
+    collected r = gc_run(roots, 2, NULL, 0, NULL, 0, 64, flags);
+    uint32_t want_a = k == 0 || k == 1 || k == 2 || k == 5 ? (k == 1 ? arr : k == 5 ? a + 8 : arr) : lost;
+    if (r.result != forged[k].expect || r.detail[0] != want_a || !gc_live(a) || !gc_live(arr) || !gc_live(after) ||
+        (k == 2 && r.detail[2] != 12344) || (k == 4 && r.detail[3] != after)) {
+      fail("a forged header did not stop the collection with its error", (unsigned)k);
+    } else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + first, 0, word(BDJ_HEAP_TOP) + 4096 - first);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+  }
+  /* a forged free list cycle on a size class and on the large list: the sweep pushes onto them and never follows one */
+  {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+    uint32_t s1 = gc_object(SHAPE_NODE, 0), l1 = gc_object(SHAPE_INTS, 100), keep = gc_object(SHAPE_NODE, 0), lost = gc_object(SHAPE_NODE, 0);
+    block[BDJ_HEAP_HEADER_BYTES + (s1 >> 6)] &= (uint8_t)~(1u << ((s1 >> 3) & 7));
+    block[BDJ_HEAP_HEADER_BYTES + (l1 >> 6)] &= (uint8_t)~(1u << ((l1 >> 3) & 7));
+    set_word(s1, s1);
+    set_word(BDJ_HEAP_HEADS + 16, s1);
+    set_word(l1, l1);
+    set_word(l1 + 4, 416);
+    set_word(BDJ_HEAP_LARGE_HEAD, l1);
+    const uint32_t roots[1] = {keep};
+    collected r = gc_run(roots, 1, NULL, 0, NULL, 0, 64, 0);
+    if (r.result != BDJ_COLLECT_DONE || r.freed != 1 || word(BDJ_HEAP_HEADS + 16) != lost || word(lost) != s1 || !gc_live(keep)) {
+      fail("a collection over a forged free list cycle did not finish", r.result);
+    } else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + first, 0, word(BDJ_HEAP_TOP) + 4096 - first);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+  }
+  /* forged thread areas: a depth past the maximum; areas whose frames and values lie near the size or wrap */
+  for (int k = 0; k < 4; k++) {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+    uint32_t rec = gc_object(SHAPE_TABLE, BDJ_THREAD_RECORD_BYTES / 4) + 16;
+    uint32_t values = gc_object(SHAPE_TABLE, 8) + 16, frames = gc_object(SHAPE_TABLE, 20) + 16;
+    uint32_t held = gc_object(SHAPE_NODE, 0), locked = gc_object(SHAPE_NODE, 0), thrown = gc_object(SHAPE_NODE, 0), lost = gc_object(SHAPE_NODE, 0);
+    set_word(rec + BDJ_THREAD_VALUES, values);
+    set_word(rec + BDJ_THREAD_FRAMES, frames);
+    set_word(rec + BDJ_THREAD_DEPTH, k == 0 ? BDJ_THREAD_MAX_FRAMES + 1 : 1);
+    set_word(rec + BDJ_THREAD_EXCEPTION, thrown);
+    set_word(frames + BDJ_FRAME_FLAGS, BDJ_FRAME_HOLDS_LOCK);
+    set_word(frames + BDJ_FRAME_LOCK, locked);
+    set_word(frames + BDJ_FRAME_END, k == 2 ? 0xffffffffu : 4);
+    set_word(values + 8, held);
+    set_word(values + 16, held + 8); /* inside an object: keeps nothing */
+    if (k == 3) set_word(rec + BDJ_THREAD_FRAMES, 0xfffffff0u); /* frames that wrap past 4 GiB: no lock, no slots */
+    const uint32_t roots[4] = {rec - 16, values - 16, frames - 16, k == 3 ? 0 : 0};
+    collected r = gc_run(roots, 3, NULL, 0, &rec, 1, 64, 0);
+    int ok;
+    if (k == 0) ok = r.result == BDJ_COLLECT_DEEP_THREAD && r.detail[0] == rec && r.detail[1] == BDJ_THREAD_MAX_FRAMES + 1;
+    else if (k == 3) ok = r.result == BDJ_COLLECT_DONE && gc_live(thrown) && !gc_live(locked) && !gc_live(held) && !gc_live(lost);
+    else ok = r.result == BDJ_COLLECT_DONE && gc_live(held) && gc_live(locked) && gc_live(thrown) && !gc_live(lost);
+    if (!ok) fail("a thread's area was not scanned as its record says, within the block", (unsigned)k);
+    else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + first, 0, word(BDJ_HEAP_TOP) + 4096 - first);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+  }
+  /* a header that is not a block's, and a record whose stack lies past the size: refused, nothing changed */
+  {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+    uint32_t a = gc_object(SHAPE_NODE, 0);
+    const uint32_t roots[1] = {a};
+    uint32_t top = word(BDJ_HEAP_TOP);
+    set_word(BDJ_HEAP_SIZE, MAX_BYTES + 8);
+    collected r = gc_run(roots, 1, NULL, 0, NULL, 0, 1, 0);
+    set_word(BDJ_HEAP_SIZE, MAX_BYTES);
+    if (r.result != BDJ_COLLECT_BAD_HEAP || !gc_live(a)) fail("a header with a size past the maximum was not refused", r.result);
+    else passed++;
+    r = gc_run(roots, 1, NULL, 0, NULL, 0, MAX_BYTES / 4, 0);
+    if (r.result != BDJ_COLLECT_BAD_RECORD || !gc_live(a)) fail("a record whose regions pass the size was not refused", r.result);
+    else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + first, 0, top + 4096 - first);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+  }
+  /*
+   * The shapes outside one live object below the top: in the never-used memory, or in an object whose length word
+   * says it is shorter than the shapes: refused, nothing changed.
+   */
+  {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+    uint32_t a = gc_object(SHAPE_NODE, 0);
+    const uint32_t roots[1] = {a};
+    set_word(gc_table + BDJ_OBJECT_LENGTH, 3);
+    collected r = gc_run(roots, 1, NULL, 0, NULL, 0, 64, 0);
+    set_word(gc_table + BDJ_OBJECT_LENGTH, SHAPE_IDS * 4 + 1);
+    if (r.result != BDJ_COLLECT_BAD_RECORD || !gc_live(a)) fail("shapes past their object's length were not refused", r.result);
+    else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + first, 0, word(BDJ_HEAP_TOP) + 4096 - first);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+  }
+  /*
+   * An empty block (the top at the first object): its header is a block's (no COLLECT_BAD_HEAP); with no object, no
+   * shape table can be there, so the record is refused for its shapes, as any record naming shapes outside an object.
+   */
+  {
+    uint32_t record = first, stack = record + BDJ_COLLECT_RECORD_BYTES;
+    set_word(record + BDJ_COLLECT_STACK, stack);
+    set_word(record + BDJ_COLLECT_STACK_CAPACITY, 1);
+    set_word(BDJ_HEAP_COLLECTION, record);
+    /* no shape table can be in an empty block: shapes at the record itself are refused, never read as an object */
+    set_word(record + BDJ_COLLECT_SHAPES, record + 16);
+    uint32_t r = bdj_collect(stack, 0, 0);
+    set_word(BDJ_HEAP_COLLECTION, 0);
+    memset(block + record, 0, BDJ_COLLECT_RECORD_BYTES + 4);
+    if (r != BDJ_COLLECT_BAD_RECORD || word(BDJ_HEAP_TOP) != first) fail("an empty block's record was not checked as any other", r);
+    else passed++;
+  }
+  /* roots in several calls (COLLECT_MORE): the same objects kept and freed as in one, an overflow carried between calls */
+  {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+    uint32_t nodes[40];
+    for (int i = 0; i < 40; i++) nodes[i] = gc_object(SHAPE_NODE, 0);
+    for (int i = 0; i + 1 < 40; i++) set_word(nodes[i] + 24, i % 4 == 3 ? 0 : nodes[i + 1]);
+    uint32_t roots[10];
+    for (int i = 0; i < 10; i++) roots[i] = nodes[4 * i];
+    /* every other root as a maybe root, a stack of one word, two roots per call */
+    collected r = gc_run_calls(roots, 5, roots + 5, 5, NULL, 0, 1, 0, 2);
+    int ok = r.result == BDJ_COLLECT_DONE && r.freed == 0 && r.rescans > 0;
+    for (int i = 0; i < 40; i++) ok = ok && gc_live(nodes[i]);
+    collected q = gc_run_calls(roots, 2, NULL, 0, NULL, 0, 1, 0, 1);
+    ok = ok && q.result == BDJ_COLLECT_DONE && q.freed == 32;
+    for (int i = 0; i < 40; i++) ok = ok && gc_live(nodes[i]) == (i < 8);
+    if (!ok) fail("a collection in several calls did not keep exactly the reachable objects", r.result);
+    else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + first, 0, word(BDJ_HEAP_TOP) + 4096 - first);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+  }
+  /* the allocator keeps HEAP_RESERVE free past the top: a span that would reach into it is refused, one short of it taken */
+  {
+    uint32_t size = word(BDJ_HEAP_SIZE);
+    set_word(BDJ_HEAP_RESERVE, 4096);
+    set_word(BDJ_HEAP_TOP, size - 4096 - 64);
+    uint32_t refused = bdj_alloc(72), taken = bdj_alloc(64);
+    if (refused != 0 || taken != size - 4096 - 64 || word(BDJ_HEAP_TOP) != size - 4096) fail("the allocator took the collector's reserve", refused);
+    else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+    memset(block + size - 4096 - 64, 0, 64);
+  }
+  if (passed == 4 + 6 + 1 + 4 + 2 + 4) {
+    printf("native-check: the collector kept exactly the reachable objects (stress, a one-word stack, roots in several calls); an empty block's header accepted; forged headers, a free list cycle, forged thread areas and misplaced shapes each ended in their error or a bounded scan, nothing read past the block's size; the allocator kept the collector's reserve\n");
+  }
+}
+
 static uint32_t lay_out(void) {
   uint32_t bitmap = ((MAX_BYTES + 63) / 64 + 7) / 8 * 8;
   uint32_t first = BDJ_HEAP_HEADER_BYTES + 2 * bitmap;
@@ -458,7 +1406,10 @@ static void check_free_spans(uint32_t first) {
  * start, cannot be touched: the method record's code address, or the thread's values area address, overwritten with
  * an offset near 4 GiB (`which` 0 or 1), where the run must fault (SIGSEGV or SIGBUS) in the child process it runs
  * in, rather than reach anything beyond the mapping; or the frame's pc set to 2^30 with a code length that allows it
- * (`which` 2), whose code word's offset wraps to the code's start: the run returns 0 (exit status 0).
+ * (`which` 2), whose code word's offset wraps to the code's start: the run returns 0 (exit status 0). With `which` 3
+ * and 4 the run is a monitorenter of an object whose monitor table address (HEAP_MONITORS) is forged: near 4 GiB, its
+ * entry past the block, where the run must fault; or 16 bytes short of 4 GiB, its entry 1 wrapping to the block's
+ * header, which names no object: the enter is refused (EXIT_MONITOR, exit status 0).
  */
 static void reach_child(int which) {
   size_t page = (size_t)getpagesize();
@@ -470,13 +1421,14 @@ static void reach_child(int which) {
   block = map;
   uint32_t first = lay_out();
   if (bdj_attach(block) != 0) _exit(5);
-  static const uint32_t CODE[] = {0x03, 0xac}; /* iconst_0 ireturn */
+  static const uint32_t CODE[] = {0x03, 0xac};             /* iconst_0 ireturn */
+  static const uint32_t ENTER[] = {0x2a, 0xc2, 0x03, 0xac}; /* aload_0 monitorenter iconst_0 ireturn */
   uint32_t directory = first, chunk = first + 16, code = chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
   uint32_t rec = code + 16, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
   set_word(directory, chunk);
   set_word(BDJ_HEAP_METHOD_DIRECTORY, directory);
   set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
-  for (uint32_t i = 0; i < 2; i++) set_word(code + 4 * i, CODE[i]);
+  for (uint32_t i = 0; i < 4; i++) set_word(code + 4 * i, which >= 3 ? ENTER[i] : i < 2 ? CODE[i] : 0);
   uint32_t m = bdj_method_record(1);
   set_word(m + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
   set_word(m + BDJ_METHOD_CODE, which == 0 ? 0xfffffff0u : code);
@@ -493,8 +1445,33 @@ static void reach_child(int which) {
   set_word(frames + BDJ_FRAME_SP, 1);
   set_word(frames + BDJ_FRAME_END, 2);
   if (which == 2) set_word(frames + BDJ_FRAME_PC, 0x40000000u);
+  if (which >= 3) {
+    /* an object whose monitor is entry 1 of a table whose address is forged: near 4 GiB, or wrapping to the header */
+    uint32_t obj = frames + 4 * BDJ_FRAME_RECORD_BYTES;
+    set_word(BDJ_HEAP_TOP, obj + 16);
+    set_word(obj + BDJ_OBJECT_MONITOR, 1);
+    set_word(BDJ_HEAP_MONITORS, which == 3 ? 0xffffff00u : 0xfffffff0u);
+    set_word(BDJ_HEAP_MONITORS_CAPACITY, 4);
+    set_word(m + BDJ_METHOD_CODE_LENGTH, 4);
+    set_word(rec + BDJ_THREAD_TOKEN, 7);
+    set_word(frames + BDJ_FRAME_SP, 1);
+    set_word(values, obj);
+  }
+  if (which == 5) {
+    /* a collection whose thread record names values and frames near 4 GiB: the scan reads nothing past the size */
+    set_word(BDJ_HEAP_TOP, frames + 4 * BDJ_FRAME_RECORD_BYTES);
+    set_word(rec + BDJ_THREAD_VALUES, 0xffffff00u);
+    set_word(frames + BDJ_FRAME_END, 0x7fffffffu);
+    set_word(frames + BDJ_FRAME_FLAGS, BDJ_FRAME_HOLDS_LOCK);
+    set_word(frames + BDJ_FRAME_LOCK, 0xfffffff8u);
+    collected r = gc_run(NULL, 0, NULL, 0, &rec, 1, 16, 0);
+    set_word(rec + BDJ_THREAD_FRAMES, 0xffffff00u);
+    collected q = gc_run(NULL, 0, NULL, 0, &rec, 1, 16, 0);
+    _exit(r.result == BDJ_COLLECT_DONE && q.result == BDJ_COLLECT_DONE ? 0 : 8);
+  }
   int32_t exit = bdj_run(rec, 1000);
-  /* for 0 and 1, not faulting is the failure: the run read or wrote where it should have trapped */
+  /* for 0, 1 and 3, not faulting is the failure: the run read or wrote where it should have trapped */
+  if (which == 4) _exit(exit == BDJ_EXIT_MONITOR && word(rec + BDJ_THREAD_EXIT_A) == BDJ_MONITOR_ENTER ? 0 : 7);
   _exit(which == 2 && exit == BDJ_EXIT_RETURNED ? 0 : 6);
 }
 
@@ -505,7 +1482,7 @@ static void reach_child(int which) {
  */
 static void check_reach(void) {
   int ran = 0;
-  for (int which = 0; which < 3; which++) {
+  for (int which = 0; which < 6; which++) {
     fflush(stdout);
     pid_t child = fork();
     if (child == 0) reach_child(which);
@@ -518,15 +1495,1159 @@ static void check_reach(void) {
       printf("native-check: no 4 GiB reservation could be made: the reach check is the traced offsets only\n");
       break;
     }
-    if (which == 2) {
-      if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) fail("a pc of 2^30 did not wrap to the code's start", (unsigned)status);
-      else ran++;
+    if (which == 2 || which == 4 || which == 5) {
+      if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        fail(which == 2 ? "a pc of 2^30 did not wrap to the code's start"
+             : which == 4 ? "a monitor table address that wraps to the header was not refused"
+             : "a collection over a thread whose areas lie near 4 GiB faulted or failed", (unsigned)status);
+      } else ran++;
     } else if (!WIFSIGNALED(status) || (WTERMSIG(status) != SIGSEGV && WTERMSIG(status) != SIGBUS)) {
       fail("a run on a forged record did not fault in the reservation", (unsigned)which);
     } else ran++;
   }
-  if (ran == 3) printf("native-check: a forged code address and a forged values address each fault in the reservation behind the block; a pc of 2^30 wraps to the code's start\n");
+  if (ran == 6) {
+    printf("native-check: a forged code address, values address and monitor table address each fault in the reservation behind the block; a pc of 2^30 wraps to the code's start, a monitor table address that wraps to the header is refused, and a collection over a thread whose areas lie near 4 GiB reads none of the reservation\n");
+  }
   printf("native-check: the largest offset any access was made at: %u (of 4294967295)\n", bdj_trace_max);
+}
+
+/* FNV-1a (32 bits) of the block's bytes from `from` to `to`. */
+static uint32_t block_hash(uint32_t from, uint32_t to) {
+  uint32_t h = 0x811c9dc5u;
+  for (uint32_t i = from; i < to; i++) h = (h ^ block[i]) * 0x01000193u;
+  return h;
+}
+
+/* The CRC-32 of `n` bytes at `p` continuing from `crc`, bit by bit (the reflected polynomial 0xedb88320). */
+static uint32_t bitwise_crc32(uint32_t crc, const uint8_t *p, uint32_t n) {
+  crc = ~crc;
+  for (uint32_t i = 0; i < n; i++) {
+    crc ^= p[i];
+    for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+
+/*
+ * The kernel exports (bdj_crc32 and bdj_adler32) over arrays laid out by hand at `first` with a class directory of
+ * their own: on a byte[] and a range inside it they answer the sums; handed a forged reference or range they answer
+ * its KERNEL_ code with the block from the end of its header to HEAP_TOP and the result area as they were, and no
+ * access of any call is made at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_kernels(uint32_t first) {
+  enum { BYTES_ID = 3, BOOLEANS_ID, INTS_ID, REFS_ID, PLAIN_ID, TABLE_ID, DEAD_ID };
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t end = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  const struct { uint32_t id, flags, element_bytes; } kinds[] = {
+    {BYTES_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 1},
+    {BOOLEANS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_BOOLEAN_ARRAY, 1},
+    {INTS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 4},
+    {REFS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_REF_ARRAY, 4},
+    {PLAIN_ID, BDJ_CLASS_IS_LIVE, 0},
+    {TABLE_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 4},
+    {DEAD_ID, BDJ_CLASS_IS_ARRAY, 1},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t rec = bdj_class_record(kinds[k].id);
+    set_word(rec + BDJ_CLASS_FLAGS, kinds[k].flags);
+    set_word(rec + BDJ_CLASS_ELEMENT_BYTES, kinds[k].element_bytes);
+  }
+  set_word(BDJ_HEAP_TOP, end);
+  /* a byte[] of 256, one holding forged headers in its elements, and one object of each other kind */
+  uint32_t arr = bdj_alloc(16 + 256), holder = bdj_alloc(16 + 512), booleans = bdj_alloc(16 + 64), ints = bdj_alloc(16 + 64);
+  uint32_t refs = bdj_alloc(16 + 64), plain = bdj_alloc(16), table = bdj_alloc(16 + 64), dead = bdj_alloc(16 + 64);
+  const uint32_t made[][3] = {{arr, BYTES_ID, 256}, {holder, BYTES_ID, 512}, {booleans, BOOLEANS_ID, 64}, {ints, INTS_ID, 16},
+                              {refs, REFS_ID, 16}, {plain, PLAIN_ID, 0}, {table, TABLE_ID, 16}, {dead, DEAD_ID, 64}};
+  for (unsigned k = 0; k < sizeof made / sizeof made[0]; k++) {
+    set_word(made[k][0] + BDJ_OBJECT_CLASS, made[k][1]);
+    set_word(made[k][0] + BDJ_OBJECT_LENGTH, made[k][2]);
+  }
+  for (uint32_t i = 0; i < 256; i++) block[arr + 16 + i] = (uint8_t)(i * 37 + 11);
+  uint32_t forged = holder + 16 + 64, forged_long = holder + 16 + 256;
+  set_word(forged + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(forged + BDJ_OBJECT_LENGTH, 32);
+  set_word(forged_long + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(forged_long + BDJ_OBJECT_LENGTH, 0x7fffffffu);
+  /* a byte[] at the top whose length word reaches past it */
+  uint32_t tail = bdj_alloc(16 + 8);
+  set_word(tail + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(tail + BDJ_OBJECT_LENGTH, 9);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != tail + 24) fail("the kernels' objects are not where the allocator puts them", top);
+
+  /* the sums */
+  unsigned bad = 0;
+  if (bdj_crc32(0, arr, 0, 256) != BDJ_KERNEL_OK || word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != bitwise_crc32(0, block + arr + 16, 256)) bad++;
+  if (bdj_crc32(0x12345678u, arr, 10, 100) != BDJ_KERNEL_OK ||
+      word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != bitwise_crc32(0x12345678u, block + arr + 16 + 10, 100)) bad++;
+  if (bdj_crc32(0xcafef00du, arr, 256, 0) != BDJ_KERNEL_OK || word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != 0xcafef00du) bad++;
+  uint32_t a = 1, b = 0;
+  for (uint32_t i = 0; i < 256; i++) {
+    a = (a + block[arr + 16 + i]) % 65521u;
+    b = (b + a) % 65521u;
+  }
+  if (bdj_adler32(1, arr, 0, 256) != BDJ_KERNEL_OK || word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != (b << 16 | a)) bad++;
+  if (bad != 0) fail("a kernel's sum is wrong", bad);
+
+  /* the forged arguments */
+  struct { uint32_t arr; int32_t off, len; int32_t code; } cases[] = {
+    {0, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {forged, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {forged_long, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {top, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {top + 8, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {0xfffffff8u, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {arr + 1, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {arr + 8, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {64, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {first - 8, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {table, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {ints, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {booleans, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {refs, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {plain, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {dead, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {tail, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {arr, 0x7fffffff, 2, BDJ_KERNEL_BAD_RANGE},
+    {arr, 2, 0x7fffffff, BDJ_KERNEL_BAD_RANGE},
+    {arr, 0, -1, BDJ_KERNEL_BAD_RANGE},
+    {arr, 0, INT32_MIN, BDJ_KERNEL_BAD_RANGE},
+    {arr, -1, 1, BDJ_KERNEL_BAD_RANGE},
+    {arr, 200, 57, BDJ_KERNEL_BAD_RANGE},
+    {arr, 257, 0, BDJ_KERNEL_BAD_RANGE},
+  };
+  enum { CASES = sizeof cases / sizeof cases[0] };
+  for (uint32_t i = 0; i < BDJ_RESULT_BYTES; i += 4) set_word(BDJ_HEAP_RESULT + i, 0xa5a5a5a5u ^ i);
+  uint8_t area[BDJ_RESULT_BYTES];
+  memcpy(area, block + BDJ_HEAP_RESULT, sizeof area);
+  uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
+  unsigned refused = 0;
+  for (unsigned k = 0; k < CASES; k++) {
+    bdj_trace_max = 0;
+    int32_t c = bdj_crc32(0x12345678u, cases[k].arr, cases[k].off, cases[k].len);
+    int32_t d = bdj_adler32(1, cases[k].arr, cases[k].off, cases[k].len);
+    if (bdj_trace_max >= top) fail("a kernel read or wrote at or past the top", k);
+    if (c != cases[k].code || d != cases[k].code) fail("a kernel handed a forged argument answered the wrong code", k);
+    else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused kernel wrote the result area", k);
+    else refused++;
+  }
+  if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused kernel changed the block", 0);
+  if (bad == 0 && refused == CASES) {
+    printf("native-check: CRC-32 and Adler-32 over a byte[] right; %u forged arrays and ranges refused with their codes, the block unchanged, no access at or past the top\n", (unsigned)CASES);
+  }
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
+/* What the stream checks' allocator handed out: each piece with 16 guard bytes on either side, checked when given back. */
+#define STREAM_GUARD 16
+static unsigned stream_live, stream_guards_broken;
+
+static void *stream_take(uint32_t bytes) {
+  uint8_t *p = malloc(bytes + 2 * STREAM_GUARD + 8);
+  if (p == NULL) return NULL;
+  /* the length first, then guards of 0xa5 round the piece */
+  memcpy(p, &bytes, 4);
+  memset(p + 8, 0xa5, STREAM_GUARD);
+  memset(p + 8 + STREAM_GUARD + bytes, 0xa5, STREAM_GUARD);
+  stream_live++;
+  return p + 8 + STREAM_GUARD;
+}
+
+static int stream_guards_whole(uint8_t *at) {
+  uint8_t *p = at - STREAM_GUARD - 8;
+  uint32_t bytes;
+  memcpy(&bytes, p, 4);
+  for (unsigned k = 0; k < STREAM_GUARD; k++) {
+    if (p[8 + k] != 0xa5 || at[bytes + k] != 0xa5) return 0;
+  }
+  return 1;
+}
+
+static void stream_give(void *at) {
+  if (!stream_guards_whole(at)) stream_guards_broken++;
+  stream_live--;
+  free((uint8_t *)at - STREAM_GUARD - 8);
+}
+
+/* A zlib stream (level 9) of the 3,000 bytes stream_text makes. */
+static const uint8_t STREAM_Z[] = {
+  0x78, 0xda, 0x85, 0x56, 0x5b, 0x6e, 0xc4, 0x20, 0x0c, 0xfc, 0xef, 0x29, 0x72, 0xb5, 0xa8, 0x0b,
+  0x4a, 0xa5, 0x34, 0x54, 0x59, 0xaa, 0x5e, 0xbf, 0xda, 0x80, 0xcd, 0x8c, 0x6d, 0x36, 0x1f, 0xdd,
+  0x86, 0x04, 0x3f, 0xc6, 0x9e, 0x31, 0xd4, 0x2d, 0x2d, 0xfb, 0x7a, 0xd4, 0x74, 0x1e, 0xfa, 0xff,
+  0x3b, 0x1d, 0xbf, 0xcb, 0x59, 0xd6, 0x87, 0xbe, 0x79, 0xd6, 0xf5, 0xcc, 0xeb, 0xbe, 0x2f, 0xf5,
+  0xab, 0xee, 0xa9, 0xff, 0xd2, 0x8e, 0x6b, 0x71, 0x19, 0x8e, 0x9f, 0xba, 0xc9, 0x56, 0xda, 0xf5,
+  0xb7, 0x1e, 0x8f, 0x74, 0xa6, 0x73, 0x78, 0x7d, 0xf3, 0x20, 0x96, 0x25, 0x37, 0x9f, 0x25, 0x2f,
+  0x9f, 0xdb, 0xfa, 0x53, 0xd3, 0xf9, 0xa1, 0x31, 0x74, 0x73, 0x7b, 0xd3, 0x52, 0xdc, 0xda, 0x9f,
+  0x06, 0xd3, 0x87, 0x92, 0x5b, 0x1a, 0x6a, 0x05, 0x2e, 0x4b, 0x7e, 0xad, 0x5e, 0x76, 0xf2, 0x26,
+  0xf6, 0x71, 0x05, 0xe2, 0x95, 0x1a, 0x8c, 0xf0, 0x50, 0xab, 0x92, 0x03, 0x2f, 0xae, 0xba, 0xb6,
+  0x11, 0x84, 0x74, 0x12, 0xfc, 0xc2, 0x12, 0x54, 0x99, 0x6c, 0x65, 0xa1, 0x91, 0xd4, 0x3c, 0x0e,
+  0x71, 0x79, 0x80, 0xba, 0x8c, 0xfe, 0x63, 0xb9, 0x4b, 0x66, 0xca, 0x90, 0x2f, 0x6e, 0x8a, 0xae,
+  0x64, 0x8f, 0x86, 0x6a, 0xa9, 0xbb, 0xd7, 0xaf, 0x36, 0x68, 0x25, 0x7b, 0x4f, 0x4a, 0xb6, 0xad,
+  0xde, 0x12, 0xe2, 0xf7, 0xb8, 0x83, 0xce, 0x60, 0x63, 0xb1, 0x2b, 0xc0, 0x1d, 0xf2, 0x43, 0x0b,
+  0x49, 0x46, 0x33, 0x93, 0x0f, 0x8e, 0x93, 0xc4, 0x9b, 0x6e, 0xe6, 0xc2, 0xe9, 0x6e, 0xe1, 0xa4,
+  0x94, 0xb3, 0x05, 0xf0, 0xdd, 0x32, 0x80, 0xcd, 0xb6, 0xee, 0x09, 0x93, 0x1d, 0x52, 0x66, 0xce,
+  0xc7, 0xb4, 0x06, 0xb1, 0x09, 0x03, 0x46, 0x9e, 0x21, 0x29, 0x4d, 0x06, 0x01, 0x51, 0x2b, 0x0c,
+  0x18, 0x8a, 0x6a, 0x66, 0x0a, 0x66, 0xdd, 0x81, 0x50, 0x58, 0x57, 0x54, 0x64, 0x03, 0xbe, 0xe4,
+  0x1c, 0x1c, 0x36, 0x0b, 0xe3, 0xa6, 0x24, 0xef, 0x24, 0x4f, 0x7a, 0xa3, 0x05, 0xf1, 0x84, 0x2b,
+  0xef, 0x94, 0x60, 0x3a, 0x76, 0xdb, 0x74, 0x64, 0x11, 0xf3, 0xc5, 0xcf, 0xed, 0x29, 0x58, 0x23,
+  0x3f, 0xac, 0xa5, 0x9b, 0x4a, 0x42, 0x05, 0x97, 0xf9, 0x6d, 0x14, 0x9c, 0x14, 0xec, 0x0e, 0xba,
+  0x8c, 0x04, 0x89, 0xe7, 0x8c, 0xcf, 0x3a, 0x68, 0xc6, 0xbc, 0xc0, 0xf6, 0xf0, 0x8a, 0xe2, 0x0d,
+  0x51, 0xd3, 0x24, 0x0d, 0x49, 0x12, 0xcf, 0x93, 0xd9, 0x21, 0xf0, 0x1e, 0x48, 0xc7, 0x6f, 0xc4,
+  0x79, 0x59, 0x53, 0xff, 0xbd, 0x0c, 0xdd, 0x04, 0x57, 0x3f, 0x94, 0x91, 0x56, 0x1b, 0xe4, 0x6a,
+  0xd1, 0xd1, 0xa0, 0x8d, 0xdb, 0x2f, 0x50, 0x48, 0xa5, 0xac, 0xfd, 0x39, 0x2f, 0x49, 0x59, 0xfc,
+  0x89, 0x2f, 0x04, 0x06, 0x38, 0xa7, 0x80, 0xc3, 0x52, 0xb1, 0x72, 0xeb, 0xe9, 0x34, 0xc2, 0x7c,
+  0x00, 0x17, 0xc7, 0xf7, 0x22, 0x43, 0x3c, 0xc2, 0xfc, 0xf0, 0xf4, 0x1e, 0xf1, 0xf1, 0xb3, 0xfa,
+  0x41, 0x59, 0x9b, 0x31, 0xcd, 0xf3, 0x2e, 0xa0, 0x9d, 0x84, 0x26, 0x4e, 0xcd, 0xb4, 0x0e, 0x81,
+  0xf8, 0x0c, 0xb1, 0x03, 0xd3, 0x09, 0xc3, 0x6d, 0xb7, 0x40, 0x68, 0x23, 0x69, 0x00, 0x45, 0x24,
+  0x33, 0x97, 0x4f, 0x81, 0xde, 0xa5, 0x41, 0x3d, 0x79, 0xb0, 0xec, 0x8b, 0xb3, 0x19, 0x20, 0xfb,
+  0x9d, 0x0c, 0xca, 0x34, 0xbf, 0x2c, 0x40, 0x4a, 0x34, 0x8f, 0xa3, 0xc3, 0x77, 0x42, 0xf4, 0x11,
+  0x78, 0x7e, 0x67, 0x09, 0x46, 0xb7, 0xe1, 0x30, 0x15, 0xde, 0x8b, 0x06, 0x59, 0x32, 0xb9, 0x13,
+  0x8f, 0xa9, 0xcf, 0xba, 0xec, 0x16, 0xff, 0x3d, 0x29, 0x58, 0x36,
+};
+
+/* The text STREAM_Z holds: words chosen by a linear congruential generator, cut at 3,000 bytes. */
+static void stream_text(uint8_t *out) {
+  static const char *const words[] = {"lantern ", "road ", "starfall ", "wanderer ", "menu ", "title ", "the ", "of ", "chapter\n"};
+  uint32_t rng = 20261215u, n = 0;
+  while (n < 3000) {
+    rng = rng * 1664525u + 1013904223u;
+    const char *w = words[(rng >> 8) % 9];
+    for (uint32_t i = 0; w[i] != 0 && n < 3000; i++) out[n++] = (uint8_t)w[i];
+  }
+}
+
+/*
+ * Forged handles, arrays and ranges handed to bdj_inflate on open stream 1, with `in` (`zn` bytes), `out` (3,064),
+ * `ints` an int[] and `forged` a header inside a byte[]: each refused with its code, the block and the result area as
+ * they were, no access at or past `top`. Answers how many were.
+ */
+__attribute__((noinline)) static unsigned check_stream_refusals(uint32_t in, uint32_t out, uint32_t ints, uint32_t forged, uint32_t zn, uint32_t top) {
+  /* forged arguments, refused with the block and the result area as they were */
+  struct { uint32_t handle, in; int32_t in_off, in_len; uint32_t out; int32_t out_off, out_len; int32_t code; } cases[] = {
+    {0, in, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_STREAM},
+    {2, in, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_STREAM},
+    {BDJ_STREAMS_MAX, in, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_STREAM},
+    {0xffffffffu, in, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_STREAM},
+    {1, 0, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, forged, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, in, 0, 1, forged, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, top, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, in, 0, 1, top + 8, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, in + 8, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, ints, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, in, 0, 1, ints, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, in, 0x7fffffff, 2, out, 0, 1, BDJ_KERNEL_BAD_RANGE},
+    {1, in, -1, 1, out, 0, 1, BDJ_KERNEL_BAD_RANGE},
+    {1, in, 0, (int32_t)zn + 1, out, 0, 1, BDJ_KERNEL_BAD_RANGE},
+    {1, in, 0, 1, out, 3000 + 64, 1, BDJ_KERNEL_BAD_RANGE},
+    {1, in, 0, 1, out, 0, INT32_MIN, BDJ_KERNEL_BAD_RANGE},
+  };
+  enum { CASES = sizeof cases / sizeof cases[0] };
+  for (uint32_t i = 0; i < BDJ_RESULT_BYTES; i += 4) set_word(BDJ_HEAP_RESULT + i, 0xa5a5a5a5u ^ i);
+  uint8_t area[BDJ_RESULT_BYTES];
+  memcpy(area, block + BDJ_HEAP_RESULT, sizeof area);
+  uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
+  for (unsigned k = 0; k < CASES; k++) {
+    bdj_trace_max = 0;
+    int32_t c = bdj_inflate(cases[k].handle, cases[k].in, cases[k].in_off, cases[k].in_len, cases[k].out, cases[k].out_off, cases[k].out_len);
+    if (bdj_trace_max >= top) fail("a refused inflate read or wrote at or past the top", k);
+    if (c != cases[k].code) fail("an inflate handed a forged argument answered the wrong code", k);
+    else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused inflate wrote the result area", k);
+  }
+  if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused inflate changed the block", 0);
+  return CASES;
+}
+
+/*
+ * The inflate streams over the host's memory (bdj_stream_memory), with arrays laid out by hand at `first` as
+ * check_kernels lays them out: refused before memory is registered; opened, refused for forged handles, states and
+ * arguments; a wrapped and a raw stream inflating STREAM_Z in small pieces to stream_text's bytes with zlib's Adler-32,
+ * nothing in the block changed outside the output range and no access at or past the top; resets; a closed handle
+ * refused and opened again; no address in WebAssembly's stream arena passing the array check; every piece given
+ * back with its guards whole.
+ */
+__attribute__((noinline)) static void check_streams(uint32_t first) {
+  enum { BYTES_ID = 3, INTS_ID };
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t end = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  uint32_t rec = bdj_class_record(BYTES_ID);
+  set_word(rec + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(rec + BDJ_CLASS_ELEMENT_BYTES, 1);
+  rec = bdj_class_record(INTS_ID);
+  set_word(rec + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(rec + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(BDJ_HEAP_TOP, end);
+  uint32_t zn = (uint32_t)sizeof STREAM_Z;
+  uint32_t in = bdj_alloc(16 + zn), raw = bdj_alloc(16 + zn - 6), out = bdj_alloc(16 + 3000 + 64), ints = bdj_alloc(16 + 64);
+  uint32_t holder = bdj_alloc(16 + 256);
+  set_word(in + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(in + BDJ_OBJECT_LENGTH, zn);
+  set_word(raw + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(raw + BDJ_OBJECT_LENGTH, zn - 6);
+  set_word(out + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(out + BDJ_OBJECT_LENGTH, 3000 + 64);
+  set_word(ints + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(ints + BDJ_OBJECT_LENGTH, 16);
+  set_word(holder + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(holder + BDJ_OBJECT_LENGTH, 256);
+  memcpy(block + in + 16, STREAM_Z, zn);
+  memcpy(block + raw + 16, STREAM_Z + 2, zn - 6);
+  uint32_t forged = holder + 16 + 64;
+  set_word(forged + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(forged + BDJ_OBJECT_LENGTH, 32);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  static uint8_t text[3000];
+  stream_text(text);
+  uint32_t a = 1, b = 0;
+  for (uint32_t i = 0; i < 3000; i++) {
+    a = (a + text[i]) % 65521u;
+    b = (b + a) % 65521u;
+  }
+  uint32_t adler = b << 16 | a;
+  unsigned bad = 0;
+
+  /* no memory registered: refused */
+  bdj_stream_memory(0, 0);
+  if (bdj_inflate_open(1, 0, 0) != BDJ_KERNEL_BAD_STREAM) bad++;
+  bdj_stream_memory(stream_take, stream_give);
+  if (stream_live != 0) bad++;
+  if (bdj_inflate_open(0, 0, 0) != BDJ_KERNEL_BAD_STREAM || bdj_inflate_open(BDJ_STREAMS_MAX, 0, 0) != BDJ_KERNEL_BAD_STREAM) bad++;
+  if (bdj_inflate_open(1, 0, 2) != BDJ_KERNEL_BAD_ARGUMENT || bdj_inflate_open(1, out, 0) != BDJ_KERNEL_BAD_ARGUMENT) bad++;
+  if (bdj_inflate_open(1, 0, 0) != BDJ_KERNEL_OK || bdj_inflate_open(BDJ_STREAMS_MAX - 1, 0, 1) != BDJ_KERNEL_OK) bad++;
+  if (bdj_inflate_open(1, 0, 0) != BDJ_KERNEL_BAD_STREAM || stream_live != 2) bad++;
+  if (bad != 0) fail("opening streams went wrong", bad);
+
+  /* the two streams, in pieces of 7 in and 100 out */
+  for (unsigned pass = 0; pass < 4; pass++) {
+    uint32_t handle = pass % 2 == 0 ? 1 : BDJ_STREAMS_MAX - 1, src = pass % 2 == 0 ? in : raw, n = pass % 2 == 0 ? zn : zn - 6;
+    memset(block + out + 16, 0, 3000 + 64);
+    uint32_t got = 0, used = 0;
+    int32_t z = 0;
+    for (unsigned calls = 0; calls < 100000 && z != 1; calls++) {
+      uint32_t give = n - used < 7 ? n - used : 7, room = 3000 + 64 - got < 100 ? 3000 + 64 - got : 100;
+      uint32_t lo = out + 16 + got, before_lo = block_hash(BDJ_HEAP_HEADER_BYTES, lo), before_hi = block_hash(lo + room, top);
+      bdj_trace_max = 0;
+      int32_t code = bdj_inflate(handle, src, (int32_t)used, (int32_t)give, out, (int32_t)got, (int32_t)room);
+      if (bdj_trace_max >= top) fail("an inflate read or wrote at or past the top", calls);
+      if (code != BDJ_KERNEL_OK) {
+        fail("an inflate was refused", calls);
+        break;
+      }
+      if (block_hash(BDJ_HEAP_HEADER_BYTES, lo) != before_lo || block_hash(lo + room, top) != before_hi) fail("an inflate changed the block outside its output", calls);
+      used += word(BDJ_HEAP_RESULT + BDJ_RESULT_IN);
+      got += word(BDJ_HEAP_RESULT + BDJ_RESULT_OUT);
+      z = (int32_t)word(BDJ_HEAP_RESULT + BDJ_RESULT_ZLIB);
+      if (z != 0 && z != 1 && z != -5) {
+        fail("an inflate answered a zlib code other than Z_OK, Z_STREAM_END and Z_BUF_ERROR", (unsigned)z);
+        break;
+      }
+    }
+    if (z != 1 || got != 3000 || used != n || memcmp(block + out + 16, text, 3000) != 0) fail("a stream did not inflate to its text", pass);
+    if (word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != (pass % 2 == 0 ? adler : 1)) fail("a stream's Adler-32 is wrong", pass);
+    if (bdj_inflate_reset(handle) != BDJ_KERNEL_OK) fail("a reset was refused", pass);
+  }
+
+  unsigned refused = check_stream_refusals(in, out, ints, forged, zn, top);
+  if (bdj_inflate_reset(2) != BDJ_KERNEL_BAD_STREAM || bdj_inflate_close(2) != BDJ_KERNEL_BAD_STREAM) fail("a reset or close of a handle not open was not refused", 0);
+
+  /* a stream closed is not open, and its handle opens again */
+  if (bdj_inflate_close(1) != BDJ_KERNEL_OK || bdj_inflate(1, in, 0, 1, out, 0, 1) != BDJ_KERNEL_BAD_STREAM ||
+      bdj_inflate_close(1) != BDJ_KERNEL_BAD_STREAM || bdj_inflate_open(1, 0, 0) != BDJ_KERNEL_OK) {
+    fail("a closed stream was not closed, or its handle did not open again", 0);
+  }
+
+  /* the arena (WebAssembly's streams) lies below the first object: no address in it passes the array check */
+  unsigned arena_refused = 0, arena_tried = 0;
+  for (uint32_t at = BDJ_STREAM_ARENA; at < BDJ_STREAM_ARENA + BDJ_STREAM_ARENA_BYTES; at += 8 * 61) {
+    set_word(at + BDJ_OBJECT_CLASS, BYTES_ID);
+    set_word(at + BDJ_OBJECT_LENGTH, 8);
+    arena_tried++;
+    if (bdj_crc32(0, at, 0, 1) == BDJ_KERNEL_BAD_ARRAY && bdj_inflate(1, at, 0, 1, out, 0, 1) == BDJ_KERNEL_BAD_ARRAY &&
+        bdj_inflate(1, in, 0, 1, at, 0, 1) == BDJ_KERNEL_BAD_ARRAY) {
+      arena_refused++;
+    }
+    set_word(at + BDJ_OBJECT_CLASS, 0);
+    set_word(at + BDJ_OBJECT_LENGTH, 0);
+  }
+  if (BDJ_STREAM_ARENA + BDJ_STREAM_ARENA_BYTES > first || arena_refused != arena_tried) fail("an address in the stream arena passed the array check", arena_tried - arena_refused);
+  if (bdj_inflate_close(1) != BDJ_KERNEL_OK || bdj_inflate_close(BDJ_STREAMS_MAX - 1) != BDJ_KERNEL_OK) fail("a stream did not close", 0);
+  if (stream_live != 0) fail("a stream's memory was not given back", stream_live);
+  if (stream_guards_broken != 0) fail("a stream wrote outside its memory", stream_guards_broken);
+  if (failures == 0) {
+    printf("native-check: streams on the host's memory: refused before it is registered; a wrapped and a raw stream inflated in pieces, the block unchanged outside the output, no access at or past the top; %u forged arguments refused; a closed handle refused and opened again; %u addresses in the stream arena, each made to look like a byte[], refused as arrays; every piece given back, guards whole\n", refused, arena_tried);
+  }
+  bdj_stream_memory(0, 0);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
+/* One forged call of check_drawing: blend(dst, dst_at, dst_step, src, src_at, src_step, width, height, op), or bdj_fill
+ * (dst, dst_at, width, op) when height is -9; and the code it must answer. */
+struct draw_case { uint32_t dst; int32_t dst_at, dst_step; uint32_t src; int32_t src_at, src_step, width, height; uint32_t op; int32_t code; };
+
+/*
+ * The pixels the alpha table of check_drawing must leave, hashed (FNV-1a by words); tests/bdj/native-kernels.test.ts
+ * computes the same table with graphics.ts's TypeScript and expects the same number, so the two agree.
+ */
+#define ALPHA_TABLE_HASH 0xaa0dc865u
+
+/* applyComposite as a reference of this file's own: the float product rounded once from its exact double. */
+static uint32_t ref_composite(uint32_t rgb, float extra) {
+  float a = (float)((double)(rgb >> 24) * (double)extra);
+  int32_t i = a != a ? 0 : a >= 2147483647.0f ? INT32_MAX : a <= -2147483648.0f ? INT32_MIN : (int32_t)a;
+  return ((uint32_t)i << 24) | (rgb & 0x00ffffffu);
+}
+
+/* alphaBlend as a reference of this file's own, in 64-bit signed arithmetic. */
+static uint32_t ref_alpha_blend(uint32_t dest, uint32_t src) {
+  int64_t as = src >> 24, ad = dest >> 24;
+  if (as == 0) return dest;
+  if (as == 255) return src;
+  if (ad == 0) return src;
+  int64_t r = (int64_t)((src >> 16) & 255) * as * 255, g = (int64_t)((src >> 8) & 255) * as * 255, b = (int64_t)(src & 255) * as * 255;
+  ad = ad * (255 - as);
+  as = as * 255 + ad;
+  r = (r + (int64_t)((dest >> 16) & 255) * ad) / as;
+  g = (g + (int64_t)((dest >> 8) & 255) * ad) / as;
+  b = (b + (int64_t)(dest & 255) * ad) / as;
+  r = r < 255 ? r : 255;
+  g = g < 255 ? g : 255;
+  b = b < 255 ? b : 255;
+  ad = as / 255 < 255 ? as / 255 : 255;
+  return (uint32_t)(ad << 24 | r << 16 | g << 8 | b);
+}
+
+/* The rows bdj_blend draws, as graphics.ts draws them, over `dst` and `src` (which may be the same) in this process. */
+static void ref_blend(uint32_t *dst, int64_t dst_at, int64_t dst_step, const uint32_t *src, int64_t src_at, int64_t src_step, int64_t width, int64_t height, uint32_t op, float extra, uint32_t xor_value) {
+  int flip = (op & BDJ_BLEND_FLIP_X) != 0;
+  uint32_t kind = op & ~(uint32_t)BDJ_BLEND_FLIP_X;
+  for (int64_t k = 0; k < height; k++) {
+    for (int64_t i = 0; i < width; i++) {
+      int64_t d = dst_at + k * dst_step + (flip ? width - 1 - i : i);
+      uint32_t v = src[src_at + k * src_step + i];
+      dst[d] = kind == BDJ_BLEND_XOR ? dst[d] ^ (xor_value ^ v) : kind == BDJ_BLEND_SRC ? ref_composite(v, extra) : ref_alpha_blend(dst[d], ref_composite(v, extra));
+    }
+  }
+}
+
+/*
+ * The drawing kernels (bdj_blend, bdj_fill; draw.c) over int[]s laid out by hand at `first` with a class directory of
+ * their own: every source alpha against every destination alpha under SRC_OVER and SRC for seven extra alphas (NaN, a
+ * negative and one over 1 among them), hashed against the TypeScript's table; a back buffer drawn onto itself, rows
+ * one above, on or below and columns one either side, under every flip, against this file's own reference; fills; and
+ * forged arrays, operations and ranges, each refused with its code, the block as it was, in no time for a height of
+ * 2^30, and no access of any call at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_drawing(uint32_t first) {
+  enum { INTS_ID = 3, FLOATS_ID, BYTES_ID, TABLE_ID };
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t end = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  const struct { uint32_t id, flags, element_bytes; } kinds[] = {
+    {INTS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY, 4},
+    {FLOATS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 4},
+    {BYTES_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 1},
+    {TABLE_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY, 4},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t rec = bdj_class_record(kinds[k].id);
+    set_word(rec + BDJ_CLASS_FLAGS, kinds[k].flags);
+    set_word(rec + BDJ_CLASS_ELEMENT_BYTES, kinds[k].element_bytes);
+  }
+  set_word(BDJ_HEAP_TOP, end);
+  enum { N = 65536, W = 24, H = 10 };
+  uint32_t src = bdj_alloc(16 + 4 * N), dst = bdj_alloc(16 + 4 * N), buf = bdj_alloc(16 + 4 * W * H);
+  uint32_t floats = bdj_alloc(16 + 64), bytes = bdj_alloc(16 + 64), table = bdj_alloc(16 + 64), holder = bdj_alloc(16 + 256);
+  const uint32_t made[][3] = {{src, INTS_ID, N}, {dst, INTS_ID, N}, {buf, INTS_ID, W * H}, {floats, FLOATS_ID, 16},
+                              {bytes, BYTES_ID, 64}, {table, TABLE_ID, 16}, {holder, INTS_ID, 64}};
+  for (unsigned k = 0; k < sizeof made / sizeof made[0]; k++) {
+    if (made[k][0] == 0) fail("the drawing check's arrays could not be allocated", k);
+    set_word(made[k][0] + BDJ_OBJECT_CLASS, made[k][1]);
+    set_word(made[k][0] + BDJ_OBJECT_LENGTH, made[k][2]);
+  }
+  /* an int[] header with a length that fits, inside the holder's elements: no start bit */
+  uint32_t forged = holder + 16 + 64;
+  set_word(forged + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(forged + BDJ_OBJECT_LENGTH, 8);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  uint32_t *srcp = (uint32_t *)(block + src + 16), *dstp = (uint32_t *)(block + dst + 16), *bufp = (uint32_t *)(block + buf + 16);
+  uint32_t *initial = malloc(4 * N), *want = malloc(4 * N);
+  if (initial == NULL || want == NULL) {
+    fail("no memory for the drawing check", 0);
+    return;
+  }
+
+  /* the alpha table, its colours from the generator the TypeScript test uses */
+  uint32_t x = 20261215;
+  for (uint32_t i = 0; i < N; i++) {
+    x = x * 1664525u + 1013904223u;
+    srcp[i] = (i & 255u) << 24 | x >> 8;
+    x = x * 1664525u + 1013904223u;
+    initial[i] = (i >> 8) << 24 | x >> 8;
+  }
+  static const uint32_t extra_bits[] = {0x3f800000u, 0, 0x3f000000u, 0x3f7fffffu, 0x7fc00000u, 0xbf800000u, 0x40400000u};
+  uint32_t h = 0x811c9dc5u;
+  unsigned wrong = 0;
+  for (unsigned e = 0; e < sizeof extra_bits / sizeof extra_bits[0]; e++) {
+    for (unsigned o = 0; o < 2; o++) {
+      uint32_t op = o == 0 ? BDJ_BLEND_SRC_OVER : BDJ_BLEND_SRC;
+      memcpy(dstp, initial, 4 * N);
+      memcpy(want, initial, 4 * N);
+      if (bdj_blend(dst, 0, 256, src, 0, 256, 256, 256, op, extra_bits[e], 0) != BDJ_KERNEL_OK) fail("a blend of the alpha table was refused", e);
+      ref_blend(want, 0, 256, srcp, 0, 256, 256, 256, op, bits_float(extra_bits[e]), 0);
+      for (uint32_t i = 0; i < N; i++) {
+        if (dstp[i] != want[i]) wrong++;
+        h = (h ^ dstp[i]) * 0x01000193u;
+      }
+    }
+  }
+  if (wrong != 0) fail("the alpha table differs from this file's reference", wrong);
+  if (h != ALPHA_TABLE_HASH) fail("the alpha table's hash is not the TypeScript's", h);
+
+  /* a back buffer drawn onto itself */
+  unsigned aliased = 0;
+  for (int d_row = -1; d_row <= 1; d_row++) {
+    for (int d_col = -1; d_col <= 1; d_col++) {
+      for (unsigned flips = 0; flips < 4; flips++) {
+        for (uint32_t op = BDJ_BLEND_SRC; op <= BDJ_BLEND_XOR; op++) {
+          for (uint32_t i = 0; i < W * H; i++) {
+            x = x * 1664525u + 1013904223u;
+            uint32_t a = (x >> 30) == 0 ? 0 : (x >> 30) == 1 ? 255 : (x >> 22) & 255;
+            bufp[i] = want[i] = a << 24 | (x & 0xffffffu);
+          }
+          int flip_y = (flips & 2) != 0;
+          int32_t width = W - 8, height = H - 4, src_at = 2 * W + 3;
+          int32_t dst_at = (flip_y ? 2 + d_row + height - 1 : 2 + d_row) * W + 3 + d_col, dst_step = flip_y ? -W : W;
+          uint32_t full = op | ((flips & 1) ? BDJ_BLEND_FLIP_X : 0);
+          if (bdj_blend(buf, dst_at, dst_step, buf, src_at, W, width, height, full, 0x3f000000u, (int32_t)0x5a5a5a5au) != BDJ_KERNEL_OK) fail("a blend onto itself was refused", aliased);
+          ref_blend(want, dst_at, dst_step, want, src_at, W, width, height, full, 0.5f, 0x5a5a5a5au);
+          if (memcmp(bufp, want, 4 * W * H) != 0) fail("a back buffer drawn onto itself differs from the reference", aliased);
+          aliased++;
+        }
+      }
+    }
+  }
+
+  /* fills */
+  for (uint32_t op = BDJ_BLEND_SRC; op <= BDJ_BLEND_XOR; op++) {
+    memcpy(want, bufp, 4 * W * H);
+    uint32_t colour = 0x80402010u + op;
+    if (bdj_fill(buf, 5, 100, op, (int32_t)colour) != BDJ_KERNEL_OK) fail("a fill was refused", op);
+    for (uint32_t i = 5; i < 105; i++) want[i] = op == BDJ_BLEND_SRC ? colour : op == BDJ_BLEND_XOR ? want[i] ^ colour : ref_alpha_blend(want[i], colour);
+    if (memcmp(bufp, want, 4 * W * H) != 0) fail("a fill differs from the reference", op);
+  }
+
+  /* forged arguments (struct draw_case) */
+  /* (kept static: the table is larger than a frame may be) */
+  static struct draw_case cases[48];
+  unsigned n = 0;
+  cases[n++] = (struct draw_case){0, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, 0, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){forged, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, forged, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){floats, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, floats, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){bytes, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){table, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){top, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, top + 8, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf + 8, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf + 4, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){BDJ_STREAM_ARENA, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){first - 8, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, 1, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, 1, 1, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_FLIP_X, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC | 0x80000000u, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, -1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, -1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, -1, 0, buf, 0, 0, 1, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, W * H - 4, 0, buf, 0, 0, 5, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, INT32_MAX, 0, buf, 0, 0, 2, 1, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 0x40000000, buf, 0, 1, 1, 5, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 1, buf, 0, 0x40000000, 1, 5, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 8, INT32_MAX, buf, 0, 1, 1, 3, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 10, -4, buf, 0, 1, 1, 4, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 10, INT32_MIN, buf, 0, 1, 1, 2, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 1, buf, 0, 1, 1, 1 << 30, BDJ_BLEND_SRC_OVER, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 1, buf, 0, 1, 1, INT32_MAX, BDJ_BLEND_XOR, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 0, buf, 0, 0, 1, 1 << 30, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 3, buf, 0, 4, 4, 2, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, 0, 4, buf, 8, -3, 4, 2, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){floats, 0, 0, 0, 0, 0, 1, -9, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){forged, 0, 0, 0, 0, 0, 1, -9, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct draw_case){buf, 0, 0, 0, 0, 0, 1, -9, BDJ_BLEND_SRC | BDJ_BLEND_FLIP_X, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct draw_case){buf, -1, 0, 0, 0, 0, 1, -9, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, 0, 0, 0, 0, 0, -1, -9, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct draw_case){buf, INT32_MAX, 0, 0, 0, 0, 2, -9, BDJ_BLEND_SRC, BDJ_KERNEL_BAD_RANGE};
+  const unsigned CASES = n;
+  uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
+  uint8_t area[BDJ_RESULT_BYTES];
+  memcpy(area, block + BDJ_HEAP_RESULT, sizeof area);
+  unsigned refused = 0;
+  for (unsigned k = 0; k < CASES; k++) {
+    bdj_trace_max = 0;
+    int32_t c = cases[k].height == -9 ? bdj_fill(cases[k].dst, cases[k].dst_at, cases[k].width, cases[k].op, 0)
+                                       : bdj_blend(cases[k].dst, cases[k].dst_at, cases[k].dst_step, cases[k].src, cases[k].src_at, cases[k].src_step, cases[k].width,
+                                                   cases[k].height, cases[k].op, 0x3f800000u, 0);
+    if (bdj_trace_max >= top) fail("a drawing kernel read or wrote at or past the top", k);
+    if (c != cases[k].code) fail("a drawing kernel handed a forged argument answered the wrong code", k);
+    else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused drawing kernel wrote the result area", k);
+    else refused++;
+  }
+  if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused drawing kernel changed the block", 0);
+  if (failures == 0) {
+    printf("native-check: drawing: the alpha table (every source alpha against every destination alpha, 7 extra alphas, SRC and SRC_OVER) hashes as the TypeScript's; %u back buffers drawn onto themselves and 3 fills as the reference; %u forged arrays, operations and ranges refused with their codes, the block unchanged, no access at or past the top\n", aliased, refused);
+  }
+  free(initial);
+  free(want);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
+/* One forged call of check_plane: bdj_plane_copy(plane, pw, ph, src, 64, x0, y0, x1, y1) and the code it must answer. */
+struct plane_case { uint32_t *plane; int32_t pw, ph; uint32_t src; int32_t x0, y0, x1, y1, code; };
+
+/* check_plane's generator, and a pixel from it whose alpha is often 0 or 255. */
+static uint32_t plane_seed;
+static uint32_t plane_next(void) {
+  plane_seed = plane_seed * 1664525u + 1013904223u;
+  return plane_seed;
+}
+static uint32_t plane_pixel(void) {
+  uint32_t a = plane_next();
+  uint32_t alpha = (a >> 30) == 0 ? 0u : (a >> 30) == 1 ? 255u : (a >> 22) & 255u;
+  return alpha << 24 | (plane_next() >> 8);
+}
+
+/* graphics-plane.ts GraphicsPlaneWriter.draw's copy restated (the rectangle clipped already): rows y0..y1 of `src`
+ * (length `length`), `stride` apart, into `plane` (`width` wide) until a row leaves `src`; the opaque change. */
+static int64_t ref_plane_copy(uint32_t *plane, int32_t width, const uint32_t *src, int64_t length, int32_t stride, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+  int64_t n = (int64_t)x1 - x0 + 1, opaque = 0;
+  for (int64_t y = y0; y <= y1; y++) {
+    int64_t s = y * stride + x0;
+    if (s < 0 || s + n > length) break;
+    for (int64_t i = 0; i < n; i++) {
+      uint32_t v = src[s + i], was = plane[y * width + x0 + i];
+      if (((v ^ was) >> 24) != 0) opaque += ((v >> 24) != 0) - ((was >> 24) != 0);
+      plane[y * width + x0 + i] = v;
+    }
+  }
+  return opaque;
+}
+
+/*
+ * The plane copy (bdj_plane_copy; plane.c) into a 1920 x 1080 plane in this process's own memory, as a native host's
+ * is, from int[]s laid out by hand at `first`: 300 seeded rectangles and strides (the whole of a back buffer, sources
+ * too short for every row, negative strides, alphas gained and lost) against this file's restatement of
+ * graphics-plane.ts's loop, pixels and opaque count alike, and strides at an int's limits of either sign; then
+ * rectangles past the plane, coordinates and sizes at an int's limits, forged and wrong arrays, and a null, misaligned,
+ * empty plane or one near the top of the address space whose pixels would pass its end, each refused with its code
+ * (before any pixel of the plane is touched), the plane, the block and the result area as they were. No call reads at
+ * or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_plane(uint32_t first) {
+  enum { INTS_ID = 3, FLOATS_ID, TABLE_ID };
+  enum { PW = 1920, PH = 1080, BW = 640, BH = 360 };
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t end = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  const struct { uint32_t id, flags; } kinds[] = {
+    {INTS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY},
+    {FLOATS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY},
+    {TABLE_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t rec = bdj_class_record(kinds[k].id);
+    set_word(rec + BDJ_CLASS_FLAGS, kinds[k].flags);
+    set_word(rec + BDJ_CLASS_ELEMENT_BYTES, 4);
+  }
+  set_word(BDJ_HEAP_TOP, end);
+  /* back buffers: a whole one of BW x BH, and shorter ones the rows run past */
+  static const uint32_t lengths[] = {BW * BH, 100000, 20000, 3000, 500, 0};
+  enum { BUFFERS = sizeof lengths / sizeof lengths[0] };
+  uint32_t bufs[BUFFERS];
+  for (unsigned k = 0; k < BUFFERS; k++) {
+    bufs[k] = bdj_alloc(16 + 4 * lengths[k]);
+    if (bufs[k] == 0) {
+      fail("the plane check's arrays could not be allocated", k);
+      return;
+    }
+    set_word(bufs[k] + BDJ_OBJECT_CLASS, INTS_ID);
+    set_word(bufs[k] + BDJ_OBJECT_LENGTH, lengths[k]);
+  }
+  uint32_t floats = bdj_alloc(16 + 64), table = bdj_alloc(16 + 64), holder = bdj_alloc(16 + 256);
+  set_word(floats + BDJ_OBJECT_CLASS, FLOATS_ID);
+  set_word(floats + BDJ_OBJECT_LENGTH, 16);
+  set_word(table + BDJ_OBJECT_CLASS, TABLE_ID);
+  set_word(table + BDJ_OBJECT_LENGTH, 16);
+  set_word(holder + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(holder + BDJ_OBJECT_LENGTH, 64);
+  uint32_t forged = holder + 16 + 64;
+  set_word(forged + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(forged + BDJ_OBJECT_LENGTH, 8);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  uint32_t *plane = malloc(4u * PW * PH), *want = malloc(4u * PW * PH);
+  if (plane == NULL || want == NULL) {
+    fail("no memory for the plane check", 0);
+    return;
+  }
+  plane_seed = 20261216;
+  for (uint32_t i = 0; i < PW * PH; i++) plane[i] = want[i] = (i % 3 == 0) ? plane_pixel() : 0;
+  unsigned calls = 0, cut = 0, negative = 0, gained = 0, lost = 0, whole = 0;
+  for (unsigned k = 0; k < 300; k++) {
+    unsigned b;
+    int32_t stride, x0, y0, x1, y1;
+    unsigned shape = (plane_next() >> 8) % 10;
+    if (k < 3 || shape == 0) {
+      b = 0;
+      stride = BW;
+      x0 = 0, y0 = 0, x1 = BW - 1, y1 = BH - 1;
+      whole++;
+    } else {
+      /* half the time the whole back buffer, else a shorter one */
+      b = (plane_next() >> 31) == 0 ? 0 : 1 + (plane_next() >> 8) % (BUFFERS - 1);
+      x0 = (int32_t)((plane_next() >> 8) % PW);
+      y0 = (int32_t)((plane_next() >> 8) % PH);
+      x1 = x0 + (int32_t)((plane_next() >> 8) % 200);
+      y1 = y0 + (int32_t)((plane_next() >> 8) % 60);
+      if (x1 >= PW) x1 = PW - 1;
+      if (y1 >= PH) y1 = PH - 1;
+      uint32_t x = plane_next();
+      stride = shape == 1 ? -(int32_t)(1 + (x >> 8) % PW) : shape == 2 ? (int32_t)((x >> 8) % 400) : x1 + 1 + (int32_t)((x >> 8) % 100);
+      if (stride < 0) negative++;
+    }
+    uint32_t *srcp = (uint32_t *)(block + bufs[b] + 16);
+    for (uint32_t i = 0; i < lengths[b]; i += 1 + (plane_next() >> 29)) srcp[i] = plane_pixel();
+    int64_t opaque = ref_plane_copy(want, PW, srcp, lengths[b], stride, x0, y0, x1, y1);
+    for (int64_t y = y0; y <= y1; y++) {
+      int64_t s = y * stride + x0;
+      if (s < 0 || s + (x1 - x0 + 1) > (int64_t)lengths[b]) {
+        cut++;
+        break;
+      }
+    }
+    set_word(BDJ_HEAP_RESULT + BDJ_RESULT_COUNT, 0xdeadbeefu);
+    bdj_trace_max = 0;
+    if (bdj_plane_copy(plane, PW, PH, bufs[b], stride, x0, y0, x1, y1) != BDJ_KERNEL_OK) fail("a plane copy was refused", k);
+    if (bdj_trace_max >= top) fail("a plane copy read at or past the top", k);
+    if ((int32_t)word(BDJ_HEAP_RESULT + BDJ_RESULT_COUNT) != (int32_t)opaque) fail("a plane copy's opaque count differs from the reference", k);
+    if (memcmp(plane, want, 4u * PW * PH) != 0) fail("a plane copy's pixels differ from the reference", k);
+    if (opaque > 0) gained++;
+    if (opaque < 0) lost++;
+    calls++;
+  }
+  if (cut < 3 || negative < 3 || gained < 3 || lost < 3 || whole < 3) fail("too few plane copies of some kind to mean anything", cut);
+  /* strides at the limits of an int, either sign: the 64-bit row offsets leave the source after a row or none, as the
+   * TypeScript loop stops; rectangles at the plane's corners and its whole */
+  static const int32_t huge_strides[] = {INT32_MAX, INT32_MIN, INT32_MAX - 1, -INT32_MAX, INT32_MIN + 1, 1 << 30, -(1 << 30)};
+  static const int32_t huge_rects[][4] = {{0, 0, PW - 1, PH - 1}, {0, 0, 0, 1}, {PW - 1, PH - 1, PW - 1, PH - 1}, {0, 1, BW - 1, 2}, {PW - 1, 0, PW - 1, PH - 1}};
+  unsigned huge = 0;
+  for (unsigned i = 0; i < sizeof huge_strides / sizeof huge_strides[0]; i++) {
+    for (unsigned j = 0; j < sizeof huge_rects / sizeof huge_rects[0]; j++) {
+      const int32_t *r = huge_rects[j];
+      uint32_t *srcp = (uint32_t *)(block + bufs[0] + 16);
+      for (uint32_t e = 0; e < lengths[0]; e += 1 + (plane_next() >> 29)) srcp[e] = plane_pixel();
+      int64_t opaque = ref_plane_copy(want, PW, srcp, lengths[0], huge_strides[i], r[0], r[1], r[2], r[3]);
+      set_word(BDJ_HEAP_RESULT + BDJ_RESULT_COUNT, 0xdeadbeefu);
+      bdj_trace_max = 0;
+      if (bdj_plane_copy(plane, PW, PH, bufs[0], huge_strides[i], r[0], r[1], r[2], r[3]) != BDJ_KERNEL_OK) fail("a plane copy with a huge stride was refused", i * 8 + j);
+      if (bdj_trace_max >= top) fail("a plane copy with a huge stride read at or past the top", i * 8 + j);
+      if ((int32_t)word(BDJ_HEAP_RESULT + BDJ_RESULT_COUNT) != (int32_t)opaque) fail("a plane copy with a huge stride counted otherwise than the reference", i * 8 + j);
+      if (memcmp(plane, want, 4u * PW * PH) != 0) fail("a plane copy with a huge stride left other pixels than the reference", i * 8 + j);
+      huge++;
+    }
+  }
+  /* refusals (the table static: it is larger than a frame may be) */
+  static struct plane_case cases[48];
+  unsigned n = 0;
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 0, PW, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 0, 0, PH, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], -1, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, -1, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 5, 0, 4, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 5, 0, 4, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], INT32_MAX, 0, INT32_MAX, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){NULL, PW, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){(uint32_t *)((uint8_t *)plane + 2), PW, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, 0, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, -1, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, 0, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, forged, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, floats, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, table, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0] + 4, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0] + 8, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, top, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, 0xfffffff8u, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, BDJ_STREAM_ARENA, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  /* planes near the top of the address space, whose pixels would pass its end: refused before any is touched (a
+   * dereference of these would fault, not merely differ) */
+  uint32_t *near_top = (uint32_t *)(uintptr_t)(UINTPTR_MAX - 4095u), *last_word = (uint32_t *)(uintptr_t)(UINTPTR_MAX - 3u);
+  cases[n++] = (struct plane_case){near_top, PW, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){near_top, 1025, 1, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){near_top, 1, 1025, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){last_word, 1, 2, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){last_word, 2, 1, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){near_top, INT32_MAX, INT32_MAX, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){last_word, INT32_MAX, 1, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){(uint32_t *)(uintptr_t)(UINTPTR_MAX & ~(uintptr_t)3 & ~(uintptr_t)0xffff), PW, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){(uint32_t *)(uintptr_t)(UINTPTR_MAX - 1u), 1, 1, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  /* sizes and coordinates at an int's limits */
+  cases[n++] = (struct plane_case){plane, INT32_MIN, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, INT32_MIN, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], INT32_MIN, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, INT32_MIN, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 0, INT32_MAX, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 0, 0, INT32_MAX, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], INT32_MIN, INT32_MIN, INT32_MAX, INT32_MAX, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, INT32_MAX, 0, INT32_MAX, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, INT32_MAX, INT32_MAX, bufs[0], INT32_MIN, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  if (n > sizeof cases / sizeof cases[0]) {
+    fail("the plane check's case table overflowed", n);
+    return;
+  }
+  const unsigned CASES = n;
+  uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
+  uint8_t area[BDJ_RESULT_BYTES];
+  memcpy(area, block + BDJ_HEAP_RESULT, sizeof area);
+  unsigned refused = 0;
+  for (unsigned k = 0; k < CASES; k++) {
+    bdj_trace_max = 0;
+    int32_t c = bdj_plane_copy(cases[k].plane, cases[k].pw, cases[k].ph, cases[k].src, 64, cases[k].x0, cases[k].y0, cases[k].x1, cases[k].y1);
+    if (bdj_trace_max >= top) fail("a refused plane copy read at or past the top", k);
+    if (c != cases[k].code) fail("a plane copy handed a forged argument answered the wrong code", k);
+    else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused plane copy wrote the result area", k);
+    else if (memcmp(plane, want, 4u * PW * PH) != 0) fail("a refused plane copy wrote the plane", k);
+    else refused++;
+  }
+  if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused plane copy changed the block", 0);
+  if (failures == 0) {
+    printf("native-check: plane copy: %u seeded rectangles into a %u x %u plane as graphics-plane.ts's loop (%u cut short, %u with a negative stride, %u gaining and %u losing opaque pixels) and %u with strides at an int's limits, pixels and counts alike; %u forged planes (near the top of the address space among them), rectangles, sizes and arrays refused with their codes, the plane, the block and the result area unchanged, no access at or past the top\n",
+           calls, PW, PH, cut, negative, gained, lost, huge, refused);
+  }
+  free(plane);
+  free(want);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
+/* One forged call of check_pixels: which export (0 direct, 1 indexed, 2 PNG row), its arguments in the order the
+ * comments above each group of cases give, and the code it must answer. */
+struct pixels_case { unsigned which; uint32_t a; int32_t b; uint32_t c; int32_t d, e; uint32_t f; int32_t g; uint32_t h; int32_t code; };
+
+/* DirectColorModel.getRGB's sRGB, unpremultiplied, eight-bit case as this file's own reference: the component masks
+ * 0xff << shift, each masked and shifted down (in 64 bits), alpha 255 without an alpha component. */
+static uint32_t ref_direct(uint32_t p, const unsigned shift[4], int alpha) {
+  uint64_t v = p, out = 0;
+  for (unsigned k = 0; k < 3; k++) out |= ((v & ((uint64_t)0xff << shift[k])) >> shift[k]) << (16 - 8 * k);
+  out |= (alpha ? (v & ((uint64_t)0xff << shift[3])) >> shift[3] : 255u) << 24;
+  return (uint32_t)out;
+}
+
+/*
+ * The pixel kernels (bdj_pixels_direct, bdj_pixels_indexed, bdj_png_row; pixels.c) over arrays laid out by hand at
+ * `first` with a class directory of their own: every arrangement of four byte components (and of three, with no alpha)
+ * over int[] and byte[] pixels against this file's reference; tables with masks 0, 1, 255 and the table's last index;
+ * PNG rows of each kind for several column steps, of either sign, and transparent colours; an int[] converted in place
+ * one element either way, and a byte row copied into itself; and forged arrays (a boolean[] for a byte[] among them),
+ * kinds, shifts, flags and ranges, each refused with its code, the block and the result area as they were, and no
+ * access of any call at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_pixels(uint32_t first) {
+  enum { INTS_ID = 3, FLOATS_ID, BYTES_ID, BOOLEANS_ID, TABLE_ID };
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t end = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  const struct { uint32_t id, flags, element_bytes; } kinds[] = {
+    {INTS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY, 4},
+    {FLOATS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 4},
+    {BYTES_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 1},
+    {BOOLEANS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_BOOLEAN_ARRAY, 1},
+    {TABLE_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY, 4},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t rec = bdj_class_record(kinds[k].id);
+    set_word(rec + BDJ_CLASS_FLAGS, kinds[k].flags);
+    set_word(rec + BDJ_CLASS_ELEMENT_BYTES, kinds[k].element_bytes);
+  }
+  set_word(BDJ_HEAP_TOP, end);
+  enum { N = 4096, T = 300 };
+  uint32_t ints = bdj_alloc(16 + 4 * N), out = bdj_alloc(16 + 4 * N), bytes = bdj_alloc(16 + 4 * N), table = bdj_alloc(16 + 4 * T);
+  uint32_t floats = bdj_alloc(16 + 64), booleans = bdj_alloc(16 + 64), tobj = bdj_alloc(16 + 64), holder = bdj_alloc(16 + 256);
+  const uint32_t made[][3] = {{ints, INTS_ID, N}, {out, INTS_ID, N}, {bytes, BYTES_ID, 4 * N}, {table, INTS_ID, T},
+                              {floats, FLOATS_ID, 16}, {booleans, BOOLEANS_ID, 64}, {tobj, TABLE_ID, 16}, {holder, INTS_ID, 64}};
+  for (unsigned k = 0; k < sizeof made / sizeof made[0]; k++) {
+    if (made[k][0] == 0) fail("the pixel check's arrays could not be allocated", k);
+    set_word(made[k][0] + BDJ_OBJECT_CLASS, made[k][1]);
+    set_word(made[k][0] + BDJ_OBJECT_LENGTH, made[k][2]);
+  }
+  uint32_t forged = holder + 16 + 64;
+  set_word(forged + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(forged + BDJ_OBJECT_LENGTH, 8);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  uint32_t *intp = (uint32_t *)(block + ints + 16), *outp = (uint32_t *)(block + out + 16), *tablep = (uint32_t *)(block + table + 16);
+  uint8_t *bytep = block + bytes + 16;
+  uint32_t *want = malloc(4 * N);
+  uint8_t *want8 = malloc(4 * N);
+  if (want == NULL || want8 == NULL) {
+    fail("no memory for the pixel check", 0);
+    return;
+  }
+  uint32_t x = 20261216;
+  for (uint32_t i = 0; i < N; i++) {
+    x = x * 1664525u + 1013904223u;
+    intp[i] = x;
+  }
+  for (uint32_t i = 0; i < 4 * N; i++) {
+    x = x * 1664525u + 1013904223u;
+    bytep[i] = (uint8_t)(x >> 24);
+  }
+  for (uint32_t i = 0; i < T; i++) {
+    x = x * 1664525u + 1013904223u;
+    tablep[i] = x;
+  }
+
+  /* every arrangement of the components at the four byte places: alpha at the place left, or no alpha */
+  unsigned arrangements = 0;
+  for (unsigned r = 0; r < 4; r++) {
+    for (unsigned g = 0; g < 4; g++) {
+      for (unsigned b = 0; b < 4; b++) {
+        if (r == g || r == b || g == b) continue;
+        unsigned shift[4] = {8 * r, 8 * g, 8 * b, 8 * (6 - r - g - b)};
+        for (int alpha = 0; alpha <= 1; alpha++) {
+          uint32_t shifts = shift[0] | shift[1] << 8 | shift[2] << 16 | (alpha ? shift[3] : (uint32_t)BDJ_PIXELS_NO_ALPHA) << 24;
+          for (unsigned src_bytes = 0; src_bytes <= 1; src_bytes++) {
+            memset(outp, 0x5a, 4 * N);
+            int32_t c = bdj_pixels_direct(out, 7, src_bytes ? bytes : ints, 5, N - 7, shifts, src_bytes ? BDJ_PIXELS_BYTES : 0);
+            if (c != BDJ_KERNEL_OK) fail("a direct conversion was refused", arrangements);
+            for (uint32_t i = 0; i < N; i++) {
+              uint32_t w = i < 7 ? 0x5a5a5a5au : ref_direct(src_bytes ? bytep[i - 2] : intp[i - 2], shift, alpha);
+              if (outp[i] != w) {
+                fail("a direct conversion differs from the reference", arrangements);
+                break;
+              }
+            }
+            arrangements++;
+          }
+        }
+      }
+    }
+  }
+  /* shifts that are not byte places: 1, 4, 13 and 24 */
+  {
+    unsigned shift[4] = {13, 4, 1, 24};
+    if (bdj_pixels_direct(out, 0, ints, 0, N, 13 | 4 << 8 | 1 << 16 | 24u << 24, 0) != BDJ_KERNEL_OK) fail("a direct conversion at odd places was refused", 0);
+    for (uint32_t i = 0; i < N; i++) {
+      if (outp[i] != ref_direct(intp[i], shift, 1)) {
+        fail("a direct conversion at odd places differs from the reference", i);
+        break;
+      }
+    }
+  }
+
+  /* tables */
+  static const int32_t masks[] = {0, 1, 255, T - 1};
+  for (unsigned k = 0; k < 4; k++) {
+    for (unsigned src_bytes = 0; src_bytes <= 1; src_bytes++) {
+      if (bdj_pixels_indexed(out, 0, src_bytes ? bytes : ints, 3, N - 3, table, masks[k], src_bytes ? BDJ_PIXELS_BYTES : 0) != BDJ_KERNEL_OK) fail("a table conversion was refused", k);
+      for (uint32_t i = 0; i < N - 3; i++) {
+        uint32_t p = src_bytes ? bytep[i + 3] : intp[i + 3];
+        if (outp[i] != tablep[p & (uint32_t)masks[k]]) {
+          fail("a table conversion differs from the reference", k);
+          break;
+        }
+      }
+    }
+  }
+
+  /* an int[] converted in place, one element either way, and through a table that is the array itself */
+  unsigned in_place = 0;
+  for (int shift_by = -1; shift_by <= 1; shift_by++) {
+    for (unsigned which = 0; which < 2; which++) {
+      for (uint32_t i = 0; i < N; i++) {
+        x = x * 1664525u + 1013904223u;
+        intp[i] = want[i] = x;
+      }
+      int32_t dst_at = 2 + shift_by, src_at = 2, count = 200;
+      int32_t c = which == 0 ? bdj_pixels_direct(ints, dst_at, ints, src_at, count, 16 | 8 << 8 | 0 << 16 | 24u << 24, 0)
+                             : bdj_pixels_indexed(ints, dst_at, ints, src_at, count, ints, 255, 0);
+      if (c != BDJ_KERNEL_OK) fail("a conversion in place was refused", in_place);
+      static const unsigned argb[4] = {16, 8, 0, 24};
+      for (int32_t k = 0; k < count; k++) want[dst_at + k] = which == 0 ? ref_direct(want[src_at + k], argb, 1) : want[want[src_at + k] & 255u];
+      if (memcmp(intp, want, 4 * N) != 0) fail("a conversion in place differs from the reference", in_place);
+      in_place++;
+    }
+  }
+
+  /* PNG rows */
+  unsigned rows = 0;
+  static const int32_t incs[] = {1, 2, 4, 8, -1, -3, 0};
+  for (unsigned kind = 0; kind < 3; kind++) {
+    uint32_t k_id = kind == 0 ? BDJ_PNG_ROW_RGBA : kind == 1 ? BDJ_PNG_ROW_RGB : BDJ_PNG_ROW_BYTES;
+    uint32_t step = kind == 0 ? 4 : kind == 1 ? 3 : 1;
+    for (unsigned j = 0; j < sizeof incs / sizeof incs[0]; j++) {
+      for (unsigned t = 0; t < 3; t++) {
+        int32_t inc = incs[j], count = 300, spos = 5;
+        int32_t at = inc < 0 ? 1000 : 3;
+        /* the transparent colour: none, 0, or the colour of the row's third pixel */
+        uint32_t s3 = (uint32_t)spos + 2 * step;
+        int32_t transparent = t == 0 ? -1 : t == 1 ? 0 : (int32_t)((uint32_t)bytep[s3] << 16 | (uint32_t)bytep[s3 + 1] << 8 | bytep[s3 + 2]);
+        if (kind == 2) {
+          /* into itself: the row's bytes copied forward or back over themselves */
+          memcpy(want8, bytep, 4 * N);
+          for (int32_t k = 0; k < count; k++) want8[at + k * inc] = want8[spos + k];
+          if (bdj_png_row(k_id, bytes, spos, bytes, at, inc, count, transparent) != BDJ_KERNEL_OK) fail("a byte row was refused", rows);
+          if (memcmp(bytep, want8, 4 * N) != 0) fail("a byte row copied into itself differs from the reference", rows);
+        } else {
+          memcpy(want, outp, 4 * N);
+          for (int32_t k = 0; k < count; k++) {
+            const uint8_t *q = bytep + spos + (uint32_t)k * step;
+            uint32_t v = kind == 0 ? (uint32_t)q[3] << 24 | (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2] : (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2];
+            if (kind == 1 && v != (uint32_t)transparent) v |= 0xff000000u;
+            want[at + k * inc] = v;
+          }
+          if (bdj_png_row(k_id, bytes, spos, out, at, inc, count, transparent) != BDJ_KERNEL_OK) fail("a PNG row was refused", rows);
+          if (memcmp(outp, want, 4 * N) != 0) fail("a PNG row differs from the reference", rows);
+        }
+        rows++;
+      }
+    }
+  }
+
+  /* forged arguments (struct pixels_case) */
+  static struct pixels_case cases[80];
+  unsigned n = 0;
+  const uint32_t ARGB = 16 | 8 << 8 | 0 << 16 | 24u << 24;
+  /* bdj_pixels_direct(dst, dst_at, src, src_at, count, shifts, flags) as {0, a, b, c, d, e, f, -, h} */
+  cases[n++] = (struct pixels_case){0, 0, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, 0, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, floats, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, floats, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, bytes, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, bytes, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, ARGB, 0, BDJ_PIXELS_BYTES, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, booleans, 0, 1, ARGB, 0, BDJ_PIXELS_BYTES, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, forged, 0, 1, ARGB, 0, BDJ_PIXELS_BYTES, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, tobj, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, top, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out + 8, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, BDJ_STREAM_ARENA, 0, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, ARGB, 0, 2, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 25, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 25u << 8, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 25u << 16, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 25u << 24, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 254u << 24, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, 1, 255u, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){0, out, -1, ints, 0, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, -1, 1, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, -1, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 1, ints, 0, N, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 1, N, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, INT32_MAX, ints, 0, 2, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 0, ints, 0, INT32_MAX, ARGB, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){0, out, 0, bytes, 0, N + 1, ARGB, 0, BDJ_PIXELS_BYTES, BDJ_KERNEL_BAD_RANGE};
+  /* bdj_pixels_indexed(dst, dst_at, src, src_at, count, table, mask, flags) as {1, a, b, c, d, e, f, g, h} */
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, floats, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, bytes, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, tobj, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){1, out, 0, booleans, 0, 1, table, 0, BDJ_PIXELS_BYTES, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, table, -1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, table, T, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, table, INT32_MAX, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, table, INT32_MIN, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, INT32_MAX, table, 0, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){1, out, 0, ints, 0, 1, table, 0, 0x100, BDJ_KERNEL_BAD_ARGUMENT};
+  /* bdj_png_row(kind, row, spos, out, at, col_inc, count, 0) as {2, kind, spos, row, at, col_inc, out, count} */
+  const uint32_t RGBA = BDJ_PNG_ROW_RGBA, RGB = BDJ_PNG_ROW_RGB, BYTES = BDJ_PNG_ROW_BYTES;
+  cases[n++] = (struct pixels_case){2, 0, 0, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){2, 134, 0, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){2, RGBA | 0x100u, 0, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){2, 0, 0, 0, 0, 1, 0, 1, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct pixels_case){2, RGBA, 0, bytes, 0, 1, bytes, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, BYTES, 0, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, BYTES, 0, bytes, 0, 1, booleans, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, BYTES, 0, bytes, 0, 1, forged, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, floats, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, out, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, forged, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, booleans, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, 0, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, 1, floats, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, 1, top, 1, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct pixels_case){2, RGB, -1, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, 1, out, -1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, 1, out, INT32_MIN, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGBA, 1, bytes, 0, 1, out, N, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGBA, 0, bytes, 0, 0, out, INT32_MAX, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, INT32_MAX, bytes, 0, 1, out, 1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, -1, 1, out, 1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, N, 1, out, 1, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, 2, out, 2049, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 10, -1, out, 12, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, 0, INT32_MAX, out, 2, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, RGB, 0, bytes, N - 1, INT32_MIN, out, 2, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, BYTES, 0, bytes, 0, 0x40000000, bytes, 5, 0, BDJ_KERNEL_BAD_RANGE};
+  cases[n++] = (struct pixels_case){2, BYTES, 0, bytes, INT32_MAX, 1, bytes, 2, 0, BDJ_KERNEL_BAD_RANGE};
+  const unsigned CASES = n;
+  uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
+  uint8_t area[BDJ_RESULT_BYTES];
+  memcpy(area, block + BDJ_HEAP_RESULT, sizeof area);
+  unsigned refused = 0;
+  for (unsigned k = 0; k < CASES; k++) {
+    const struct pixels_case *q = &cases[k];
+    bdj_trace_max = 0;
+    int32_t c = q->which == 0 ? bdj_pixels_direct(q->a, q->b, q->c, q->d, q->e, q->f, q->h)
+              : q->which == 1 ? bdj_pixels_indexed(q->a, q->b, q->c, q->d, q->e, q->f, q->g, q->h)
+                              : bdj_png_row(q->a, q->c, q->b, q->f, q->d, q->e, q->g, 0);
+    if (bdj_trace_max >= top) fail("a pixel kernel read or wrote at or past the top", k);
+    if (c != q->code) fail("a pixel kernel handed a forged argument answered the wrong code", k);
+    else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused pixel kernel wrote the result area", k);
+    else refused++;
+  }
+  if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused pixel kernel changed the block", 0);
+  if (failures == 0) {
+    printf("native-check: pixels: %u direct conversions (every arrangement of byte components, int[] and byte[]) and the odd places, 8 table conversions, %u conversions in place and %u PNG rows (one into itself for each byte row) as the reference; %u forged arrays, kinds, shifts and ranges refused with their codes, the block unchanged, no access at or past the top\n", arrangements, in_place, rows, refused);
+  }
+  free(want);
+  free(want8);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
 int main(void) {
@@ -542,7 +2663,17 @@ int main(void) {
   check_loop(first);
   check_objects(first);
   check_calls(first);
+  check_monitors(first);
+  check_c_calls(first);
+  check_native_marker(first);
+  check_more_c_calls(first);
   check_free_spans(first);
+  check_collect(first);
+  check_kernels(first);
+  check_streams(first);
+  check_drawing(first);
+  check_pixels(first);
+  check_plane(first);
   check_fmod();
 
   static uint32_t at_of[LIVE], n_of[LIVE];

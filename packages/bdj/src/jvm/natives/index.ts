@@ -47,7 +47,7 @@ export class NativeTable {
   private readonly intrinsicFns = new Map<string, IntrinsicFn>();
   private readonly hooks = new Map<string, readonly LoopHook[]>();
   /** What the class library's intrinsics module lends the engine's intrinsics. */
-  readonly helpers: ClassLibraryHelpers = { pixelConverters: new Map() };
+  readonly helpers: ClassLibraryHelpers = { pixelConverters: new Map(), pixelShifts: new Map() };
   /** Objects natives keep in their own state between calls, which the JVM's collector reads as roots. */
   readonly rootSources: RootSource[] = [];
 

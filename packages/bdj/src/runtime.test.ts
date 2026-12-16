@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { fixtureDiscFiles } from '../../../tests/helpers/fixture-disc';
 import { VirtualClock, assembleClass, storedZip } from '../../../tests/helpers/jvm-asm';
 import type { AsmMethod } from '../../../tests/helpers/jvm-asm';
@@ -16,6 +16,7 @@ import { classOf, getRef } from './jvm/object';
 import type { JThread } from './jvm/threads';
 import type { JObject } from './jvm/values';
 import { ZipArchive } from './jvm/zip';
+import { forceMidWorkCollections } from './jvm/native/tables';
 import { BdjEvent, BdjRuntime } from './runtime';
 import type { BdjRuntimeDeps, ClassLibrarySource } from './runtime';
 
@@ -315,6 +316,9 @@ describe('BdjRuntime on disc-bdj', () => {
   }, 60_000);
 
   it('stop() returns within its timeout while a thread of the running xlet spins', async () => {
+    // timed on the wall clock, which the stress mode's collection at every class's link outruns
+    forceMidWorkCollections(false);
+    onTestFinished(() => forceMidWorkCollections(true));
     const { rt, lines } = runtime({ realClock: true });
     await rt.boot();
     rt.start(FIRST_PLAY);

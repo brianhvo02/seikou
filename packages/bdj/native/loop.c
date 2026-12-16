@@ -13,8 +13,8 @@
  * Code. A method's code in the block is one 32-bit word per bytecode byte at the same pcs (tables.ts, codeFor): an
  * opcode's word, then one word per operand byte, so a two-byte operand is two words, high byte first. A goto that the
  * class library's loop hooks replace (opcode word 0xcb: a TypeScript fast path for a whole known loop, which may
- * decline and then takes the goto) keeps the goto's operand, and the loop takes it as that goto: the hook stands for
- * running the same loop, so running the loop gives the same result.
+ * decline and then takes the goto) keeps the goto's operand; the loop exits at it (EXIT_HOOK) for TypeScript to run
+ * the hook over the frame's locals and set the pc it answers, as the TypeScript interpreter does.
  *
  * Values. A slot is 8 bytes (threads.h): an int, a float, a reference or a return address in its low 4 bytes with the
  * high 4 bytes written 0; a long or a double in all 8 bytes of its first slot, the second unused. Java's two-slot
@@ -213,6 +213,406 @@ static inline int ret_target(uint32_t targets, uint32_t code_length, uint32_t to
   return targets != 0 && to < code_length && ((bdj_u32(targets + ((to >> 5) << 2)) >> (to & 31)) & 1u) != 0;
 }
 
+/*
+ * Monitors (the layout's "monitor entry"): TypeScript gives an object its entry the first time its monitor is used,
+ * and keeps the threads blocked on it; the loop takes, enters again and leaves a monitor in the common cases, and
+ * leaves the rest to TypeScript (EXIT_MONITOR, or a call, a return or an unwind that exits).
+ */
+
+/*
+ * The address of the monitor entry of the object at `o` (its header tested with NEED_REF): its OBJECT_MONITOR index
+ * in the table, when that entry belongs to `o`; 0 otherwise.
+ */
+static inline uint32_t monitor_entry(uint32_t o) {
+  uint32_t i = bdj_u32(o + BDJ_OBJECT_MONITOR);
+  uint32_t table = bdj_u32(BDJ_HEAP_MONITORS);
+  if (i == 0 || table == 0 || i >= bdj_u32(BDJ_HEAP_MONITORS_CAPACITY)) return 0;
+  uint32_t e = table + i * BDJ_MONITOR_ENTRY_BYTES;
+  return bdj_u32(e + BDJ_MONITOR_OBJECT) == o ? e : 0;
+}
+
+/*
+ * Takes the monitor whose entry is at `e` for the thread whose token is `token` (not 0) when it is free, or enters it
+ * again when the thread holds it: 1; 0, changing nothing, when another thread holds it or its count is at its limit.
+ */
+static inline int monitor_enter(uint32_t e, uint32_t token) {
+  uint32_t owner = bdj_u32(e + BDJ_MONITOR_OWNER);
+  if (owner == 0) {
+    bdj_set_u32(e + BDJ_MONITOR_OWNER, token);
+    bdj_set_u32(e + BDJ_MONITOR_COUNT, 1);
+    return 1;
+  }
+  uint32_t count = bdj_u32(e + BDJ_MONITOR_COUNT);
+  if (owner != token || count == UINT32_MAX) return 0;
+  bdj_set_u32(e + BDJ_MONITOR_COUNT, count + 1);
+  return 1;
+}
+
+/*
+ * Whether the thread whose token is `token` (not 0) may leave the monitor whose entry is at `e` once in the loop: it
+ * holds it, and a last release has no thread to hand it to (MONITOR_QUEUED clear).
+ */
+static inline int monitor_can_exit(uint32_t e, uint32_t token) {
+  uint32_t count = bdj_u32(e + BDJ_MONITOR_COUNT);
+  if (bdj_u32(e + BDJ_MONITOR_OWNER) != token || count == 0) return 0;
+  return count > 1 || (bdj_u32(e + BDJ_MONITOR_FLAGS) & BDJ_MONITOR_QUEUED) == 0;
+}
+
+/* Leaves the monitor whose entry is at `e` once (monitor_can_exit said it may): at its last entry it is free. */
+static inline void monitor_exit(uint32_t e) {
+  uint32_t count = bdj_u32(e + BDJ_MONITOR_COUNT) - 1;
+  bdj_set_u32(e + BDJ_MONITOR_COUNT, count);
+  if (count == 0) bdj_set_u32(e + BDJ_MONITOR_OWNER, 0);
+}
+
+/*
+ * Calls the loop finishes itself (the layout's "C calls", a method's METHOD_C_CALL). Each answers only its easy cases,
+ * exactly as TypeScript's intrinsic or native answers them, and leaves every other call (any argument out of the
+ * ordinary, anything that would throw or allocate, any reference that fails the loop's tests) to TypeScript with
+ * nothing changed, which is then the one definition of what the call does. A reference is read only after BDJ_REF_OK
+ * passes for every byte read through it, and an array's elements only after BDJ_SPAN_OK passes for all of them by its
+ * length word, which a forged header can set to anything.
+ */
+
+/* The live class record of the object at `ref` (not 0), or 0 when the reference fails the loop's test or names no class. */
+static inline uint32_t object_class(uint32_t first, uint32_t top, uint32_t ref) {
+  if (!BDJ_REF_OK(first, top, ref, BDJ_OBJECT_HEADER_BYTES)) return 0;
+  return bdj_live_class(bdj_u32(ref + BDJ_OBJECT_CLASS));
+}
+
+/*
+ * The length of the array at `ref` when it is an array whose class record has the flag `kind` (CLASS_IS_ARRAY for any
+ * array) and all of whose `eb`-byte elements lie below the top: 1, the length in *length. 0 otherwise (null included).
+ */
+static inline int array_of(uint32_t first, uint32_t top, uint32_t ref, uint32_t kind, uint32_t eb, uint32_t *length) {
+  uint32_t rec = ref == 0 ? 0 : object_class(first, top, ref);
+  if (rec == 0 || (bdj_u32(rec + BDJ_CLASS_FLAGS) & (BDJ_CLASS_IS_ARRAY | kind)) != (BDJ_CLASS_IS_ARRAY | kind)) return 0;
+  uint32_t n = bdj_u32(ref + BDJ_OBJECT_LENGTH);
+  if (!BDJ_SPAN_OK(top, (uint64_t)ref + BDJ_OBJECT_HEADER_BYTES, (uint64_t)n * eb)) return 0;
+  *length = n;
+  return 1;
+}
+
+/*
+ * The CLASS_STRING_FIELDS word of the object at `ref` when its class has one and `ref` holds both its fields below the
+ * top (and, with `string` set, when the class is CLASS_IS_STRING; else when it is not): the word, or 0.
+ */
+static inline uint32_t string_fields(uint32_t first, uint32_t top, uint32_t ref, int string) {
+  uint32_t rec = ref == 0 ? 0 : object_class(first, top, ref);
+  if (rec == 0) return 0;
+  uint32_t fields = bdj_u32(rec + BDJ_CLASS_STRING_FIELDS);
+  int is_string = (bdj_u32(rec + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_STRING) != 0;
+  if (fields == 0 || is_string != string) return 0;
+  uint32_t low = fields & 0xffffu, high = fields >> 16;
+  if (!BDJ_REF_OK(first, top, ref, (low > high ? low : high) + 4u)) return 0;
+  return fields;
+}
+
+/*
+ * Copies `bytes` bytes at `from` to `to` as if through a temporary array (the ranges may overlap): in 4-byte words when
+ * both addresses and the count are multiples of 4, else in 2-byte halves when of 2, else byte by byte.
+ */
+static void block_move(uint32_t to, uint32_t from, uint32_t bytes) {
+  if (to == from || bytes == 0) return;
+  uint32_t all = to | from | bytes;
+  if ((all & 3u) == 0) {
+    if (to < from) for (uint32_t i = 0; i < bytes; i += 4) bdj_set_u32(to + i, bdj_u32(from + i));
+    else for (uint32_t i = bytes; i != 0;) i -= 4, bdj_set_u32(to + i, bdj_u32(from + i));
+  } else if ((all & 1u) == 0) {
+    if (to < from) for (uint32_t i = 0; i < bytes; i += 2) bdj_set_u16(to + i, bdj_u16(from + i));
+    else for (uint32_t i = bytes; i != 0;) i -= 2, bdj_set_u16(to + i, bdj_u16(from + i));
+  } else {
+    if (to < from) for (uint32_t i = 0; i < bytes; i++) bdj_set_u8(to + i, bdj_u8(from + i));
+    else for (uint32_t i = bytes; i != 0;) i--, bdj_set_u8(to + i, bdj_u8(from + i));
+  }
+}
+
+/* The 31-based hash of the `n` chars at `at` (String.hashCode's). */
+static inline uint32_t chars_hash(uint32_t at, uint32_t n) {
+  uint32_t h = 0;
+  for (uint32_t i = 0; i < n; i++) h = 31u * h + bdj_u16(at + 2u * i);
+  return h;
+}
+
+/*
+ * String.hashCode's answer for the String at `s`, whose fields word is `fields` (string_fields passed): its cached
+ * hash, else the hash of its value, cached when the value is not empty; 1 with the hash in *out and the chars hashed in
+ * *work, or 0 when its value is not a char[] it can read.
+ */
+static inline int string_hash(uint32_t first, uint32_t top, uint32_t s, uint32_t fields, uint32_t *out, uint32_t *work) {
+  uint32_t h = bdj_u32(s + (fields >> 16));
+  if (h == 0) {
+    uint32_t value = bdj_u32(s + (fields & 0xffffu));
+    uint32_t n;
+    if (!array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return 0;
+    h = chars_hash(value + BDJ_OBJECT_HEADER_BYTES, n);
+    if (n != 0) bdj_set_u32(s + (fields >> 16), h);
+    *work = n;
+  }
+  *out = h;
+  return 1;
+}
+
+/*
+ * The call whose C call number is `which`, of the method whose live record is `cm`, with its argument slots' low
+ * words in `a` and high words in `ah` (the receiver first; a long's high word is its first slot's): 1 when finished,
+ * its result (if it has one) in *out and the elements it touched in *work; 0, having changed nothing, when it is
+ * TypeScript's. A call that allocates does so through bdj_alloc, last but for its stores, so that one finding no
+ * room changes nothing.
+ */
+static int c_call(uint32_t which, uint32_t cm, const uint32_t *a, const uint32_t *ah, uint32_t first, uint32_t top, uint32_t *out, uint32_t *work) {
+  switch (which) {
+    case BDJ_C_CALL_MATH_MIN_INT:
+      *out = as_i32(a[0]) < as_i32(a[1]) ? a[0] : a[1];
+      return 1;
+    case BDJ_C_CALL_MATH_MAX_INT:
+      *out = as_i32(a[0]) > as_i32(a[1]) ? a[0] : a[1];
+      return 1;
+    case BDJ_C_CALL_ARRAYCOPY: {
+      uint32_t src = a[0], dst = a[2];
+      int32_t sp = as_i32(a[1]), dp = as_i32(a[3]), len = as_i32(a[4]);
+      uint32_t sr = src == 0 ? 0 : object_class(first, top, src);
+      uint32_t dr = dst == 0 ? 0 : object_class(first, top, dst);
+      if (sr == 0 || dr == 0) return 0;
+      uint32_t table = bdj_u32(BDJ_HEAP_TABLE_CLASS);
+      uint32_t sid = bdj_u32(src + BDJ_OBJECT_CLASS), did = bdj_u32(dst + BDJ_OBJECT_CLASS);
+      if (table != 0 && (sid == table || did == table)) return 0;
+      uint32_t sf = bdj_u32(sr + BDJ_CLASS_FLAGS), df = bdj_u32(dr + BDJ_CLASS_FLAGS);
+      if ((sf & df & BDJ_CLASS_IS_ARRAY) == 0) return 0;
+      uint32_t sc = bdj_u32(sr + BDJ_CLASS_COMPONENT), dc = bdj_u32(dr + BDJ_CLASS_COMPONENT);
+      if ((sf & BDJ_CLASS_IS_REF_ARRAY) == 0 || (df & BDJ_CLASS_IS_REF_ARRAY) == 0) {
+        /* primitives: one component class (a short[] is not a char[]) */
+        if (((sf | df) & BDJ_CLASS_IS_REF_ARRAY) != 0 || sc != dc) return 0;
+      } else if (src != dst && sc != dc) {
+        /* references needing no store check: into an Object[] */
+        uint32_t dcr = bdj_live_class(dc);
+        if (dcr == 0 || (bdj_u32(dcr + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_ROOT) == 0) return 0;
+      }
+      uint32_t eb = bdj_u32(sr + BDJ_CLASS_ELEMENT_BYTES);
+      if ((eb != 1 && eb != 2 && eb != 4 && eb != 8) || bdj_u32(dr + BDJ_CLASS_ELEMENT_BYTES) != eb) return 0;
+      uint32_t sn, dn;
+      if (!array_of(first, top, src, 0, eb, &sn) || !array_of(first, top, dst, 0, eb, &dn)) return 0;
+      if (sp < 0 || dp < 0 || len < 0) return 0;
+      if ((uint64_t)(uint32_t)sp + (uint32_t)len > sn || (uint64_t)(uint32_t)dp + (uint32_t)len > dn) return 0;
+      block_move(dst + BDJ_OBJECT_HEADER_BYTES + (uint32_t)dp * eb, src + BDJ_OBJECT_HEADER_BYTES + (uint32_t)sp * eb, (uint32_t)len * eb);
+      *work = (uint32_t)len;
+      return 1;
+    }
+    case BDJ_C_CALL_STRING_CHAR_AT: {
+      uint32_t fields = string_fields(first, top, a[0], 1);
+      uint32_t value = fields == 0 ? 0 : bdj_u32(a[0] + (fields & 0xffffu));
+      uint32_t n;
+      if (fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n) || a[1] >= n) return 0;
+      *out = bdj_u16(value + BDJ_OBJECT_HEADER_BYTES + 2u * a[1]);
+      return 1;
+    }
+    case BDJ_C_CALL_STRING_GET_CHARS: {
+      uint32_t fields = string_fields(first, top, a[0], 1);
+      uint32_t value = fields == 0 ? 0 : bdj_u32(a[0] + (fields & 0xffffu));
+      uint32_t n, dn;
+      if (fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return 0;
+      if (!array_of(first, top, a[3], BDJ_CLASS_IS_CHAR_ARRAY, 2, &dn)) return 0;
+      int32_t begin = as_i32(a[1]), end = as_i32(a[2]), at = as_i32(a[4]);
+      if (begin < 0 || end < begin || (uint32_t)end > n || at < 0) return 0;
+      uint32_t count = (uint32_t)(end - begin);
+      if ((uint64_t)(uint32_t)at + count > dn) return 0;
+      block_move(a[3] + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)at, value + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)begin, 2u * count);
+      *work = count;
+      return 1;
+    }
+    case BDJ_C_CALL_STRING_INDEX_OF: {
+      uint32_t fields = string_fields(first, top, a[0], 1);
+      uint32_t value = fields == 0 ? 0 : bdj_u32(a[0] + (fields & 0xffffu));
+      uint32_t n;
+      if (fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return 0;
+      int32_t ch = as_i32(a[1]), from = as_i32(a[2]);
+      if (from < 0) from = 0;
+      else if ((uint32_t)from >= n) {
+        *out = UINT32_MAX;
+        return 1;
+      }
+      if (ch >= 0x10000) return 0;
+      uint32_t at = value + BDJ_OBJECT_HEADER_BYTES;
+      *out = UINT32_MAX;
+      for (uint32_t i = (uint32_t)from; i < n; i++) {
+        if ((int32_t)bdj_u16(at + 2u * i) == ch) {
+          *out = i;
+          *work = i - (uint32_t)from;
+          return 1;
+        }
+      }
+      *work = n - (uint32_t)from;
+      return 1;
+    }
+    case BDJ_C_CALL_STRING_HASH_CODE: {
+      uint32_t fields = string_fields(first, top, a[0], 1);
+      return fields != 0 && string_hash(first, top, a[0], fields, out, work);
+    }
+    case BDJ_C_CALL_STRING_EQUALS: {
+      if (a[0] == a[1]) {
+        *out = 1;
+        return 1;
+      }
+      if (a[1] == 0) {
+        *out = 0;
+        return 1;
+      }
+      uint32_t orec = object_class(first, top, a[1]);
+      if (orec == 0) return 0;
+      if (bdj_u32(a[1] + BDJ_OBJECT_CLASS) != bdj_u32(cm + BDJ_METHOD_CLASS)) {
+        *out = 0;
+        return 1;
+      }
+      uint32_t sf = string_fields(first, top, a[0], 1), of = string_fields(first, top, a[1], 1);
+      if (sf == 0 || of == 0) return 0;
+      uint32_t va = bdj_u32(a[0] + (sf & 0xffffu)), vb = bdj_u32(a[1] + (of & 0xffffu));
+      uint32_t na, nb;
+      if (!array_of(first, top, va, BDJ_CLASS_IS_CHAR_ARRAY, 2, &na) || !array_of(first, top, vb, BDJ_CLASS_IS_CHAR_ARRAY, 2, &nb)) return 0;
+      *out = 0;
+      if (na != nb) return 1;
+      for (uint32_t i = 0; i < na; i++) {
+        if (bdj_u16(va + BDJ_OBJECT_HEADER_BYTES + 2u * i) != bdj_u16(vb + BDJ_OBJECT_HEADER_BYTES + 2u * i)) {
+          *work = i;
+          return 1;
+        }
+      }
+      *out = 1;
+      *work = na;
+      return 1;
+    }
+    case BDJ_C_CALL_STRING_STARTS_WITH: {
+      uint32_t sf = string_fields(first, top, a[0], 1);
+      uint32_t pf = a[1] == 0 ? 0 : string_fields(first, top, a[1], 1);
+      if (sf == 0 || pf == 0) return 0;
+      uint32_t va = bdj_u32(a[0] + (sf & 0xffffu)), vp = bdj_u32(a[1] + (pf & 0xffffu));
+      uint32_t na, np;
+      if (!array_of(first, top, va, BDJ_CLASS_IS_CHAR_ARRAY, 2, &na) || !array_of(first, top, vp, BDJ_CLASS_IS_CHAR_ARRAY, 2, &np)) return 0;
+      int32_t off = as_i32(a[2]);
+      *out = 0;
+      if (off < 0 || (int64_t)off > (int64_t)na - (int64_t)np) return 1;
+      for (uint32_t i = 0; i < np; i++) {
+        if (bdj_u16(va + BDJ_OBJECT_HEADER_BYTES + 2u * ((uint32_t)off + i)) != bdj_u16(vp + BDJ_OBJECT_HEADER_BYTES + 2u * i)) {
+          *work = i;
+          return 1;
+        }
+      }
+      *out = 1;
+      *work = np;
+      return 1;
+    }
+    case BDJ_C_CALL_APPEND_STRING: {
+      uint32_t cr = bdj_live_class(bdj_u32(cm + BDJ_METHOD_CLASS));
+      uint32_t bf = string_fields(first, top, a[0], 0);
+      uint32_t sf = a[1] == 0 ? 0 : string_fields(first, top, a[1], 1);
+      if (cr == 0 || bf == 0 || sf == 0 || bf != bdj_u32(cr + BDJ_CLASS_STRING_FIELDS)) return 0;
+      uint32_t src = bdj_u32(a[1] + (sf & 0xffffu)), value = bdj_u32(a[0] + (bf & 0xffffu));
+      uint32_t sn, vn;
+      if (!array_of(first, top, src, BDJ_CLASS_IS_CHAR_ARRAY, 2, &sn) || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &vn)) return 0;
+      int32_t count = bdj_i32(a[0] + (bf >> 16));
+      if (count < 0 || (uint64_t)(uint32_t)count + sn > vn) return 0;
+      block_move(value + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)count, src + BDJ_OBJECT_HEADER_BYTES, 2u * sn);
+      bdj_set_u32(a[0] + (bf >> 16), (uint32_t)count + sn);
+      *out = a[0];
+      *work = sn;
+      return 1;
+    }
+    case BDJ_C_CALL_HASHMAP_HASH: {
+      if (a[0] == 0) {
+        *out = 0;
+        return 1;
+      }
+      uint32_t fields = string_fields(first, top, a[0], 1);
+      uint32_t h;
+      if (fields == 0 || !string_hash(first, top, a[0], fields, &h, work)) return 0;
+      *out = h ^ (h >> 16);
+      return 1;
+    }
+    case BDJ_C_CALL_GET_CLASS: {
+      uint32_t rec = object_class(first, top, a[0]);
+      uint32_t mirror = rec == 0 ? 0 : bdj_u32(rec + BDJ_CLASS_MIRROR);
+      if (mirror == 0) return 0;
+      *out = mirror;
+      return 1;
+    }
+    case BDJ_C_CALL_STRING_FROM_CHARS: {
+      uint32_t fields = string_fields(first, top, a[0], 1);
+      uint32_t n;
+      if (fields == 0 || !array_of(first, top, a[1], BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return 0;
+      int32_t offset = as_i32(a[2]), count = as_i32(a[3]);
+      if (offset < 0 || count <= 0 || (int64_t)offset > (int64_t)n - (int64_t)count) return 0;
+      /* the copy, of the chars' own class, whose element bytes the record gives (2: array_of checked the kind) */
+      uint32_t id = bdj_u32(a[1] + BDJ_OBJECT_CLASS);
+      uint32_t at = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)count);
+      if (at == 0) return 0;
+      bdj_set_u32(at + BDJ_OBJECT_CLASS, id);
+      bdj_set_u32(at + BDJ_OBJECT_HASH, 0);
+      bdj_set_u32(at + BDJ_OBJECT_MONITOR, 0);
+      bdj_set_u32(at + BDJ_OBJECT_LENGTH, (uint32_t)count);
+      block_move(at + BDJ_OBJECT_HEADER_BYTES, a[1] + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)offset, 2u * (uint32_t)count);
+      bdj_set_u32(a[0] + (fields & 0xffffu), at);
+      *work = (uint32_t)count;
+      return 1;
+    }
+    case BDJ_C_CALL_STRING_LAST_INDEX_OF: {
+      uint32_t fields = string_fields(first, top, a[0], 1);
+      uint32_t value = fields == 0 ? 0 : bdj_u32(a[0] + (fields & 0xffffu));
+      uint32_t n;
+      int32_t ch = as_i32(a[1]), from = as_i32(a[2]);
+      if (ch >= 0x10000 || fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return 0;
+      int64_t i = (int64_t)from < (int64_t)n - 1 ? (int64_t)from : (int64_t)n - 1;
+      uint32_t at = value + BDJ_OBJECT_HEADER_BYTES;
+      *out = UINT32_MAX;
+      for (int64_t k = i; k >= 0; k--) {
+        if ((int32_t)bdj_u16(at + 2u * (uint32_t)k) == ch) {
+          *out = (uint32_t)k;
+          *work = (uint32_t)(i - k);
+          return 1;
+        }
+      }
+      *work = i < 0 ? 0 : (uint32_t)(i + 1);
+      return 1;
+    }
+    case BDJ_C_CALL_UNSAFE_GET_OBJECT:
+    case BDJ_C_CALL_UNSAFE_PUT_OBJECT:
+    case BDJ_C_CALL_UNSAFE_CAS_OBJECT: {
+      /* receiver a[0] (Unsafe), the array a[1], the offset a long in a[2] (low) and ah[2] (high) */
+      uint32_t o = a[1];
+      uint32_t table = bdj_u32(BDJ_HEAP_TABLE_CLASS);
+      uint32_t n;
+      if (o == 0 || !array_of(first, top, o, BDJ_CLASS_IS_REF_ARRAY, 4, &n)) return 0;
+      if (table != 0 && bdj_u32(o + BDJ_OBJECT_CLASS) == table) return 0;
+      if (ah[2] != 0 || a[2] >= n) return 0;
+      uint32_t e = o + BDJ_OBJECT_HEADER_BYTES + 4u * a[2];
+      if (which == BDJ_C_CALL_UNSAFE_GET_OBJECT) {
+        *out = bdj_u32(e);
+      } else if (which == BDJ_C_CALL_UNSAFE_PUT_OBJECT) {
+        bdj_set_u32(e, a[4]);
+      } else if (bdj_u32(e) == a[4]) {
+        bdj_set_u32(e, a[5]);
+        *out = 1;
+      } else {
+        *out = 0;
+      }
+      return 1;
+    }
+    case BDJ_C_CALL_OBJECT_HASH_CODE: {
+      if (object_class(first, top, a[0]) == 0) return 0;
+      uint32_t h = bdj_u32(a[0] + BDJ_OBJECT_HASH) & 0x7fffffffu;
+      if (h == 0) return 0;
+      *out = h;
+      return 1;
+    }
+    case BDJ_C_CALL_INT_BITS_TO_FLOAT:
+    case BDJ_C_CALL_FLOAT_TO_RAW_INT_BITS:
+      /* the bits as they are; a NaN (all exponent bits, a fraction) is TypeScript's */
+      if ((a[0] & 0x7f800000u) == 0x7f800000u && (a[0] & 0x007fffffu) != 0) return 0;
+      *out = a[0];
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 /* fcmpl and fcmpg, dcmpl and dcmpg: 1, -1 or 0, or `nan` when either is NaN. */
 static inline int32_t compare_f(double a, double b, int32_t nan) {
   return a > b ? 1 : a < b ? -1 : a == b ? 0 : nan;
@@ -256,6 +656,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
   /* an unwind's state: the exception, and the exception table entry its search goes on at */
   uint32_t exc = bdj_u32(t + BDJ_THREAD_EXCEPTION);
   uint32_t from = exc != 0 ? bdj_u32(t + BDJ_THREAD_UNWIND_FROM) : 0;
+  /* the thread's monitor token: what a monitor entry's owner holds while the thread owns it (0: the loop takes none) */
+  uint32_t token = bdj_u32(t + BDJ_THREAD_TOKEN);
 
   /*
    * The outer loop runs once per exception thrown: the unwind at its head, then the instructions (the inner loop) from
@@ -313,7 +715,15 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         exc = 0;
         break;
       }
-      if (depth <= entry || (bdj_frame_flags(f) & (BDJ_FRAME_HAS_CONTINUATION | BDJ_FRAME_HOLDS_LOCK)) != 0) {
+      /* a frame holding a monitor the loop may not give back here (see `ret`) is TypeScript's to pop too */
+      uint32_t held = 0;
+      uint32_t fflags = bdj_frame_flags(f);
+      if ((fflags & BDJ_FRAME_HOLDS_LOCK) != 0) {
+        uint32_t lock = bdj_u32(f + BDJ_FRAME_LOCK);
+        held = token == 0 || !BDJ_REF_OK(first, top, lock, BDJ_OBJECT_HEADER_BYTES) ? 0 : monitor_entry(lock);
+        if (held != 0 && !monitor_can_exit(held, token)) held = 0;
+      }
+      if (depth <= entry || (fflags & BDJ_FRAME_HAS_CONTINUATION) != 0 || ((fflags & BDJ_FRAME_HOLDS_LOCK) != 0 && held == 0)) {
         PEND(exc, 0);
         EXIT(BDJ_EXIT_THROW, exc, 0);
       }
@@ -323,6 +733,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         EXIT(BDJ_EXIT_BUDGET, 0, 0);
       }
       budget--;
+      if (held != 0) monitor_exit(held);
       depth--;
       bdj_thread_set_depth(t, depth);
       f = frames_off + (depth - 1) * BDJ_FRAME_RECORD_BYTES;
@@ -1119,8 +1530,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case 184: /* invokestatic */
       case 185: /* invokeinterface */
         EXIT(BDJ_EXIT_RESOLVE, op, U2(pc + 1));
-      case 186: /* invokedynamic */
-        EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+      case 186: /* invokedynamic: TypeScript links the call site and carries out the call, every time */
+        EXIT(BDJ_EXIT_RESOLVE, op, U2(pc + 1));
       case 191: { /* athrow: null throws NullPointerException */
         uint32_t e = GET_U(sp - 1);
         if (e == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
@@ -1134,6 +1545,15 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         uint32_t o = GET_U(sp - 1);
         if (o == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
         NEED_REF(o, BDJ_OBJECT_HEADER_BYTES);
+        /* the common cases here; an object with no monitor yet, contention, a release to hand on and an exit by a
+           thread that does not hold it are TypeScript's */
+        uint32_t e = token == 0 ? 0 : monitor_entry(o);
+        if (e != 0 && (op == 194 ? monitor_enter(e, token) : monitor_can_exit(e, token))) {
+          if (op == 195) monitor_exit(e);
+          sp--;
+          pc++;
+          break;
+        }
         EXIT(BDJ_EXIT_MONITOR, op == 194 ? BDJ_MONITOR_ENTER : BDJ_MONITOR_EXIT, o);
       }
       case 196: { /* wide */
@@ -1196,9 +1616,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         sp++;
         pc += (uint32_t)S4(pc + 1);
         break;
-      case 203: /* goto with a loop hook: the goto it replaced (see the file's head) */
-        pc += (uint32_t)S2(pc + 1);
-        break;
+      case 203: /* goto with a loop hook: TypeScript runs the hook (see the file's head) */
+        EXIT(BDJ_EXIT_HOOK, 0, 0);
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_INT:
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_FLOAT:
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_REF: {
@@ -1393,7 +1812,10 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
      * A call of `callee` (0 for none selected) from the instruction at pc, its arguments on the stack: entered here
      * when its method is plain bytecode with code written, else left to TypeScript (EXIT_CALL). The frame is pushed as
      * threads-native.ts pushNativeFrame pushes one, after the caller's pc, next pc and sp (the arguments' base, which
-     * becomes the callee's locals' base) are stored in its record, so that a stack walk sees the call.
+     * becomes the callee's locals' base) are stored in its record, so that a stack walk sees the call. A synchronized
+     * method's monitor (its receiver's, or its class's java.lang.Class object's) is taken last, once nothing else can
+     * exit, and recorded in its frame (FRAME_LOCK); a call whose monitor the loop cannot take, or whose frame would
+     * need larger areas or pass the slot limit, is TypeScript's, which takes the monitor first as the interpreter does.
      */
     uint32_t cm = callee == 0 ? 0 : bdj_live_method(callee);
     if (site == 0) site = cm;
@@ -1406,13 +1828,87 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
     }
     uint32_t cflags = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_FLAGS);
     uint32_t ccode = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_CODE);
-    if (ccode == 0 || (cflags & (BDJ_METHOD_IS_NATIVE | BDJ_METHOD_IS_ABSTRACT | BDJ_METHOD_IS_SYNCHRONIZED | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_CODE_REJECTED)) != 0) {
+    if (ccode == 0 || (cflags & (BDJ_METHOD_IS_NATIVE | BDJ_METHOD_IS_ABSTRACT | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_CODE_REJECTED)) != 0) {
+      /*
+       * A call the loop finishes itself (METHOD_C_CALL): its arguments read, its result left where they began, the
+       * budget taken down by an eighth of the elements it touched, to 0 at most (never below: the work is done whole,
+       * so a slice of any size ends, at the next instruction). A call at the frame limit is TypeScript's, which throws
+       * StackOverflowError there as the method's own frame would; so is any call c_call leaves, as below.
+       */
+      uint32_t which = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_C_CALL);
+      uint32_t nargs = which == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
+      if (which != 0 && nargs <= 6 && nargs <= sp && depth < BDJ_THREAD_MAX_FRAMES) {
+        uint32_t a[6] = {0, 0, 0, 0, 0, 0}, ah[6] = {0, 0, 0, 0, 0, 0};
+        for (uint32_t i = 0; i < nargs; i++) {
+          uint64_t v = RAW(sp - nargs + i);
+          a[i] = (uint32_t)v;
+          ah[i] = (uint32_t)(v >> 32);
+        }
+        uint32_t out = 0, work = 0;
+        if (c_call(which, cm, a, ah, first, top, &out, &work)) {
+          /* a call may have allocated */
+          top = bdj_u32(BDJ_HEAP_TOP);
+          sp -= nargs;
+          if ((bdj_u32(site + BDJ_METHOD_SHAPE) >> 16) != 0) {
+            SET_U(sp, out);
+            sp++;
+          }
+          uint32_t extra = work >> 3;
+          budget = (uint32_t)budget > extra ? budget - (int32_t)extra : 0;
+          pc = next;
+          continue;
+        }
+      }
+      /*
+       * A native that is not synchronized and has no intrinsic, with room for one more frame record: its marker frame
+       * pushed here, as threads-native.ts pushNativeMarker pushes one (the caller's pc, next pc and sp, the arguments'
+       * base, stored first; the marker's slots none, at the caller's FRAME_END), and the call left to TypeScript at
+       * the marker (EXIT_CALL with the marker on top), which runs the native and hands a value back through
+       * bdj_native_done. A call at the frame limit, or one whose marker would need a larger frames area, is
+       * TypeScript's from the call instruction as before.
+       */
+      if (cm != 0 && (cflags & (BDJ_METHOD_IS_NATIVE | BDJ_METHOD_IS_ABSTRACT | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_IS_SYNCHRONIZED)) == BDJ_METHOD_IS_NATIVE &&
+          depth < BDJ_THREAD_MAX_FRAMES && depth < frames_cap) {
+        uint32_t base = sp - bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
+        uint32_t end = bdj_frame_end(f);
+        bdj_frame_set_pc(f, pc);
+        bdj_frame_set_next_pc(f, next);
+        bdj_frame_set_sp(f, base);
+        f = frames_off + depth * BDJ_FRAME_RECORD_BYTES;
+        bdj_set_u32(f + BDJ_FRAME_METHOD, callee);
+        bdj_set_u32(f + BDJ_FRAME_BASE, end);
+        bdj_set_u32(f + BDJ_FRAME_SP, end);
+        bdj_set_u32(f + BDJ_FRAME_PC, 0);
+        bdj_set_u32(f + BDJ_FRAME_NEXT_PC, 0);
+        bdj_set_u32(f + BDJ_FRAME_END, end);
+        bdj_set_u32(f + BDJ_FRAME_FLAGS, BDJ_FRAME_MARKER);
+        bdj_set_u32(f + BDJ_FRAME_RESULT_SLOTS, bdj_u32(cm + BDJ_METHOD_SHAPE) >> 16);
+        bdj_set_u32(f + BDJ_FRAME_LOCK, 0);
+        depth++;
+        bdj_thread_set_depth(t, depth);
+        pc = 0;
+        sp = end;
+        lb = end;
+        EXIT(BDJ_EXIT_CALL, callee, resolved);
+      }
+      /* the instruction after the call in the caller's record, for TypeScript (driver.ts callExit) */
+      bdj_frame_set_next_pc(f, next);
       EXIT(BDJ_EXIT_CALL, cm == 0 ? 0 : callee, resolved);
     }
     uint32_t args = bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
     uint32_t base = sp - args;
     if (depth >= BDJ_THREAD_MAX_FRAMES) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_STACK_OVERFLOW, 0);
     uint64_t end = (uint64_t)base + bdj_u32(cm + BDJ_METHOD_FRAME_SLOTS);
+    uint32_t lock = 0;
+    if ((cflags & BDJ_METHOD_IS_SYNCHRONIZED) != 0) {
+      uint32_t lr = (cflags & BDJ_METHOD_IS_STATIC) != 0 ? bdj_live_class(bdj_u32(cm + BDJ_METHOD_CLASS)) : 0;
+      lock = (cflags & BDJ_METHOD_IS_STATIC) != 0 ? (lr == 0 ? 0 : bdj_u32(lr + BDJ_CLASS_MIRROR)) : GET_U(base);
+      uint32_t le = lock == 0 || token == 0 || !BDJ_REF_OK(first, top, lock, BDJ_OBJECT_HEADER_BYTES) ? 0 : monitor_entry(lock);
+      if (le == 0 || end > BDJ_THREAD_MAX_SLOTS || end > vals_limit || depth >= frames_cap || !monitor_enter(le, token)) {
+        bdj_frame_set_next_pc(f, next);
+        EXIT(BDJ_EXIT_CALL, callee, resolved);
+      }
+    }
     if (end > BDJ_THREAD_MAX_SLOTS) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_STACK_OVERFLOW, 0);
     if (end > vals_limit || depth >= frames_cap) EXIT(BDJ_EXIT_NEEDS_STACK, (uint32_t)end, depth + 1);
     bdj_frame_set_pc(f, pc);
@@ -1427,8 +1923,9 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
     bdj_set_u32(f + BDJ_FRAME_PC, 0);
     bdj_set_u32(f + BDJ_FRAME_NEXT_PC, 0);
     bdj_set_u32(f + BDJ_FRAME_END, (uint32_t)end);
-    bdj_set_u32(f + BDJ_FRAME_FLAGS, 0);
+    bdj_set_u32(f + BDJ_FRAME_FLAGS, lock != 0 ? BDJ_FRAME_HOLDS_LOCK : 0);
     bdj_set_u32(f + BDJ_FRAME_RESULT_SLOTS, bdj_u32(site + BDJ_METHOD_SHAPE) >> 16);
+    bdj_set_u32(f + BDJ_FRAME_LOCK, lock);
     depth++;
     bdj_thread_set_depth(t, depth);
     m = cm;
@@ -1444,12 +1941,19 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
   ret : {
     /*
      * A return of `nret` value slots, the value already at the frame's base. A frame at the entry depth or below, or
-     * one with a continuation or a monitor, is TypeScript's to pop; any other is popped here, and its caller goes on
-     * at its next pc with the value on its stack where the arguments began, its sp past the slots the call site's
-     * result takes (FRAME_RESULT_SLOTS, stored when the frame was pushed), not the slots the return instruction moved.
+     * one with a continuation, is TypeScript's to pop, and so is one holding a monitor the loop may not give back (the
+     * thread does not hold it, or a last release must hand it on); any other is popped here, its monitor given back,
+     * and its caller goes on at its next pc with the value on its stack where the arguments began, its sp past the
+     * slots the call site's result takes (FRAME_RESULT_SLOTS, stored when the frame was pushed), not the slots the
+     * return instruction moved.
      */
-    if (depth <= entry || (bdj_frame_flags(f) & (BDJ_FRAME_HAS_CONTINUATION | BDJ_FRAME_HOLDS_LOCK)) != 0) {
-      EXIT(BDJ_EXIT_RETURNED, nret, CODE(pc));
+    uint32_t rflags = bdj_frame_flags(f);
+    if (depth <= entry || (rflags & BDJ_FRAME_HAS_CONTINUATION) != 0) EXIT(BDJ_EXIT_RETURNED, nret, CODE(pc));
+    if ((rflags & BDJ_FRAME_HOLDS_LOCK) != 0) {
+      uint32_t lock = bdj_u32(f + BDJ_FRAME_LOCK);
+      uint32_t le = token == 0 || !BDJ_REF_OK(first, top, lock, BDJ_OBJECT_HEADER_BYTES) ? 0 : monitor_entry(lock);
+      if (le == 0 || !monitor_can_exit(le, token)) EXIT(BDJ_EXIT_RETURNED, nret, CODE(pc));
+      monitor_exit(le);
     }
     uint32_t result_end = lb + bdj_u32(f + BDJ_FRAME_RESULT_SLOTS);
     depth--;
@@ -1465,4 +1969,31 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
   }
   unwound:;
   }
+}
+
+uint32_t bdj_native_done(uint32_t t, uint32_t slots, uint32_t lo, uint32_t hi) {
+  /*
+   * The thread's top frame must be a native's marker over a caller, inside the frames area and the frame limit; the
+   * value's slots inside the caller's frame, which lies inside the values area. Anything else changes nothing.
+   */
+  uint32_t depth = bdj_thread_depth(t);
+  if (depth < 2 || depth > BDJ_THREAD_MAX_FRAMES || depth > bdj_thread_frames_capacity(t) || slots > 2) return 1;
+  uint32_t marker = bdj_thread_frames(t) + (depth - 1) * BDJ_FRAME_RECORD_BYTES;
+  if ((bdj_frame_flags(marker) & BDJ_FRAME_MARKER) == 0) return 2;
+  uint32_t caller = marker - BDJ_FRAME_RECORD_BYTES;
+  uint32_t sp = bdj_frame_sp(caller);
+  uint32_t end = bdj_frame_end(caller);
+  if ((uint64_t)sp + slots > end || end > bdj_thread_values_limit(t)) return 3;
+  if (slots != 0) {
+    uint32_t at = bdj_thread_values(t) + sp * BDJ_SLOT_BYTES;
+    bdj_set_u64(at, slots == 2 ? ((uint64_t)hi << 32 | lo) : lo);
+    bdj_frame_set_sp(caller, sp + slots);
+  }
+  uint32_t next = bdj_frame_next_pc(caller);
+  bdj_frame_set_pc(caller, next);
+  bdj_thread_set_depth(t, depth - 1);
+  bdj_thread_set_pc(t, next);
+  bdj_thread_set_sp(t, sp + slots);
+  bdj_thread_set_base(t, bdj_frame_base(caller));
+  return 0;
 }

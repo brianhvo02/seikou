@@ -80,6 +80,18 @@ describe('WorkerBdjHost', () => {
     expect(calls).toEqual([]);
   });
 
+  it('with a back buffer\'s reference but no module offering a plane copy (a browser), draws as without one', () => {
+    const a = setup();
+    const b = setup();
+    const java = new Int32Array(1920 * 1080);
+    for (let i = 0; i < java.length; i += 3) java[i] = -1;
+    for (const { host } of [a, b]) host.updateGraphic(1920, 1080, null, 0, 0, 0, 0);
+    a.host.updateGraphic(1920, 1080, java, 4, 5, 600, 700, 0x1000);
+    b.host.updateGraphic(1920, 1080, java, 4, 5, 600, 700);
+    expect(a.plane.hash()).toBe(b.plane.hash());
+    expect(a.plane.visible()).toBe(true);
+  });
+
   it('reads registers, time and the UO mask synchronously from the shared buffers', () => {
     const { host, engine, status, calls } = setup();
     engine.gprWrite(7, 0xfffffffe);

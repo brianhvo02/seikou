@@ -7,7 +7,8 @@
 // (minutes more) only with BDJ_GC_STRESS=1 in the environment, as the whole-suite stress runs set it.
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
+import { forceMidWorkCollections } from '@seikou/bdj/jvm/native/tables';
 import { STRESS as stressOn, heapStats, setStress } from '@seikou/bdj/jvm/store';
 import type { JvmOptions } from '@seikou/bdj/jvm/jvm';
 import { MemoryBdjStore } from '@seikou/bdj/store/bdj-store';
@@ -51,6 +52,10 @@ describe('under a collection at every slice boundary', () => {
   }, 620_000);
 
   it.skipIf(!LONG).each(['arrows', 'mouse'])(`disc-bdj-menu %s settles on the planes libbluray draws ${LONG_ONLY}`, async (name) => {
+    // its script's steps wait on the wall clock (a minute each), which a collection at every class's link outruns:
+    // the collections at slice boundaries only, here
+    forceMidWorkCollections(false);
+    onTestFinished(() => forceMidWorkCollections(true));
     await replaySettled(synthetic('disc-bdj-menu'), golden(`disc-bdj-menu.${name}.jsonl`), script(`disc-bdj-menu.${name}.keys`), { jvm: STRESS, timeoutMs: 600_000 });
   }, 620_000);
 

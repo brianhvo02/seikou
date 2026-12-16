@@ -1,24 +1,49 @@
-bdj.wasm: the BD-J virtual machine's C code (exports.c, alloc.c, loop.c, fmod.c, bdj.h, tables.h, threads.h, and
-layout.h generated from layout.json), for Seikou's BD-J. check-module.mjs and build.sh build and check it.
+bdj.wasm: the BD-J virtual machine's C code (exports.c, alloc.c, collect.c, loop.c, fmod.c, arrays.h, streams.c,
+pixels.c, plane.c, draw.c, bdj.h, tables.h, threads.h, and layout.h generated from layout.json), with zlib 1.3.1's inflate side (zlib/),
+for Seikou's BD-J. check-module.mjs and build.sh build and check it.
 
-All of it is original code for Seikou, LGPL-3.0-or-later (LICENSE and COPYING in the package). It holds nothing from
-any other allocator, virtual machine, runtime or math library: the instruction loop (loop.c) is written from the Java
+Seikou's own code is original, LGPL-3.0-or-later (LICENSE and COPYING in the package). It holds nothing from any
+other allocator, virtual machine, runtime or math library: the instruction loop (loop.c) is written from the Java
 Virtual Machine Specification and Seikou's own TypeScript interpreter, and the floating-point remainder (fmod.c) is
-Seikou's own long division on the operands' bits, written from the definition of the operation.
+Seikou's own long division on the operands' bits, written from the definition of the operation. The pixel kernels
+(pixels.c) are written from the behaviour java.awt.image.DirectColorModel.getRGB and IndexColorModel.getRGB specify
+and from the PNG specification, not from the class library's code (OpenJDK's, in packages/bdj-classlib, whose own
+hooks call them through a helper). The drawing kernels
+(draw.c) derive from libbluray's BDGraphicsBase, as src/jvm/natives/intrinsics/graphics.ts does, and keep its
+licence, LGPL-2.1-or-later (text in ../LICENSES/LGPL-2.1.txt), with their porting and copyright lines and an entry in
+packages/bdj/NOTICE. So does the plane copy (plane.c, libbluray's _updateGraphic through src/graphics-plane.ts's
+copy).
+
+zlib 1.3.1 (https://zlib.net), Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler (as zlib.h states it), under
+the zlib licence, whose text is zlib/LICENSE. Its inflate side only: adler32.c, crc32.c, crc32.h, inffast.c, inffast.h, inffixed.h,
+inflate.c, inflate.h, inftrees.c, inftrees.h, zconf.h, zlib.h, zutil.c and zutil.h, unmodified from the release
+archive; zlib/zlib.sh fetches them and checks them against zlib/SHA256SUMS, and every build runs its check first. It
+is compiled with Z_SOLO (no library beneath it: no libc, no default allocator) and NO_GZIP, as its own translation
+units.
 
 Built with the clang and wasm-ld of the Emscripten SDK image pinned in build.sh (by digest), freestanding: no libc,
-no compiler-rt, no Emscripten runtime and no start files are linked, so no third-party code is in the module and no
-third-party licence applies to it. check-module.mjs checks this on every build: the module's one import is the memory
-it works on (env.memory); it has no memory, table, start function or elements of its own; at most one global, the
-stack pointer; and its data lies wholly in the block's NATIVE_AREA, which also holds its stack. Its exports are
-bdj_alloc, bdj_run (the instruction loop), bdj_layout_version, bdj_fmod and bdj_fmodf (the remainder, exported so
-that tests can compare it with JavaScript's), and the checks bdj_selftest (the build), bdj_class_record,
-bdj_method_record, bdj_assignable and bdj_select (the tables), and bdj_slot_check (a thread's slots).
+no compiler-rt, no Emscripten runtime and no start files are linked, so the only third-party code in the module is
+zlib's. check-module.mjs checks this on every build: the module's one import is the memory it works on (env.memory);
+it has no memory or start function of its own; at most one table, of functions, which it defines and neither imports
+nor exports, with element segments only into it (zlib calls its allocator through function pointers, which in
+WebAssembly are indices into such a table); at most one global, the stack pointer; and its data lies wholly in the
+block's NATIVE_AREA, which also holds its stack. Its exports are bdj_alloc, bdj_run (the instruction loop),
+bdj_collect (the collector), bdj_native_done, bdj_layout_version, bdj_fmod and bdj_fmodf (the remainder, exported so
+that tests can compare it with JavaScript's), the kernels bdj_crc32 and bdj_adler32 (zlib's sums over a Java byte[]),
+the inflate streams bdj_inflate_open, bdj_inflate, bdj_inflate_reset and bdj_inflate_close (zlib's inflate, one
+stream per java.util.zip.Inflater, zlib's state in an arena in the heap's header that no Java reference reaches and
+its window a Java byte[]; the module's table holds the two allocator functions zlib calls), the drawing kernels
+bdj_blend and bdj_fill (libbluray's span drawing over Java int[]s), the pixel kernels bdj_pixels_direct,
+bdj_pixels_indexed and bdj_png_row (decoded pixels through a colour model, and PNG rows, into Java arrays), the plane
+copy bdj_plane_copy (a Java int[] into a graphics plane the host hands by pointer: in WebAssembly exported only so
+that tests compare it with TypeScript), and the checks bdj_selftest (the build), bdj_class_record, bdj_method_record, bdj_assignable and bdj_select (the
+tables), and bdj_slot_check (a thread's slots).
 
 What it may link in future, and what then must be recorded here: nothing from Emscripten's libc or compiler-rt is
 linked today, and anything that ever is must be named here with its licence. memcpy and memset lower to WebAssembly's
-bulk-memory instructions and need no library. Floating-point remainder has no instruction: the module has its own
-(fmod.c). long double and __int128 are not used: they would pull in compiler-rt.
+bulk-memory instructions and need no library (zlib, under Z_SOLO, uses its own zmemcpy and zmemzero). Floating-point
+remainder has no instruction: the module has its own (fmod.c). long double and __int128 are not used: they would
+pull in compiler-rt.
 
 Rebuild: npm run wasm:build:bdj (Docker). The output is reproducible; CI rebuilds it and checks bdj.wasm and
 bdj.wasm.sha256.

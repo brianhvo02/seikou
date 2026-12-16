@@ -900,9 +900,9 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
   }, 30_000);
 
   /** A compositor that records its calls by name; drawBdj also notes the plane's buffer and copies it, as the real one does. */
-  function recordingCompositor(): { readonly compositor: CompositorLike; readonly calls: string[]; readonly planes: SharedArrayBuffer[] } {
+  function recordingCompositor(): { readonly compositor: CompositorLike; readonly calls: string[]; readonly planes: ArrayBufferLike[] } {
     const calls: string[] = [];
-    const planes: SharedArrayBuffer[] = [];
+    const planes: ArrayBufferLike[] = [];
     const image = { data: new Uint8ClampedArray(1920 * 1080 * 4), width: 1920, height: 1080 } as ImageData;
     const compositor: CompositorLike = {
       resize: () => void calls.push('resize'),

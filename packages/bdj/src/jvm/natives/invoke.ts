@@ -13,12 +13,12 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import { Invoke, Suspend, ThrowResult, andThen } from '../interpreter';
+import { Invoke, PendingThrow, Suspend, ThrowResult, andThen } from '../interpreter';
 import type { NativeResult } from '../interpreter';
 import { ACC_PRIVATE, externalName, parseMethodDescriptor, retrying, selectMethod } from '../loader';
 import type { JClass, JField, JMethod } from '../loader';
 import type { Jvm } from '../jvm';
-import { arrayLength, getStatic, getValue, nativeData, refAt, setNativeData, setStatic, setValue, classOf } from '../object';
+import { arrayLength, getStatic, getValue, isObject, nativeData, refAt, setNativeData, setStatic, setValue, classOf } from '../object';
 import type { JThread } from '../threads';
 import { isWide } from '../values';
 import type { JArray, JObject, JValue } from '../values';
@@ -102,6 +102,19 @@ const mnFlags = (jvm: Jvm, mn: JObject): number => get(jvm, mn, MN, 'flags', 'I'
 
 function npe(jvm: Jvm): ThrowResult {
   return jvm.throwNew('java/lang/NullPointerException');
+}
+
+/**
+ * The VerifyError for `what` (a value a signature-polymorphic call or a member's call reads as an object, whatever
+ * the call site's descriptor said) given `v`, which is no object or not of the class it must be, before it is read.
+ */
+function forged(jvm: Jvm, v: JValue, what = "a method handle's receiver"): ThrowResult {
+  return jvm.throwNew('java/lang/VerifyError', `${what} ${(v as number) | 0} is no object of its class`);
+}
+
+/** Whether `v` is an object of class `name` or a subclass (isObject first: nothing reads through a made-up value). */
+function objectOf(jvm: Jvm, v: JValue, name: string): boolean {
+  return isObject(v) && classOf(v).isSubclassOf(jvm.bootClass(name));
 }
 
 function internalError(jvm: Jvm, message: string): ThrowResult {
@@ -234,6 +247,7 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
     }
     const o = args[0] as JObject | null;
     if (o === null) return npe(jvm);
+    if (!isObject(o)) return forged(jvm, o);
     if (refKind === REF_putField) {
       setValue(o, f, args[1]!);
       return undefined;
@@ -256,6 +270,7 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
       // As invokeinterface: the receiver must implement the interface, and selection must find a method.
       const recv = args[0] as JObject | null;
       if (recv === null) return npe(jvm);
+      if (!isObject(recv)) return forged(jvm, recv);
       if (!classOf(recv).isSubclassOf(m.cls)) {
         return jvm.throwNew('java/lang/IncompatibleClassChangeError', `Class ${externalName(classOf(recv).name)} does not implement the requested interface ${externalName(m.cls.name)}`);
       }
@@ -266,6 +281,7 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
     default: {
       const recv = args[0] as JObject | null;
       if (recv === null) return npe(jvm);
+      if (!isObject(recv)) return forged(jvm, recv);
       return new Invoke(select(recv, m), args, same);
     }
   }
@@ -383,6 +399,8 @@ function interpret(ctx: NativeContext, form: JObject, args: readonly JValue[]): 
 /** MethodHandle.invokeBasic: runs the handle's form, the handle first (Doppio src/opcodes.ts invokebasic). */
 function invokeBasic(ctx: NativeContext, handle: JObject | null, args: readonly JValue[]): NativeResult {
   if (handle === null) return npe(ctx.jvm);
+  // a LambdaForm's own argument may be any slot the call site typed as it chose: a MethodHandle, or VerifyError
+  if (!objectOf(ctx.jvm, handle, MH)) return forged(ctx.jvm, handle, 'invokeBasic given as its handle');
   return interpret(ctx, get(ctx.jvm, handle, MH, 'form', `L${LF};`) as JObject, [handle, ...args]);
 }
 
@@ -390,6 +408,8 @@ function invokeBasic(ctx: NativeContext, handle: JObject | null, args: readonly 
 function linkTo(ctx: NativeContext, refKind: number, args: readonly JValue[]): NativeResult {
   const mn = args[args.length - 1] as JObject | null;
   if (mn === null) return npe(ctx.jvm);
+  // the trailing argument is a reference by position, not by the call site's descriptor: a MemberName, or VerifyError
+  if (!objectOf(ctx.jvm, mn, MN)) return forged(ctx.jvm, mn, 'linkTo* given as its MemberName');
   const target = nativeData(mn);
   if (!(target instanceof MethodTarget)) return internalError(ctx.jvm, 'linkTo* with an unresolved MemberName');
   return callMember(ctx, refKind, target, args.slice(0, -1));
@@ -612,6 +632,13 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
   if (name !== 'invoke' && name !== 'invokeExact' && name !== 'invokeBasic' && LINKERS[name] === undefined) return null;
   const generic = polymorphicMethod(owner, name);
   if (!generic) return null;
+  if (name !== 'invoke' && name !== 'invokeExact' && !inInvokePackage(caller)) {
+    // package-private in java.lang.invoke, as the JDK declares them: a call from elsewhere fails resolution. This test
+    // is not a boundary and can be got round (Unsafe.defineClass with a null loader defines a java/lang/invoke class,
+    // and invokespecial on Unsafe accepts an unrelated receiver); what keeps a forged handle or MemberName from being
+    // used is the class tests linkTo and invokeBasic make on them, on every path
+    throw new PendingThrow('java/lang/IllegalAccessError', `tried to access method ${externalName(generic.cls.name)}.${name}${desc} from class ${externalName(caller.name)}`);
+  }
   const { ret } = parseMethodDescriptor(desc);
   const cls = generic.cls;
   if (name === 'invokeBasic') {
@@ -650,6 +677,15 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
       ),
     );
   });
+}
+
+/**
+ * Whether `c` belongs to the class library's java.lang.invoke package: loaded by the boot loader and named
+ * java/lang/invoke/<class>, or an anonymous class defined there (Unsafe.defineAnonymousClass names it
+ * <name>/<number>, in its host's loader).
+ */
+function inInvokePackage(c: JClass): boolean {
+  return c.loader === null && /^java\/lang\/invoke\/[^/]+(\/\d+)?$/.test(c.name);
 }
 
 /** The basic-type descriptor of a LambdaForm: its parameter names' types and its result's. */

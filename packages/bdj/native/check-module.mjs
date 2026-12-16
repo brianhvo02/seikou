@@ -8,8 +8,10 @@
  *   node check-module.mjs <bdj.wasm> <area offset> <area bytes> check <verify.wasm>
  *       fails unless bdj.wasm is as it must be; verify.wasm is the same link with __data_end and __heap_base exported
  *
- * As it must be. Its one import is the memory (env.memory); it has no memory, table, start function or elements of
- * its own; every export is a function, and they are exactly the ones named below. Where its data and stack lie, read
+ * As it must be. Its one import is the memory (env.memory); it has no memory or start function of its own; at most one
+ * table, of functions, which it defines itself and neither imports nor exports (zlib calls its allocator through
+ * function pointers, which in WebAssembly are indices into such a table), and element segments only into that table;
+ * every export is a function, and they are exactly the ones named below. Where its data and stack lie, read
  * from the verifying link (the same sources, flags and stack size, so the same layout): __data_end, where all of the
  * data ends, zero-initialised data included, lies inside the area at least 4 KiB below its end; __heap_base, where the
  * stack (which wasm-ld places right after the data) ends and the stack pointer starts, is exactly the area's end; and
@@ -28,9 +30,9 @@
 
 import { readFileSync } from 'node:fs';
 
-const EXPORTS = ['bdj_alloc', 'bdj_assignable', 'bdj_class_record', 'bdj_fmod', 'bdj_fmodf', 'bdj_layout_version', 'bdj_method_record', 'bdj_run', 'bdj_select', 'bdj_selftest', 'bdj_slot_check'];
+const EXPORTS = ['bdj_adler32', 'bdj_alloc', 'bdj_assignable', 'bdj_blend', 'bdj_class_record', 'bdj_collect', 'bdj_crc32', 'bdj_fill', 'bdj_fmod', 'bdj_fmodf', 'bdj_inflate', 'bdj_inflate_close', 'bdj_inflate_open', 'bdj_inflate_reset', 'bdj_layout_version', 'bdj_method_record', 'bdj_native_done', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_plane_copy', 'bdj_png_row', 'bdj_run', 'bdj_select', 'bdj_selftest', 'bdj_slot_check'];
 const SECTION_NAMES = { 0: 'custom', 1: 'type', 2: 'import', 3: 'function', 4: 'table', 5: 'memory', 6: 'global', 7: 'export', 8: 'start', 9: 'element', 10: 'code', 11: 'data', 12: 'data count' };
-const ALLOWED = new Set([0, 1, 2, 3, 6, 7, 10, 11, 12]);
+const ALLOWED = new Set([0, 1, 2, 3, 4, 6, 7, 9, 10, 11, 12]);
 
 const [path, areaText, bytesText, mode, verifyPath] = process.argv.slice(2);
 const area = Number(areaText);
@@ -41,7 +43,7 @@ const fail = (file, why) => {
   process.exit(1);
 };
 
-/** The parts of the module at `file` the checks read: imports, globals, exports and data segments. */
+/** The parts of the module at `file` the checks read: imports, tables, globals, exports, element and data segments. */
 function parse(file) {
   const b = readFileSync(file);
   let p = 8;
@@ -82,6 +84,8 @@ function parse(file) {
 
   if (b.readUInt32LE(0) !== 0x6d736100 || b.readUInt32LE(4) !== 1) fail(file, 'not a WebAssembly module');
   const imports = [];
+  const tables = [];
+  const elements = [];
   const globals = [];
   const exports = [];
   const data = [];
@@ -100,6 +104,27 @@ function parse(file) {
         u();
         if (flags & 1) u();
         imports.push(`${mod}.${field}`);
+      }
+    } else if (id === 4) {
+      for (let n = u(); n > 0; n--) {
+        const type = b[p++];
+        const flags = u();
+        const min = u();
+        const max = flags & 1 ? u() : undefined;
+        if (flags & ~1) fail(file, 'a table has limits other than a minimum and a maximum');
+        tables.push({ type, min, max });
+      }
+    } else if (id === 9) {
+      for (let n = u(); n > 0; n--) {
+        // only the two active forms that name functions by index: 0 (table 0) and 2 (a table index, an element kind)
+        const flags = u();
+        if (flags !== 0 && flags !== 2) fail(file, `an element segment has the form ${flags}, not an active segment of function indices`);
+        const table = flags === 2 ? u() : 0;
+        const at = constI32('an element segment\'s offset');
+        if (flags === 2 && b[p++] !== 0x00) fail(file, 'an element segment\'s elements are not functions');
+        const count = u();
+        for (let k = 0; k < count; k++) u();
+        elements.push({ table, at, count });
       }
     } else if (id === 6) {
       for (let n = u(); n > 0; n--) {
@@ -132,7 +157,7 @@ function parse(file) {
     return globals[e.index].init;
   };
   const segmentsEnd = data.reduce((e, d) => Math.max(e, d.end), area);
-  return { imports, globals, exports, data, symbol, segmentsEnd };
+  return { imports, tables, elements, globals, exports, data, symbol, segmentsEnd };
 }
 
 if (mode === 'data-end') {
@@ -155,6 +180,13 @@ if (stackEnd !== areaEnd) fail(verifyPath, `the stack ends (and its pointer star
 const m = parse(path);
 if (m.imports.join() !== 'env.memory') fail(path, `it imports ${m.imports.join(', ') || 'nothing'}; only env.memory may be`);
 for (const e of m.exports) if (e.kind !== 0) fail(path, `it exports ${e.field}, which is not a function`);
+if (m.tables.length > 1) fail(path, `it has ${m.tables.length} tables; at most one may be`);
+for (const t of m.tables) if (t.type !== 0x70) fail(path, 'its table is not a table of functions');
+for (const e of m.elements) {
+  if (e.table !== 0 || m.tables.length === 0) fail(path, `an element segment is for table ${e.table}, not the module's own table`);
+  const t = m.tables[0];
+  if (e.at < 0 || e.at + e.count > t.min) fail(path, `an element segment at ${e.at} of ${e.count} does not fit the table's ${t.min} entries`);
+}
 const names = m.exports.map((e) => e.field);
 if ([...names].sort().join() !== [...EXPORTS].sort().join()) fail(path, `it exports ${names.join(', ')}; expected ${EXPORTS.join(', ')}`);
 if (JSON.stringify(m.data) !== JSON.stringify(v.data)) fail(path, 'its data segments are not the verifying link\'s');

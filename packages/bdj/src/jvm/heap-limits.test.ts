@@ -8,7 +8,9 @@ import { Invoke, Suspend } from './interpreter';
 import { JavaThrowable } from './values';
 import { Jvm } from './jvm';
 import { arrayLength, classOf, getInt, ints, monitorOf, nativeData, setMonitor, setNativeData } from './object';
-import { check, heapStats, inEmergency, resetHeap, setStress, sideTableSizes } from './store';
+import { U32, check, collectorStats, heapBuffer, heapStats, inEmergency, resetHeap, setStress, sideTableSizes } from './store';
+import { moduleOfBuffer } from './native/module';
+import { HEAP_MONITORS, MONITOR_ENTRY_BYTES, MONITOR_OBJECT, OBJECT_MONITOR } from './native/layout';
 import type { HeapSizes } from './store';
 import type { JObject } from './values';
 import type { JClass } from './loader';
@@ -93,6 +95,44 @@ describe('the heap and its collector', () => {
     jvm.loader.define('T', assembleClass('T', [{ name: 'm', desc: '()V', code }], [['keep', '[Ljava/lang/Object;']]), null, null);
     await jvm.callStatic('T', 'm', '()V');
     expect(heapStats().collections).toBeGreaterThan(2);
+  });
+
+  it('a heap filled to its maximum and then freed is collected by the C collector afterwards, in the C mode', async () => {
+    const jvm = newJvm({ initial: 1 * MB, max: 1 * MB });
+    // Object[] list = null; for (;;) { Object[] node = new Object[2]; node[0] = list; list = node; }: to the maximum
+    const fill = [
+      ACONST_NULL, ASTORE_0,
+      ICONST_2, ANEWARRAY, { c: OBJECT }, DUP, ICONST_0, ALOAD_0, AASTORE, ASTORE_0,
+      GOTO, 0xff, 0xf7,
+    ];
+    // keep = new Object[10]; for (int i = 50000; i > 0; i--) keep[i % 10] = new int[16];
+    const churn = [
+      BIPUSH, 10, ANEWARRAY, { c: OBJECT }, PUTSTATIC, { c: KEEP },
+      LDC_W, { c: ['int', 50_000] as const }, ISTORE_0,
+      ILOAD_0, IFLE, 0, 21,
+      GETSTATIC, { c: KEEP }, ILOAD_0, BIPUSH, 10, IREM, BIPUSH, 16, NEWARRAY, T_INT, AASTORE,
+      IINC, 0, 0xff, GOTO, 0xff, 0xed,
+      RETURN,
+    ];
+    jvm.loader.define('T', assembleClass('T', [{ name: 'fill', desc: '()V', code: fill }, { name: 'churn', desc: '()V', code: churn }], [['keep', '[Ljava/lang/Object;']]), null, null);
+    await expect(jvm.callStatic('T', 'fill', '()V')).rejects.toThrow('java.lang.OutOfMemoryError: Java heap space');
+    const before = collectorStats();
+    const collectionsBefore = heapStats().collections;
+    // the list is garbage now: 50,000 arrays of 80 bytes (4 MB) through the freed heap, then one more collection
+    await jvm.callStatic('T', 'churn', '()V');
+    jvm.collect();
+    const after = collectorStats();
+    const collections = heapStats().collections - collectionsBefore;
+    expect(collections).toBeGreaterThan(2);
+    expect(heapStats().usedBytes).toBeLessThan(MB / 2);
+    // the C mode: the heap is on the C module's memory (BDJ_NATIVE=1)
+    if (moduleOfBuffer(heapBuffer()!) !== undefined) {
+      // every one in C: none fell back to the TypeScript collector
+      expect(after.native - before.native).toBe(collections);
+      expect(after.fallbacks - before.fallbacks).toBe(0);
+    } else {
+      expect(after.native - before.native).toBe(0);
+    }
   });
 
   it('a heap of 1 MB that every object stays reachable from throws OutOfMemoryError', async () => {
@@ -389,6 +429,54 @@ describe('the heap and its collector', () => {
     expect(sideTableSizes()).toEqual(before);
   });
 
+  describe('a monitor entry overwritten from Java (a forged reference can reach the table)', () => {
+    /** A thread that waits for ever on a native suspension (alive, never running). */
+    const waiting = (jvm: Jvm): JThread => jvm.threads.spawnWith(null, () => new Suspend(new Promise(() => {})));
+    /** A JVM, a thread holding the monitor of `o` (kept), and the 32-bit word index of that monitor's entry. */
+    const held = (): { jvm: Jvm; o: JObject; other: JThread; entry: number } => {
+      const jvm = newJvm();
+      const { keep } = keepAlive(jvm);
+      const o = keep(jvm.heap.newObject(jvm.bootClass('java/lang/Object')));
+      const other = waiting(jvm);
+      expect(jvm.threads.monitorEnter(other, o)).toBe(true);
+      const i = U32[(o + OBJECT_MONITOR) >>> 2]!;
+      return { jvm, o, other, entry: (U32[HEAP_MONITORS >>> 2]! + i * MONITOR_ENTRY_BYTES) >>> 2 };
+    };
+
+    it('a non-object in the entry does not stop the collector, and the monitor stays held', () => {
+      const { jvm, o, other, entry } = held();
+      U32[entry + (MONITOR_OBJECT >>> 2)] = 12345;
+      jvm.collect();
+      expect(monitorOf(o)).toMatchObject({ owner: other, count: 1 });
+      expect(U32[entry + (MONITOR_OBJECT >>> 2)]).toBe(o);
+    });
+
+    it('a dead value in the entry does not free the monitor its object still names', () => {
+      const { jvm, o, other, entry } = held();
+      U32[entry + (MONITOR_OBJECT >>> 2)] = 0;
+      jvm.collect();
+      expect(monitorOf(o)).toMatchObject({ owner: other, count: 1 });
+      // the index is not handed to another object while `o` still has it
+      const p = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+      expect(jvm.threads.monitorEnter(waiting(jvm), p)).toBe(true);
+      expect(U32[(p + OBJECT_MONITOR) >>> 2]).not.toBe(U32[(o + OBJECT_MONITOR) >>> 2]);
+    });
+
+    it("an object whose header names another object's monitor has none of its own", () => {
+      const { jvm, o, other } = held();
+      const p = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+      U32[(p + OBJECT_MONITOR) >>> 2] = U32[(o + OBJECT_MONITOR) >>> 2]!;
+      expect(monitorOf(p)).toBeNull();
+      // taking it gives `p` a monitor of its own and leaves `o`'s alone
+      const third = waiting(jvm);
+      expect(jvm.threads.monitorEnter(third, p)).toBe(true);
+      expect(monitorOf(p)).toMatchObject({ owner: third, count: 1 });
+      expect(monitorOf(o)).toMatchObject({ owner: other, count: 1 });
+      setMonitor(p, null);
+      expect(monitorOf(o)).toMatchObject({ owner: other, count: 1 });
+    });
+  });
+
   it("frees a disposed JVM's objects at the next collection", () => {
     const jvm = newJvm();
     jvm.heap.intern('held by the intern table');
@@ -421,12 +509,15 @@ describe('the heap and its collector', () => {
     const jvm = newJvm();
     setStress(true);
     // a java.lang.Thread nothing in Java reaches, made outside any thread's code: only thread B holds it, while B lives
-    const threadObject = jvm.heap.newObject(jvm.bootClass('java/lang/Thread'));
+    // (kept by the test until B has it: A's run may collect before, where it links a class)
+    const { keep, release } = keepAlive(jvm);
+    const threadObject = keep(jvm.heap.newObject(jvm.bootClass('java/lang/Thread')));
     let b: JThread | null = null;
     jvm.natives.register({
       // thread A starts thread B, then waits on the host
       'T.go()V': (ctx) => {
         b = ctx.jvm.threads.spawn(threadObject, ctx.jvm.loader.loadBoot('T')!.methods.get('nop()V')!, []);
+        release();
         b.syncStatus(ctx.jvm.threadStatusSlot);
         return new Suspend(new Promise<undefined>(() => {}));
       },

@@ -18,8 +18,9 @@
  * given again once the JVM that had it is disposed. Disposing a JVM marks its classes' and methods' records dead (all
  * zeros but the dead flag) at once and frees its method ids for reuse; the tables its records pointed to are no longer
  * kept alive, so the next collection frees them. A class id's record is written afresh when the id is given again.
- * A method made while Java runs (natives/invoke.ts syntheticMethod: a call site's, a method handle's) keeps id 0 and
- * has no record: no vtable or method table holds one, and a call of one is TypeScript's to make.
+ * A method made while Java runs (natives/invoke.ts syntheticMethod: a call site's, a method handle's) has id 0 until
+ * a thread in the block calls it, when it is given an id and a record of its own (tableLoneMethod), so that its frame
+ * can name it; no vtable or method table holds one, and a call of one is TypeScript's to make.
  *
  * All or nothing. A class's records are written whole or not at all (tableClassLinked), and the loader caches a class
  * only once they are, so every class the loader can return has a live record, and every method it declares one.
@@ -40,7 +41,7 @@
 
 import { JClass, selectMethod, type JMethod } from '../loader';
 import { wordCode } from '../interpreter';
-import { I32, I8, U32, addHeapRoots, allocate, classForId, heapGeneration, inEmergency, instanceBytes, registerClass } from '../store';
+import { I32, I8, STRESS, U32, addHeapRoots, allocate, atSafePoint, classForId, collectNow, heapGeneration, inEmergency, instanceBytes, registerClass } from '../store';
 import type { RootSource } from '../collector';
 import type { NativeModule } from './module';
 import { checkMethodCode } from './code-check';
@@ -54,6 +55,9 @@ import {
   CLASS_INTERFACE_METHODS,
   CLASS_IS_ARRAY,
   CLASS_IS_BOOLEAN_ARRAY,
+  CLASS_IS_CHAR_ARRAY,
+  CLASS_IS_INT_ARRAY,
+  CLASS_IS_STRING,
   CLASS_IS_DEAD,
   CLASS_IS_INITIALISED,
   CLASS_IS_INTERFACE,
@@ -63,9 +67,31 @@ import {
   CLASS_IS_ROOT,
   CLASS_ITABLE,
   CLASS_ITABLE_LENGTH,
+  CLASS_MIRROR,
   CLASS_RECORD_BYTES,
   CLASS_SLOTS,
   CLASS_STATICS,
+  CLASS_STRING_FIELDS,
+  C_CALL_APPEND_STRING,
+  C_CALL_ARRAYCOPY,
+  C_CALL_GET_CLASS,
+  C_CALL_STRING_FROM_CHARS,
+  C_CALL_STRING_LAST_INDEX_OF,
+  C_CALL_UNSAFE_GET_OBJECT,
+  C_CALL_UNSAFE_PUT_OBJECT,
+  C_CALL_UNSAFE_CAS_OBJECT,
+  C_CALL_OBJECT_HASH_CODE,
+  C_CALL_INT_BITS_TO_FLOAT,
+  C_CALL_FLOAT_TO_RAW_INT_BITS,
+  C_CALL_HASHMAP_HASH,
+  C_CALL_MATH_MAX_INT,
+  C_CALL_MATH_MIN_INT,
+  C_CALL_STRING_CHAR_AT,
+  C_CALL_STRING_EQUALS,
+  C_CALL_STRING_GET_CHARS,
+  C_CALL_STRING_HASH_CODE,
+  C_CALL_STRING_INDEX_OF,
+  C_CALL_STRING_STARTS_WITH,
   CLASS_SUPER,
   CLASS_VTABLE,
   CLASS_VTABLE_LENGTH,
@@ -83,6 +109,7 @@ import {
   HEAP_TABLE_CLASS,
   HEAP_TOP,
   METHOD_ARG_SLOTS,
+  METHOD_C_CALL,
   METHOD_CLASS,
   METHOD_CODE,
   METHOD_CODE_LENGTH,
@@ -129,6 +156,8 @@ const DEFAULT_CHUNKS = 16;
 let initialChunks = DEFAULT_CHUNKS;
 /** Tests: while above 0, the table allocations left before one fails as if the heap had no room. */
 let failAfter = 0;
+/** Tests: how many table allocations fail, one after another, from the `failAfter`-th. */
+let failTimes = 0;
 
 /** The process's table state, for one block of the heap (`heapGeneration`). */
 interface State {
@@ -140,6 +169,8 @@ interface State {
   /** The JVM each class id with a live record belongs to. */
   readonly classOwners: (JvmTables | undefined)[];
   readonly freeMethodIds: number[];
+  /** The JVMs whose tables are open (openTables, not yet closeTables). */
+  open: number;
 }
 
 let state: State | null = null;
@@ -155,6 +186,12 @@ export class JvmTables {
   readonly classIds: number[] = [];
   /** The JVM's method ids. */
   readonly methodIds: number[] = [];
+  /** Whether closeTables has closed them. */
+  closed = false;
+  /** The class loader's own classes some C call waits for that are initialised (tableClassInitialised). */
+  readonly initialisedBoot = new Set<string>();
+  /** The methods whose C call waits for classes to be initialised: method id to the call's number. */
+  readonly waitingCCalls = new Map<number, number>();
 
   /** `native` is the module whose memory the heap lives on. */
   constructor(readonly native: NativeModule) {}
@@ -167,6 +204,15 @@ export class JvmTables {
     return at !== 0 && (U32[(at + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) !== 0 ? s.methods[id] : undefined;
   }
 
+  /**
+   * The method with method id `id` when the method is this JVM's, without reading its record: for an id the C loop
+   * answered as a method whose record it found live (EXIT_CALL's selected method, a frame's method).
+   */
+  methodOfLoop(id: number): JMethod | undefined {
+    const s = state;
+    return s !== null && s.methodOwners[id] === this ? s.methods[id] : undefined;
+  }
+
   /** The class with class id `id`, when its record is live and the class is this JVM's; undefined otherwise. */
   classById(id: number): JClass | undefined {
     const s = state;
@@ -174,6 +220,17 @@ export class JvmTables {
     const at = classRecordAt(id);
     return at !== 0 && (U32[(at + CLASS_FLAGS) >>> 2]! & CLASS_IS_LIVE) !== 0 ? classForId(id) : undefined;
   }
+}
+
+/**
+ * Records `cls`'s java.lang.Class object in its class record (CLASS_MIRROR), when `t` has a live record for it: the
+ * monitor a synchronized static method of the class takes. Allocates nothing.
+ */
+export function tableMirrorMade(t: JvmTables, cls: JClass): void {
+  const s = state;
+  if (s === null || s.classOwners[cls.classId] !== t || cls.mirror === null) return;
+  const at = classRecordAt(cls.classId);
+  if (at !== 0 && (U32[(at + CLASS_FLAGS) >>> 2]! & CLASS_IS_LIVE) !== 0) U32[(at + CLASS_MIRROR) >>> 2] = cls.mirror;
 }
 
 /**
@@ -200,11 +257,54 @@ export function setInitialTableChunks(n: number | undefined): void {
 }
 
 /**
- * Tests: the `n`-th table allocation from now (1 is the next) fails as if the heap and its reserve had no room, once;
- * `undefined` takes it back.
+ * Tests: the `n`-th table allocation from now (1 is the next) fails as if the heap and its reserve had no room, and
+ * so do the `times` - 1 after it (default once); `undefined` takes it back.
  */
-export function failTableAllocation(n: number | undefined): void {
+export function failTableAllocation(n: number | undefined, times = 1): void {
   failAfter = n ?? 0;
+  failTimes = n === undefined ? 0 : times;
+}
+
+/** Whether the next table allocation finds no room, once (withTableRetry's forced first try). */
+let forcedFailure = false;
+
+/** Whether the stress mode forces the collections a mid-work allocation may make (on but for a test that turns it off). */
+let forcing = true;
+
+/**
+ * Tests: whether the stress mode collects at every point in the middle of an instruction's work where one may be made
+ * (withTableRetry, a thread's areas growing, a new thread), as if no room were found there; on by default. Off only
+ * for a test whose checks need the heap's free lists exactly as its set-up left them.
+ */
+export function forceMidWorkCollections(on: boolean): void {
+  forcing = on;
+}
+
+/** Whether the stress mode collects at each point a collection may be made in the middle of an instruction's work. */
+export function midWorkCollectionsForced(): boolean {
+  return STRESS && forcing;
+}
+
+/**
+ * Runs `fn`, which writes tables; on NoRoomForTables, a collection and one more try, whose NoRoomForTables is thrown
+ * on. Only on a thread (a thread's code runs: store.ts atSafePoint is false), whose JS code holds what it keeps; code
+ * outside every thread (a host setting up a call) keeps what it made in nothing the collector sees, so there no room
+ * is NoRoomForTables at once. With `force` (the stress mode on the C loop), the first try's first table allocation
+ * finds no room, so that the collection is made whenever `fn` writes a table at all: a stress run then finds a
+ * reference the caller keeps only in JS across it.
+ */
+export function withTableRetry<T>(force: boolean, fn: () => T): T {
+  const onThread = !atSafePoint();
+  forcedFailure = force && forcing && onThread;
+  try {
+    return fn();
+  } catch (e) {
+    if (!(e instanceof NoRoomForTables) || !onThread) throw e;
+  } finally {
+    forcedFailure = false;
+  }
+  collectNow();
+  return fn();
 }
 
 /** Tests: the tables' counters, to show that a failed link changed none of them. */
@@ -232,7 +332,7 @@ export function openTables(native: NativeModule): JvmTables {
       "a Jvm made with the C module needs the process's heap on the module's memory: make it first with createHeapOn(sizes, memoryBacking(native.memory)), on a memory made for heapBlockSizes(sizes), before any Jvm",
     );
   }
-  ensureState();
+  ensureState().open++;
   return new JvmTables(native);
 }
 
@@ -255,7 +355,7 @@ function ensureState(): State {
   u32[HEAP_CLASS_DIRECTORY_CAPACITY >>> 2] = chunks;
   u32[HEAP_METHOD_DIRECTORY >>> 2] = methods;
   u32[HEAP_METHOD_DIRECTORY_CAPACITY >>> 2] = chunks;
-  state = { generation, methods: [undefined], methodOwners: [undefined], classOwners: [], freeMethodIds: [] };
+  state = { generation, methods: [undefined], methodOwners: [undefined], classOwners: [], freeMethodIds: [], open: 0 };
   addHeapRoots(roots);
   return state;
 }
@@ -277,7 +377,15 @@ function table(words: number): number {
  * The caller keeps it alive through a root source of its own. Needs the heap's tables: a Jvm made with the C module.
  */
 export function tableObject(words: number, reserve: boolean): number {
-  if (failAfter > 0 && --failAfter === 0) return 0;
+  keptChanged();
+  // a forced failure takes the place of no other: a test's failure due on the same allocation is spent with it
+  const forced = forcedFailure;
+  forcedFailure = false;
+  if (failAfter > 0 && --failAfter === 0) {
+    if (--failTimes > 0) failAfter = 1;
+    return 0;
+  }
+  if (forced) return 0;
   const id = tableClass!.id;
   const at = allocate(id, words, false) || (reserve ? inEmergency(() => allocate(id, words, false)) : 0);
   return at === 0 ? 0 : at + TABLE_PAYLOAD;
@@ -357,6 +465,7 @@ function enterPlaces(places: Places, made: { readonly directory: number; readonl
   }
   const directory = u32[places.directoryWord >>> 2]!;
   places.chunks.forEach((chunk, i) => void (u32[(directory >>> 2) + chunk] = made.chunks[i]!));
+  keptChanged();
 }
 
 /** Throws unless `at` is inside the block's objects: a record or table is never written over the header or bitmaps. */
@@ -369,6 +478,7 @@ function checkPlace(at: number): void {
 /** Writes a record of `bytes` at `at`: zeros, then `words` (pairs of record offset and value). */
 function writeRecord(at: number, bytes: number, words: readonly number[]): void {
   checkPlace(at);
+  keptChanged();
   const u32 = U32;
   u32.fill(0, at >>> 2, (at + bytes) >>> 2);
   for (let i = 0; i < words.length; i += 2) u32[(at + words[i]!) >>> 2] = words[i + 1]!;
@@ -451,20 +561,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
     m.id = id;
     t.methodIds.push(id);
     const ifaceSlot = cls.isInterface && isInterfaceMethod(m) ? slot++ : -1;
-    const code = m.code;
-    writeRecord(methodRecordAt(id), METHOD_RECORD_BYTES, [
-      METHOD_FLAGS, methodFlags(m),
-      METHOD_CLASS, cls.classId,
-      METHOD_CODE_LENGTH, code?.code.length ?? 0,
-      METHOD_MAX_LOCALS, code?.maxLocals ?? 0,
-      METHOD_ARG_SLOTS, m.argSlots,
-      // as the interpreter sizes a frame: its locals, at least its arguments, then its operand stack
-      METHOD_FRAME_SLOTS, code ? Math.max(code.maxLocals, m.argSlots) + code.maxStack : 0,
-      METHOD_VTABLE_INDEX, m.vtableIndex,
-      METHOD_INTERFACE, ifaceSlot >= 0 ? cls.classId : 0,
-      METHOD_INTERFACE_SLOT, ifaceSlot,
-      METHOD_SHAPE, methodShape(m),
-    ]);
+    writeMethodRecord(t, id, m, ifaceSlot);
   }
 
   const array = cls.componentType !== null;
@@ -476,6 +573,10 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
   if (cls.name === 'java/lang/Object' && cls.loader === null) flags |= CLASS_IS_ROOT;
   if (array && !cls.componentType.isPrimitive) flags |= CLASS_IS_REF_ARRAY;
   if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'Z') flags |= CLASS_IS_BOOLEAN_ARRAY;
+  if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'C') flags |= CLASS_IS_CHAR_ARRAY;
+  if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'I') flags |= CLASS_IS_INT_ARRAY;
+  const stringFields = stringFieldsOf(cls);
+  if (stringFields !== 0 && cls.name === 'java/lang/String') flags |= CLASS_IS_STRING;
   writeRecord(classRecordAt(cls.classId), CLASS_RECORD_BYTES, [
     CLASS_FLAGS, flags,
     CLASS_SUPER, cls.superClass?.classId ?? 0,
@@ -492,18 +593,167 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
     CLASS_INTERFACE_METHODS, cls.isInterface ? slot : 0,
     // what the heap allocates an instance with (store.ts), for a class that has instances of its own shape
     CLASS_INSTANCE_BYTES, !array && !cls.isInterface && !cls.isPrimitive ? instanceBytes(cls.classId) : 0,
+    CLASS_MIRROR, cls.mirror ?? 0,
+    CLASS_STRING_FIELDS, stringFields,
   ]);
   s.classOwners[cls.classId] = t;
   t.classIds.push(cls.classId);
 }
 
-/** Marks a class's record initialised (its static initialiser has run). */
+/** Writes method `m`'s record, id `id`, whose place exists: `ifaceSlot` its slot among its interface's methods, else -1. */
+function writeMethodRecord(t: JvmTables, id: number, m: JMethod, ifaceSlot: number): void {
+  const code = m.code;
+  writeRecord(methodRecordAt(id), METHOD_RECORD_BYTES, [
+    METHOD_FLAGS, methodFlags(m),
+    METHOD_CLASS, m.cls.classId,
+    METHOD_CODE_LENGTH, code?.code.length ?? 0,
+    METHOD_MAX_LOCALS, code?.maxLocals ?? 0,
+    METHOD_ARG_SLOTS, m.argSlots,
+    // as the interpreter sizes a frame: its locals, at least its arguments, then its operand stack
+    METHOD_FRAME_SLOTS, code ? Math.max(code.maxLocals, m.argSlots) + code.maxStack : 0,
+    METHOD_VTABLE_INDEX, m.vtableIndex,
+    METHOD_INTERFACE, ifaceSlot >= 0 ? m.cls.classId : 0,
+    METHOD_INTERFACE_SLOT, ifaceSlot,
+    METHOD_SHAPE, methodShape(m),
+    METHOD_C_CALL, cCallOf(m, t),
+  ]);
+}
+
+/** What a C call stands beside: its number, whether it is a native (else an intrinsic), and the boot classes it waits for. */
+interface CCall {
+  readonly n: number;
+  readonly native: boolean;
+  /** The class loader's own classes that must be initialised first (the intrinsic declines until they are). */
+  readonly needs?: readonly string[];
+}
+
+/** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
+const C_CALLS: ReadonlyMap<string, CCall> = new Map([
+  ['java/lang/Math.min(II)I', { n: C_CALL_MATH_MIN_INT, native: false }],
+  ['java/lang/Math.max(II)I', { n: C_CALL_MATH_MAX_INT, native: false }],
+  ['java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V', { n: C_CALL_ARRAYCOPY, native: true }],
+  ['java/lang/String.charAt(I)C', { n: C_CALL_STRING_CHAR_AT, native: false }],
+  ['java/lang/String.getChars(II[CI)V', { n: C_CALL_STRING_GET_CHARS, native: false }],
+  ['java/lang/String.indexOf(II)I', { n: C_CALL_STRING_INDEX_OF, native: false }],
+  ['java/lang/String.hashCode()I', { n: C_CALL_STRING_HASH_CODE, native: false }],
+  ['java/lang/String.equals(Ljava/lang/Object;)Z', { n: C_CALL_STRING_EQUALS, native: false }],
+  ['java/lang/String.startsWith(Ljava/lang/String;I)Z', { n: C_CALL_STRING_STARTS_WITH, native: false }],
+  ['java/lang/AbstractStringBuilder.append(Ljava/lang/String;)Ljava/lang/AbstractStringBuilder;', { n: C_CALL_APPEND_STRING, native: false }],
+  ['java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;', { n: C_CALL_APPEND_STRING, native: false }],
+  ['java/util/HashMap.hash(Ljava/lang/Object;)I', { n: C_CALL_HASHMAP_HASH, native: false }],
+  ['java/lang/Object.getClass()Ljava/lang/Class;', { n: C_CALL_GET_CLASS, native: true }],
+  ['java/lang/String.<init>([CII)V', { n: C_CALL_STRING_FROM_CHARS, native: false, needs: ['java/lang/Math', 'java/util/Arrays'] }],
+  ['java/lang/String.lastIndexOf(II)I', { n: C_CALL_STRING_LAST_INDEX_OF, native: false, needs: ['java/lang/Math'] }],
+  ['sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object;', { n: C_CALL_UNSAFE_GET_OBJECT, native: true }],
+  ['sun/misc/Unsafe.getObjectVolatile(Ljava/lang/Object;J)Ljava/lang/Object;', { n: C_CALL_UNSAFE_GET_OBJECT, native: true }],
+  ['sun/misc/Unsafe.putObject(Ljava/lang/Object;JLjava/lang/Object;)V', { n: C_CALL_UNSAFE_PUT_OBJECT, native: true }],
+  ['sun/misc/Unsafe.putObjectVolatile(Ljava/lang/Object;JLjava/lang/Object;)V', { n: C_CALL_UNSAFE_PUT_OBJECT, native: true }],
+  ['sun/misc/Unsafe.putOrderedObject(Ljava/lang/Object;JLjava/lang/Object;)V', { n: C_CALL_UNSAFE_PUT_OBJECT, native: true }],
+  ['sun/misc/Unsafe.compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z', { n: C_CALL_UNSAFE_CAS_OBJECT, native: true }],
+  ['java/lang/Object.hashCode()I', { n: C_CALL_OBJECT_HASH_CODE, native: true }],
+  ['java/lang/Float.intBitsToFloat(I)F', { n: C_CALL_INT_BITS_TO_FLOAT, native: true }],
+  ['java/lang/Float.floatToRawIntBits(F)I', { n: C_CALL_FLOAT_TO_RAW_INT_BITS, native: true }],
+]);
+
+/** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */
+const NEEDED = new Set([...C_CALLS.values()].flatMap((c) => c.needs ?? []));
+const NEEDS_BY_NUMBER = new Map([...C_CALLS.values()].filter((c) => c.needs !== undefined).map((c) => [c.n, c.needs!]));
+
+/**
+ * A method's METHOD_C_CALL: its C call's number when its class is the class loader's own (no other loader's class of
+ * the same name), its class, name and descriptor are exactly the call's, it is not synchronized, and the TypeScript
+ * definition the C form stands beside is there (the intrinsic, or the native, which an intrinsic must not replace);
+ * else 0. The string and builder calls also need their classes' CLASS_STRING_FIELDS, which the loop tests itself. A
+ * call that waits for classes (CCall.needs) is 0 until all of them are initialised in `t`'s virtual machine (always
+ * without `t`): the method is noted in `t`, and tableClassInitialised gives it the number then. In the stress mode,
+ * Unsafe's put and compare-and-swap of a reference are 0, so that TypeScript's native stores the reference, checking it.
+ */
+export function cCallOf(m: JMethod, t?: JvmTables): number {
+  if (m.cls.loader !== null || m.isSynchronized) return 0;
+  const c = C_CALLS.get(m.nativeKey);
+  if (c === undefined || m.nativeKey !== `${m.cls.name}.${m.name}${m.desc}`) return 0;
+  if (STRESS && (c.n === C_CALL_UNSAFE_PUT_OBJECT || c.n === C_CALL_UNSAFE_CAS_OBJECT)) return 0;
+  if (c.native ? !m.isNative || m.intrinsic !== undefined : m.intrinsic === undefined) return 0;
+  if (c.needs !== undefined && (t === undefined || !c.needs.every((name) => t.initialisedBoot.has(name)))) {
+    // given once the classes are initialised (tableClassInitialised)
+    if (t !== undefined && m.id !== 0) t.waitingCCalls.set(m.id, c.n);
+    return 0;
+  }
+  return c.n;
+}
+
+/** The class loader's own classes CLASS_STRING_FIELDS describes, with the two fields each packs (low, then high). */
+const STRING_FIELD_CLASSES: ReadonlyMap<string, readonly [string, string, string, string]> = new Map([
+  ['java/lang/String', ['value', '[C', 'hash', 'I']],
+  ['java/lang/AbstractStringBuilder', ['value', '[C', 'count', 'I']],
+  ['java/lang/StringBuilder', ['value', '[C', 'count', 'I']],
+  ['java/lang/StringBuffer', ['value', '[C', 'count', 'I']],
+]);
+
+/**
+ * A class's CLASS_STRING_FIELDS: for the class loader's own String and builder classes, the byte offsets in an
+ * instance of their two fields (a value char[] in the low 16 bits, String's hash or a builder's count in the high 16),
+ * as object.ts addresses an instance field (OBJECT_HEADER_BYTES plus 8 bytes a slot); 0 for any other class, and for
+ * one of those whose fields are not both found as instance fields of those descriptors.
+ */
+function stringFieldsOf(cls: JClass): number {
+  const names = cls.loader === null ? STRING_FIELD_CLASSES.get(cls.name) : undefined;
+  if (names === undefined) return 0;
+  const low = cls.findField(names[0], names[1]);
+  const high = cls.findField(names[2], names[3]);
+  if (!low || !high || low.isStatic || high.isStatic) return 0;
+  const at = (slot: number): number => OBJECT_HEADER_BYTES + 8 * slot;
+  if (at(low.slot) > 0xfff8 || at(high.slot) > 0xfff8) return 0;
+  return (at(low.slot) | (at(high.slot) << 16)) >>> 0;
+}
+
+/**
+ * Gives a method no class declares (one made while Java runs, such as a native standing for a call site or a
+ * signature-polymorphic call: natives/invoke.ts) an id and a record of `t`'s, so that a frame on a thread in the
+ * block can name it; nothing for a method that has an id. No class's tables name it, so no instruction selects it:
+ * only a call resolved to it reaches it. All or nothing, as tableClassLinked: throws NoRoomForTables having changed
+ * nothing.
+ */
+export function tableLoneMethod(t: JvmTables, m: JMethod): void {
+  if (m.id !== 0) return;
+  const s = state!;
+  const free = s.freeMethodIds;
+  const id = free.length > 0 ? free[free.length - 1]! : s.methods.length;
+  const places = placesFor(HEAP_METHOD_DIRECTORY, HEAP_METHOD_DIRECTORY_CAPACITY, METHOD_RECORD_BYTES, [id]);
+  const made = allocatePlaces(places);
+  // nothing below allocates or throws for want of room
+  enterPlaces(places, made);
+  if (free.length > 0 && free[free.length - 1] === id) free.length--;
+  s.methods[id] = m;
+  s.methodOwners[id] = t;
+  m.id = id;
+  t.methodIds.push(id);
+  writeMethodRecord(t, id, m, -1);
+}
+
+/**
+ * Marks a class's record initialised (its static initialiser has run). For a class some C call waits for (the class
+ * loader's own java/lang/Math, java/util/Arrays), the methods of its virtual machine waiting on it take their C call
+ * once everything they wait for is initialised.
+ */
 export function tableClassInitialised(cls: JClass): void {
   const at = classRecordAt(cls.classId);
   if (at === 0) return;
   const w = (at + CLASS_FLAGS) >>> 2;
   const flags = U32[w]!;
-  if ((flags & CLASS_IS_LIVE) !== 0) U32[w] = flags | CLASS_IS_INITIALISED;
+  if ((flags & CLASS_IS_LIVE) === 0) return;
+  U32[w] = flags | CLASS_IS_INITIALISED;
+  if (cls.loader !== null || !NEEDED.has(cls.name)) return;
+  const s = state;
+  const t = s?.classOwners[cls.classId];
+  if (s === null || t === undefined) return;
+  t.initialisedBoot.add(cls.name);
+  for (const [id, n] of t.waitingCCalls) {
+    if (!NEEDS_BY_NUMBER.get(n)!.every((name) => t.initialisedBoot.has(name))) continue;
+    t.waitingCCalls.delete(id);
+    const rec = s.methodOwners[id] === t ? methodRecordAt(id) : 0;
+    if (rec !== 0 && (U32[(rec + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) !== 0) U32[(rec + METHOD_C_CALL) >>> 2] = n;
+  }
 }
 
 /** The catch word of an exception table entry whose catch class constant is at `catchType`. */
@@ -522,6 +772,19 @@ export function codeRejection(m: JMethod): string | undefined {
 }
 
 /**
+ * The address of `m`'s code in the block when it is written already (codeFor's answer then, without writing
+ * anything); 0 when it is not written, or not to be (no live record, the check rejected it).
+ */
+export function writtenCode(m: JMethod): number {
+  if (m.id === 0) return 0;
+  const rec = methodRecordAt(m.id);
+  if (rec === 0) return 0;
+  const flags = U32[(rec + METHOD_FLAGS) >>> 2]!;
+  if ((flags & METHOD_IS_LIVE) === 0 || (flags & METHOD_CODE_REJECTED) !== 0) return 0;
+  return U32[(rec + METHOD_CODE) >>> 2]!;
+}
+
+/**
  * The address of a method's code in the block, written on the first request: its word code (interpreter.ts
  * `wordCode`, one 32-bit word per bytecode byte at the same pcs, no instruction rewritten but each return of another
  * kind than the method's descriptor's, written as QUICK_WRONG_RETURN, constant-pool operands as their indices), with its exception table in the same pcs (an entry's catch word is the class id when the class's
@@ -532,9 +795,11 @@ export function codeRejection(m: JMethod): string | undefined {
  * METHOD_CODE_REJECTED in its record and no code, the reason is kept (codeRejection), and 0 is answered then and on
  * every request after it. The tables are allocated before the record changes, as linking allocates (the reserve, never
  * a collection), so it may be called wherever a class may be linked; throws NoRoomForTables, with the record
- * unchanged.
+ * unchanged. The address, once known, is kept on the method (JMethod.loopCode) and answered from there.
  */
 export function codeFor(m: JMethod): number {
+  const known = m.loopCode;
+  if (known !== undefined) return known;
   const code = m.code;
   if (code === null || m.id === 0) return 0;
   const rec = methodRecordAt(m.id);
@@ -542,7 +807,7 @@ export function codeFor(m: JMethod): number {
   const flags = U32[(rec + METHOD_FLAGS) >>> 2]!;
   if ((flags & METHOD_IS_LIVE) === 0 || (flags & METHOD_CODE_REJECTED) !== 0) return 0;
   const written = U32[(rec + METHOD_CODE) >>> 2]!;
-  if (written !== 0) return written;
+  if (written !== 0) return (m.loopCode = written);
   const verdict = checkMethodCode(m);
   if (!verdict.ok) {
     rejections.set(m, verdict.reason);
@@ -570,6 +835,8 @@ export function codeFor(m: JMethod): number {
   U32[(rec + METHOD_HANDLER_COUNT) >>> 2] = handlers.length;
   U32[(rec + METHOD_RET_TARGETS) >>> 2] = retTargets;
   U32[(rec + METHOD_CODE) >>> 2] = at;
+  keptChanged();
+  m.loopCode = at;
   return at;
 }
 
@@ -587,9 +854,11 @@ export function tableHandlerResolved(m: JMethod, index: number, catchClass: JCla
 
 /**
  * Marks a disposed JVM's records dead (all zeros but the dead flag) and frees its method ids. The tables they pointed
- * to are no longer roots, so the next collection frees them.
+ * to are no longer roots, so the next collection frees them; after the last JVM's, the directories too. Once only.
  */
 export function closeTables(t: JvmTables): void {
+  if (t.closed) return;
+  t.closed = true;
   const s = state;
   if (s === null || s.generation !== heapGeneration()) return;
   for (const id of t.classIds) {
@@ -606,6 +875,16 @@ export function closeTables(t: JvmTables): void {
   }
   t.classIds.length = 0;
   t.methodIds.length = 0;
+  // the last JVM gone: every record is dead, and the directories go too (the heap of no JVM keeps nothing), made
+  // afresh for the next JVM
+  if (--s.open > 0) return;
+  keptChanged();
+  const u32 = U32;
+  u32[HEAP_CLASS_DIRECTORY >>> 2] = 0;
+  u32[HEAP_CLASS_DIRECTORY_CAPACITY >>> 2] = 0;
+  u32[HEAP_METHOD_DIRECTORY >>> 2] = 0;
+  u32[HEAP_METHOD_DIRECTORY_CAPACITY >>> 2] = 0;
+  state = null;
 }
 
 /*
@@ -773,47 +1052,80 @@ export function methodShape(m: JMethod): number {
 
 /** Calls `visit` with each table object (its start) the tables keep, and each live class's statics object as `statics`. */
 function eachKept(visit: (object: number) => void, statics: (at: number) => void): void {
-  const keep = (payload: number): void => {
-    if (payload !== 0) visit(payload - TABLE_PAYLOAD);
-  };
-  for (const [directoryWord, capacityWord, bytes, isClass] of [
-    [HEAP_CLASS_DIRECTORY, HEAP_CLASS_DIRECTORY_CAPACITY, CLASS_RECORD_BYTES, true],
-    [HEAP_METHOD_DIRECTORY, HEAP_METHOD_DIRECTORY_CAPACITY, METHOD_RECORD_BYTES, false],
-  ] as const) {
-    const directory = U32[directoryWord >>> 2]!;
-    if (directory === 0) continue;
-    keep(directory);
-    const capacity = U32[capacityWord >>> 2]!;
-    for (let c = 0; c < capacity; c++) {
-      const base = U32[(directory >>> 2) + c]!;
-      if (base === 0) continue;
-      keep(base);
-      for (let r = 0; r < TABLE_CHUNK_RECORDS; r++) {
-        const at = base + r * bytes;
-        const w = at >>> 2;
-        if ((U32[w]! & (isClass ? CLASS_IS_LIVE : METHOD_IS_LIVE)) === 0) continue;
-        if (isClass) {
-          keep(U32[w + (CLASS_DISPLAY >>> 2)]!);
-          keep(U32[w + (CLASS_VTABLE >>> 2)]!);
-          const itable = U32[w + (CLASS_ITABLE >>> 2)]!;
-          keep(itable);
-          for (let i = 0, n = U32[w + (CLASS_ITABLE_LENGTH >>> 2)]!; i < n; i++) keep(U32[(itable >>> 2) + 2 * i + 1]!);
-          const s = U32[w + (CLASS_STATICS >>> 2)]!;
-          if (s !== 0) statics(s);
-        } else {
-          keep(U32[w + (METHOD_CODE >>> 2)]!);
-          keep(U32[w + (METHOD_HANDLERS >>> 2)]!);
-          keep(U32[w + (METHOD_RET_TARGETS >>> 2)]!);
+  const st = state;
+  // ids past the highest given have no record: their places are zeros
+  keptIn(HEAP_CLASS_DIRECTORY, HEAP_CLASS_DIRECTORY_CAPACITY, true, st === null ? 0 : st.classOwners.length, visit, statics);
+  keptIn(HEAP_METHOD_DIRECTORY, HEAP_METHOD_DIRECTORY_CAPACITY, false, st === null ? 0 : st.methods.length, visit, statics);
+}
+
+/** eachKept for one directory, its records below id `ids`. */
+function keptIn(directoryWord: number, capacityWord: number, isClass: boolean, ids: number, visit: (object: number) => void, statics: (at: number) => void): void {
+  const u32 = U32;
+  const directory = u32[directoryWord >>> 2]!;
+  if (directory === 0) return;
+  visit(directory - TABLE_PAYLOAD);
+  const bytes = isClass ? CLASS_RECORD_BYTES : METHOD_RECORD_BYTES;
+  const live = isClass ? CLASS_IS_LIVE : METHOD_IS_LIVE;
+  const capacity = u32[capacityWord >>> 2]!;
+  for (let c = 0; c < capacity; c++) {
+    const base = u32[(directory >>> 2) + c]!;
+    if (base === 0) continue;
+    visit(base - TABLE_PAYLOAD);
+    const first = c * TABLE_CHUNK_RECORDS;
+    const end = Math.min(TABLE_CHUNK_RECORDS, ids - first);
+    for (let r = 0; r < end; r++) {
+      const w = (base + r * bytes) >>> 2;
+      if ((u32[w]! & live) === 0) continue;
+      if (isClass) {
+        let p = u32[w + (CLASS_DISPLAY >>> 2)]!;
+        if (p !== 0) visit(p - TABLE_PAYLOAD);
+        p = u32[w + (CLASS_VTABLE >>> 2)]!;
+        if (p !== 0) visit(p - TABLE_PAYLOAD);
+        const itable = u32[w + (CLASS_ITABLE >>> 2)]!;
+        if (itable !== 0) {
+          visit(itable - TABLE_PAYLOAD);
+          for (let i = 0, n = u32[w + (CLASS_ITABLE_LENGTH >>> 2)]!; i < n; i++) {
+            p = u32[(itable >>> 2) + 2 * i + 1]!;
+            if (p !== 0) visit(p - TABLE_PAYLOAD);
+          }
         }
+        const s = u32[w + (CLASS_STATICS >>> 2)]!;
+        if (s !== 0) statics(s);
+      } else {
+        let p = u32[w + (METHOD_CODE >>> 2)]!;
+        if (p !== 0) visit(p - TABLE_PAYLOAD);
+        p = u32[w + (METHOD_HANDLERS >>> 2)]!;
+        if (p !== 0) visit(p - TABLE_PAYLOAD);
+        p = u32[w + (METHOD_RET_TARGETS >>> 2)]!;
+        if (p !== 0) visit(p - TABLE_PAYLOAD);
       }
     }
   }
 }
 
+/**
+ * What eachKept visits, as it was when last read: made again only after a table was allocated or a record written
+ * (keptChanged), since nothing else changes it, so that a collection does not read every record.
+ */
+let keptCache: { readonly generation: number; readonly objects: Uint32Array } | null = null;
+
+/** The tables or records changed: the next collection reads what they keep afresh. */
+function keptChanged(): void {
+  keptCache = null;
+}
+
 /** The tables' roots: every table they keep, and the statics objects of live classes. */
 const roots: RootSource = {
   roots(exact) {
-    eachKept(exact, exact);
+    let cache = keptCache;
+    if (cache === null || cache.generation !== heapGeneration()) {
+      const list: number[] = [];
+      const add = (at: number): void => void list.push(at);
+      eachKept(add, add);
+      cache = keptCache = { generation: heapGeneration(), objects: Uint32Array.from(list) };
+    }
+    const objects = cache.objects;
+    for (let i = 0; i < objects.length; i++) exact(objects[i]!);
   },
 };
 

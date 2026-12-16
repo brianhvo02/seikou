@@ -23,8 +23,9 @@
  * collection and never from the heap's reserve, and enters them only when all are there; with no room it changes
  * nothing and says so (the caller turns that into OutOfMemoryError, or collects and tries again).
  *
- * Roots. One root source for the heap keeps every live native thread's record, areas and held monitors (exactly),
- * the exception an unwind holds (THREAD_EXCEPTION, conservatively), and its values conservatively: the low word of
+ * Roots. One root source for the heap keeps every live native thread's record and areas (exactly), the objects whose
+ * monitors its frames hold (FRAME_LOCK) and the exception an unwind holds (THREAD_EXCEPTION), both conservatively,
+ * since code that forges references may name no object, and its values conservatively: the low word of
  * every slot from 0 up to the top frame's FRAME_END, as the TypeScript scheduler scans a TypeScript thread's values up to its top frame's `end` (threads.ts Scheduler.roots). A reference
  * is only ever in a slot's low word, and a long's or a double's high word lies in the upper 4 bytes of the same slot,
  * so reading low words only never misses a reference; a long's, a double's or an int's low word that happens to equal
@@ -35,8 +36,9 @@
  * (closeNativeThreads) has its record marked dead and stops being a root: the next collection frees its areas and
  * record.
  *
- * What stays in TypeScript, by depth: a frame's continuation (a call a native made) and the monitor a synchronized
- * method holds; the frame record's flags say which a frame has.
+ * What stays in TypeScript, by depth: a frame's continuation (a call a native made); the frame record's flags say
+ * which frames have one. The monitor a synchronized method's frame holds is in its record (FRAME_LOCK), for the C loop
+ * and TypeScript alike, and the record carries the thread's monitor token (THREAD_TOKEN, JThread.token).
  */
 
 import { F32, F64, I32, I64, U32, addHeapRoots, heapGeneration } from '../store';
@@ -45,6 +47,7 @@ import type { JMethod } from '../loader';
 import type { JObject, JValue, Ref } from '../values';
 import type { NativeResult } from '../interpreter';
 import type { NativeFrames } from './frames';
+import { deepThreadError } from '../collector';
 import { methodRecordAt, tableObject, type JvmTables } from './tables';
 import {
   FRAME_BASE,
@@ -53,6 +56,7 @@ import {
   FRAME_RESULT_SLOTS,
   FRAME_HAS_CONTINUATION,
   FRAME_HOLDS_LOCK,
+  FRAME_LOCK,
   FRAME_MARKER,
   FRAME_METHOD,
   FRAME_NEXT_PC,
@@ -60,6 +64,9 @@ import {
   FRAME_RECORD_BYTES,
   FRAME_SP,
   FRAME_WIDE_RESULT,
+  HEAP_MARKS,
+  HEAP_MARKS_BYTES,
+  HEAP_TOP,
   METHOD_ARG_SLOTS,
   METHOD_FLAGS,
   METHOD_FRAME_SLOTS,
@@ -78,6 +85,7 @@ import {
   THREAD_EXCEPTION,
   THREAD_EXIT_KIND,
   THREAD_FLAGS,
+  THREAD_TOKEN,
   THREAD_FRAMES,
   THREAD_FRAMES_CAPACITY,
   THREAD_INITIAL_FRAMES,
@@ -103,15 +111,20 @@ const SLOT_WORDS = SLOT_BYTES >>> 2;
 
 /**
  * A thread's frames in the block: the TypeScript side of its record. `at` is the record's address; the frames'
- * continuations and held monitors are kept here by depth.
+ * continuations are kept here by depth (the monitors they hold are in their records, FRAME_LOCK).
  */
 export class NativeThread implements NativeFrames {
   /** Continuations by depth (FRAME_HAS_CONTINUATION). */
   readonly continuations: (FrameContinuation | undefined)[] = [];
-  /** Held monitors by depth (FRAME_HOLDS_LOCK); null where none. */
-  readonly locks: (JObject | null)[] = [];
   /** The record and its areas are kept; false once the thread finished or its virtual machine was disposed. */
   live = true;
+  /**
+   * The top instruction is an allocation that found no room, the slice ended for a collection: the driver carries it
+   * out before the loop runs the thread again.
+   */
+  retrying = false;
+  /** The return descriptor of the native call pending at each frame (by index), for the value its chain ends with. */
+  readonly returns: string[] = [];
 
   constructor(
     /** The thread record's address in the block. */
@@ -140,6 +153,13 @@ export class NativeThread implements NativeFrames {
     return U32[(frameAt(this.at, i) + FRAME_PC) >>> 2]!;
   }
 
+  /** The monitors the frames hold, by depth (FRAME_LOCK where FRAME_HOLDS_LOCK is set); null where none. */
+  get locks(): (JObject | null)[] {
+    const out: (JObject | null)[] = [];
+    for (let i = 0, n = this.live ? this.depth() : 0; i < n; i++) out.push(frameLock(frameAt(this.at, i)));
+    return out;
+  }
+
   /** The thread has terminated: its record is marked dead and nothing of it is kept any more. */
   finish(): void {
     release(this);
@@ -151,6 +171,16 @@ function frameAt(rec: number, i: number): number {
   const depth = U32[(rec + THREAD_DEPTH) >>> 2]!;
   if (!(i >= 0 && i < depth)) throw new RangeError(`frame ${i} of a native thread with ${depth} frames`);
   return U32[(rec + THREAD_FRAMES) >>> 2]! + i * FRAME_RECORD_BYTES;
+}
+
+/** The object whose monitor the frame record at `f` holds (FRAME_HOLDS_LOCK); null when it holds none. */
+function frameLock(f: number): JObject | null {
+  return (U32[(f + FRAME_FLAGS) >>> 2]! & FRAME_HOLDS_LOCK) !== 0 ? (U32[(f + FRAME_LOCK) >>> 2]! as JObject) : null;
+}
+
+/** The object whose monitor frame `i` of `t` holds (its synchronized method's); null when it holds none. */
+export function nativeFrameLock(t: JThread, i: number): JObject | null {
+  return frameLock(frameAt(live(t).at, i));
 }
 
 /** The heap's native threads, for the block they are in. */
@@ -167,32 +197,65 @@ function ensureRegistry(): Registry {
   if (registry !== null && registry.generation === generation) return registry;
   const r: Registry = { generation, threads: new Set() };
   registry = r;
-  addHeapRoots({ roots: (exact, maybe) => scan(r, exact, maybe) });
+  addHeapRoots({ roots: (exact, maybe, thread) => scan(r, exact, maybe, thread) });
   return r;
 }
 
-/** The roots of every live native thread (see the file's head): its record, areas and monitors exactly, its slots conservatively. */
-function scan(r: Registry, exact: (at: number) => void, maybe: (n: number) => void): void {
+/**
+ * The roots of every live native thread (see the file's head): its record and areas exactly, its monitors, exception
+ * and slots conservatively (scanThread), or, given `thread` (the C collector's), its record handed to `thread` for the
+ * C code to scan them as scanThread does (packages/bdj/native/collect.c collect_thread). A depth past
+ * THREAD_MAX_FRAMES, which only a forged record has, is an error, in both.
+ */
+function scan(r: Registry, exact: (at: number) => void, maybe: (n: number) => void, thread?: (record: number) => void): void {
   const u32 = U32;
   for (const n of r.threads) {
     const rec = n.at;
-    const values = u32[(rec + THREAD_VALUES) >>> 2]!;
-    const frames = u32[(rec + THREAD_FRAMES) >>> 2]!;
     exact(rec - TABLE_PAYLOAD);
-    exact(values - TABLE_PAYLOAD);
-    exact(frames - TABLE_PAYLOAD);
-    for (const lock of n.locks) if (lock !== null && lock !== undefined) exact(lock);
-    // the exception an unwind holds; conservatively, since code that forges references can throw one that names no object
-    const exc = u32[(rec + THREAD_EXCEPTION) >>> 2]!;
-    if (exc !== 0) maybe(exc);
-    const depth = u32[(rec + THREAD_DEPTH) >>> 2]!;
-    if (depth === 0) continue;
-    const end = u32[(frames + (depth - 1) * FRAME_RECORD_BYTES + FRAME_END) >>> 2]!;
-    // the low word of each slot only: a reference is never anywhere else
-    for (let w = values >>> 2, stop = w + end * SLOT_WORDS; w < stop; w += SLOT_WORDS) {
-      const v = u32[w]!;
-      if (v !== 0) maybe(v);
-    }
+    exact(u32[(rec + THREAD_VALUES) >>> 2]! - TABLE_PAYLOAD);
+    exact(u32[(rec + THREAD_FRAMES) >>> 2]! - TABLE_PAYLOAD);
+    if (thread !== undefined) thread(rec);
+    else scanThread(u32, rec, maybe);
+  }
+}
+
+/**
+ * A native thread's conservative roots, from its record at `rec` in the block whose 32-bit view is `u32`: the
+ * exception an unwind holds, the objects whose monitors its frames hold, and the low word of every slot up to the top
+ * frame's FRAME_END. The record's own words are trusted (the registry's); every other word is read only where a
+ * thread's areas can be, among the objects (from the first object to HEAP_TOP), and is 0 anywhere else, so that a
+ * forged address reads neither the collector's reserve nor the C module's own area, and both collectors read the same
+ * words (collect.c collect_word). Offsets wrap at 32 bits, and an unaligned one reads the 4-aligned word it falls in.
+ * Throws deepThreadError for a depth past THREAD_MAX_FRAMES.
+ */
+export function scanThread(u32: Uint32Array, rec: number, maybe: (n: number) => void): void {
+  const first = u32[HEAP_MARKS >>> 2]! + u32[HEAP_MARKS_BYTES >>> 2]!;
+  const top = u32[HEAP_TOP >>> 2]!;
+  /** A thread area's word at `at`, or 0 outside the objects. */
+  const word = (at: number): number => {
+    const a = (at >>> 0) & ~3;
+    return a >= first && a < top ? u32[a >>> 2]! : 0;
+  };
+  // the exception an unwind holds; conservatively, since code that forges references can throw one that names no object
+  const exc = u32[(rec + THREAD_EXCEPTION) >>> 2]!;
+  if (exc !== 0) maybe(exc);
+  const depth = u32[(rec + THREAD_DEPTH) >>> 2]!;
+  if (depth === 0) return;
+  if (depth > THREAD_MAX_FRAMES) throw deepThreadError(rec, depth);
+  const frames = u32[(rec + THREAD_FRAMES) >>> 2]!;
+  // the monitors the frames hold, which their objects' entries name too while the thread is alive
+  for (let i = 0, f = frames; i < depth; i++, f = (f + FRAME_RECORD_BYTES) >>> 0) {
+    if ((word(f + FRAME_FLAGS) & FRAME_HOLDS_LOCK) !== 0) maybe(word(f + FRAME_LOCK));
+  }
+  const end = word(frames + (depth - 1) * FRAME_RECORD_BYTES + FRAME_END);
+  // the low word of each slot only (a reference is never anywhere else), among the objects only
+  const values = u32[(rec + THREAD_VALUES) >>> 2]! & ~3;
+  const stop = Math.min(values + end * SLOT_BYTES, top);
+  let w = values;
+  if (w < first) w += Math.ceil((first - values) / SLOT_BYTES) * SLOT_BYTES;
+  for (; w + 4 <= stop; w += SLOT_BYTES) {
+    const v = u32[w >>> 2]!;
+    if (v !== 0) maybe(v);
   }
 }
 
@@ -201,7 +264,6 @@ function release(n: NativeThread): void {
   if (!n.live) return;
   n.live = false;
   n.continuations.length = 0;
-  n.locks.length = 0;
   owners.get(n.tables)?.delete(n);
   const r = registry;
   if (r === null || r.generation !== n.generation || !r.threads.delete(n)) return;
@@ -220,16 +282,17 @@ const framesWords = (frames: number): number => frames * FRAME_WORDS;
  * THREAD_INITIAL_FRAMES frame records), empty, kept by the heap's root source until the thread terminates or `jvm` is
  * disposed. `t` must have no frames yet, and `jvm` must have been made with the C module. Returns the thread's
  * record, or null when the heap has no room for all three (then nothing was entered anywhere: what was allocated is
- * garbage, and `t` is as before).
+ * garbage, and `t` is as before). With `reserve`, the areas may come from the heap's reserve when the heap has no
+ * room (a thread's stack is not Java's heap, which the TypeScript interpreter's threads never take from).
  */
-export function createNativeThread(jvm: { readonly tables: JvmTables | undefined }, t: JThread): NativeThread | null {
+export function createNativeThread(jvm: { readonly tables: JvmTables | undefined }, t: JThread, reserve = false): NativeThread | null {
   const tables = jvm.tables;
   if (tables === undefined) throw new Error('a native thread needs a Jvm made with the C module (JvmOptions.native)');
   if (t.native !== null || t.frames.length !== 0) throw new Error(`thread #${t.id} already has frames`);
   const r = ensureRegistry();
-  const rec = tableObject(THREAD_RECORD_BYTES >>> 2, false);
-  const values = rec === 0 ? 0 : tableObject(valuesWords(THREAD_INITIAL_SLOTS), false);
-  const frames = values === 0 ? 0 : tableObject(framesWords(THREAD_INITIAL_FRAMES), false);
+  const rec = tableObject(THREAD_RECORD_BYTES >>> 2, reserve);
+  const values = rec === 0 ? 0 : tableObject(valuesWords(THREAD_INITIAL_SLOTS), reserve);
+  const frames = values === 0 ? 0 : tableObject(framesWords(THREAD_INITIAL_FRAMES), reserve);
   if (frames === 0) return null;
   // nothing below allocates
   const u32 = U32;
@@ -239,6 +302,7 @@ export function createNativeThread(jvm: { readonly tables: JvmTables | undefined
   u32[w + (THREAD_VALUES_LIMIT >>> 2)] = THREAD_INITIAL_SLOTS;
   u32[w + (THREAD_FRAMES >>> 2)] = frames;
   u32[w + (THREAD_FRAMES_CAPACITY >>> 2)] = THREAD_INITIAL_FRAMES;
+  u32[w + (THREAD_TOKEN >>> 2)] = t.token;
   const n = new NativeThread(rec, tables, r.generation);
   r.threads.add(n);
   owned(tables).add(n);
@@ -390,12 +454,46 @@ function push(t: JThread, m: JMethod, argsBase: number): PushResult {
   u32[(f + FRAME_FLAGS) >>> 2] = marker ? FRAME_MARKER : 0;
   // the method's own result slots: whoever pushes a frame for a call checks that the call site's are the same
   u32[(f + FRAME_RESULT_SLOTS) >>> 2] = u32[(mr + METHOD_SHAPE) >>> 2]! >>> 16;
+  u32[(f + FRAME_LOCK) >>> 2] = 0;
   u32[(rec + THREAD_DEPTH) >>> 2] = depth + 1;
   cacheTop(rec, f);
-  const n = t.native!;
-  n.continuations[depth] = undefined;
-  n.locks[depth] = null;
+  t.native!.continuations[depth] = undefined;
   return 'pushed';
+}
+
+/**
+ * Pushes a native's marker frame on `n`'s thread for a call from bytecode, as pushNativeFrame does for a native `m`
+ * whose arguments begin at slot `argsBase` (the caller's sp becomes `argsBase`; the marker has no slots, at the
+ * caller's end), with `resultSlots` the method record's result slots (METHOD_SHAPE >>> 16). The caller has checked
+ * that `m` is native with a live record and that the thread has a frame. False, changing nothing, when the marker
+ * does not fit the frames area now or the thread is at THREAD_MAX_FRAMES (pushNativeFrame then answers).
+ */
+export function pushNativeMarker(n: NativeThread, m: JMethod, argsBase: number, resultSlots: number): boolean {
+  const rec = n.at;
+  const u32 = U32;
+  const depth = u32[(rec + THREAD_DEPTH) >>> 2]!;
+  if (depth >= THREAD_MAX_FRAMES || depth >= u32[(rec + THREAD_FRAMES_CAPACITY) >>> 2]!) return false;
+  const frames = u32[(rec + THREAD_FRAMES) >>> 2]!;
+  const caller = frames + (depth - 1) * FRAME_RECORD_BYTES;
+  const top = u32[(caller + FRAME_END) >>> 2]!;
+  u32[(caller + FRAME_SP) >>> 2] = argsBase;
+  const f = caller + FRAME_RECORD_BYTES;
+  u32[(f + FRAME_METHOD) >>> 2] = m.id;
+  u32[(f + FRAME_BASE) >>> 2] = top;
+  u32[(f + FRAME_SP) >>> 2] = top;
+  u32[(f + FRAME_PC) >>> 2] = 0;
+  u32[(f + FRAME_NEXT_PC) >>> 2] = 0;
+  u32[(f + FRAME_END) >>> 2] = top;
+  u32[(f + FRAME_FLAGS) >>> 2] = FRAME_MARKER;
+  u32[(f + FRAME_RESULT_SLOTS) >>> 2] = resultSlots;
+  u32[(f + FRAME_LOCK) >>> 2] = 0;
+  u32[(rec + THREAD_DEPTH) >>> 2] = depth + 1;
+  u32[(rec + THREAD_PC) >>> 2] = 0;
+  u32[(rec + THREAD_SP) >>> 2] = top;
+  u32[(rec + THREAD_BASE) >>> 2] = top;
+  // an index at or past the length reads undefined already
+  if (n.continuations.length > depth) n.continuations[depth] = undefined;
+  return true;
 }
 
 /** Copies frame record `f`'s pc, sp and base into the thread record at `rec` (0 for no frame: zeros). */
@@ -418,12 +516,11 @@ export function popNativeFrame(t: JThread): void {
   if (depth === 0) throw new Error(`thread #${t.id} has no frame to pop`);
   u32[(rec + THREAD_DEPTH) >>> 2] = depth - 1;
   n.continuations.length = depth - 1;
-  n.locks.length = depth - 1;
   cacheTop(rec, depth === 1 ? 0 : u32[(rec + THREAD_FRAMES) >>> 2]! + (depth - 2) * FRAME_RECORD_BYTES);
 }
 
-/** The address of `t`'s top frame record. */
-function topFrame(t: JThread): number {
+/** The address of `t`'s top frame record; throws when `t` has no live frames or no frame. */
+export function nativeTopFrame(t: JThread): number {
   const rec = live(t).at;
   const depth = U32[(rec + THREAD_DEPTH) >>> 2]!;
   if (depth === 0) throw new Error(`thread #${t.id} has no frame`);
@@ -432,7 +529,7 @@ function topFrame(t: JThread): number {
 
 /** Sets the top frame's pc and the pc to continue at once its pending call completes (the thread record's copy too). */
 export function setNativeFramePc(t: JThread, pc: number, nextPc: number): void {
-  const f = topFrame(t);
+  const f = nativeTopFrame(t);
   U32[(f + FRAME_PC) >>> 2] = pc;
   U32[(f + FRAME_NEXT_PC) >>> 2] = nextPc;
   U32[(t.native!.at + THREAD_PC) >>> 2] = pc;
@@ -444,7 +541,7 @@ export function setNativeFramePc(t: JThread, pc: number, nextPc: number): void {
  * below the frame's base or past its end.
  */
 export function setNativeSp(t: JThread, sp: number): void {
-  const f = topFrame(t);
+  const f = nativeTopFrame(t);
   const u32 = U32;
   if (!(sp >= u32[(f + FRAME_BASE) >>> 2]! && sp <= u32[(f + FRAME_END) >>> 2]!)) throw new RangeError(`sp ${sp} outside the top frame`);
   u32[(f + FRAME_SP) >>> 2] = sp;
@@ -453,7 +550,7 @@ export function setNativeSp(t: JThread, sp: number): void {
 
 /** Gives the top frame the continuation `k` (FRAME_HAS_CONTINUATION), or takes it away (undefined). */
 export function setNativeFrameContinuation(t: JThread, k: FrameContinuation | undefined): void {
-  const f = topFrame(t);
+  const f = nativeTopFrame(t);
   const n = t.native!;
   n.continuations[n.depth() - 1] = k;
   setFlag(f, FRAME_HAS_CONTINUATION, k !== undefined);
@@ -461,15 +558,14 @@ export function setNativeFrameContinuation(t: JThread, k: FrameContinuation | un
 
 /** Records that the top frame's synchronized method holds `lock`'s monitor (FRAME_HOLDS_LOCK), or none (null). */
 export function setNativeFrameLock(t: JThread, lock: JObject | null): void {
-  const f = topFrame(t);
-  const n = t.native!;
-  n.locks[n.depth() - 1] = lock;
+  const f = nativeTopFrame(t);
+  U32[(f + FRAME_LOCK) >>> 2] = lock ?? 0;
   setFlag(f, FRAME_HOLDS_LOCK, lock !== null);
 }
 
 /** Records whether the native call pending in the top frame returns a double (FRAME_WIDE_RESULT). */
 export function setNativeFrameWideResult(t: JThread, wide: boolean): void {
-  setFlag(topFrame(t), FRAME_WIDE_RESULT, wide);
+  setFlag(nativeTopFrame(t), FRAME_WIDE_RESULT, wide);
 }
 
 function setFlag(f: number, flag: number, on: boolean): void {
@@ -478,10 +574,14 @@ function setFlag(f: number, flag: number, on: boolean): void {
 }
 
 /** Frame `i`'s record of `t` as numbers (tests and diagnostics). */
-export function nativeFrame(t: JThread, i: number): { method: number; base: number; sp: number; pc: number; nextPc: number; end: number; flags: number; resultSlots: number } {
+export function nativeFrame(t: JThread, i: number): { method: number; base: number; sp: number; pc: number; nextPc: number; end: number; flags: number; resultSlots: number; lock: number } {
   const f = frameAt(live(t).at, i);
-  const w = (off: number): number => U32[(f + off) >>> 2]!;
-  return { method: w(FRAME_METHOD), base: w(FRAME_BASE), sp: w(FRAME_SP), pc: w(FRAME_PC), nextPc: w(FRAME_NEXT_PC), end: w(FRAME_END), flags: w(FRAME_FLAGS), resultSlots: w(FRAME_RESULT_SLOTS) };
+  const u32 = U32;
+  return {
+    method: u32[(f + FRAME_METHOD) >>> 2]!, base: u32[(f + FRAME_BASE) >>> 2]!, sp: u32[(f + FRAME_SP) >>> 2]!, pc: u32[(f + FRAME_PC) >>> 2]!,
+    nextPc: u32[(f + FRAME_NEXT_PC) >>> 2]!, end: u32[(f + FRAME_END) >>> 2]!, flags: u32[(f + FRAME_FLAGS) >>> 2]!,
+    resultSlots: u32[(f + FRAME_RESULT_SLOTS) >>> 2]!, lock: u32[(f + FRAME_LOCK) >>> 2]!,
+  };
 }
 
 /** The thread record of `t` as numbers (tests and diagnostics). */

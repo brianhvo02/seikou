@@ -10,6 +10,7 @@
 import type { CpEntry } from './classfile';
 import { ACC_ABSTRACT, ACC_PRIVATE, LoadPending, externalName, selectMethod } from './loader';
 import { tableHandlerResolved } from './native/tables';
+import { frameCount } from './native/frames';
 import type { JClass, JField, JMethod } from './loader';
 import { JavaThrowable, isWide } from './values';
 import type { JObject, JValue, Ref } from './values';
@@ -17,7 +18,7 @@ import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { linkCallSite, resolveConstant, signaturePolymorphic } from './natives/invoke';
 import { DECLINE } from './natives/intrinsics/common';
-import { CLASSES, F32, F64, I16, I32, I64, I8, STRESS, U16, U32, allocate, allocateObject, check, collectionCount, hold, setHolder } from './store';
+import { CLASSES, F32, F64, I16, I32, I64, I8, STRESS, U16, U32, allocate, allocateObject, check, collectionCount, enterMonitor, exitMonitor, hold, setHolder } from './store';
 import { getStatic, getValue, setStatic, setValue } from './object';
 
 /**
@@ -185,6 +186,35 @@ export function checkResult(m: JMethod, v: unknown): void {
   if (v !== null && v !== undefined && isRefDesc(m.returnType)) check(v as number);
 }
 
+/**
+ * monitorenter for `t` on `o`, its common case (a free monitor, or one `t` holds) here over the block, and the rest
+ * the scheduler's (Scheduler.monitorEnter): true when `t` holds it, false when `t` blocked on it.
+ */
+function enter(jvm: Jvm, t: JThread, o: JObject): boolean {
+  if (STRESS) check(o);
+  return enterMonitor(o, t.token) === 1 || jvm.threads.monitorEnter(t, o);
+}
+
+/** monitorexit for `t` on `o`, its common case here over the block, and the rest the scheduler's (Scheduler.monitorExit). */
+function leave(jvm: Jvm, t: JThread, o: JObject): void {
+  if (STRESS) check(o);
+  if (exitMonitor(o, t.token) !== 1) jvm.threads.monitorExit(t, o);
+}
+
+/**
+ * Takes the monitor of `lock` for a synchronized call by `t`, before anything of the call is made: true when `t` holds
+ * it; false when `t` blocked on it (the call is tried again when the thread next runs); or the OutOfMemoryError the
+ * call throws instead, when the object has no monitor yet and the heap has no room for one.
+ */
+export function lockForCall(jvm: Jvm, t: JThread, lock: JObject): boolean | JObject {
+  try {
+    return jvm.threads.monitorEnter(t, lock);
+  } catch (e) {
+    if (e instanceof JavaThrowable) return e.obj;
+    throw e;
+  }
+}
+
 /** Applies a native's result to the thread's top frame, or ends the thread when it has none. */
 export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
   if (t.state === 'suspended-native') t.state = 'runnable';
@@ -198,9 +228,14 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
           return;
         }
         const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (inv.args[0] as JObject)) : null;
-        if (lock && !jvm.threads.monitorEnter(t, lock)) {
+        const locked = lock ? lockForCall(jvm, t, lock) : true;
+        if (locked === false) {
           jvm.threads.later(t, inv);
           return;
+        }
+        if (locked !== true) {
+          r = inv.onThrow ? inv.onThrow(locked) : new ThrowResult(locked);
+          continue;
         }
         if (STRESS) checkArgs(m, inv.args);
         // the continuation may keep what the native gives it across a later suspension: the thread holds it
@@ -258,6 +293,17 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
         continue;
       }
       if (STRESS) checkArgs(m, inv.args);
+      // the monitor first, so that a thread that blocks or cannot have it leaves nothing of the call behind
+      const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (inv.args[0] as JObject)) : null;
+      const locked = lock !== null ? lockForCall(jvm, t, lock) : true;
+      if (locked === false) {
+        jvm.threads.later(t, inv);
+        return;
+      }
+      if (locked !== true) {
+        r = thrown(locked);
+        continue;
+      }
       const callee = newFrame(t, m, freeBase(t));
       const values = t.values;
       let s = callee.base;
@@ -268,13 +314,7 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
         s += isWide(a) ? 2 : 1;
       }
       callee.then = (ret, e) => (e ? thrown(e) : inv.then(ret));
-      if (m.isSynchronized) {
-        callee.lock = m.isStatic ? jvm.mirror(m.cls) : (values[callee.base] as JObject);
-        if (!jvm.threads.monitorEnter(t, callee.lock)) {
-          jvm.threads.later(t, inv);
-          return;
-        }
-      }
+      if (lock !== null) callee.lock = lock;
       t.frames.push(callee);
       return;
     }
@@ -380,7 +420,7 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
 export function inScope(t: JThread, work: () => NativeResult): NativeResult {
   const scopes = t.scopes;
   const at = scopes.length;
-  scopes.push(t.held.length, t.frames.length);
+  scopes.push(t.held.length, frameCount(t));
   let r: NativeResult;
   try {
     r = work();
@@ -418,7 +458,7 @@ function closeScope(t: JThread, at: number): void {
  * Closes the scopes of the natives called from deeper than `depth` frames: an exception unwound past them, so their
  * continuations will never run (and never close them).
  */
-function dropScopes(t: JThread, depth: number): void {
+export function dropScopes(t: JThread, depth: number): void {
   const scopes = t.scopes;
   let n = scopes.length;
   if (n === 0 || scopes[n - 1]! <= depth) return;
@@ -440,15 +480,28 @@ export function setUnwindObserver(o: UnwindObserver | null): void {
   unwindObserver = o;
 }
 
+/** Tells the unwind observer (setUnwindObserver), if any, that `exc` passes through `m` (null: no frame took it), caught there or not. */
+export function observeUnwind(exc: JObject, m: JMethod | null, caught: boolean): void {
+  unwindObserver?.(exc, m, caught);
+}
+
+/**
+ * Ends thread `t` with `exc`, an exception no frame took: the unwind observer sees it, every native scope still open
+ * closes, and the thread terminates with it as its uncaught exception.
+ */
+export function endUncaught(t: JThread, exc: JObject): void {
+  unwindObserver?.(exc, null, false);
+  dropScopes(t, -1);
+  t.uncaught = exc;
+  t.state = 'terminated';
+}
+
 /** Unwinds to the nearest handler for `exc` (JVM §2.10); a frame with `then` receives the exception instead. */
 export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
   for (;;) {
     const f = t.frames[t.frames.length - 1] as JFrame | undefined;
     if (!f) {
-      unwindObserver?.(exc, null, false);
-      dropScopes(t, -1);
-      t.uncaught = exc;
-      t.state = 'terminated';
+      endUncaught(t, exc);
       return;
     }
     const handler = findHandler(jvm, f, exc);
@@ -481,21 +534,30 @@ export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
 }
 
 function findHandler(jvm: Jvm, f: JFrame, exc: JObject): number {
-  const handlers = f.method.code!.handlers;
+  return handlerFor(jvm, f.method, f.pc, exc);
+}
+
+/**
+ * The pc of the handler of `m` at `pc` that takes `exc` (§2.10), or -1: the entries in order, a catch class resolved
+ * when first needed (an unresolvable one passed over; one its loader has not loaded yet decided by name against the
+ * exception's own superclasses), and the block's copy of the exception table told of each class resolved.
+ */
+export function handlerFor(jvm: Jvm, m: JMethod, pc: number, exc: JObject): number {
+  const handlers = m.code!.handlers;
   for (let i = 0; i < handlers.length; i++) {
     const h = handlers[i]!;
-    if (f.pc < h.startPc || f.pc >= h.endPc) continue;
+    if (pc < h.startPc || pc >= h.endPc) continue;
     if (h.catchType === 0) return h.handlerPc;
     let type: JClass;
     try {
-      type = resolveClass(jvm, f.method.cls, h.catchType);
+      type = resolveClass(jvm, m.cls, h.catchType);
       // the block's copy of the exception table, if the JVM keeps one, learns the class too
-      if (jvm.tables !== undefined) tableHandlerResolved(f.method, i, type);
+      if (jvm.tables !== undefined) tableHandlerResolved(m, i, type);
     } catch (e) {
       if (e instanceof JavaThrowable) continue;
       if (!(e instanceof LoadPending)) throw e;
       // The frame's loader has not loaded the catch type yet; the exception's own superclasses decide by name.
-      const name = utf8(f.method.cls, (cpEntry(f.method.cls, h.catchType) as { name: number }).name);
+      const name = utf8(m.cls, (cpEntry(m.cls, h.catchType) as { name: number }).name);
       for (let c: JClass | null = CLASSES[U32[exc >>> 2]!]!; c; c = c.superClass) if (c.name === name) return h.handlerPc;
       continue;
     }
@@ -756,7 +818,7 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
   if (m.isNative) {
     let s = f.sp - m.argSlots;
     const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (stack[s] as JObject)) : null;
-    if (lock && !jvm.threads.monitorEnter(t, lock)) return; // blocked: the instruction runs again
+    if (lock && !enter(jvm, t, lock)) return; // blocked: the instruction runs again
     f.sp = s;
     const args: JValue[] = [];
     if (!m.isStatic) args.push(stack[s++]!);
@@ -774,7 +836,7 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
   let lock: JObject | null = null;
   if (m.isSynchronized) {
     lock = m.isStatic ? jvm.mirror(m.cls) : (stack[f.sp - m.argSlots] as JObject);
-    if (!jvm.threads.monitorEnter(t, lock)) return; // blocked: the instruction runs again
+    if (!enter(jvm, t, lock)) return; // blocked: the instruction runs again
   }
   if (m.plain === undefined) m.plain = !m.isSynchronized && intrinsic === undefined && m.tiny === null;
   // the arguments on the caller's stack become the callee's first locals where they lie
@@ -789,7 +851,7 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
 /** Pops the returning frame and hands its value to the caller. */
 function ret(jvm: Jvm, t: JThread, f: JFrame, v: JValue | undefined, wide: boolean): void {
   t.frames.pop();
-  if (f.lock) jvm.threads.monitorExit(t, f.lock);
+  if (f.lock) leave(jvm, t, f.lock);
   if (f.then) {
     hold(t, v);
     complete(jvm, t, f.then(v, null));
@@ -910,6 +972,11 @@ let profile: BytecodeProfile | null = null;
 /** Starts counting bytecodes and calls per method (null stops); the counts slow the interpreter down. */
 export function setBytecodeProfile(p: BytecodeProfile | null): void {
   profile = p;
+}
+
+/** The profile setBytecodeProfile started, if any: native/driver.ts counts into it too. */
+export function bytecodeProfile(): BytecodeProfile | null {
+  return profile;
 }
 
 /**
@@ -2010,7 +2077,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             f.pc = pc;
             const o = stack[sp - 1] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            if (!jvm.threads.monitorEnter(t, o)) {
+            if (!enter(jvm, t, o)) {
               f.sp = sp;
               continue outer;
             }
@@ -2022,7 +2089,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             f.pc = pc;
             const o = stack[--sp] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            jvm.threads.monitorExit(t, o);
+            leave(jvm, t, o);
             pc++;
             if (jvm.threads.preempted) {
               // the monitor passed to another thread, which runs before this one goes on, as it would in parallel on HotSpot
@@ -2097,7 +2164,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const locals = stack.slice(lb, lb + n);
             // the locals written back are not checked as references: a hook only stores values it read from this frame
             t.quiet++;
-            const next = f.method.loopHooks!.get(pc)!(jvm, t, f.method, locals);
+            const next = f.method.loopHooks!.get(pc)!.fn(jvm, t, f.method, locals);
             t.quiet--;
             for (let i = 0; i < n; i++) stack[lb + i] = locals[i]!;
             pc = next === DECLINE ? pc + ((((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16) : next;

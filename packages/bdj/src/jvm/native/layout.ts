@@ -35,9 +35,9 @@ export const BITMAP_BYTES_PER_BYTE = 64;
 export const BLOCK_MAX_BYTES = 2147483640;
 
 // heap header: The block's header: after the reserved bytes, the allocator's state as 32-bit words, then the C module's
-// own area. The start bitmap begins where the header ends (HEAP_HEADER_BYTES, past the C module's area), the mark
-// bitmap follows it, each sized for the block's maximum, and the first object follows them; a block laid out otherwise
-// is not one.
+// own area and the inflate streams' arena. The start bitmap begins where the header ends (HEAP_HEADER_BYTES, past the C
+// module's area), the mark bitmap follows it, each sized for the block's maximum, and the first object follows them; a
+// block laid out otherwise is not one.
 
 /**
  * The offset of a 4-byte field of the heap header: The next never-used byte (the bump pointer); no allocation, live or
@@ -146,6 +146,51 @@ export const HEAP_METHOD_DIRECTORY_CAPACITY = 204;
 export const HEAP_TABLE_CLASS = 208;
 
 /**
+ * The offset of a 4-byte field of the heap header: The address of the monitor table (the payload of an untraced object
+ * of its own, OBJECT_HEADER_BYTES into it): HEAP_MONITORS_CAPACITY entries of MONITOR_ENTRY_BYTES, indexed by an
+ * object's OBJECT_MONITOR word; 0 while no object has a monitor. It is in the block in both modes, so that TypeScript
+ * and the C loop read and write one monitor state: an index below the capacity names an entry; entry 0 is never used.
+ */
+export const HEAP_MONITORS = 212;
+
+/**
+ * The offset of a 4-byte field of the heap header: The entries the monitor table holds; an OBJECT_MONITOR index at or
+ * past it names no entry (code over the block then leaves the monitor to TypeScript).
+ */
+export const HEAP_MONITORS_CAPACITY = 216;
+
+/**
+ * The offset of a 4-byte field of the heap header: While the C module collects (bdj_collect), the address of the
+ * collection record (the "collection record" section) TypeScript wrote for it, in the collector's reserve at HEAP_TOP;
+ * 0 at every other time.
+ */
+export const HEAP_COLLECTION = 220;
+
+/**
+ * The offset of a 4-byte field of the heap header: The bytes past HEAP_TOP that no allocation takes: both allocators
+ * (block.ts Block.alloc, store.ts allocateObject, alloc.c bdj_alloc) take the never-used end of the block only while
+ * HEAP_TOP plus the span plus this stays within HEAP_SIZE, growing the block for it as they grow it for the span. A
+ * heap on the C module's memory keeps COLLECT_RESERVE_BYTES here from its creation, so the C collector's record, roots
+ * and mark stack always fit between HEAP_TOP and HEAP_SIZE, and a collection never grows the block; 0 in any other
+ * heap, whose allocators then behave as before.
+ */
+export const HEAP_RESERVE = 224;
+
+/**
+ * The offset of a 4-byte field of the heap header: How many of STREAM_ARENA's slots inflate streams may take in this
+ * heap: STREAM_SLOTS in a heap on a WebAssembly module's memory, set when the heap is made; 0 in any other heap (a heap
+ * of its own runs no C streams, and a native build's streams live in the host's memory), whose arena is never written.
+ */
+export const HEAP_STREAM_SLOTS = 228;
+
+/**
+ * The offset of a 24-byte field of the heap header: The result area: what a kernel export answers beyond its one return
+ * value (the "kernel result" section's fields), written by the export and read by TypeScript (jvm/native/kernels.ts)
+ * straight after the call. Its contents mean nothing at any other time.
+ */
+export const HEAP_RESULT = 232;
+
+/**
  * The offset of a 65536-byte field of the heap header: The C module's own static data and stack in a WebAssembly build
  * (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the
  * process provides them. TypeScript never reads or writes it.
@@ -155,8 +200,23 @@ export const NATIVE_AREA = 256;
 /** The size of NATIVE_AREA. */
 export const NATIVE_AREA_BYTES = 65536;
 
-/** The header's size, reserved bytes and the C module's area included: the start bitmap begins here. */
-export const HEAP_HEADER_BYTES = 65792;
+/**
+ * The offset of a 466944-byte field of the heap header: The inflate streams' arena in a heap on a WebAssembly module's
+ * memory: STREAM_SLOTS slots of STREAM_SLOT_BYTES, the slot of the stream with handle h at STREAM_ARENA + (h - 1) *
+ * STREAM_SLOT_BYTES, each holding a stream's record, zlib's z_stream and its inflate_state
+ * (packages/bdj/native/streams.c), which hold real pointers zlib follows. It lies below every object, so no reference
+ * the C loop, a kernel or a native accepts reaches it; only C reads or writes it. A stream's 32 KiB window, which is
+ * data only, is a Java byte[] instead.
+ */
+export const STREAM_ARENA = 65792;
+
+/** The size of STREAM_ARENA: STREAM_SLOTS * STREAM_SLOT_BYTES. */
+export const STREAM_ARENA_BYTES = 466944;
+
+/**
+ * The header's size, reserved bytes, the C module's area and the stream arena included: the start bitmap begins here.
+ */
+export const HEAP_HEADER_BYTES = 532736;
 
 // object header: An object's header, four 32-bit words. A field is 8 bytes at the header's end plus 8 times its slot;
 // array elements are packed by type from the header's end, a reference element taking 4 bytes.
@@ -171,8 +231,8 @@ export const OBJECT_CLASS = 0;
 export const OBJECT_HASH = 4;
 
 /**
- * The offset of a 4-byte field of the object header: The index of the object's monitor in the monitor table; 0 for
- * none.
+ * The offset of a 4-byte field of the object header: The index of the object's entry in the monitor table
+ * (HEAP_MONITORS); 0 for none.
  */
 export const OBJECT_MONITOR = 8;
 
@@ -187,6 +247,42 @@ export const OBJECT_HEADER_BYTES = 16;
 
 /** The bytes of one field slot. */
 export const SLOT_BYTES = 8;
+
+// monitor entry: One entry of the monitor table (HEAP_MONITORS), by the index in an object's OBJECT_MONITOR word: the
+// monitor's owner and count, which TypeScript (threads.ts, through store.ts) and the C loop both read and write, so
+// that a monitor taken in either is taken for both. The threads blocked entering it and those waiting on it are
+// TypeScript's (store.ts keeps them by the same index); MONITOR_QUEUED tells code over the block that a release must be
+// TypeScript's, since one of them may have to be woken. An entry is given to an object by TypeScript the first time its
+// monitor is used, and freed when a collection frees the object.
+
+/**
+ * The offset of a 4-byte field of the monitor entry: The token (THREAD_TOKEN, JThread.token) of the thread that owns
+ * the monitor; 0 when it is free.
+ */
+export const MONITOR_OWNER = 0;
+
+/**
+ * The offset of a 4-byte field of the monitor entry: How many times the owner has entered it (monitors are reentrant);
+ * 0 when it is free.
+ */
+export const MONITOR_COUNT = 4;
+
+/** The offset of a 4-byte field of the monitor entry: The MONITOR_ bits below. */
+export const MONITOR_FLAGS = 8;
+
+/**
+ * The offset of a 4-byte field of the monitor entry: The object the entry belongs to (its offset); 0 for a free entry.
+ */
+export const MONITOR_OBJECT = 12;
+
+/** The bytes of a monitor entry. */
+export const MONITOR_ENTRY_BYTES = 16;
+
+/**
+ * Flag: some thread is blocked entering the monitor or is taking it back after a wait: its final release is
+ * TypeScript's, which hands it on.
+ */
+export const MONITOR_QUEUED = 1;
 
 // tables: Each class's and each method's record, reached by id through a directory of fixed-size chunks so that no
 // record ever moves: the record of id i is at directory[i >> TABLE_CHUNK_SHIFT] + (i & TABLE_CHUNK_MASK) * its record's
@@ -302,7 +398,23 @@ export const CLASS_INTERFACE_METHODS = 48;
  */
 export const CLASS_INSTANCE_BYTES = 52;
 
-/** The bytes of a class record (its last 8 are unused). */
+/**
+ * The offset of a 4-byte field of the class record: The class's java.lang.Class object (whose monitor a synchronized
+ * static method of the class takes), once TypeScript has made it; 0 before.
+ */
+export const CLASS_MIRROR = 56;
+
+/**
+ * The offset of a 4-byte field of the class record: For the class loader's own java/lang/String (CLASS_IS_STRING), the
+ * byte offsets in an instance of its value field (char[], the low 16 bits) and its hash field (int, the high 16); for
+ * its own java/lang/AbstractStringBuilder, StringBuilder and StringBuffer, of the value field (char[], low) and the
+ * count field (int, high) they share; 0 for every other class. The loop's string and builder call forms (C_CALL_) read
+ * an instance's fields only at these offsets and only of an instance of such a class, and leave a call to TypeScript
+ * when the word is 0.
+ */
+export const CLASS_STRING_FIELDS = 60;
+
+/** The bytes of a class record. */
 export const CLASS_RECORD_BYTES = 64;
 
 /** Flag: the record describes a class of a live virtual machine. */
@@ -331,6 +443,18 @@ export const CLASS_IS_REF_ARRAY = 128;
 
 /** Flag: boolean[], whose bastore keeps only the low bit of the value (byte[] keeps its low 8). */
 export const CLASS_IS_BOOLEAN_ARRAY = 256;
+
+/** Flag: char[] (a short[] has the same element bytes and no such flag). */
+export const CLASS_IS_CHAR_ARRAY = 512;
+
+/** Flag: int[] (a float[] has the same element bytes and no such flag). */
+export const CLASS_IS_INT_ARRAY = 2048;
+
+/**
+ * Flag: java/lang/String as the class loader itself defines it (no other loader's class of that name), with
+ * CLASS_STRING_FIELDS set.
+ */
+export const CLASS_IS_STRING = 1024;
 
 // method record: A method's record, by method id (a number the tables give each method a class declares when they keep
 // the class's record, unique among live records). 0 is no method id: a method made while Java runs (a call site's, a
@@ -416,8 +540,18 @@ export const METHOD_RET_TARGETS = 48;
  */
 export const METHOD_SHAPE = 52;
 
+/**
+ * The offset of a 4-byte field of the method record: A C_CALL_ number: the loop finishes a call of this method itself
+ * in the easy cases that number names, and leaves every other call of it to TypeScript (EXIT_CALL) with the stack
+ * untouched, so TypeScript's intrinsic or native stays the one definition of what the call does. Set by the tables when
+ * they write the record, only for a method of a class the class loader itself defines (no other loader's) whose class,
+ * name and descriptor are exactly the number's and which has the TypeScript intrinsic (METHOD_HAS_INTRINSIC) or is the
+ * native the number stands for, and never for a synchronized one; 0 for every other method.
+ */
+export const METHOD_C_CALL = 56;
+
 /** The bytes of a method record. */
-export const METHOD_RECORD_BYTES = 56;
+export const METHOD_RECORD_BYTES = 60;
 
 /** Flag: the record describes a method of a live virtual machine. */
 export const METHOD_IS_LIVE = 1;
@@ -570,8 +704,14 @@ export const THREAD_ENTRY_DEPTH = 56;
  */
 export const THREAD_UNWIND_FROM = 60;
 
+/**
+ * The offset of a 4-byte field of the thread record: The thread's monitor token: the number a monitor entry's
+ * MONITOR_OWNER holds while the thread owns the monitor (JThread.token, never 0, unique in the process).
+ */
+export const THREAD_TOKEN = 64;
+
 /** The bytes of a thread record. */
-export const THREAD_RECORD_BYTES = 64;
+export const THREAD_RECORD_BYTES = 72;
 
 /** Flag: the thread's areas are kept; its record and areas may be read. */
 export const THREAD_IS_LIVE = 1;
@@ -582,8 +722,11 @@ export const THREAD_IS_LIVE = 1;
  */
 export const THREAD_IS_DEAD = 2;
 
-/** The slots a new thread's values area holds (64 KiB). */
-export const THREAD_INITIAL_SLOTS = 8192;
+/**
+ * The slots a new thread's values area holds (8 KiB): small, since a thread's areas are in the heap, and most threads
+ * stay shallow.
+ */
+export const THREAD_INITIAL_SLOTS = 1024;
 
 /** The frame records a new thread's frame area holds. */
 export const THREAD_INITIAL_FRAMES = 128;
@@ -643,8 +786,15 @@ export const FRAME_FLAGS = 24;
  */
 export const FRAME_RESULT_SLOTS = 28;
 
-/** The bytes of a frame record. */
-export const FRAME_RECORD_BYTES = 32;
+/**
+ * The offset of a 4-byte field of the frame record: With FRAME_HOLDS_LOCK: the object whose monitor the frame's
+ * synchronized method holds (its receiver, or its class's java.lang.Class object), given back when the frame returns or
+ * an exception leaves it; 0 otherwise.
+ */
+export const FRAME_LOCK = 32;
+
+/** The bytes of a frame record (its last 4 are unused). */
+export const FRAME_RECORD_BYTES = 40;
 
 /**
  * Flag: the frame's result or exception goes to a continuation TypeScript keeps (a call a native made), not to its
@@ -652,7 +802,7 @@ export const FRAME_RECORD_BYTES = 32;
  */
 export const FRAME_HAS_CONTINUATION = 1;
 
-/** Flag: the frame's method is synchronized and holds the monitor TypeScript keeps for it. */
+/** Flag: the frame's method is synchronized and holds the monitor of the object at FRAME_LOCK. */
 export const FRAME_HOLDS_LOCK = 2;
 
 /** Flag: the native call pending at FRAME_PC returns a double, which takes two slots. */
@@ -673,6 +823,365 @@ export const SLOT_LOW = 0;
  * The offset of a 4-byte field of the values: The high half of a long or a double held whole in the slot; 0 otherwise.
  */
 export const SLOT_HIGH = 4;
+
+// collection record: What TypeScript gives the C collector (bdj_collect) and what it answers, written just before the
+// call in the collector's reserve from HEAP_TOP (HEAP_RESERVE; TypeScript zeroes it again once the call returns, so the
+// allocators still find it zero), with the regions it names after it: the thread records, the roots (bdj_collect's own
+// arguments name them) and the mark stack. A collection is one call, or several with COLLECT_MORE when the roots do not
+// fit at once. The shape entries and the reference slots they list are the payload of a table object of the collector's
+// own (collector.ts), which TypeScript writes again, header included, before every collection and keeps as an exact
+// root. Nothing runs between the writes and the call, so the record is TypeScript's own; the C code still checks that
+// the record's regions lie between HEAP_TOP and HEAP_SIZE, that the shapes lie in one live object below HEAP_TOP and
+// that every shape entry is well formed, and answers COLLECT_BAD_RECORD otherwise.
+
+/**
+ * The offset of a 4-byte field of the collection record: The COLLECT_ flags below that ask something of the collection.
+ */
+export const COLLECT_FLAGS = 0;
+
+/**
+ * The offset of a 4-byte field of the collection record: The address of the shape entries (SHAPE_ENTRY_BYTES each), by
+ * class id from 0: inside the payload of a live object below HEAP_TOP.
+ */
+export const COLLECT_SHAPES = 4;
+
+/**
+ * The offset of a 4-byte field of the collection record: How many shape entries there are: an object whose class id is
+ * at or past it has no shape.
+ */
+export const COLLECT_SHAPE_COUNT = 8;
+
+/**
+ * The offset of a 4-byte field of the collection record: The address of the reference slots the shape entries list
+ * (SHAPE_REFS), one 32-bit slot number each: in the same object as the shape entries.
+ */
+export const COLLECT_REFS = 12;
+
+/** The offset of a 4-byte field of the collection record: How many reference slots there are. */
+export const COLLECT_REF_COUNT = 16;
+
+/**
+ * The offset of a 4-byte field of the collection record: The address of the list of the live native threads' records
+ * (32-bit addresses, from TypeScript's own registry), whose values the C code scans conservatively: the exception an
+ * unwind holds, the objects whose monitors the frames hold, and the low word of every slot up to the top frame's
+ * FRAME_END. Their records and areas are among the exact roots already.
+ */
+export const COLLECT_THREADS = 20;
+
+/** The offset of a 4-byte field of the collection record: How many thread records the list holds. */
+export const COLLECT_THREAD_COUNT = 24;
+
+/**
+ * The offset of a 4-byte field of the collection record: The address of the mark stack: COLLECT_STACK_CAPACITY 32-bit
+ * words.
+ */
+export const COLLECT_STACK = 28;
+
+/**
+ * The offset of a 4-byte field of the collection record: The mark stack's words (at least 1). An object marked while
+ * the stack is full is not stacked: the C code notes the overflow and, once the stack is empty, traces every marked
+ * object again in address order, until a pass stacks everything it marks.
+ */
+export const COLLECT_STACK_CAPACITY = 32;
+
+/** The offset of a 4-byte field of the collection record: Answer: how many objects the sweep freed. */
+export const COLLECT_FREED = 36;
+
+/**
+ * The offset of a 4-byte field of the collection record: Answer: the bytes the sweep freed, each object's size rounded
+ * up to 8.
+ */
+export const COLLECT_FREED_BYTES = 40;
+
+/**
+ * The offset of a 4-byte field of the collection record: Answer, carried from one call to the next: the most words of
+ * the mark stack written at once: TypeScript zeroes the scratch memory up to there.
+ */
+export const COLLECT_HIGH = 44;
+
+/**
+ * The offset of a 4-byte field of the collection record: Answer, carried from one call to the next: how many passes
+ * over the marked objects an overflowing mark stack took (0 when it never overflowed).
+ */
+export const COLLECT_RESCANS = 48;
+
+/**
+ * The offset of a 4-byte field of the collection record: Answer with an error: its first detail (the COLLECT_ result
+ * says which).
+ */
+export const COLLECT_DETAIL_A = 52;
+
+/** The offset of a 4-byte field of the collection record: Answer with an error: its second detail. */
+export const COLLECT_DETAIL_B = 56;
+
+/** The offset of a 4-byte field of the collection record: Answer with an error: its third detail. */
+export const COLLECT_DETAIL_C = 60;
+
+/** The offset of a 4-byte field of the collection record: Answer with an error: its fourth detail. */
+export const COLLECT_DETAIL_D = 64;
+
+/**
+ * The offset of a 4-byte field of the collection record: Carried from one call to the next of one collection: 1 when a
+ * marked object was left unstacked and the passes over the marked objects are still to be made. TypeScript writes 0
+ * before the first call.
+ */
+export const COLLECT_OVERFLOW = 68;
+
+/** The bytes of the collection record. */
+export const COLLECT_RECORD_BYTES = 72;
+
+/**
+ * The words of roots and thread records the reserve holds for one call at least: TypeScript gives more in calls of this
+ * many (or more, when the block has the room) with COLLECT_MORE.
+ */
+export const COLLECT_ROOT_WORDS = 1024;
+
+/**
+ * The mark stack's words the reserve holds at least; TypeScript gives it more when the block has the room past the
+ * reserve.
+ */
+export const COLLECT_MIN_STACK_WORDS = 1024;
+
+/** HEAP_RESERVE of a heap on the C module's memory: the record, COLLECT_ROOT_WORDS and COLLECT_MIN_STACK_WORDS. */
+export const COLLECT_RESERVE_BYTES = 8264;
+
+/**
+ * Flag: more roots follow in another call: mark from these and drain, keeping the marks and COLLECT_OVERFLOW, and
+ * neither make the passes over the marked objects nor sweep.
+ */
+export const COLLECT_MORE = 8;
+
+/**
+ * Flag: the stress mode: before an unreachable object is freed, no other object's start may lie inside it
+ * (COLLECT_COVERS), and its bytes are filled with 0xDD.
+ */
+export const COLLECT_STRESS = 1;
+
+/**
+ * Flag: mark, and return with the marks left set (nothing freed), so that TypeScript can compare them with its own
+ * collector's.
+ */
+export const COLLECT_MARK_ONLY = 2;
+
+/** Flag: do not mark: sweep by the marks already set, then clear them. */
+export const COLLECT_SWEEP_ONLY = 4;
+
+/** Result: the collection finished; the answers are written. */
+export const COLLECT_DONE = 0;
+
+/** Result: an exact root is not a live object's start (detail A). Nothing is freed; the marks are clear. */
+export const COLLECT_BAD_ROOT = 1;
+
+/**
+ * Result: the object at detail A, of class id detail B, holds detail C in a reference field or element, which is
+ * neither 0 nor a live object's start. Nothing is freed; the marks are clear.
+ */
+export const COLLECT_CORRUPT = 2;
+
+/**
+ * Result: the object at detail A has class id detail B, which has no shape. While marking, nothing is freed; while
+ * sweeping, the objects before it are freed. The marks are clear.
+ */
+export const COLLECT_NO_SHAPE = 3;
+
+/**
+ * Result: the object at detail A, of class id detail B, with the length word detail C, would end past HEAP_TOP (a
+ * reachable one whose references were to be read, or an unreachable one about to be freed). The marks are clear.
+ */
+export const COLLECT_PAST_TOP = 4;
+
+/**
+ * Result (stress mode): the unreachable object at detail A, of class id detail B and length word detail C, covers the
+ * start of the object at detail D. The objects before it are freed; the marks are clear.
+ */
+export const COLLECT_COVERS = 5;
+
+/**
+ * Result: the thread record at detail A says it has detail B frames, more than THREAD_MAX_FRAMES. Nothing is freed; the
+ * marks are clear.
+ */
+export const COLLECT_DEEP_THREAD = 6;
+
+/**
+ * Result: the heap's header is not laid out as a block's (its bitmaps, top, size or maximum): nothing is read past it
+ * and nothing changes.
+ */
+export const COLLECT_BAD_HEAP = 7;
+
+/** Result: the collection record or a region it names is not as TypeScript writes it: nothing changes. */
+export const COLLECT_BAD_RECORD = 8;
+
+// shape entry: What the collector knows of one class id, in the collection record's shape entries: TypeScript's
+// ObjectShape (collector.ts), written from its own copy at every collection, so a forged heap word cannot change it.
+
+/**
+ * The offset of a 4-byte field of the shape entry: The SHAPE_ flags, with the bytes per array element (0 for a class
+ * that is not an array class) in bits SHAPE_ELEMENT_SHIFT and up; 0 for a class id with no shape.
+ */
+export const SHAPE_FLAGS = 0;
+
+/**
+ * The offset of a 4-byte field of the shape entry: The instance field slots of an object of the class; 0 for an array
+ * class.
+ */
+export const SHAPE_SLOTS = 4;
+
+/**
+ * The offset of a 4-byte field of the shape entry: The index in the reference slots (COLLECT_REFS) of the first slot of
+ * this class that holds a reference.
+ */
+export const SHAPE_REFS = 8;
+
+/**
+ * The offset of a 4-byte field of the shape entry: How many of the class's slots hold references (each below
+ * SHAPE_SLOTS).
+ */
+export const SHAPE_REF_COUNT = 12;
+
+/** The bytes of a shape entry. */
+export const SHAPE_ENTRY_BYTES = 16;
+
+/** Flag: the class id has a shape. */
+export const SHAPE_KNOWN = 1;
+
+/** Flag: an array class whose elements are references (4 bytes each, an offset or 0). */
+export const SHAPE_REF_ELEMENTS = 2;
+
+/** The bit SHAPE_FLAGS's element bytes start at. */
+export const SHAPE_ELEMENT_SHIFT = 8;
+
+// C calls: The numbers METHOD_C_CALL holds: calls the loop finishes itself, each in the easy cases its entry names,
+// everything else left to TypeScript (EXIT_CALL) with the stack untouched. Every reference is tested as the loop tests
+// one (BDJ_REF_OK, BDJ_SPAN_OK) before it is read; one that fails leaves the call to TypeScript. A call that touches n
+// elements (copied, compared, scanned or hashed) takes n / 8 instructions more of the budget, at most what is left,
+// after the one its invoke took: the work is never split or begun again, so a slice of any size ends, and the next
+// instruction finds the budget spent.
+
+/** java/lang/Math.min(II)I: always (the smaller int). */
+export const C_CALL_MATH_MIN_INT = 1;
+
+/** java/lang/Math.max(II)I: always (the larger int). */
+export const C_CALL_MATH_MAX_INT = 2;
+
+/**
+ * java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V (the native): both arrays not null and live
+ * arrays, not table objects; of one primitive component class, or both of references where the source is the
+ * destination, the components are one class or the destination's is java/lang/Object (no element needs a store check);
+ * every position and the length at least 0 and the ranges inside both lengths; both arrays' elements, by their length
+ * words, below HEAP_TOP. Overlapping ranges copy as if through a temporary array. Anything else (a null, a wrong kind,
+ * a bound, a store check) is TypeScript's, which throws.
+ */
+export const C_CALL_ARRAYCOPY = 3;
+
+/**
+ * java/lang/String.charAt(I)C: the receiver a CLASS_IS_STRING instance whose value is a char[] (CLASS_IS_CHAR_ARRAY)
+ * and the index inside it.
+ */
+export const C_CALL_STRING_CHAR_AT = 4;
+
+/**
+ * java/lang/String.getChars(II[CI)V: the receiver's value and the destination both char[]; 0 <= begin <= end <= the
+ * value's length; the destination position at least 0 and the chars fitting after it. The chars are copied as if
+ * through a temporary array.
+ */
+export const C_CALL_STRING_GET_CHARS = 5;
+
+/**
+ * java/lang/String.indexOf(II)I: the receiver's value a char[]; a start past the end answers -1; otherwise the char
+ * below 0x10000 (a supplementary code point is TypeScript's).
+ */
+export const C_CALL_STRING_INDEX_OF = 6;
+
+/**
+ * java/lang/String.hashCode()I: a cached hash (not 0) answers itself; otherwise the value a char[], whose 31-based hash
+ * is computed and cached (an empty value answers 0, caching nothing).
+ */
+export const C_CALL_STRING_HASH_CODE = 7;
+
+/**
+ * java/lang/String.equals(Ljava/lang/Object;)Z: the same reference answers 1 and null 0, and an argument of another
+ * class than the method's 0; otherwise both values char[] and compared.
+ */
+export const C_CALL_STRING_EQUALS = 8;
+
+/**
+ * java/lang/String.startsWith(Ljava/lang/String;I)Z: the prefix a CLASS_IS_STRING instance and both values char[]; an
+ * offset outside the receiver answers 0.
+ */
+export const C_CALL_STRING_STARTS_WITH = 9;
+
+/**
+ * java/lang/AbstractStringBuilder.append(Ljava/lang/String;)Ljava/lang/AbstractStringBuilder; and
+ * java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;: the receiver of a class whose
+ * CLASS_STRING_FIELDS is the method class's (not 0, not a String), the argument a CLASS_IS_STRING instance, both values
+ * char[], the count at least 0 and the chars fitting in the builder's value as it is (no growth): copied after the
+ * count, the count raised, the receiver answered.
+ */
+export const C_CALL_APPEND_STRING = 10;
+
+/**
+ * java/util/HashMap.hash(Ljava/lang/Object;)I: a null key answers 0; a CLASS_IS_STRING key its hash (cached, or
+ * computed and cached as C_CALL_STRING_HASH_CODE, an empty value caching nothing) spread as h ^ (h >>> 16). Any other
+ * key's hashCode may be overridden: TypeScript's.
+ */
+export const C_CALL_HASHMAP_HASH = 11;
+
+/**
+ * java/lang/Object.getClass()Ljava/lang/Class; (the native): the receiver's class record has its java.lang.Class object
+ * (CLASS_MIRROR not 0).
+ */
+export const C_CALL_GET_CLASS = 12;
+
+/**
+ * java/lang/String.<init>([CII)V: given only once java/lang/Math and java/util/Arrays of the method's virtual machine
+ * are initialised (as TypeScript's intrinsic requires; until then METHOD_C_CALL is 0). The receiver a CLASS_IS_STRING
+ * instance, the chars a char[] (CLASS_IS_CHAR_ARRAY), the count above 0 and offset to offset + count inside it: a new
+ * array of the chars' class allocated through bdj_alloc (its header written as newarray writes one), the chars copied
+ * into it and it stored in the receiver's value field. When bdj_alloc finds no room, TypeScript's, with nothing
+ * changed.
+ */
+export const C_CALL_STRING_FROM_CHARS = 13;
+
+/**
+ * java/lang/String.lastIndexOf(II)I: given only once java/lang/Math is initialised, as C_CALL_STRING_FROM_CHARS. The
+ * receiver's value a char[] and the char below 0x10000: the last index at or below the start (clamped to the last char)
+ * holding it, or -1.
+ */
+export const C_CALL_STRING_LAST_INDEX_OF = 14;
+
+/**
+ * sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object; and getObjectVolatile (the natives): the object a
+ * reference array (CLASS_IS_REF_ARRAY, not a table object) and the offset, a long, an index inside it (the scheme
+ * natives/unsafe.ts gives arrays): the element. Any other object, and an offset outside, is TypeScript's.
+ */
+export const C_CALL_UNSAFE_GET_OBJECT = 15;
+
+/**
+ * sun/misc/Unsafe.putObject(Ljava/lang/Object;JLjava/lang/Object;)V, putObjectVolatile and putOrderedObject (the
+ * natives): as C_CALL_UNSAFE_GET_OBJECT, the value stored at the index with no store check, as TypeScript's native
+ * stores it.
+ */
+export const C_CALL_UNSAFE_PUT_OBJECT = 16;
+
+/**
+ * sun/misc/Unsafe.compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z (the native): as
+ * C_CALL_UNSAFE_GET_OBJECT; the new value stored when the element is the expected reference, answering 1, else 0.
+ */
+export const C_CALL_UNSAFE_CAS_OBJECT = 17;
+
+/**
+ * java/lang/Object.hashCode()I (the native): the receiver's identity hash once it has one (OBJECT_HASH's low 31 bits
+ * not 0). Giving one is TypeScript's, whose generator it is.
+ */
+export const C_CALL_OBJECT_HASH_CODE = 18;
+
+/**
+ * java/lang/Float.intBitsToFloat(I)F (the native): bits that are no NaN, as they are. A NaN's bits are TypeScript's.
+ */
+export const C_CALL_INT_BITS_TO_FLOAT = 19;
+
+/** java/lang/Float.floatToRawIntBits(F)I (the native): a float that is no NaN, its bits. A NaN is TypeScript's. */
+export const C_CALL_FLOAT_TO_RAW_INT_BITS = 20;
 
 // quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
 // EXIT_RESOLVE or EXIT_INIT_CLASS) rewrites the opcode word in place to one of these and the operand words to what C
@@ -830,22 +1339,31 @@ export const EXIT_RETURNED = 3;
  * enter itself: THREAD_EXIT_A is the method selected (0 when the selection found none in the receiver's tables, or
  * found a method with no live record), THREAD_EXIT_B the resolved method (the quick form's operand). The loop exits so
  * for a method that is native, abstract, synchronized, has an intrinsic, has no code written yet (METHOD_CODE 0, which
- * includes code the check rejected: METHOD_CODE_REJECTED) or no record. TypeScript selects again when THREAD_EXIT_A is
+ * includes code the check rejected: METHOD_CODE_REJECTED) or no record. Without a marker, the caller's record holds the
+ * call's pc and the instruction after it as its next pc (FRAME_NEXT_PC). TypeScript selects again when THREAD_EXIT_A is
  * 0, then carries out the call (a native or an intrinsic run; AbstractMethodError; VerifyError; a monitor entered and
- * the frame pushed with FRAME_HOLDS_LOCK; a frame pushed after codeFor) and runs the thread again.
+ * the frame pushed with FRAME_HOLDS_LOCK; a frame pushed after codeFor) and runs the thread again. For a native that is
+ * not synchronized and has no intrinsic (METHOD_IS_NATIVE without METHOD_IS_SYNCHRONIZED or METHOD_HAS_INTRINSIC), when
+ * one more frame record fits the frames area and the limit, the loop has pushed its marker frame already, as
+ * threads-native.ts pushNativeMarker pushes one: the caller's pc is the call's and its next pc the instruction after
+ * it, its sp the arguments' base (the arguments still in its slots), and the marker (FRAME_MARKER, no slots, at the
+ * caller's FRAME_END, FRAME_RESULT_SLOTS the native's) is the top frame, with THREAD_EXIT_A the native and
+ * THREAD_EXIT_B the resolved method. TypeScript runs the native under it and hands a value back with bdj_native_done,
+ * or pops the marker itself for any other end of the call.
  */
 export const EXIT_CALL = 4;
 
 /**
  * The instruction at pc is in its original form, whose operand C cannot use (a constant-pool index; newarray's type
- * code): THREAD_EXIT_A is its opcode, THREAD_EXIT_B the operand (the constant-pool index, or the type code). Or, with
- * THREAD_EXIT_A RESOLVE_CATCH, an unwind (THREAD_EXCEPTION) met an entry of the top frame's exception table that covers
- * its pc and whose catch class is not resolved: THREAD_EXIT_B is the entry's index, and THREAD_UNWIND_FROM is it too;
- * TypeScript resolves the class as the TypeScript interpreter's handler search does and writes its id into the entry
- * (then the run searches from that entry again), or sets THREAD_UNWIND_FROM past it when the class cannot be resolved.
- * The frame's sp is as it was before the instruction. TypeScript resolves the operand (which may load and link classes,
- * or throw), rewrites the instruction's words in place to its quick form (the "quick forms" section: same length, same
- * stack effect, no branch moved), and runs the thread again at the same instruction.
+ * code): THREAD_EXIT_A is its opcode, THREAD_EXIT_B the operand (the constant-pool index, or the type code). An
+ * invokedynamic always exits so, and TypeScript links its call site and carries out the call itself, never rewriting
+ * it. Or, with THREAD_EXIT_A RESOLVE_CATCH, an unwind (THREAD_EXCEPTION) met an entry of the top frame's exception
+ * table that covers its pc and whose catch class is not resolved: THREAD_EXIT_B is the entry's index, and
+ * THREAD_UNWIND_FROM is it too; TypeScript resolves the class as the TypeScript interpreter's handler search does and
+ * writes its id into the entry (then the run searches from that entry again), or sets THREAD_UNWIND_FROM past it when
+ * the class cannot be resolved. The frame's sp is as it was before the instruction. TypeScript resolves the operand
+ * (which may load and link classes, or throw), rewrites the instruction's words in place to its quick form (the "quick
+ * forms" section: same length, same stack effect, no branch moved), and runs the thread again at the same instruction.
  */
 export const EXIT_RESOLVE = 5;
 
@@ -895,14 +1413,21 @@ export const EXIT_MONITOR = 9;
 export const EXIT_NO_ROOM = 10;
 
 /**
- * The loop does not carry out the instruction at pc, a valid instruction of checked code (invokedynamic, or any other
- * the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no
- * frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else
- * 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check rejects its method
- * (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the virtual machine, not as
- * anything Java can see.
+ * The loop does not carry out the instruction at pc, a valid instruction of checked code that the loop has no case for:
+ * THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no frame, a marker, no code
+ * written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else 0. An undefined opcode
+ * or a bad wide sub-opcode never reaches the loop: the code check rejects its method (METHOD_CODE_REJECTED). Whoever
+ * runs the thread treats this exit as an internal error of the virtual machine, not as anything Java can see.
  */
 export const EXIT_UNSUPPORTED = 11;
+
+/**
+ * The instruction at pc is a goto with a loop hook (opcode word 0xcb, where the class library's loop hooks put one):
+ * TypeScript runs the hook over the top frame's locals, writes back the locals it changed, and runs the thread again at
+ * the pc the hook answers, or at the goto's target when the hook declines. THREAD_EXIT_A and THREAD_EXIT_B are 0; the
+ * frame's sp is as it was before the instruction.
+ */
+export const EXIT_HOOK = 12;
 
 /** EXIT_RESOLVE's THREAD_EXIT_A for an exception table entry's catch class (above every opcode). */
 export const RESOLVE_CATCH = 65536;
@@ -966,8 +1491,158 @@ export const MONITOR_ENTER = 1;
 /** EXIT_MONITOR: monitorexit (or a synchronized method's return). */
 export const MONITOR_EXIT = 2;
 
+// kernel result: The result area at HEAP_RESULT: the fields a kernel export writes beyond its return value, each a
+// 32-bit word. A field an export does not name is left as it was.
+
+/** The offset of a 4-byte field of the kernel result: The input bytes an inflate call consumed. */
+export const RESULT_IN = 0;
+
+/** The offset of a 4-byte field of the kernel result: The output bytes an inflate call wrote. */
+export const RESULT_OUT = 4;
+
+/**
+ * The offset of a 4-byte field of the kernel result: A CRC-32 or an Adler-32 (unsigned): bdj_crc32's and bdj_adler32's
+ * answer, and an inflate stream's running Adler-32.
+ */
+export const RESULT_SUM = 8;
+
+/** The offset of a 4-byte field of the kernel result: zlib's return code of an inflate call, a signed word. */
+export const RESULT_ZLIB = 12;
+
+/**
+ * The offset of a 4-byte field of the kernel result: Which of zlib's messages an inflate call ended with: 0 for none, 1
+ * to INFLATE_MESSAGE_OTHER - 1 for the messages in the order packages/bdj/native/streams.c lists them,
+ * INFLATE_MESSAGE_OTHER for a text not on the list.
+ */
+export const RESULT_MESSAGE = 16;
+
+/**
+ * The offset of a 4-byte field of the kernel result: The plane copy's change in the count of opaque pixels, a signed
+ * word.
+ */
+export const RESULT_COUNT = 20;
+
+/** The bytes of the result area. */
+export const RESULT_BYTES = 24;
+
+// kernels: The C module's kernels: exports that do one native's heavy work over Java arrays, each checking every
+// reference and range it is handed before it writes anything. Their return codes, and the limits of the inflate
+// streams.
+
+/** A kernel did its work; its answers are in the result area. */
+export const KERNEL_OK = 0;
+
+/**
+ * A refusal, nothing written: a reference that is not an array of the kind the export reads (null, no start bit,
+ * outside the objects, a table object, no live array class, another element size, an array of references, a boolean[]
+ * where a byte[] is read, or anything but an int[] where an int[] is read), or whose elements pass HEAP_TOP.
+ */
+export const KERNEL_BAD_ARRAY = 1;
+
+/** A refusal, nothing written: an index range outside its array, negative, or wrapping. */
+export const KERNEL_BAD_RANGE = 2;
+
+/** A refusal, nothing written: an operation, kind, size or rectangle the export does not take. */
+export const KERNEL_BAD_ARGUMENT = 3;
+
+/**
+ * A refusal, nothing written: a stream handle out of range or not open, a window array that fails its check, a native
+ * build with no stream memory, or zlib refusing.
+ */
+export const KERNEL_BAD_STREAM = 4;
+
+/**
+ * bdj_blend's and bdj_fill's operation: the source pixel, its alpha scaled by the extra alpha (bdj_fill: the colour),
+ * replaces the destination's (AlphaComposite.SRC).
+ */
+export const BLEND_SRC = 2;
+
+/**
+ * bdj_blend's and bdj_fill's operation: the source pixel, its alpha scaled by the extra alpha (bdj_fill: the colour),
+ * blended over the destination's as BDGraphicsBase.alphaBlend does (AlphaComposite.SRC_OVER).
+ */
+export const BLEND_SRC_OVER = 3;
+
+/**
+ * bdj_blend's and bdj_fill's operation: the destination xored with the XOR value and the source pixel (bdj_fill: with
+ * the colour).
+ */
+export const BLEND_XOR = 4;
+
+/**
+ * Added to bdj_blend's operation: each row is written from its last pixel back, the i-th source pixel going to the
+ * row's (width - 1 - i)-th. bdj_fill takes no flip.
+ */
+export const BLEND_FLIP_X = 256;
+
+/**
+ * bdj_pixels_direct's and bdj_pixels_indexed's flag: the pixels are a byte[], each taken & 0xff (without it an int[]).
+ * No other flag is taken.
+ */
+export const PIXELS_BYTES = 1;
+
+/**
+ * bdj_pixels_direct's alpha shift (the top byte of its shifts) meaning the model has no alpha: every pixel's alpha is
+ * 255. Any other shift is from 0 to 24.
+ */
+export const PIXELS_NO_ALPHA = 255;
+
+/**
+ * bdj_png_row's kind: 8-bit RGBA (PNG colour type 6), four bytes a pixel, R, G, B, A, to A << 24 | R << 16 | G << 8 | B
+ * in an int[] (the value is the colour type plus the bit depth times 8, as the class library's decoder combines them).
+ */
+export const PNG_ROW_RGBA = 70;
+
+/**
+ * bdj_png_row's kind: 8-bit RGB (PNG colour type 2), three bytes a pixel, to R << 16 | G << 8 | B in an int[], with
+ * 0xff000000 added unless that equals the transparent colour.
+ */
+export const PNG_ROW_RGB = 66;
+
+/**
+ * bdj_png_row's kind: 8-bit samples (palette indices and grey) copied a byte a pixel into a byte[] (the value is the
+ * bit depth).
+ */
+export const PNG_ROW_BYTES = 8;
+
+/**
+ * In a native build, the stream handles' bound: handles run from 1 to STREAMS_MAX - 1. In WebAssembly the handles are
+ * the arena's slots, 1 to STREAM_SLOTS.
+ */
+export const STREAMS_MAX = 4096;
+
+/**
+ * The inflate streams STREAM_ARENA holds: past this many open streams on a WebAssembly module, an Inflater runs on the
+ * TypeScript inflater for its life.
+ */
+export const STREAM_SLOTS = 64;
+
+/**
+ * The bytes of one arena slot: a stream's record and zlib's z_stream, then zlib's inflate_state, each 8-aligned, as
+ * large as either build makes them (streams.c checks it in both).
+ */
+export const STREAM_SLOT_BYTES = 7296;
+
+/**
+ * The length of a stream's window: in WebAssembly a byte[] of exactly this many elements that TypeScript allocates
+ * before the open and keeps alive while the stream is open; natively the bytes after the slot's in the host's memory.
+ */
+export const INFLATE_WINDOW_BYTES = 32768;
+
+/**
+ * In a native build, how many more streams than were open just after the last collection make the streams ask for a
+ * collection.
+ */
+export const STREAMS_COLLECT_AT = 256;
+
+/** The bytes of each of the two fixed byte[] a JVM streams a class library jar's entries through. */
+export const JAR_CHUNK_BYTES = 32768;
+
+/** RESULT_MESSAGE for a zlib message not on the list, which TypeScript reports as an internal error naming it. */
+export const INFLATE_MESSAGE_OTHER = 16;
+
 /**
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x1e6b973d;
+export const LAYOUT_VERSION = 0xad863c4e;

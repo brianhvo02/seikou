@@ -6,9 +6,8 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { deflateSync } from 'node:zlib';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { Invoke, setBytecodeProfile } from '@seikou/bdj/jvm/interpreter';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { setBytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import type { BytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { StackTrace } from '@seikou/bdj/jvm/jvm';
@@ -19,8 +18,10 @@ import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
 import { assembleClass, keepAlive } from '../helpers/jvm-asm';
+import { decodePng, randomPng, runOnThread } from '../helpers/bdj-png';
 import { MAX_FRAMES } from '@seikou/bdj/jvm/interpreter';
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
+import { PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, kernelCounts, resetKernelCounts } from '@seikou/bdj/jvm/native/kernels';
 
 const file = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const RT = file('../../packages/bdj-classlib/rt-bdj.jar');
@@ -123,23 +124,7 @@ class Side {
     if (!m) throw new Error(`${cls}.${key} is missing`);
     const jvm = this.jvm;
     for (const a of args) this.keep(a);
-    const t = jvm.threads.spawnWith(jvm.mainThread, (t) =>
-      jvm.withInit(t, c, () =>
-        new Invoke(m, args, (ret) => {
-          t.result = ret;
-          return undefined;
-        }),
-      ),
-    );
-    const ended = new AbortController();
-    t.onTerminate = () => ended.abort();
-    let outcome = t.state === 'terminated' ? 'idle' : await jvm.threads.run(ended.signal);
-    while (outcome === 'idle' && t.state !== 'terminated' && jvm.threads.timersPending) {
-      await jvm.threads.nextTimer();
-      outcome = await jvm.threads.run(ended.signal);
-    }
-    t.onTerminate = null;
-    if (t.state !== 'terminated') throw new Error(`${cls}.${key} did not finish (${outcome})`);
+    const t = await runOnThread(jvm, m, args, c);
     let out: Outcome;
     if (!t.uncaught) out = { ret: this.keep(t.result), thrown: null };
     else {
@@ -251,6 +236,15 @@ const pixel = (r: () => number): number => {
   const a = pick(r, [0, 255, int(r, 1, 254)]);
   return ((a << 24) | int(r, 0, 0xffffff)) | 0;
 };
+
+/**
+ * On the C module (BDJ_NATIVE=1), that its drawing kernel `name` drew some of the cases since the last
+ * resetKernelCounts; without it, that it drew none.
+ */
+function expectKernels(name: 'blend' | 'fill'): void {
+  if (process.env['BDJ_NATIVE'] === '1') expect(kernelCounts().handled[name]).toBeGreaterThan(0);
+  else expect(kernelCounts().handled[name]).toBe(0);
+}
 
 describe('scope', () => {
   it("applies only to the class library's classes, not to a disc's class of the same name", () => {
@@ -388,6 +382,7 @@ describe('BDGraphicsBase.drawSpanN', () => {
   it('one colour along a span: identical pixels, dirty area and exceptions', async () => {
     const key = 'java/awt/BDGraphicsBase.drawSpanN(IIII)V';
     const counts = { thrown: 0, drawn: 0, intrinsic: 0 };
+    resetKernelCounts();
     for (let i = 0; i < 400; i++) {
       const r = rng(1000 + i);
       const g = randomGraphics(r);
@@ -405,11 +400,13 @@ describe('BDGraphicsBase.drawSpanN', () => {
     expect(counts.thrown).toBeGreaterThan(5);
     expect(counts.drawn).toBeGreaterThan(100);
     expect(counts.intrinsic).toBeGreaterThan(counts.drawn * 0.7);
+    expectKernels('fill');
   });
 
   it('pixels along a span, flipped or not: identical pixels, dirty area and exceptions', async () => {
     const key = 'java/awt/BDGraphicsBase.drawSpanN(III[IIZ)V';
     const counts = { thrown: 0, drawn: 0, intrinsic: 0 };
+    resetKernelCounts();
     for (let i = 0; i < 400; i++) {
       const r = rng(5000 + i);
       const g = randomGraphics(r);
@@ -428,11 +425,75 @@ describe('BDGraphicsBase.drawSpanN', () => {
     expect(counts.thrown).toBeGreaterThan(5);
     expect(counts.drawn).toBeGreaterThan(100);
     expect(counts.intrinsic).toBeGreaterThan(counts.drawn * 0.7);
+    expectKernels('blend');
+  });
+
+  it('an image whose rows are all whole is one call of the C module\'s blend, flipped or not, the dirty area as the rows leave it', async () => {
+    const key = 'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z';
+    const r = rng(91000);
+    for (let i = 0; i < 16; i++) {
+      const g: Graphics = {
+        width: 40, height: 12, buf: Array.from({ length: 480 }, () => pixel(r)), clip: [3, 1, 30, 9],
+        area: [0x7fffffff, 0x7fffffff, -1, -1], composite: [pick(r, [2, 3]), pick(r, [1, 0.5])], xor: i % 4 === 3 ? anyInt(r) : null, xorSubclass: false,
+      };
+      const w = 9;
+      const h = 5;
+      const pixels = Array.from({ length: w * h }, () => pixel(r));
+      // inside the clip, or cut by it on the left and at the top: R is the clip's part either way
+      const at = i % 2 === 0 ? [6, 3] : [1, 0];
+      const flips = [(i >> 1) & 1, (i >> 2) & 1];
+      resetKernelCounts();
+      const res = await both(async (s) => {
+        const o = await build(s, g);
+        const held = s.object('java/awt/BDImage', { width: ['I', w], height: ['I', h], backBuffer: ['[I', s.intArray(pixels)] });
+        const out = await s.call('java/awt/BDGraphicsBase', key.slice(key.indexOf('.') + 1), [o, held, at[0]!, at[1]!, -1, -1, 0, 0, -1, -1, flips[0]!, flips[1]!, null, null]);
+        return { out, state: state(s, o) };
+      });
+      expect(res.on, `case ${i}`).toEqual(res.off);
+      expect(res.on.out.ret).toBe(1);
+      // the side with intrinsics drew with one call, not one a row
+      if (process.env['BDJ_NATIVE'] === '1') expect(kernelCounts().handled.blend, `case ${i}`).toBe(1);
+      else expect(kernelCounts().handled.blend).toBe(0);
+    }
+  });
+
+  it('an image drawn onto its own back buffer, one row and one column along, reads the rows as the Java loop does', async () => {
+    const key = 'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z';
+    const r = rng(93000);
+    const before = bytecodesIn(key);
+    for (let i = 0; i < 24; i++) {
+      const width = 13;
+      const height = 7;
+      const g: Graphics = {
+        width, height, buf: Array.from({ length: width * height }, () => pixel(r)), clip: [0, 0, width, height],
+        area: [0x7fffffff, 0x7fffffff, -1, -1], composite: [[2, 3, 3][i % 3]!, pick(r, [1, 0.5, Math.fround(r())])], xor: i % 6 === 5 ? anyInt(r) : null, xorSubclass: false,
+      };
+      // down and right of the pixels it reads, or up and left
+      const down = i % 2 === 0;
+      const flips = [(i >> 1) & 1, (i >> 2) & 1];
+      resetKernelCounts();
+      const res = await both(async (s) => {
+        const o = await build(s, g);
+        const back = s.field(o, 'backBuffer', '[I') as JArray;
+        const held = s.object('java/awt/BDImage', { width: ['I', width], height: ['I', height], backBuffer: ['[I', back] });
+        const [at, from] = down ? [1, 0] : [0, 1];
+        const out = await s.call('java/awt/BDGraphicsBase', key.slice(key.indexOf('.') + 1), [o, held, at, at, width - 1, height - 1, from, from, width - 1, height - 1, flips[0]!, flips[1]!, null, null]);
+        return { out, state: state(s, o) };
+      });
+      expect(res.on, `case ${i}`).toEqual(res.off);
+      expect(res.on.out.ret).toBe(1);
+      expect((res.off.state as { buf: number[] }).buf).not.toEqual(g.buf);
+      if (process.env['BDJ_NATIVE'] === '1') expect(kernelCounts().handled.blend, `case ${i}`).toBe(1);
+      else expect(kernelCounts().handled.blend).toBe(0);
+    }
+    // the intrinsic drew them, not the bytecode
+    expect(bytecodesIn(key) - before).toBe(0);
   });
 
   it('a whole image (drawImageN): identical pixels, dirty area, result and exceptions, complete or not, flipped or not', async () => {
     const key = 'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z';
     const counts = { thrown: 0, drawn: 0, intrinsic: 0 };
+    resetKernelCounts();
     for (let i = 0; i < 800; i++) {
       const r = rng(7000 + i);
       const g = randomGraphics(r);
@@ -476,6 +537,7 @@ describe('BDGraphicsBase.drawSpanN', () => {
     expect(counts.thrown).toBeGreaterThan(5);
     expect(counts.drawn).toBeGreaterThan(100);
     expect(counts.intrinsic).toBeGreaterThan(counts.drawn * 0.5);
+    expectKernels('blend');
   });
 });
 
@@ -565,6 +627,7 @@ describe('BDGraphicsBase.drawSpanN reading its own back buffer (src aliases back
     let drawn = 0;
     let overlapping = 0;
     const before = bytecodesIn(key);
+    resetKernelCounts();
     for (let i = 0; i < 300; i++) {
       const r = rng(40000 + i);
       const width = int(r, 2, 40);
@@ -602,6 +665,7 @@ describe('BDGraphicsBase.drawSpanN reading its own back buffer (src aliases back
     expect(drawn).toBeGreaterThan(150);
     // the intrinsic ran these, not the bytecode
     expect(bytecodesIn(key) - before).toBe(0);
+    expectKernels('blend');
   });
 });
 
@@ -609,10 +673,14 @@ describe('BDImageConsumer.setPixels: every colour model gives the pixels the Jav
   /** A contiguous mask of `bits` bits at `shift`. */
   const mask = (bits: number, shift: number): number => (bits === 0 ? 0 : (((2 ** bits - 1) * 2 ** shift) | 0));
 
-  /** Kinds: a DirectColorModel (random sRGB masks, with or without alpha), the default RGB model, or a disc's own. */
+  /**
+   * Kinds: a DirectColorModel (random sRGB masks, with or without alpha), the default RGB model, a disc's own, or an
+   * IndexColorModel of 8 bits (a random palette).
+   */
   async function model(s: Side, r: () => number, kind: number): Promise<JObject> {
     if (kind === 1) return (await s.call('java/awt/image/ColorModel', 'getRGBdefault()Ljava/awt/image/ColorModel;', [])).ret as JObject;
     if (kind === 2) return s.construct('OddModel', '(I)V', [32]);
+    if (kind === 3) return s.construct('java/awt/image/IndexColorModel', '(II[IIZII)V', [8, 256, s.intArray(Array.from({ length: 256 }, () => anyInt(r))), 0, 1, -1, 0]);
     const bits = [int(r, 1, 8), int(r, 1, 8), int(r, 1, 8), pick(r, [0, 8, int(r, 1, 8)])];
     const masks = bits.map((b, k) => mask(b, [24, 16, 8, 32][k]! - b));
     // (a premultiplied model needs sun.java2d.cmm, which the trimmed class library leaves out)
@@ -621,11 +689,12 @@ describe('BDImageConsumer.setPixels: every colour model gives the pixels the Jav
 
   it.each([['int[]', false], ['byte[]', true]] as const)('%s pixels: identical back buffers, and exceptions where Java throws', async (_name, bytes) => {
     const key = `java/awt/BDImageConsumer.setPixels(IIIILjava/awt/image/ColorModel;${bytes ? '[B' : '[I'}II)V`;
-    const kinds = [0, 0, 0];
+    const kinds = [0, 0, 0, 0];
     const before = [bytecodesIn(key), bytecodesIn(key, 'off')];
-    for (let i = 0; i < 150; i++) {
+    resetKernelCounts();
+    for (let i = 0; i < 240; i++) {
       const r = rng((bytes ? 52000 : 51000) + i);
-      const kind = i % 3;
+      const kind = i % 4;
       const width = int(r, 1, 24);
       const height = int(r, 1, 8);
       const w = int(r, 0, width);
@@ -648,9 +717,44 @@ describe('BDImageConsumer.setPixels: every colour model gives the pixels the Jav
       expect(res.on, `case ${i}`).toEqual(res.off);
       if (!res.off.out.thrown && w > 0 && h > 0) kinds[kind]!++;
     }
-    // each kind drew images, through the hook (Direct, default) or the bytecode (the disc's model, a third of them)
-    expect(kinds.every((n) => n > 25)).toBe(true);
+    // each kind drew images, through the hook (Direct, default, indexed) or the bytecode (the disc's model, a quarter)
+    expect(kinds.every((n) => n > 25), String(kinds)).toBe(true);
     expect(bytecodesIn(key) - before[0]!).toBeLessThan((bytecodesIn(key, 'off') - before[1]!) * 0.75);
+    // on the C module its pixel kernels converted the rows of the models it takes (the default model, eight-bit masks
+    // and the palettes); without it, none
+    if (process.env['BDJ_NATIVE'] === '1') expect(kernelCounts().handled.pixels).toBeGreaterThan(50);
+    else expect(kernelCounts().handled.pixels).toBe(0);
+    expect(kernelCounts().refused.pixels).toBe(0);
+  });
+
+  it.each([['premultiplied'], ['scaled'], ['not sRGB']] as const)('a %s model: the same back buffers, its pixels converted in TypeScript, never by the C module', async (what) => {
+    const key = 'java/awt/BDImageConsumer.setPixels(IIIILjava/awt/image/ColorModel;[III)V';
+    resetKernelCounts();
+    let drawn = 0;
+    for (let i = 0; i < 12; i++) {
+      const r = rng(53000 + i);
+      const width = int(r, 4, 16);
+      const height = int(r, 2, 5);
+      const pixels = Array.from({ length: width * height }, () => anyInt(r));
+      const res = await both(async (s) => {
+        // eight-bit masks, which C would take but for the one field set here (a 5-6-5 model for 'scaled')
+        const cm = what === 'scaled'
+          ? await s.construct('java/awt/image/DirectColorModel', '(IIIII)V', [16, 0xf800, 0x07e0, 0x001f, 0])
+          : await s.construct('java/awt/image/DirectColorModel', '(IIIII)V', [32, 0xff0000, 0xff00, 0xff, 0xff000000 | 0]);
+        if (what === 'premultiplied') s.jvm.setField(cm, 'isAlphaPremultiplied', 'Z', 1);
+        if (what === 'not sRGB') s.jvm.setField(cm, 'is_sRGB', 'Z', 0);
+        const image = await s.construct('java/awt/BDImageConsumer', '(Ljava/awt/image/ImageProducer;)V', [null]);
+        await s.call('java/awt/BDImageConsumer', 'setDimensions(II)V', [image, width, height]);
+        const out = await s.call('java/awt/BDImageConsumer', key.slice(key.indexOf('.') + 1), [image, 0, 0, width, height, cm, s.intArray(pixels), 0, width]);
+        const buf = s.field(image, 'backBuffer', '[I') as JArray | null;
+        return { out, buf: buf ? [...O.ints(buf)] : null };
+      });
+      expect(res.on, `case ${i}`).toEqual(res.off);
+      if (!res.off.out.thrown) drawn++;
+    }
+    // (a model that is not sRGB needs colour conversion the trimmed class library leaves out: both sides throw alike)
+    if (what !== 'not sRGB') expect(drawn).toBeGreaterThan(0);
+    expect(kernelCounts().handled.pixels).toBe(0);
   });
 });
 
@@ -689,6 +793,7 @@ describe('Arrays.fill(int[], int)', () => {
 
 describe('PNGImageDecoder.update_crc', () => {
   it('returns the Java CRC, and throws where Java throws', async () => {
+    resetKernelCounts();
     for (let i = 0; i < 200; i++) {
       const r = rng(13000 + i);
       const buf = r() < 0.05 ? null : Array.from({ length: int(r, 0, 64) }, () => int(r, -128, 127));
@@ -696,6 +801,9 @@ describe('PNGImageDecoder.update_crc', () => {
       const res = await both((s) => s.call('sun/awt/image/PNGImageDecoder', 'update_crc(I[BII)I', [args[0]!, buf ? s.byteArray(buf) : null, args[1]!, args[2]!]));
       expect(res.on, `case ${i}`).toEqual(res.off);
     }
+    // on the C module (BDJ_NATIVE=1) zlib computes the CRCs the intrinsic takes; without it, none
+    if (process.env['BDJ_NATIVE'] === '1') expect(kernelCounts().handled.crc32).toBeGreaterThan(0);
+    else expect(kernelCounts().handled.crc32).toBe(0);
   });
 });
 
@@ -851,100 +959,12 @@ describe('String methods and the UTF-8 decoder', () => {
   });
 });
 
-/** A PNG of random filtered rows: crc and zlib from Node, the image data random bytes after each filter type byte. */
-function randomPng(r: () => number, opts: { colorType: number; depth: number; interlace: boolean; trns: boolean }): Uint8Array {
-  const width = int(r, 1, 64);
-  const height = int(r, 1, 9);
-  const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[opts.colorType]!;
-  const bpp = channels * opts.depth;
-  const passes = opts.interlace
-    ? [
-        [0, 0, 8, 8],
-        [4, 0, 8, 8],
-        [0, 4, 4, 8],
-        [2, 0, 4, 4],
-        [0, 2, 2, 4],
-        [1, 0, 2, 2],
-        [0, 1, 1, 2],
-      ]
-    : [[0, 0, 1, 1]];
-  const raw: number[] = [];
-  for (const [c0, r0, ci, ri] of passes) {
-    const cols = Math.ceil((width - c0!) / ci!);
-    if (cols <= 0) continue;
-    for (let y = r0!; y < height; y += ri!) {
-      raw.push(int(r, 0, 4));
-      for (let k = 0; k < Math.ceil((cols * bpp) / 8); k++) raw.push(int(r, 0, 255));
-    }
-  }
-  const chunks: Uint8Array[] = [];
-  const chunk = (type: string, data: ArrayLike<number>): void => {
-    const out = new Uint8Array(12 + data.length);
-    const view = new DataView(out.buffer);
-    view.setUint32(0, data.length);
-    for (let k = 0; k < 4; k++) out[4 + k] = type.charCodeAt(k);
-    out.set(data, 8);
-    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
-    chunks.push(out);
-  };
-  chunk('IHDR', [...u32(width), ...u32(height), opts.depth, opts.colorType, 0, 0, opts.interlace ? 1 : 0]);
-  if (opts.colorType === 3) chunk('PLTE', Array.from({ length: 3 * (1 << opts.depth) }, () => int(r, 0, 255)));
-  if (opts.trns) {
-    if (opts.colorType === 3) chunk('tRNS', Array.from({ length: int(r, 1, 1 << opts.depth) }, () => int(r, 0, 255)));
-    else if (opts.colorType === 2) chunk('tRNS', Array.from({ length: 6 }, () => (opts.depth === 8 ? pick(r, [0, int(r, 0, 255)]) : int(r, 0, 255))));
-    else if (opts.colorType === 0) chunk('tRNS', [0, int(r, 0, (1 << Math.min(opts.depth, 8)) - 1)]);
-  }
-  chunk('IDAT', deflateSync(Uint8Array.from(raw)));
-  chunk('IEND', []);
-  const total = chunks.reduce((n, c) => n + c.length, 8);
-  const png = new Uint8Array(total);
-  png.set([137, 80, 78, 71, 13, 10, 26, 10]);
-  let at = 8;
-  for (const c of chunks) {
-    png.set(c, at);
-    at += c.length;
-  }
-  return png;
-}
-
-const u32 = (v: number): number[] => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
-
-function crc32(bytes: Uint8Array): number {
-  let c = ~0;
-  for (const b of bytes) {
-    c ^= b;
-    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-  }
-  return ~c >>> 0;
-}
-
 describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDImageConsumer.setPixels)', () => {
   let files = 0;
 
   /** Decodes `png` the way libbluray's toolkit images do (FileImageSource into a BDImageConsumer), on this thread. */
-  async function decode(s: Side, png: Uint8Array): Promise<unknown> {
-    const path = `/tmp/intrinsics-${files++}.png`;
-    const vfs = s.jvm.opts.vfs!;
-    const h = vfs.open(path, 'w')!;
-    vfs.write(h, png, 0, png.length);
-    vfs.close(h);
-    const src = await s.construct('sun/awt/image/FileImageSource', '(Ljava/lang/String;)V', [s.keep(s.jvm.heap.newString(path))]);
-    const image = await s.construct('java/awt/BDImageConsumer', '(Ljava/awt/image/ImageProducer;)V', [src]);
-    s.jvm.setField(src, 'awaitingFetch', 'Z', 1); // fetch here, not on an ImageFetcher thread
-    const added = await s.call('sun/awt/image/InputStreamImageSource', 'addConsumer(Ljava/awt/image/ImageConsumer;)V', [src, image]);
-    const fetched = await s.call('sun/awt/image/InputStreamImageSource', 'doFetch()V', [src]);
-    const buf = s.field(image, 'backBuffer', '[I') as JArray | null;
-    return {
-      added,
-      fetched,
-      width: s.field(image, 'width', 'I'),
-      height: s.field(image, 'height', 'I'),
-      status: s.field(image, 'status', 'I'),
-      buf: buf ? [...O.ints(buf)] : null,
-    };
-  }
+  const decode = (s: Side, png: Uint8Array): Promise<unknown> => decodePng(s, png, `/tmp/intrinsics-${files++}.png`);
 
-  // grey and palette images need IndexColorModel, which the trimmed class library leaves out: they fail alike
   const TYPES: readonly [colorType: number, depth: number][] = [
     [0, 1], [0, 2], [0, 4], [0, 8], [0, 16],
     [2, 8], [2, 16],
@@ -956,6 +976,13 @@ describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDI
   it.each(TYPES)('colour type %i, %i bits: the same image, interlaced or not, with or without tRNS', async (colorType, depth) => {
     const key = 'sun/awt/image/PNGImageDecoder.produceImage()V';
     const before = [bytecodesIn(key), bytecodesIn(key, 'off')];
+    resetKernelCounts();
+    // the kinds of row C was asked to pack
+    const helpers = sides.on.jvm.natives.helpers;
+    const pack = helpers.packPngRow;
+    const kinds = new Set<number>();
+    if (pack !== undefined) helpers.packPngRow = (kind, ...rest) => (kinds.add(kind), pack(kind, ...rest));
+    onTestFinished(() => void (helpers.packPngRow = pack));
     let pixels = 0;
     for (let i = 0; i < 6; i++) {
       const r = rng(20000 + colorType * 100 + depth * 10 + i);
@@ -965,10 +992,18 @@ describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDI
       const off = res.off as { buf: number[] | null; status: number };
       pixels += off.buf?.length ?? 0;
     }
-    if (colorType === 0 || colorType === 3) return;
+    // on the C module, 8-bit RGB and RGBA rows and 8-bit grey and palette samples are packed there; 16-bit rows,
+    // fewer bits and grey with alpha stay in TypeScript
+    const packed = process.env['BDJ_NATIVE'] === '1' && depth === 8 && colorType !== 4;
+    if (packed) {
+      expect(kernelCounts().handled.pngRow).toBeGreaterThan(0);
+      expect([...kinds]).toEqual([colorType === 6 ? PNG_ROW_RGBA : colorType === 2 ? PNG_ROW_RGB : PNG_ROW_BYTES]);
+    } else expect(kernelCounts().handled.pngRow).toBe(0);
+    expect(kernelCounts().refused.pngRow).toBe(0);
     expect(pixels).toBeGreaterThan(0);
-    // the row loop ran in the hook: a fraction of the bytecode the Java loop ran
-    expect(bytecodesIn(key) - before[0]!).toBeLessThan((bytecodesIn(key, 'off') - before[1]!) / 3);
+    // the row loop ran in the hook: the Java loop's ten and more bytecodes a pixel not run (the method's work outside
+    // it, a grey image's 256-entry palette among it, is the same on both sides)
+    expect((bytecodesIn(key, 'off') - before[1]!) - (bytecodesIn(key) - before[0]!)).toBeGreaterThan(10 * pixels);
   });
 
   it('a truncated PNG fails the same way', async () => {

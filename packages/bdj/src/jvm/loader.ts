@@ -9,7 +9,7 @@
 
 import { ClassFormatError, UnsupportedClassVersionError, parseClassFile } from './classfile';
 import type { ClassFile, CodeAttr } from './classfile';
-import type { ZipArchive } from './zip';
+import type { EntryInflater, ZipArchive } from './zip';
 import { JavaThrowable, isWide } from './values';
 import type { JObject, JValue } from './values';
 import type { JThread } from './threads';
@@ -17,11 +17,11 @@ import type { Jvm } from './jvm';
 import { Invoke, ThrowResult, andThen } from './interpreter';
 import type { NativeResult, Tiny } from './interpreter';
 import { classOf, declareStatic, nativeData, setStatic } from './object';
-import { allocateStatics, registerClass } from './store';
+import { STRESS, allocateStatics, registerClass } from './store';
 import type { NativeFn } from './natives/index';
-import type { IntrinsicFn, LoopHook, LoopHookFn } from './natives/intrinsics/index';
-import { HOOKED_GOTO, codeChecksum } from './natives/intrinsics/common';
-import { NoRoomForTables, tableClassInitialised, tableClassLinked } from './native/tables';
+import type { IntrinsicFn, LoopHook } from './natives/intrinsics/index';
+import { HOOKED_GOTO, codeChecksum, guardedHook } from './natives/intrinsics/common';
+import { NoRoomForTables, tableClassInitialised, tableClassLinked, withTableRetry } from './native/tables';
 
 /** access_flags bit: declared public (JVM Specification, Java SE 8, §4.1, §4.5, §4.6). */
 export const ACC_PUBLIC = 0x0001;
@@ -95,8 +95,8 @@ export interface JMethod {
   native: NativeFn | undefined;
   /** A JS fast path the interpreter tries before the bytecode (natives/intrinsics); it may decline. */
   readonly intrinsic?: IntrinsicFn | undefined;
-  /** Loop hooks (natives/intrinsics) by the pc of the goto they replace in `code`. */
-  readonly loopHooks?: ReadonlyMap<number, LoopHookFn> | undefined;
+  /** Loop hooks (natives/intrinsics) by the pc of the goto they replace in `code`, each guarded (guardedHook). */
+  readonly loopHooks?: ReadonlyMap<number, LoopHook> | undefined;
   /** The interpreter's frameless shape of a trivial method (null: none; undefined: not known yet). */
   tiny?: Tiny | null | undefined;
   /**
@@ -115,6 +115,17 @@ export interface JMethod {
   frameLocals?: number | undefined;
   /** How many slots a frame takes in all: its local variables, then its operand stack. */
   frameSlots?: number | undefined;
+  /**
+   * What a call of the method from the C loop needs, made on the first such call (native/driver.ts): kept on the
+   * method, so that it goes with it and no other method can be handed it.
+   */
+  loopCall?: object | undefined;
+  /**
+   * The address of the method's code in the block once native/tables.ts codeFor has written it (undefined until then):
+   * kept on the method, so that repeated lookups need not read its record. Code once written never moves or changes
+   * its address while the method's record is live.
+   */
+  loopCode?: number | undefined;
   /** Per invokedynamic instruction (by pc), the linked call site. */
   callSites?: Map<number, JMethod>;
   /**
@@ -154,6 +165,9 @@ function hookedCode(key: string, code: CodeAttr, hooks: readonly LoopHook[]): Co
   for (const h of hooks) {
     if (codeChecksum(code.code) !== h.checksum || bytes[h.pc] !== 0xa7) {
       throw new Error(`loop hook ${key}@${h.pc} does not match the bytecode (checksum ${codeChecksum(code.code).toString(16)})`);
+    }
+    for (const slot of Object.keys(h.refs ?? {})) {
+      if (!(Number(slot) >= 0 && Number(slot) < code.maxLocals)) throw new Error(`loop hook ${key}@${h.pc} names local ${slot}, past the method's ${code.maxLocals}`);
     }
     bytes[h.pc] = HOOKED_GOTO;
   }
@@ -345,10 +359,12 @@ export class JClass {
         nativeKey: `${init.name}.${m.name}${m.desc}`,
         native: undefined,
         intrinsic: boot ? init.intrinsics?.get(key) : undefined,
-        loopHooks: hooks ? new Map(hooks.map((h) => [h.pc, h.fn])) : undefined,
+        loopHooks: hooks ? new Map(hooks.map((h) => [h.pc, guardedHook(h)])) : undefined,
         plain: undefined,
         frameLocals: undefined,
         frameSlots: undefined,
+        loopCall: undefined,
+        loopCode: undefined,
         tiny: undefined,
         quick: undefined,
         refs: undefined,
@@ -565,9 +581,15 @@ export function selectMethod(receiver: JClass, resolved: JMethod): JMethod | nul
   return selected;
 }
 
-/** The boot class path: jars searched in order, the first holding an entry wins. */
+/**
+ * The boot class path: jars searched in order, the first holding an entry wins. Deflated entries go through
+ * `inflater` when one is given (ZipArchive.read).
+ */
 export class ClassPath {
-  constructor(private readonly jars: readonly ZipArchive[]) {}
+  constructor(
+    private readonly jars: readonly ZipArchive[],
+    private readonly inflater?: EntryInflater,
+  ) {}
 
   /** The bytes of a class file such as `java/lang/Object.class`; null when no jar has it. */
   find(classFileName: string): Uint8Array | null {
@@ -577,7 +599,7 @@ export class ClassPath {
   /** The bytes of a jar entry by its path in the jar; null when no jar has it. Throws ZipError on a corrupt entry. */
   findResource(name: string): Uint8Array | null {
     for (const jar of this.jars) {
-      const data = jar.read(name);
+      const data = jar.read(name, this.inflater);
       if (data) return data;
     }
     return null;
@@ -871,14 +893,15 @@ export class Loader {
   }
 
   /**
-   * Writes a class just made into the block's tables when the JVM keeps them (native/tables.ts), and returns it. May
+   * Writes a class just made into the block's tables when the JVM keeps them (native/tables.ts), and returns it; with
+   * no room for them, a collection (the class is one of the loader's, so a root, while it runs) and one more try. May
    * throw NoRoomForTables, having written nothing; the class is then not one of the loader's.
    */
   private linked(cls: JClass): JClass {
     const tables = this.jvm.tables;
     if (tables !== undefined) {
       try {
-        tableClassLinked(tables, cls);
+        withTableRetry(STRESS && this.jvm.onLoop, () => tableClassLinked(tables, cls));
       } catch (e) {
         if (e instanceof NoRoomForTables) this.forget(cls);
         throw e;
@@ -993,6 +1016,11 @@ export class Loader {
     // cached only once its records are written: a class the loader returns always has them
     component.arrayType = this.linkedOrOutOfMemory(cls);
     return cls;
+  }
+
+  /** byte[]'s class if it has been made, else null; this makes nothing and loads nothing. */
+  madeByteArray(): JClass | null {
+    return this.primitives.get('B')?.arrayType ?? null;
   }
 
   /** The primitive class for a descriptor letter (`I` gives `int`), as `int.class` stands for it. */

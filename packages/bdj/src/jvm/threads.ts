@@ -12,13 +12,14 @@ import type { JObject, JValue } from './values';
 import type { JClass, JMethod } from './loader';
 import type { Jvm } from './jvm';
 import type { Heap } from './heap';
-import { chars, classOf, getRef, monitorOf, nativeData, setInt, setMonitor } from './object';
-import { STRESS, collectIfDue, collectNow, hold, setHolder } from './store';
+import { chars, classOf, getRef, monitorOf, nativeData, setInt, setMonitor, tryEnterMonitor, tryExitMonitor } from './object';
+import { STRESS, collectIfDue, collectNow, hold, registerThread, setHolder, type BlockMonitor } from './store';
 import { BLOCKED, Invoke, Suspend, ThrowResult, andThen, checkArgs, complete, execute } from './interpreter';
 import type { Frame, NativeResult } from './interpreter';
 import { dropPerClassFastPaths } from './natives/intrinsics/common';
 import { frameCount, frameMethod, framePc } from './native/frames';
 import type { NativeThread } from './native/threads-native';
+import { completeNative, executeNative, startNativeThread } from './native/driver';
 
 /**
  * What a green thread is doing: running or ready (`runnable`), blocked entering a monitor, in Object.wait (untimed,
@@ -102,6 +103,8 @@ export class JThread {
    * native/frames.ts, which answers for either kind.
    */
   native: NativeThread | null = null;
+  /** The thread's monitor token, unique in the process and never 0: what a monitor it owns records as its owner. */
+  readonly token: number = registerThread(this);
   constructor(
     readonly id: number,
     public javaThread: JObject | null,
@@ -275,9 +278,8 @@ export class Scheduler {
    */
   spawn(javaThread: JObject | null, method: JMethod, args: readonly JValue[]): JThread {
     if (STRESS) checkArgs(method, args);
+    // the arguments wait in the closure below while the class initialises: the thread holds them until it ends
     return this.spawnWith(javaThread, (t) => {
-      // the arguments wait in the closure below while the class initialises: the thread holds them until it ends
-      for (const a of args) hold(t, a);
       const call = (): Invoke =>
         new Invoke(method, args, (ret) => {
           t.result = ret;
@@ -288,53 +290,66 @@ export class Scheduler {
         return init === null ? call() : andThen(init, start);
       };
       return start();
-    });
+    }, args);
   }
 
   /**
    * A new thread whose work is `start`'s result, usually an Invoke chain. What the thread's JS code makes or keeps is
    * held (JThread.held) until the thread ends, unless it is made inside a native's scope. A chain that keeps running
    * (a watcher that loops on sleeps) must put each unit of its work in `inScope`, or its holds grow for ever; under
-   * the stress mode a thread holding more than 10,000 entries outside any scope throws.
+   * the stress mode a thread holding more than 10,000 entries outside any scope throws. The thread holds `keep` from
+   * the start, before anything could collect.
    */
-  spawnWith(javaThread: JObject | null, start: (t: JThread) => NativeResult): JThread {
+  spawnWith(javaThread: JObject | null, start: (t: JThread) => NativeResult, keep: readonly JValue[] = []): JThread {
     const t = new JThread(this.nextId++, javaThread);
     if (this.halted) {
       t.state = 'terminated';
       return t;
     }
+    // one of the threads (its java.lang.Thread and what it keeps roots) before its frames are made, which may collect
     this.threads.push(t);
-    this.inThread(t, () => complete(this.jvm, t, start(t)));
+    for (const a of keep) hold(t, a);
+    // in the native mode every thread's frames are in the block, and the C loop runs them
+    if (this.jvm.onLoop) {
+      try {
+        startNativeThread(this.jvm, t);
+      } catch (e) {
+        this.threads.splice(this.threads.indexOf(t), 1);
+        throw e;
+      }
+    }
+    this.inThread(t, () => this.complete(t, start(t)));
     if (t.state === 'runnable') this.enqueue(t);
     return t;
   }
 
   /**
    * monitorenter (§6.5): takes or re-enters `o`'s monitor and returns true, or puts `t` in its entry set as
-   * 'blocked-monitor' and returns false; the caller then retries the entry when the thread next runs.
+   * 'blocked-monitor' and returns false; the caller then retries the entry when the thread next runs. Throws, changing
+   * nothing, OutOfMemoryError when `o` has no monitor yet and the heap has no room for one, and InternalError when `t`
+   * has entered it 2^32 - 1 times already: the count has no room for another, and an exception at this enter is what
+   * the program can handle (a wrapped count would make a later exit throw IllegalMonitorStateException instead).
    */
   monitorEnter(t: JThread, o: JObject): boolean {
-    const m = ensureMonitor(o);
-    if (m.owner === null) {
-      m.owner = t;
-      m.count = 1;
-      return true;
-    }
-    if (m.owner === t) {
-      m.count++;
-      return true;
-    }
+    const r = tryEnterMonitor(o, t.token);
+    if (r > 0) return true;
+    if (r === -1) throw this.noRoomForMonitor();
+    if (r === -2) throw new JavaThrowable(this.jvm.throwNew('java/lang/InternalError', 'a monitor entered 4294967295 times').exception);
+    const m = monitorOf(o)!;
     t.state = 'blocked-monitor';
     t.blocker = o;
-    if (!m.entrySet.includes(t)) m.entrySet.push(t);
+    if (!m.entrySet.includes(t)) {
+      m.entrySet.push(t);
+      m.entrySetChanged();
+    }
     return false;
   }
 
   /** monitorexit (§6.5): leaves `o`'s monitor once, freeing it at count 0. Throws IllegalMonitorStateException (a JavaThrowable) when `t` does not own it. */
   monitorExit(t: JThread, o: JObject): void {
-    const m = monitorOf(o);
-    if (m?.owner !== t) throw this.illegalMonitorState();
-    if (--m.count === 0) this.release(m);
+    const r = tryExitMonitor(o, t.token);
+    if (r === 0) throw this.illegalMonitorState();
+    if (r === 2) this.release(monitorOf(o)!);
   }
 
   /**
@@ -364,7 +379,7 @@ export class Scheduler {
     this.wakeWaiters(m, all);
   }
 
-  private wakeWaiters(m: Monitor, all: boolean): void {
+  private wakeWaiters(m: BlockMonitor, all: boolean): void {
     const waiters = m.waitSet.filter((w) => this.waiting.get(w)!.count > 0);
     for (const w of all ? waiters : waiters.slice(0, 1)) this.endWait(w, () => undefined);
   }
@@ -432,7 +447,7 @@ export class Scheduler {
   /** JVM Specification §5.5, step 2: waits on the class's monitor until the initialising thread finishes; the caller then retries. */
   awaitInit(t: JThread, c: JClass): NativeResult {
     const o = this.jvm.mirror(c);
-    ensureMonitor(o).waitSet.push(t);
+    this.ensureMonitor(o).waitSet.push(t);
     this.waiting.set(t, { o, count: 0 });
     t.blocker = o;
     t.state = 'waiting';
@@ -635,15 +650,27 @@ export class Scheduler {
           if (!(e instanceof JavaThrowable)) throw e;
           r = new ThrowResult(e.obj);
         }
-        complete(this.jvm, t, r);
+        this.complete(t, r);
       });
       if (t.state !== 'runnable') return;
     }
     if (Scheduler.timeRuns) {
       const start = performance.now();
-      execute(this.jvm, t, this.slice);
+      this.execute(t);
       this.runMs += performance.now() - start;
-    } else execute(this.jvm, t, this.slice);
+    } else this.execute(t);
+  }
+
+  /** Applies a native's result to `t`, by the interpreter whose frames `t` has (the C loop's in the native mode). */
+  private complete(t: JThread, r: NativeResult): void {
+    if (t.native !== null) completeNative(this.jvm, t, r);
+    else complete(this.jvm, t, r);
+  }
+
+  /** Runs `t` for a slice, on the C loop when its frames are in the block. */
+  private execute(t: JThread): void {
+    if (t.native !== null) executeNative(this.jvm, t, this.slice);
+    else execute(this.jvm, t, this.slice);
   }
 
   private inThread(t: JThread, fn: () => void): void {
@@ -714,11 +741,12 @@ export class Scheduler {
    * parallel at once. Without it, a MediaTracker waiter woken by an image's "complete" only ran after the fetcher had
    * also reported its late error, which held some discs back from their menus.
    */
-  private release(m: Monitor): void {
+  private release(m: BlockMonitor): void {
     m.owner = null;
     m.count = 0;
     const next = m.entrySet.shift();
     if (!next) return;
+    m.entrySetChanged();
     const re = this.reacquiring.get(next);
     if (!re) {
       this.makeRunnable(next);
@@ -748,6 +776,7 @@ export class Scheduler {
     } else {
       t.state = 'blocked-monitor';
       m.entrySet.push(t);
+      m.entrySetChanged();
       this.reacquiring.set(t, { count: w.count, result });
     }
   }
@@ -777,6 +806,24 @@ export class Scheduler {
   private illegalMonitorState(): JavaThrowable {
     return new JavaThrowable(this.jvm.throwNew('java/lang/IllegalMonitorStateException').exception);
   }
+
+  /** OutOfMemoryError, for an object whose first monitor finds no room in the heap. */
+  private noRoomForMonitor(): JavaThrowable {
+    return new JavaThrowable(this.jvm.throwNew('java/lang/OutOfMemoryError', 'Java heap space').exception);
+  }
+
+  /** `o`'s monitor, made free on first use; throws OutOfMemoryError when the heap has no room for it. */
+  private ensureMonitor(o: JObject): BlockMonitor {
+    const m = monitorOf(o);
+    if (m !== null) return m;
+    try {
+      setMonitor(o, { owner: null, count: 0, entrySet: [], waitSet: [] });
+    } catch (e) {
+      if (e instanceof RangeError) throw this.noRoomForMonitor();
+      throw e;
+    }
+    return monitorOf(o)!;
+  }
 }
 
 /** An object as a thread dump names it: its class and identity hash, or the class a mirror stands for. */
@@ -785,15 +832,6 @@ function objectText(heap: Heap, o: JObject): string {
   const c = classOf(o).name === 'java/lang/Class' ? (nativeData(o) as JClass | null) : null;
   if (c !== null) return `class ${c.name.replace(/\//g, '.')}`;
   return `${classOf(o).name.replace(/\//g, '.')}@${(heap.storedHash(o) >>> 0).toString(16)}`;
-}
-
-function ensureMonitor(o: JObject): Monitor {
-  let m = monitorOf(o);
-  if (m === null) {
-    m = { owner: null, count: 0, entrySet: [], waitSet: [] };
-    setMonitor(o, m);
-  }
-  return m;
 }
 
 function takeInterrupt(t: JThread): boolean {
@@ -806,7 +844,7 @@ function takeInterrupt(t: JThread): boolean {
  * Lets go of what `t` holds that no pending continuation can need: entries recorded deeper than one frame below the
  * stack's top. The scopes' marks move down with the entries let go below them.
  */
-function prune(t: JThread): void {
+export function prune(t: JThread): void {
   const held = t.held;
   const scopes = t.scopes;
   const limit = frameCount(t) + 1;

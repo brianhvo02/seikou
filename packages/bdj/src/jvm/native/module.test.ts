@@ -18,6 +18,7 @@ import {
   HEAP_ROOM,
   HEAP_STARTS_BYTES,
   HEAP_TOP,
+  HEAP_RESERVE,
   HEAP_SIZE,
   LAYOUT_VERSION,
   NATIVE_AREA,
@@ -70,10 +71,10 @@ afterEach(() => resetHeap());
 
 describe('the C module', () => {
   it('reports the layout version it was built from, and puts nothing outside its own area of the memory', async () => {
-    const mod = await loadNativeModule(readNativeModule(), { initialBytes: 3 * PAGE + 1, maxBytes: 9 * PAGE });
+    const mod = await loadNativeModule(readNativeModule(), { initialBytes: 9 * PAGE + 1, maxBytes: 15 * PAGE });
     expect(mod.layoutVersion()).toBe(LAYOUT_VERSION);
     const bytes = new Uint8Array(mod.memory.buffer);
-    expect(bytes.length).toBe(4 * PAGE);
+    expect(bytes.length).toBe(10 * PAGE);
     const outside = (): number => {
       const u8 = new Uint8Array(mod.memory.buffer);
       for (let i = 0; i < u8.length; i++) if (u8[i] !== 0 && (i < NATIVE_AREA || i >= NATIVE_AREA + NATIVE_AREA_BYTES)) return i;
@@ -91,7 +92,7 @@ describe('the C module', () => {
     for (const x of [0, 1, 7, 11, 12, 1000, 0xffffffff]) expect(mod.selftest(x)).toBe(selftest(x));
     expect(outside()).toBe(-1);
     // the memory is the host's: it grows to the maximum asked for, and no further
-    expect(mod.memory.grow(5)).toBe(4);
+    expect(mod.memory.grow(5)).toBe(10);
     expect(() => mod.memory.grow(1)).toThrow(RangeError);
   });
 
@@ -258,7 +259,8 @@ describe('the C module', () => {
     // the block's size: an allocation that ends exactly at it is the fast path's; the next is TypeScript's, which grows
     {
       const { t, c, same, both, downTo } = await pair({ initial: 256 * 1024, max: 4 * 1024 * 1024 });
-      const left = (): number => c.i32[HEAP_SIZE >>> 2]! - c.i32[HEAP_TOP >>> 2]!;
+      // the collector's reserve past the top is no one's to allocate: the fast path ends where it starts
+      const left = (): number => c.i32[HEAP_SIZE >>> 2]! - c.i32[HEAP_TOP >>> 2]! - c.i32[HEAP_RESERVE >>> 2]!;
       downTo(left);
       const exact = left();
       const [ft, fc] = both(exact);
@@ -383,7 +385,7 @@ function dataSegments(bytes: Uint8Array): { at: number; end: number }[] {
  * A hand-made module that imports a memory and exports, of `exports`, bdj_layout_version (answering `version`), and a
  * bdj_alloc and a bdj_selftest that always answer 0.
  */
-function tinyModule(version: number, exports = ['bdj_layout_version', 'bdj_alloc', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_fmod', 'bdj_fmodf']): Uint8Array<ArrayBuffer> {
+function tinyModule(version: number, exports = ['bdj_layout_version', 'bdj_alloc', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row']): Uint8Array<ArrayBuffer> {
   const leb = (n: number): number[] => {
     const out: number[] = [];
     for (;;) {
