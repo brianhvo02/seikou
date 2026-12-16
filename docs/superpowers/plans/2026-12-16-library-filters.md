@@ -72,7 +72,7 @@ export function namesLanguage(code: string): boolean;
 
 **Interfaces — Consumes:** `TitleOffer`, `namesLanguage`. **Produces:** `TitleSummary.offers`.
 
-Rule: for each season of the title, the distinct edition keys over its discs and extras discs (as `showEditions` gathers them) give `editionByKey.get(key)`; each yields `{ audio, subtitles, country: region }` with codes filtered by `namesLanguage`; an offer with no audio, no subtitles and a null country is dropped; identical offers (same arrays in order, same country) appear once; music titles and titles with no offer omit the field.
+Rule: for each season of the title, the distinct edition keys over its discs and extras discs (as `showEditions` gathers them) give the season's editions, each read where it was sorted (`editionsIn`; one key sorted in two places in a season is one edition of both); each yields `{ audio, subtitles, country: region }` with codes filtered by `namesLanguage` and folded by `languageCode`; an offer with no audio, no subtitles and a null country is dropped; identical offers (same arrays in order, same country) appear once; music titles and titles with no offer omit the field.
 
 - [ ] **Step 1: tests**: a title with a Japanese and a US edition of one season sends two offers with their own languages and countries; a series whose two seasons each have one edition sends each season's (a lone edition counts, with its country); two editions with identical facts send one offer; a title's own extras contribute nothing while a season's extras disc contributes its languages to its edition; a music title sends none; an edition with `languages: null` evidence and no country sends none.
 - [ ] **Step 2:** run them. Expected: FAIL (`offers` undefined).

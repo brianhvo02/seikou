@@ -12,6 +12,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **Each season's own release details.** An edition tag used on two seasons, or a disc filed under two titles, now shows each place's own languages, country and name, where it showed the first place's for both. Needs the NAS updated.
 - **A disc's languages are its film's.** Some discs listed only English, or no subtitles, because their languages were read from a long reel of menu or bonus clips; they are now read from the main title. Needs the NAS updated, and shows up as its next scans read each Blu-ray again.
 - **An edition's country follows its folder's tag.** A release whose folder is tagged with a country (`[JP]`, `(USA)`, `.JPN.`) is labelled with it; a Japanese disc that carries only English titles was labelled US. Needs the NAS updated. Without a tag, the film's own languages decide where they can: Japanese subtitles on a disc of Japanese and English alone mean Japan, and English with only French or Spanish beside it means the US. An owner's own choice of country still wins.
 
