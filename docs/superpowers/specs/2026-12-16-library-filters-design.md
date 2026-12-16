@@ -63,8 +63,14 @@ the discs offer, for two uses:
 `TitleSummary` gains `offers`: the distinct sets of facts over the title's editions, each
 `{ audio: string[], subtitles: string[], country: string | null }` (ISO 639-2 codes as today; a country code as
 `EditionSummary.region`). One entry per edition of each season, a season with a single edition counting as one
-edition; identical entries are sent once. Extras are left out, as they are from `languages`. Music titles send none.
-An edition with no known languages and no country sends none.
+edition; identical entries are sent once. Music titles send none. An edition with no known languages and no country
+sends none.
+
+One set of facts serves the list, the server's `matches` and the edition labels the title screen already shows: the
+catalogue's own `Edition.languages` and `Edition.region`, which cover every disc filed in the edition's season,
+its extras discs included (a title's own extras belong to no edition and are left out). `offers` reads each edition as
+the summaries already do (`editionByKey`). So a title in a filtered list always opens with a matching edition, and
+the marked edition shows the language it was matched on. (The author's call.)
 
 The catalogue already builds an `Edition` (region, languages) for every season's disc sets, including a lone one; only
 the detail view drops a season's single edition. `offers` is filled from those, so goal 5 needs no new rule.
@@ -80,7 +86,8 @@ every title matches. Codes that name no language (`und`, `zxx`, `mis`, `mul`) ar
 Each filter's list holds the values found in the library's `offers`, named in the page's language
 (`languageName`; countries by `Intl.DisplayNames`, the code where that has no name), sorted by name, each with the
 number of titles that would match **with the other filters as they are**; a value with none is left out, except the
-one that is set.
+one that is set. The lists and counts cover the shelf being shown (every series and movie on the front page, the
+series on Series, the movies on Movies); the search text does not narrow them. (The author's call.)
 
 ### 5.3 The library screen
 
@@ -91,7 +98,9 @@ one that is set.
   and Recently added are hidden, as they are while searching; the list's heading says how many titles match; and a
   **Clear filters** control appears. No match shows one line saying so, with Clear filters.
 - The route: `NasRoute`'s `library` kind gains `audio`, `subtitles` and `country`, written as `?audio=jpn&subs=eng&country=JP`
-  beside `q` and `shelf`. An unknown or malformed value is dropped.
+  beside `q` and `shelf`. A malformed value (not three letters for a language, two for a country) is dropped when
+the address is read. A well-formed value the library no longer has is kept: the picker shows it as set and the list
+shows the no-match line, so reading an address never depends on the loaded titles. (The author's call.)
 
 ### 5.4 Carried into the title
 
@@ -119,7 +128,9 @@ one that is set.
   shown edition (pick matches, pick doesn't, none matches) and that no pick is written.
 - Component: the pickers on the library (set, clear, no match, hidden without `offers`), the title's line and marks.
 - E2E (`tests/e2e/nas.spec.ts`, made-up titles): filter the library, open a title, see the matching edition, go Back
-  to the filtered list, reload it.
+  to the filtered list, reload it. The stand-in's two-edition title has a Japanese set and a preferred US set whose
+  folder names no country; its folder becomes `Paper Kite [US]`, so Country: US opens the title on the edition it
+  would not otherwise lead with (confirm the stand-in's regions with one `GET titles/<id>` before writing the test).
 
 ## 7. Documentation and release
 
