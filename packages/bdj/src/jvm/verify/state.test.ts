@@ -217,3 +217,60 @@ describe('assignable', () => {
     expect(other.facts.asked).toEqual(['p/Comparable']);
   });
 });
+
+describe('ClassTable: types by number', () => {
+  it('gives equal names one word, and an array type its component\'s', () => {
+    const { classes } = table();
+    const text = classes.word('p/Text');
+    const texts = classes.word('[Lp/Text;');
+    const grid = classes.word('[[Lp/Text;');
+    expect(classes.word('[[Lp/Text;')).toBe(grid);
+    expect([classes.component(grid), classes.component(texts), classes.component(text)]).toEqual([texts, text, 0]);
+    expect([classes.arrayOf(text), classes.arrayOf(texts)]).toEqual([texts, grid]);
+    expect([classes.isArray(grid), classes.isArray(text)]).toEqual([true, false]);
+    expect([classes.dimensions(grid), classes.dimensions(texts), classes.dimensions(text)]).toEqual([2, 1, 0]);
+    // a primitive component is no class word, and arrays of two primitives differ
+    const ints = classes.word('[I');
+    expect([classes.component(ints), classes.isArray(ints), classes.dimensions(classes.word('[[J'))]).toEqual([0, true, 2]);
+    expect(classes.component(classes.word('[[I'))).toBe(ints);
+    expect(classes.word('[J')).not.toBe(ints);
+    expect(classes.object).toBe(classes.word('java/lang/Object'));
+  });
+
+  it('names an array type it made from its component, and finds it again by that name', () => {
+    const { classes } = table();
+    const made = classes.arrayOf(classes.arrayOf(classes.word('p/Integer')));
+    expect(classes.nameOf(made)).toBe('[[Lp/Integer;');
+    expect(classes.word('[[Lp/Integer;')).toBe(made);
+    const longs = classes.arrayOf(classes.word('[J'));
+    expect(classes.nameOf(longs)).toBe('[[J');
+    // a merge's result is such a type
+    const merged = mergeWord(classes.word('[[Lp/Integer;'), classes.word('[[Lp/Long;'), classes);
+    expect(classes.nameOf(merged)).toBe('[[Lp/Number;');
+    expect(classes.word('[[Lp/Number;')).toBe(merged);
+  });
+
+  it('finds a class the facts gave by the class itself, and counts a name once', () => {
+    const { classes, facts } = table();
+    const number = info(facts, 'p/Number');
+    const word = classes.wordOf(number);
+    expect(word).toBe(classes.word('p/Number'));
+    const before = classes.steps;
+    expect(classes.wordOf(number)).toBe(word);
+    expect(classes.word('p/Number')).toBe(word);
+    expect(classes.steps).toBe(before);
+    // a check between two types costs the same whatever their names' length, once both were read
+    const long = `p/${'n'.repeat(5000)}`;
+    const a = classes.word(`[[[L${long}a;`);
+    const b = classes.word(`[[[L${long}b;`);
+    expect(b).not.toBe(a);
+    expect(classes.steps - before).toBeGreaterThan(4 * 5000);
+    const read = classes.steps;
+    expect(assignableName('[[[Lp/Integer;', '[[[Lp/Number;', classes)).toBe(true);
+    const short = classes.steps - read;
+    const then = classes.steps;
+    mergeWord(a, a, classes);
+    expect(classes.steps).toBe(then);
+    expect(short).toBeLessThan(200);
+  });
+});

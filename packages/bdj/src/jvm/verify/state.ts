@@ -20,6 +20,12 @@
  * own nor Object. An array type is its descriptor (`[I`, `[Ljava/lang/String;`) and is taken apart here; only its
  * element class is ever looked up.
  *
+ * Names are compared once. The ClassTable gives every type a number the first time its name is seen, and an array
+ * type holds the number of its component, so that from then on two types are the same when their numbers are, an
+ * array's component is a look-up, and no merge or assignability check reads a name again. Reading a name the first
+ * time is counted by its length in the table's `steps`, as every superclass stepped over is: the verifier's work
+ * budget (flow.ts) is a bound on time only while each operation here costs what it counts.
+ *
  * An interface is Object to the verifier (inference cannot name the interfaces a merged value implements): anything
  * is assignable to an interface, and an interface merges with any other class to Object.
  *
@@ -89,33 +95,101 @@ export function componentName(array: string): string | null {
 /** The name of the array type whose component is the class or array type `name`. */
 export const arrayName = (name: string): string => (isArrayName(name) ? `[${name}` : `[L${name};`);
 
+/** What passing one dimension of two array types counts for in `steps`. */
+const ARRAY_LEVEL = 3;
+
+/** What a table entry is. */
+const KIND_CLASS = 0;
+const KIND_ARRAY = 1;
+/** A primitive type, which only an array's component can be: never a slot's word. */
+const KIND_PRIMITIVE = 2;
+
 /**
- * The classes one verification names: each name's index in the class words, and the class the facts gave for it once
- * asked. When an answer needs a class that is not loaded, `needed` is set to its name and stays set: whoever asked
- * reads it and gives up the verification.
+ * The types one verification names. Each has an index, which a class word carries: equal names have equal indices,
+ * and an array type's entry holds its component's, so types are compared and taken apart without reading a name.
+ * The class the facts gave for a name is kept once asked. When an answer needs a class that is not loaded, `needed`
+ * is set to its name and stays set: whoever asked reads it and gives up the verification.
  */
 export class ClassTable {
   /** The class that must be loaded before the verification can go on; null while none is needed. */
   needed: string | null = null;
-  /** The work the merges and assignability checks over this table did: a superclass stepped over, or a pair of names merged, each one. */
+  /**
+   * The work done over this table: a superclass stepped over, a pair of types merged and a type entered each count
+   * one, a dimension of two array types passed three, and a name read for the first time (entered, or asked of the
+   * facts) its length.
+   */
   steps = 0;
   private readonly facts: ClassFacts;
-  private readonly names: string[] = [];
-  private readonly indices = new Map<string, number>();
+  /** Each entry's name; null for an array type made from its component and not named yet. */
+  private readonly names: (string | null)[] = [];
+  private readonly kinds: number[] = [];
+  /** An array entry's component entry; -1 for any other. */
+  private readonly components: number[] = [];
+  /** The entry of the array type whose component an entry is; -1 while there is none. */
+  private readonly arrays: number[] = [];
+  /** An array entry's dimensions; 0 for any other. */
+  private readonly depths: number[] = [];
   private readonly infos: (ClassInfo | null)[] = [];
+  /** Entries by name, for every name `word` was given. */
+  private readonly indices = new Map<string, number>();
+  /** Entries by the class the facts gave, for classes reached through a superclass and not by name. */
+  private readonly byInfo = new Map<ClassInfo, number>();
+  /** The primitive types' entries by their descriptor's character. */
+  private readonly primitives = new Map<number, number>();
+  /** The word of `java/lang/Object`. */
+  readonly object: number;
 
-  /** A table over `facts`, empty. */
+  /** A table over `facts`, holding only Object. */
   constructor(facts: ClassFacts) {
     this.facts = facts;
+    this.object = this.word(OBJECT);
+  }
+
+  private add(name: string | null, kind: number, component: number): number {
+    const index = this.names.length;
+    this.names.push(name);
+    this.kinds.push(kind);
+    this.components.push(component);
+    this.arrays.push(-1);
+    this.depths.push(kind === KIND_ARRAY ? this.depths[component]! + 1 : 0);
+    this.infos.push(null);
+    this.steps++;
+    return index;
+  }
+
+  private arrayIndex(component: number): number {
+    let index = this.arrays[component]!;
+    if (index < 0) {
+      index = this.add(null, KIND_ARRAY, component);
+      this.arrays[component] = index;
+    }
+    return index;
   }
 
   /** The class word of the internal name or array descriptor `name`. Loads and asks nothing. */
   word(name: string): number {
     let index = this.indices.get(name);
     if (index === undefined) {
-      index = this.names.length;
-      this.names.push(name);
-      this.infos.push(null);
+      this.steps += name.length;
+      if (name.charCodeAt(0) !== 0x5b) {
+        index = this.add(name, KIND_CLASS, -1);
+      } else {
+        let depth = 1;
+        while (name.charCodeAt(depth) === 0x5b) depth++;
+        const c = name.charCodeAt(depth);
+        if (c === 0x4c && name.length > depth + 2) {
+          index = this.word(name.slice(depth + 1, -1)) & PAYLOAD_MASK;
+        } else {
+          let primitive = this.primitives.get(c);
+          if (primitive === undefined) {
+            primitive = this.add(name.slice(depth), KIND_PRIMITIVE, -1);
+            this.primitives.set(c, primitive);
+          }
+          index = primitive;
+        }
+        for (let i = 0; i < depth; i++) index = this.arrayIndex(index);
+        this.names[index] ??= name;
+      }
       this.indices.set(name, index);
     }
     return TAG_CLASS | index;
@@ -123,14 +197,58 @@ export class ClassTable {
 
   /** The name a class word stands for. */
   nameOf(word: number): string {
-    return this.names[word & PAYLOAD_MASK]!;
+    const index = word & PAYLOAD_MASK;
+    let name = this.names[index]!;
+    if (name === null) {
+      let element = index;
+      while (this.kinds[element] === KIND_ARRAY) element = this.components[element]!;
+      const of = this.names[element]!;
+      name = '['.repeat(this.depths[index]!) + (this.kinds[element] === KIND_PRIMITIVE ? of : `L${of};`);
+      this.names[index] = name;
+    }
+    return name;
   }
 
-  /** The class the name of a class or interface means; null, with `needed` set, when it is not loaded. */
-  lookup(name: string): ClassInfo | null {
-    const index = this.word(name) & PAYLOAD_MASK;
+  /** Whether a class word is an array type. */
+  isArray(word: number): boolean {
+    return this.kinds[word & PAYLOAD_MASK] === KIND_ARRAY;
+  }
+
+  /** The dimensions of a class word's array type; 0 when it is not one. */
+  dimensions(word: number): number {
+    return this.depths[word & PAYLOAD_MASK]!;
+  }
+
+  /** The class word of an array type's component when that is a class or an array; 0 when the word is no array or its component is primitive. */
+  component(word: number): number {
+    const index = word & PAYLOAD_MASK;
+    if (this.kinds[index] !== KIND_ARRAY) return 0;
+    const component = this.components[index]!;
+    return this.kinds[component] === KIND_PRIMITIVE ? 0 : TAG_CLASS | component;
+  }
+
+  /** The class word of the array type whose component is the class or array type of `word`. */
+  arrayOf(word: number): number {
+    return TAG_CLASS | this.arrayIndex(word & PAYLOAD_MASK);
+  }
+
+  /** The class word of the name the facts gave `info` under: its own entry, found without reading the name again. */
+  wordOf(info: ClassInfo): number {
+    let index = this.byInfo.get(info);
+    if (index === undefined) {
+      index = this.word(info.name) & PAYLOAD_MASK;
+      this.byInfo.set(info, index);
+    }
+    return TAG_CLASS | index;
+  }
+
+  /** The class the class word of a class or interface means; null, with `needed` set, when it is not loaded. */
+  info(word: number): ClassInfo | null {
+    const index = word & PAYLOAD_MASK;
     const had = this.infos[index]!;
     if (had !== null) return had;
+    const name = this.nameOf(word);
+    this.steps += name.length;
     const info = this.facts.lookup(name);
     if (info === 'unloaded') {
       this.needed ??= name;
@@ -139,13 +257,18 @@ export class ClassTable {
     this.infos[index] = info;
     return info;
   }
+
+  /** The class the name of a class or interface means; null, with `needed` set, when it is not loaded. */
+  lookup(name: string): ClassInfo | null {
+    return this.info(this.word(name));
+  }
 }
 
 /**
- * The nearest class both `a` and `b` are, as a name the table's loader gives that very class; null, with `needed` set,
- * when a class must be loaded first.
+ * The nearest class both `a` and `b` are, as the word the table's loader gives that very class; 0, with `needed`
+ * set, when a class must be loaded first.
  */
-function commonSuperclass(a: ClassInfo, b: ClassInfo, classes: ClassTable): string | null {
+function commonSuperclass(a: ClassInfo, b: ClassInfo, classes: ClassTable): number {
   let da = 0;
   let db = 0;
   for (let c: ClassInfo | null = a; c !== null; c = c.superclass) da++;
@@ -162,69 +285,70 @@ function commonSuperclass(a: ClassInfo, b: ClassInfo, classes: ClassTable): stri
   if (y === null) x = null;
   // the common class is named to the method's loader: a superclass that loader gives another class for is passed over
   for (; x !== null; x = x.superclass) {
-    if (x.name === OBJECT) return OBJECT;
-    const named = classes.lookup(x.name);
-    if (named === null) return null;
-    if (named === x) return x.name;
+    classes.steps++;
+    const word = classes.wordOf(x);
+    if (word === classes.object) return word;
+    const named = classes.info(word);
+    if (named === null) return 0;
+    if (named === x) return word;
   }
-  return OBJECT;
+  return classes.object;
 }
 
-/** The merge of two reference types by name; null, with `needed` set, when a class must be loaded first. */
-function mergeNames(a: string, b: string, classes: ClassTable): string | null {
+/** The merge of two different class words; 0, with `needed` set, when a class must be loaded first. */
+function mergeClasses(a: number, b: number, classes: ClassTable): number {
   classes.steps++;
   if (a === b) return a;
-  if (a === OBJECT || b === OBJECT) return OBJECT;
-  const aArray = isArrayName(a);
-  const bArray = isArrayName(b);
+  if (a === classes.object || b === classes.object) return classes.object;
+  const aArray = classes.isArray(a);
+  const bArray = classes.isArray(b);
   if (aArray && bArray) {
-    const ca = componentName(a);
-    const cb = componentName(b);
+    const ca = classes.component(a);
+    const cb = classes.component(b);
     // arrays of different primitives, or of a primitive and a reference, have only Object in common
-    if (ca === null || cb === null) return OBJECT;
-    const merged = mergeNames(ca, cb, classes);
-    return merged === null ? null : arrayName(merged);
+    if (ca === 0 || cb === 0) return classes.object;
+    // a dimension costs more than a step elsewhere: it is passed on the way in and again as the result is put together
+    classes.steps += ARRAY_LEVEL - 1;
+    const merged = mergeClasses(ca, cb, classes);
+    return merged === 0 ? 0 : classes.arrayOf(merged);
   }
-  if (aArray || bArray) return OBJECT;
-  const ia = classes.lookup(a);
-  if (ia === null) return null;
-  const ib = classes.lookup(b);
-  if (ib === null) return null;
+  if (aArray || bArray) return classes.object;
+  const ia = classes.info(a);
+  if (ia === null) return 0;
+  const ib = classes.info(b);
+  if (ib === null) return 0;
   if (ia === ib) return a;
-  // a value of an opaque class is null: the other side stays (of two opaque classes, one by a fixed order, so that
+  // a value of an opaque class is null: the other side stays (of two opaque classes, the one named first, so that
   // the merge gives the same answer whichever path came first)
   if (ia.opaque && ib.opaque) return a < b ? a : b;
   if (ia.opaque) return b;
   if (ib.opaque) return a;
-  if (ia.isInterface || ib.isInterface) return OBJECT;
+  if (ia.isInterface || ib.isInterface) return classes.object;
   return commonSuperclass(ia, ib, classes);
 }
 
 /**
  * The type of a slot where a path that has `a` in it meets one that has `b` (4.10.2.2): the same type stays; null
  * and a class give the class; two classes give their nearest common superclass (arrays by component; Object when
- * either is an interface; the other class when one is opaque); anything else, two different uninitialised objects and two different return
- * addresses included, gives T_TOP. When the answer needs a class that is not loaded, `classes.needed` names it and
- * the result means nothing.
+ * either is an interface; the other class when one is opaque); anything else, two different uninitialised objects
+ * and two different return addresses included, gives T_TOP. When the answer needs a class that is not loaded,
+ * `classes.needed` names it and the result means nothing.
  */
 export function mergeWord(a: number, b: number, classes: ClassTable): number {
   if (a === b) return a;
   const aClass = (a & TAG_MASK) === TAG_CLASS;
   const bClass = (b & TAG_MASK) === TAG_CLASS;
-  if (aClass && bClass) {
-    const merged = mergeNames(classes.nameOf(a), classes.nameOf(b), classes);
-    return merged === null ? T_TOP : classes.word(merged);
-  }
+  if (aClass && bClass) return mergeClasses(a, b, classes);
   if (a === T_NULL && bClass) return b;
   if (b === T_NULL && aClass) return a;
   return T_TOP;
 }
 
-/** Whether a value of the class or array type named `from` may be used as the loaded class or interface `to`. */
-function assignableToInfo(from: string, to: ClassInfo, classes: ClassTable): boolean | 'unloaded' {
+/** Whether a value of the class word `from` may be used as the loaded class or interface `to`. */
+function assignableToInfo(from: number, to: ClassInfo, classes: ClassTable): boolean | 'unloaded' {
   if (to.isInterface) return true;
-  if (isArrayName(from)) return false;
-  const fi = classes.lookup(from);
+  if (classes.isArray(from)) return false;
+  const fi = classes.info(from);
   if (fi === null) return 'unloaded';
   // a value of an opaque class is null; nothing else may enter a slot of an opaque class
   if (fi.opaque) return true;
@@ -237,39 +361,46 @@ function assignableToInfo(from: string, to: ClassInfo, classes: ClassTable): boo
 }
 
 /**
- * Whether a value of the class or array type named `from` may be used as the type named `to` (4.10.1.2): yes, with
- * nothing loaded, when the names are equal or `to` is Object; an array is assignable to an array by its component
- * (primitive components must be equal) and to no class but Object; otherwise `to` is looked up, and when it is an
- * interface the answer is yes; otherwise `from` is looked up, the answer is yes when it is opaque and no when only
- * `to` is, and otherwise its superclasses are walked. `unloaded`, with
- * `classes.needed` naming the class, when one of the two is not loaded.
+ * Whether a value of the class word `from` may be used as the type of the class word `to` (4.10.1.2): yes, with
+ * nothing loaded, when the two are the same type or `to` is Object; an array is assignable to an array by its
+ * component (primitive components must be equal) and to no class but Object; otherwise `to` is looked up, and when
+ * it is an interface the answer is yes; otherwise `from` is looked up, the answer is yes when it is opaque and no
+ * when only `to` is, and otherwise its superclasses are walked. `unloaded`, with `classes.needed` naming the class,
+ * when one of the two is not loaded.
  */
-export function assignableName(from: string, to: string, classes: ClassTable): boolean | 'unloaded' {
+export function assignableWord(from: number, to: number, classes: ClassTable): boolean | 'unloaded' {
   for (;;) {
-    if (from === to || to === OBJECT) return true;
-    if (!isArrayName(to)) break;
-    if (!isArrayName(from)) return false;
-    const cf = componentName(from);
-    const ct = componentName(to);
-    if (cf === null || ct === null) return false;
+    classes.steps++;
+    if (from === to || to === classes.object) return true;
+    if (!classes.isArray(to)) break;
+    if (!classes.isArray(from)) return false;
+    const cf = classes.component(from);
+    const ct = classes.component(to);
+    if (cf === 0 || ct === 0) return false;
+    classes.steps += ARRAY_LEVEL - 1;
     from = cf;
     to = ct;
   }
-  const ti = classes.lookup(to);
+  const ti = classes.info(to);
   if (ti === null) return 'unloaded';
   return assignableToInfo(from, ti, classes);
 }
 
+/** `assignableWord` for two types given by name. */
+export function assignableName(from: string, to: string, classes: ClassTable): boolean | 'unloaded' {
+  return assignableWord(classes.word(from), classes.word(to), classes);
+}
+
 /**
  * Whether a slot of type `from` may be used as the loaded class `to` (4.10.1.2): null always; a class by
- * assignableName's rules, with an interface target taken as Object; nothing else. `unloaded`, with `classes.needed`
+ * assignableWord's rules, with an interface target taken as Object; nothing else. `unloaded`, with `classes.needed`
  * naming the class, when the value's class must be loaded first.
  */
 export function assignable(from: number, to: ClassInfo, classes: ClassTable): boolean | 'unloaded' {
   if (from === T_NULL) return true;
   if ((from & TAG_MASK) !== TAG_CLASS) return false;
-  const name = classes.nameOf(from);
-  if (name === to.name || to.name === OBJECT) return true;
-  if (isArrayName(to.name)) return assignableName(name, to.name, classes);
-  return assignableToInfo(name, to, classes);
+  const target = classes.wordOf(to);
+  if (from === target || target === classes.object) return true;
+  if (classes.isArray(target)) return assignableWord(from, target, classes);
+  return assignableToInfo(from, to, classes);
 }

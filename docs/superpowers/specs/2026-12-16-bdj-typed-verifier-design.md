@@ -820,16 +820,32 @@ On 2026-12-16.
   `FRAME_BUDGET` bounds memory only. Both are now bounded:
   - A handler's entry takes the whole frame once after the frame changes as a whole, and after that only the locals
     stored to since. Stores under handlers cost stores x handlers: 1,000 x 1,000 x 1,000 takes 10 ms.
-  - **The work budget.** The flow counts its work: a word merged or copied, an exception table entry looked at and
-    a superclass stepped over count one each, an instruction eight. Past `WORK_BUDGET` = 16,777,216 the method is
-    refused as `unsupported` ("the method needs more work than the verifier does for one"), checked at every
-    instruction and inside any one instruction's merges. The largest count a class-library method needs is
-    **95,541** (a method of 17,954 bytes and 82 locals; the test pins it); the budget is **175 times** that. A
-    method that spends the whole budget takes 20 to 50 ms in Node on the Mac host, whichever route it takes:
-    stores under handlers at the format's limits (32,000 x 65,535 x 65,535) is refused after 36 ms; the shifted
-    chain is accepted at k = 250 in 8 ms and refused at k = 500, 1,000 and 2,000 after 17 ms each; 64,000 `nop`s
-    under 65,535 handlers is refused after 51 ms. The handlers covering an instruction are still found by walking
-    the table (counted); the superclass walk is not cached. Tests assert the count, not the clock.
+  - **The work budget.** The flow counts its work: a word merged, copied or scanned, an exception table entry
+    looked at, a superclass stepped over and a character of a name or descriptor read for the first time count one
+    each; a dimension of two array types passed counts three; an instruction eight. Past `WORK_BUDGET` =
+    16,777,216 the method is refused as `unsupported` ("the method needs more work than the verifier does for
+    one"), checked at every instruction and inside any one instruction's merges. The largest count a class-library
+    method needs is **95,783** (a method of 17,954 bytes and 82 locals; the test pins it); the budget is **175
+    times** that. Tests assert the count, not the clock.
+  - **Every operation costs what it counts.** The budget as first built left three kinds of work out, which the
+    second review measured: array types compared name by name (two names of 60,000 characters under 255
+    dimensions: 33 s accepted at 13% of the budget), merged name by name (1.2 ms a merge), and the scan `new`
+    makes of all of `max_locals` (6.6 s accepted at 19%). Now a type is a number: the table of a verification
+    reads a name once, an array type holds its component's number, and a constant's class, member and
+    descriptor types are kept by the constant's index, so no instruction, merge or check reads a name again;
+    the first reading is counted by its length, and `new` counts the slots it scans. Those three routes are now
+    refused at the budget after 34 ms, 46 ms and 13 ms. Verdicts, reasons, pcs and details are unchanged: no
+    difference from the build before on the 32,120 library methods, every method of the 233 corpus cases and
+    300,000 random methods.
+  - **Time at the full budget**, in Node on the Mac host, for the worst method of each kind of work found:
+    stores under 65,535 handlers 55 ms (the most found); merges of 255-dimension arrays of a 400-class chain 46 ms;
+    stores under 300 handlers 45 ms; assignability between 255-dimension arrays 34 ms; calls with a long chain's
+    receiver and arguments 20 ms; superclass walks of a 2,000-class chain 14 ms; `new` under 65,535 locals 13 ms.
+    The chain shifted through its locals is accepted at k = 250 in 9 ms and refused from k = 500 after 16 ms.
+    Outside the count and bounded by the method's size, each done once: the structural check (at its worst
+    28 ms: 21,000 calls naming a 63,503-character descriptor the check's cache holds under another string), the
+    scan for leaders, the exception table's ranges. `ClassFacts.lookup` and `protectedIn` are asked once a name
+    and once a member reference a method; what they cost is the facts' to bound.
   - `FRAME_BUDGET` is 4,194,304 words (16 MB) for one method: the number of leaders reached times
     (`max_locals` + `max_stack` + 2). It can refuse legitimate code with many branch targets and many slots (65,535
     locals allow 63 leaders; 1,000 locals and 1,000 stack slots allow 2,095).

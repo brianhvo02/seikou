@@ -440,6 +440,124 @@ describe('verifyCode: the work one method may cost', () => {
     }
   });
 
+  /** A loop whose head is followed once for each class of a chain of `k`, with `body` repeated `reps` times in it. */
+  const passes = (k: number, body: (cp: VerifyInput['cp'][number][]) => number[], reps: number, extra: Partial<VerifyInput>, more: Record<string, { superName?: string }> = {}): { input: VerifyInput; facts: HandFacts } => {
+    const hierarchy: Record<string, { superName?: string }> = { ...more };
+    const cp: VerifyInput['cp'][number][] = [null];
+    const code: number[] = [];
+    for (let i = 1; i <= k; i++) {
+      hierarchy[`p/A${i}`] = i === 1 ? {} : { superName: `p/A${i - 1}` };
+      cp.push({ tag: 'utf8', value: `p/A${i}` }, { tag: 'class', name: cp.length });
+      code.push(ACONST_NULL, CHECKCAST, (cp.length - 1) >> 8, (cp.length - 1) & 255, 0x3a, i + 1); // astore
+    }
+    const loop = code.length;
+    for (let i = k; i >= 2; i--) code.push(0x19, i, 0x3a, i + 1); // aload, astore
+    const once = body(cp);
+    for (let i = 0; i < reps; i++) code.push(...once);
+    const back = loop - code.length;
+    code.push(0xc8, (back >>> 24) & 255, (back >> 16) & 255, (back >> 8) & 255, back & 255); // goto_w
+    return { input: raw(code, { cp, maxLocals: k + 2, ...extra }), facts: handFacts(hierarchy) };
+  };
+  const utf8 = (cp: VerifyInput['cp'][number][], value: string): number => cp.push({ tag: 'utf8', value }) - 1;
+  /** `reps` stores of the method's argument, an array of `dims` dimensions of one class, into a static field of an array of its superclass. */
+  const arrayStores = (stem: string, dims: number, reps: number): { input: VerifyInput; facts: HandFacts } => {
+    const from = `${'['.repeat(dims)}L${stem}b;`;
+    const to = `${'['.repeat(dims)}L${stem}c;`;
+    return passes(8, (cp) => {
+      cp.push({ tag: 'class', name: utf8(cp, 'p/Me') });
+      const nat = cp.push({ tag: 'nat', name: utf8(cp, 'f'), desc: utf8(cp, to) }) - 1;
+      const field = cp.push({ tag: 'fieldref', cls: nat - 3, nat }) - 1;
+      return [ALOAD_0, 0xb3, field >> 8, field & 255]; // putstatic
+    }, reps, { desc: `(${from})V`, argSlots: 1 }, { [`${stem}c`]: {}, [`${stem}b`]: { superName: `${stem}c` } });
+  };
+  const LONG = `p/${'x'.repeat(60000)}`;
+
+  it('counts an array type\'s dimensions and reads a name once, however long it is', () => {
+    const count = (stem: string, reps: number): number => {
+      const { input, facts } = arrayStores(stem, 255, reps);
+      const r = verifyCodeCounted(input, facts);
+      expect(r.verdict.ok, `${stem.length} ${reps}`).toBe(true);
+      return r.work;
+    };
+    // what long names cost over short ones is the same for 50 stores a pass as for 500: they are read once
+    const few = count(LONG, 50) - count('p/x', 50);
+    const many = count(LONG, 500) - count('p/x', 500);
+    expect(few).toBe(many);
+    expect(few).toBeGreaterThan(60000);
+    expect(few).toBeLessThan(12 * 60000);
+    // and each store is counted by its 255 dimensions
+    expect(count('p/x', 500) - count('p/x', 50)).toBeGreaterThan(450 * 8 * 255);
+  });
+
+  it('refuses stores between array types of 255 dimensions over long names, within the budget', () => {
+    const { input, facts } = arrayStores(LONG, 255, 15000);
+    const r = verifyCodeCounted(input, facts);
+    expect(r.verdict).toMatchObject(overBudget);
+    expect(r.work).toBeGreaterThan(WORK_BUDGET);
+    expect(r.work).toBeLessThan(WORK_BUDGET * 1.05);
+  });
+
+  it('counts a merge of array types by their dimensions, not their names, and refuses many within the budget', () => {
+    /** `k` locals, each an array of `dims` dimensions of its own class of a chain of `k`, shifted one place each pass. */
+    const arrayChain = (k: number, dims: number, tail: string): { input: VerifyInput; facts: HandFacts } => {
+      const hierarchy: Record<string, { superName?: string }> = {};
+      const cp: VerifyInput['cp'][number][] = [null];
+      const code: number[] = [];
+      const wide = (op: number, i: number): void => void code.push(0xc4, op, i >> 8, i & 255);
+      for (let i = 1; i <= k; i++) {
+        hierarchy[`p/A${i}${tail}`] = i === 1 ? {} : { superName: `p/A${i - 1}${tail}` };
+        cp.push({ tag: 'utf8', value: `${'['.repeat(dims)}Lp/A${i}${tail};` }, { tag: 'class', name: cp.length });
+        code.push(ACONST_NULL, CHECKCAST, (cp.length - 1) >> 8, (cp.length - 1) & 255);
+        wide(0x3a, i);
+      }
+      const loop = code.length;
+      for (let i = k; i >= 2; i--) {
+        wide(0x19, i - 1);
+        wide(0x3a, i);
+      }
+      const back = loop - code.length;
+      code.push(0xc8, (back >>> 24) & 255, (back >> 16) & 255, (back >> 8) & 255, back & 255);
+      return { input: raw(code, { cp, maxLocals: k + 1 }), facts: handFacts(hierarchy) };
+    };
+    const work = (k: number, dims: number, tail: string): number => {
+      const { input, facts } = arrayChain(k, dims, tail);
+      const r = verifyCodeCounted(input, facts);
+      expect(r.verdict.ok, `${k} ${dims} ${tail.length}`).toBe(true);
+      return r.work;
+    };
+    // names 2,000 characters longer cost their reading and no more: the same for 255 dimensions as for 1
+    const tail = 'y'.repeat(2000);
+    const longer = work(30, 255, tail) - work(30, 255, '');
+    expect(longer).toBe(work(30, 1, tail) - work(30, 1, ''));
+    expect(longer).toBeLessThan(30 * 2000 * 12);
+    // more dimensions cost more, by the merges there are
+    expect(work(30, 255, '') - work(30, 1, '')).toBeGreaterThan(254 * 30 * 30);
+    const { input, facts } = arrayChain(400, 255, '');
+    const r = verifyCodeCounted(input, facts);
+    expect(r.verdict).toMatchObject(overBudget);
+    expect(r.work).toBeLessThan(WORK_BUDGET * 1.05);
+  });
+
+  it('counts the scan a new makes of the locals, and refuses many in a wide frame within the budget', () => {
+    const news = (maxLocals: number, reps: number): { input: VerifyInput; facts: HandFacts } =>
+      passes(8, (cp) => {
+        const made = cp.push({ tag: 'utf8', value: 'p/T' }, { tag: 'class', name: cp.length }) - 1;
+        return [NEW, made >> 8, made & 255, POP];
+      }, reps, { maxLocals }, { 'p/T': {} });
+    const narrow = news(16, 100);
+    const wide = news(4016, 100);
+    const a = verifyCodeCounted(narrow.input, narrow.facts);
+    const b = verifyCodeCounted(wide.input, wide.facts);
+    expect([a.verdict.ok, b.verdict.ok]).toEqual([true, true]);
+    // 100 scans of 4,000 more locals, each pass of the loop
+    expect(b.work - a.work).toBeGreaterThan(100 * 4000);
+    const most = news(65535, 15000);
+    const r = verifyCodeCounted(most.input, most.facts);
+    expect(r.verdict).toMatchObject(overBudget);
+    expect(r.work).toBeGreaterThan(WORK_BUDGET);
+    expect(r.work).toBeLessThan(WORK_BUDGET * 1.05);
+  });
+
   it('gives a handler the locals stored since it last had them, and no more', () => {
     // 0 iconst_0; 1 istore_1; 2 nop; 3 aconst_null; 4 astore_1; 5 nop; 6 return; 7 (handler) pop; 8 iload_1: the handler
     // covers the nop before the second store and the nop after it, so local 1 is an int on one path and null on another

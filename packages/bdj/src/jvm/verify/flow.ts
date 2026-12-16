@@ -47,17 +47,24 @@
  * method's size: a leader is followed again each time a slot of its frame moves up, and a slot can move as many times
  * as its class has superclasses, so a method of k locals holding a chain of k classes, shifted one place a pass,
  * costs k passes of k merges of k superclass steps; and every instruction a handler covers looks at every entry of
- * the exception table and merges into each covering handler what changed. So the flow counts its work (an
- * instruction, a word merged or copied, an exception table entry looked at, a superclass stepped over, each one
- * unit) and refuses the method as unsupported once the count passes WORK_BUDGET. An instruction a handler covers
- * merges into that handler's entry only the locals stored to since it last did, so stores under handlers cost the
- * stores times the handlers, not that times max_locals.
+ * the exception table and merges into each covering handler what changed. So the flow counts its work and refuses
+ * the method as unsupported once the count passes WORK_BUDGET. An instruction a handler covers merges into that
+ * handler's entry only the locals stored to since it last did, so stores under handlers cost the stores times the
+ * handlers, not that times max_locals.
+ *
+ * The count is a bound on time only while every operation costs what it counts, so nothing here does work that
+ * grows with a name's length or a frame's width without counting it. A constant is read once: its class word, its
+ * member and its descriptor's types are kept by the constant's index, and the reading is counted by the length of
+ * what is read. Types are compared and taken apart by number (state.ts), never by name. Whatever walks the locals
+ * (a merge, a constructor call's replacement, the scan at `new`) counts them. What is not counted is bounded by the
+ * method's own size, each done once: the structural check, the scan for leaders, the exception table's ranges and
+ * the arrays made for them.
  */
 
 import type { CpEntry } from '../classfile';
 import { OPCODE_LENGTH, checkStructure, returnOpcode } from '../native/code-check';
 import {
-  ClassTable, OBJECT, T_DOUBLE, T_DOUBLE2, T_FLOAT, T_INT, T_LONG, T_LONG2, T_NULL, T_TOP, T_UNINIT_THIS, arrayName, assignableName, componentName,
+  ClassTable, OBJECT, T_DOUBLE, T_DOUBLE2, T_FLOAT, T_INT, T_LONG, T_LONG2, T_NULL, T_TOP, T_UNINIT_THIS, assignableWord,
   isClassWord, isReturnWord, isUninitWord, mergeWord, uninitWord, wordPayload,
 } from './state';
 import type { ClassFacts, ClassInfo, VerifyInput, VerifyReason, VerifyVerdict } from './types';
@@ -66,10 +73,12 @@ import type { ClassFacts, ClassInfo, VerifyInput, VerifyReason, VerifyVerdict } 
 const FRAME_BUDGET = 1 << 22;
 
 /**
- * The most work the flow does for one method before it refuses it as `unsupported`: a word merged or copied, an
- * exception table entry looked at and a superclass stepped over each count one, an instruction INSTRUCTION_WORK. The
- * largest count any method of the class library needs is 95,541 (tests/bdj/verify-library.test.ts holds it); this is
- * 175 times that, and a method that spends all of it takes about 50 ms in Node on a desktop.
+ * The most work the flow does for one method before it refuses it as `unsupported`. A word merged, copied or
+ * scanned, an exception table entry looked at, a superclass stepped over and a character of a name or descriptor
+ * read for the first time each count one; a dimension of two array types passed counts three; an instruction
+ * INSTRUCTION_WORK. The largest count any method of the class library needs is 95,783
+ * (tests/bdj/verify-library.test.ts holds it); this is 175 times that. A method that spends all of it takes 13 to
+ * 55 ms in Node on a desktop by the kind of work, the most found being stores under 65,535 handlers.
  */
 export const WORK_BUDGET = 1 << 24;
 /** What one instruction counts for: it costs about as much as this many words merged. */
@@ -115,24 +124,24 @@ interface MethodTypes {
   readonly ret: number;
 }
 
-/** A field or method reference of the constant pool, read. */
+/** A field or method reference of the constant pool, read once. */
 interface Member {
-  /** The class the reference names. */
-  readonly cls: string;
+  /** The class word of the class the reference names. */
+  readonly cls: number;
   readonly name: string;
   readonly desc: string;
+  /** The constant that holds the descriptor: what its types are kept under. */
+  readonly descAt: number;
+  /** What the protected rule found for this reference: undefined until asked; true when the rule applies to it. */
+  guarded: boolean | undefined;
+  /** The class that declares the protected member, when `guarded`. */
+  declarer: ClassInfo | null;
 }
 
 /** Whether `w` is a value that takes one slot and may be moved alone: anything but a half of a long or double. */
 const single = (w: number): boolean => w !== T_LONG && w !== T_LONG2 && w !== T_DOUBLE && w !== T_DOUBLE2;
 /** Whether `w` is a reference of any kind: null, an object of a class, or one not yet initialised. */
 const anyReference = (w: number): boolean => w === T_NULL || w === T_UNINIT_THIS || isClassWord(w) || isUninitWord(w);
-/** The dimensions of an array type's descriptor. */
-function dimensions(name: string): number {
-  let d = 0;
-  while (name.charCodeAt(d) === 0x5b) d++;
-  return d;
-}
 /** Whether `name` is what a Class constant may hold: a class's internal name, or an array type's descriptor of at most 255 dimensions. */
 const validClassName = (name: string): boolean => (name.charCodeAt(0) === 0x5b ? /^\[{1,255}(?:[BCDFIJSZ]|L[^;[]+;)$/.test(name) : name.length > 0);
 /** The run-time package of a class by its name (everything up to the last slash). */
@@ -180,6 +189,10 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
   const n = code.length;
   const hooked = input.hookedGotos;
   const own = classes.word(className);
+  const OBJECT_WORD = classes.object;
+  const THROWABLE_WORD = classes.word(THROWABLE);
+  /** The class word of the superclass's name; 0 for Object. */
+  const above = superName === null ? 0 : classes.word(superName);
   const isConstructor = input.methodName === '<init>';
 
   /** The pc of the instruction being checked: where a refusal is reported. */
@@ -209,19 +222,37 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     const e = entry(i);
     return e.tag === 'utf8' ? e.value : fail('structure', `constant ${i} is not a name`);
   };
-  /** The name a Class constant holds: an internal name or an array type's descriptor. */
-  const classAt = (i: number): string => {
+  /*
+   * Each constant is read once: its class word, its member and its descriptor's types are kept by the constant's
+   * index, so an instruction that names one compares no name and parses nothing the second time. What the first
+   * reading costs is counted by the length of what it reads.
+   */
+  const classWords = new Int32Array(cp.length);
+  /** The class word of the name a Class constant holds: an internal name or an array type's descriptor. */
+  const classAt = (i: number): number => {
+    const had = i < classWords.length ? classWords[i]! : 0;
+    if (had !== 0) return had;
     const e = entry(i);
     if (e.tag !== 'class') return fail('structure', `constant ${i} is not a class`);
     const name = utf8At(e.name);
-    return validClassName(name) ? name : fail('structure', `constant ${i} names no class`);
+    spent.work += name.length;
+    if (!validClassName(name)) return fail('structure', `constant ${i} names no class`);
+    const word = classes.word(name);
+    classWords[i] = word;
+    return word;
   };
+  const members: (Member | undefined)[] = [];
   const memberAt = (i: number): Member => {
-    const e = entry(i);
-    if (e.tag !== 'fieldref' && e.tag !== 'methodref' && e.tag !== 'imethodref') return fail('structure', `constant ${i} is not a member reference`);
-    const nat = entry(e.nat);
-    if (nat.tag !== 'nat') return fail('structure', `constant ${e.nat} is not a name and type`);
-    return { cls: classAt(e.cls), name: utf8At(nat.name), desc: utf8At(nat.desc) };
+    let m = members[i];
+    if (m === undefined) {
+      const e = entry(i);
+      if (e.tag !== 'fieldref' && e.tag !== 'methodref' && e.tag !== 'imethodref') return fail('structure', `constant ${i} is not a member reference`);
+      const nat = entry(e.nat);
+      if (nat.tag !== 'nat') return fail('structure', `constant ${e.nat} is not a name and type`);
+      m = { cls: classAt(e.cls), name: utf8At(nat.name), desc: utf8At(nat.desc), descAt: nat.desc, guarded: undefined, declarer: null };
+      members[i] = m;
+    }
+    return m;
   };
 
   // ---- descriptors as types ----
@@ -261,20 +292,27 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         return fail('structure', 'a descriptor is malformed');
     }
   };
-  const fieldTypes = new Map<string, number>();
-  const fieldType = (d: string): number => {
-    let t = fieldTypes.get(d);
+  /** The type of the field descriptor the constant `at` holds. */
+  const fieldTypes: (number | undefined)[] = [];
+  const fieldType = (at: number): number => {
+    let t = fieldTypes[at];
     if (t === undefined) {
+      const d = utf8At(at);
+      spent.work += d.length;
       t = typeAt(d, 0);
       if (typeEnd !== d.length) fail('structure', 'a field descriptor is malformed');
-      fieldTypes.set(d, t);
+      fieldTypes[at] = t;
     }
     return t;
   };
-  const methodTypesBy = new Map<string, MethodTypes>();
-  const methodTypes = (d: string): MethodTypes => {
-    let t = methodTypesBy.get(d);
+  /** The types of the method descriptor the constant `at` holds; the method's own descriptor is kept under -1. */
+  const methodTypesBy: (MethodTypes | undefined)[] = [];
+  let ownTypes: MethodTypes | undefined;
+  const methodTypes = (at: number): MethodTypes => {
+    let t = at < 0 ? ownTypes : methodTypesBy[at];
     if (t === undefined) {
+      const d = at < 0 ? input.desc : utf8At(at);
+      spent.work += d.length;
       if (d.charCodeAt(0) !== 0x28) fail('structure', 'a method descriptor is malformed');
       const args: number[] = [];
       let i = 1;
@@ -289,7 +327,8 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         if (typeEnd !== d.length) fail('structure', 'a method descriptor is malformed');
       }
       t = { args, ret };
-      methodTypesBy.set(d, t);
+      if (at < 0) ownTypes = t;
+      else methodTypesBy[at] = t;
     }
     return t;
   };
@@ -357,19 +396,19 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
   const popAnyRef = (): void => {
     if (!anyReference(pop())) fail('wrong-type', 'a reference is needed');
   };
-  /** Holds the reference `w` to be usable as the type named `to`. */
-  const needAssignable = (w: number, to: string, reason: VerifyReason = 'not-assignable'): void => {
+  /** Holds the reference `w` to be usable as the type of the class word `to`. */
+  const needAssignable = (w: number, to: number, reason: VerifyReason = 'not-assignable'): void => {
     if (w === T_NULL) return;
-    const r = assignableName(classes.nameOf(w), to, classes);
+    const r = assignableWord(w, to, classes);
     if (r === 'unloaded') load();
-    if (r === false) fail(reason, `${classes.nameOf(w)} is not a ${to}`);
+    if (r === false) fail(reason, `${classes.nameOf(w)} is not a ${classes.nameOf(to)}`);
   };
   const popTyped = (t: number): void => {
     if (t === T_INT) popInt();
     else if (t === T_FLOAT) popFloat();
     else if (t === T_LONG) popLong();
     else if (t === T_DOUBLE) popDouble();
-    else needAssignable(popRef(), classes.nameOf(t));
+    else needAssignable(popRef(), t);
   };
 
   const local = (i: number, slots: number): void => {
@@ -455,7 +494,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
 
   // ---- the method's own types, and its first frame ----
 
-  const types = methodTypes(input.desc);
+  const types = methodTypes(-1);
   const returns = returnOpcode(input.desc);
   {
     let at = 0;
@@ -479,41 +518,61 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
 
   // ---- the superclasses of the method's class, for the protected rule ----
 
-  let chain: Map<string, ClassInfo> | null = null;
-  /** The proper superclasses of the method's class, by name. */
-  const superclasses = (): Map<string, ClassInfo> => {
+  let chain: Map<number, ClassInfo> | null = null;
+  /** The proper superclasses of the method's class, by the class word of each one's name. */
+  const superclasses = (): Map<number, ClassInfo> => {
     if (chain === null) {
       chain = new Map();
       if (superName !== null) {
-        const me = classes.lookup(className) ?? load();
-        for (let c = me.superclass; c !== null; c = c.superclass) if (!chain.has(c.name)) chain.set(c.name, c);
+        const me = classes.info(own) ?? load();
+        for (let c = me.superclass; c !== null; c = c.superclass) {
+          const word = classes.wordOf(c);
+          if (!chain.has(word)) chain.set(word, c);
+          budget();
+        }
       }
     }
     return chain;
   };
+  const ownPackage = packageOf(className);
   /**
-   * The protected rule (4.10.1.8) for a member referenced through class `cls` and used on `target`: when `cls` is a
-   * superclass of the method's class and the member resolves to a protected one declared in another run-time package,
-   * `target` must be of the method's class. Every other case is left to the access check at resolution. A package is
-   * told by the class's name.
+   * The protected rule (4.10.1.8) for the member `ref` names, used on `target`: when the reference's class is a
+   * superclass of the method's class and the member resolves to a protected one declared in another run-time
+   * package, `target` must be of the method's class. Every other case is left to the access check at resolution. A
+   * package is told by the class's name. Whether the rule applies to a reference is found once and kept with it.
    */
-  const protectedRule = (cls: string, name: string, desc: string, field: boolean, target: number): void => {
-    if (cls === className || superName === null) return;
-    // a class right under Object has no other superclass to name
-    if (superName === OBJECT && cls !== OBJECT) return;
-    const above = superclasses().get(cls);
-    if (above === undefined) return;
-    // the name must mean that very superclass to the method's loader
-    const named = classes.lookup(cls) ?? load();
-    if (named !== above) return;
-    const declarer = facts.protectedIn(named, name, desc, field);
-    if (declarer === null || packageOf(declarer.name) === packageOf(className) || target === T_NULL) return;
-    const of = classes.nameOf(target);
+  const protectedRule = (ref: Member, field: boolean, target: number): void => {
+    if (ref.guarded === undefined) {
+      const cls = ref.cls;
+      ref.guarded = false;
+      if (cls === own || superName === null) return;
+      // a class right under Object has no other superclass to name
+      if (above === OBJECT_WORD && cls !== OBJECT_WORD) return;
+      ref.guarded = undefined;
+      const up = superclasses().get(cls);
+      if (up !== undefined) {
+        // the name must mean that very superclass to the method's loader
+        const named = classes.info(cls) ?? load();
+        if (named === up) {
+          const declarer = facts.protectedIn(named, ref.name, ref.desc, field);
+          if (declarer !== null) {
+            spent.work += declarer.name.length;
+            if (packageOf(declarer.name) !== ownPackage) {
+              ref.declarer = declarer;
+              ref.guarded = true;
+            }
+          }
+        }
+      }
+      ref.guarded ??= false;
+    }
+    if (!ref.guarded || target === T_NULL) return;
+    const declarer = ref.declarer!;
     // an array's clone is public, though it is found as Object's protected one
-    if (!field && of.charCodeAt(0) === 0x5b && name === 'clone' && desc === '()Ljava/lang/Object;' && declarer.name === OBJECT) return;
-    const r = assignableName(of, className, classes);
+    if (!field && classes.isArray(target) && ref.name === 'clone' && ref.desc === '()Ljava/lang/Object;' && declarer.name === OBJECT) return;
+    const r = assignableWord(target, own, classes);
     if (r === 'unloaded') load();
-    if (r === false) fail('protected', `a protected member of ${declarer.name} is used on ${of}, which is not a ${className}`);
+    if (r === false) fail('protected', `a protected member of ${declarer.name} is used on ${classes.nameOf(target)}, which is not a ${className}`);
   };
 
   // ---- the frames kept at leaders ----
@@ -622,15 +681,15 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     for (let i = 0; i < handlers.length; i++) {
       const h = handlers[i]!;
       pc = h.handlerPc;
-      let name = THROWABLE;
+      let caughtWord = THROWABLE_WORD;
       if (h.catchType !== 0) {
-        name = classAt(h.catchType);
-        const r = assignableName(name, THROWABLE, classes);
+        caughtWord = classAt(h.catchType);
+        const r = assignableWord(caughtWord, THROWABLE_WORD, classes);
         if (r === 'unloaded') load();
-        if (r === false) fail('handler-type', `the catch type ${name} is not a Throwable`);
+        if (r === false) fail('handler-type', `the catch type ${classes.nameOf(caughtWord)} is not a Throwable`);
         budget();
       }
-      catches[i] = classes.word(name);
+      catches[i] = caughtWord;
       starts[h.handlerPc]! |= LEADER;
       edges[h.startPc]!++;
       edges[h.endPc]!--;
@@ -738,9 +797,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       if (op === 0x32) {
         if (array === T_NULL) push(T_NULL);
         else {
-          const component = componentName(classes.nameOf(array));
-          if (classes.nameOf(array).charCodeAt(0) !== 0x5b || component === null) fail('not-assignable', `${classes.nameOf(array)} is not an array of references`);
-          push(classes.word(component!));
+          const component = classes.component(array);
+          if (component === 0) fail('not-assignable', `${classes.nameOf(array)} is not an array of references`);
+          push(component);
         }
       } else {
         arrayOf(array, op - 0x2e);
@@ -754,10 +813,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         popRef();
         popInt();
         const array = popRef();
-        if (array !== T_NULL) {
-          const of = classes.nameOf(array);
-          if (of.charCodeAt(0) !== 0x5b || componentName(of) === null) fail('not-assignable', `${of} is not an array of references`);
-        }
+        if (array !== T_NULL && classes.component(array) === 0) fail('not-assignable', `${classes.nameOf(array)} is not an array of references`);
       } else {
         popTyped(ARRAY_VALUE[op - 0x4f]!);
         popInt();
@@ -853,37 +909,37 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       }
       case 0xac: case 0xad: case 0xae: case 0xaf: case 0xb0: case 0xb1: { // the returns
         if (op !== returns) fail('return-kind', 'a return of another kind than the method\'s descriptor');
-        if (op === 0xb0) needAssignable(popRef(), classes.nameOf(types.ret), 'return-type');
+        if (op === 0xb0) needAssignable(popRef(), types.ret, 'return-type');
         else if (op !== 0xb1) popTyped(types.ret);
         if (thisInit === 0) fail('constructor', 'a constructor returns before it called a constructor of its class or superclass');
         return -1;
       }
       case 0xb2: // getstatic
-        pushTyped(fieldType(memberAt(u2(at + 1)).desc));
+        pushTyped(fieldType(memberAt(u2(at + 1)).descAt));
         return at + 3;
       case 0xb3: // putstatic
-        popTyped(fieldType(memberAt(u2(at + 1)).desc));
+        popTyped(fieldType(memberAt(u2(at + 1)).descAt));
         return at + 3;
       case 0xb4: { // getfield
         const ref = memberAt(u2(at + 1));
-        const t = fieldType(ref.desc);
+        const t = fieldType(ref.descAt);
         const target = popRef();
         needAssignable(target, ref.cls);
-        protectedRule(ref.cls, ref.name, ref.desc, true, target);
+        protectedRule(ref, true, target);
         pushTyped(t);
         return at + 3;
       }
       case 0xb5: { // putfield
         const ref = memberAt(u2(at + 1));
-        popTyped(fieldType(ref.desc));
+        popTyped(fieldType(ref.descAt));
         const target = pop();
         if (target === T_UNINIT_THIS) {
           // a constructor may set a field of its own class before it calls another constructor
-          if (ref.cls !== className) fail('constructor', 'a field of another class is set on this before a constructor was called on it');
+          if (ref.cls !== own) fail('constructor', 'a field of another class is set on this before a constructor was called on it');
         } else {
           initialised(target);
           needAssignable(target, ref.cls);
-          protectedRule(ref.cls, ref.name, ref.desc, true, target);
+          protectedRule(ref, true, target);
         }
         return at + 3;
       }
@@ -895,14 +951,16 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         if (e.tag !== 'indy') return fail('structure', 'invokedynamic names no call site');
         const nat = entry(e.nat);
         if (nat.tag !== 'nat') return fail('structure', 'invokedynamic names no name and type');
-        const sig = methodTypes(utf8At(nat.desc));
+        const sig = methodTypes(nat.desc);
+        spent.work += sig.args.length;
         for (let i = sig.args.length - 1; i >= 0; i--) popTyped(sig.args[i]!);
         if (sig.ret !== VOID) pushTyped(sig.ret);
         return at + 5;
       }
       case 0xbb: { // new
-        if (classAt(u2(at + 1)).charCodeAt(0) === 0x5b) fail('wrong-type', 'new of an array type');
+        if (classes.isArray(classAt(u2(at + 1)))) fail('wrong-type', 'new of an array type');
         const made = uninitWord(at);
+        spent.work += maxLocals + sp;
         // no slot can hold this type here (see the top of the file); kept so that the proof is not all that stands
         for (let i = 0; i < sp; i++) if (stack[i] === made) fail('uninitialised', 'an object of this new is still on the stack');
         for (let i = 0; i < maxLocals; i++) if (locals[i] === made) setLocal(i, T_TOP);
@@ -915,23 +973,23 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         return at + 2;
       case 0xbd: { // anewarray
         popInt();
-        const name = arrayName(classAt(u2(at + 1)));
-        if (dimensions(name) > 255) fail('structure', 'an array type of more than 255 dimensions');
-        push(classes.word(name));
+        const array = classes.arrayOf(classAt(u2(at + 1)));
+        if (classes.dimensions(array) > 255) fail('structure', 'an array type of more than 255 dimensions');
+        push(array);
         return at + 3;
       }
       case 0xbe: { // arraylength
         const array = popRef();
-        if (array !== T_NULL && classes.nameOf(array).charCodeAt(0) !== 0x5b) fail('not-assignable', `${classes.nameOf(array)} is not an array`);
+        if (array !== T_NULL && !classes.isArray(array)) fail('not-assignable', `${classes.nameOf(array)} is not an array`);
         push(T_INT);
         return at + 1;
       }
       case 0xbf: // athrow
-        needAssignable(popRef(), THROWABLE);
+        needAssignable(popRef(), THROWABLE_WORD);
         return -1;
       case 0xc0: // checkcast
         popRef();
-        push(classes.word(classAt(u2(at + 1))));
+        push(classAt(u2(at + 1)));
         return at + 3;
       case 0xc1: // instanceof
         popRef();
@@ -956,11 +1014,12 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         return at + 4;
       }
       case 0xc5: { // multianewarray
-        const name = classAt(u2(at + 1));
+        const array = classAt(u2(at + 1));
         const count = code[at + 3]!;
-        if (count === 0 || dimensions(name) < count) fail('wrong-type', `multianewarray of ${count} dimensions of ${name}`);
+        if (count === 0 || classes.dimensions(array) < count) fail('wrong-type', `multianewarray of ${count} dimensions of ${classes.nameOf(array)}`);
+        spent.work += count;
         for (let i = 0; i < count; i++) popInt();
-        push(classes.word(name));
+        push(array);
         return at + 4;
       }
       case 0xc6: case 0xc7: // ifnull, ifnonnull
@@ -975,9 +1034,8 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
   /** Holds the reference `array` to be null or the primitive array type of load or store `kind`. */
   const arrayOf = (array: number, kind: number): void => {
     if (array === T_NULL) return;
-    const of = classes.nameOf(array);
     // baload and bastore take a boolean array too
-    if (of !== ARRAY_OF[kind] && !(kind === 5 && of === '[Z')) fail('not-assignable', `${of} is not ${ARRAY_OF[kind]}`);
+    if (array !== classes.word(ARRAY_OF[kind]!) && !(kind === 5 && array === classes.word('[Z'))) fail('not-assignable', `${classes.nameOf(array)} is not ${ARRAY_OF[kind]}`);
   };
 
   /** pop (0x57) to swap (0x5f): values are moved whole, whatever they are. */
@@ -1074,7 +1132,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
 
   /** invokevirtual (0xb6), invokespecial, invokestatic and invokeinterface (0xb9) of the method `ref` names. */
   const invoke = (op: number, ref: Member): void => {
-    const sig = methodTypes(ref.desc);
+    const sig = methodTypes(ref.descAt);
     const init = ref.name === '<init>';
     // only invokespecial calls a constructor, and nothing calls a class initialiser (4.9.1)
     if (ref.name.charCodeAt(0) === 0x3c && !(op === 0xb7 && init)) fail('constructor', `${ref.name} is called by an instruction that may not`);
@@ -1083,7 +1141,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     if (op === 0xb6) {
       const target = popRef();
       needAssignable(target, ref.cls);
-      protectedRule(ref.cls, ref.name, ref.desc, false, target);
+      protectedRule(ref, false, target);
     } else if (op === 0xb9) {
       // an interface is Object to the verifier: any object may be the receiver
       popRef();
@@ -1092,15 +1150,14 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         if (sig.ret !== VOID) fail('constructor', 'a constructor that returns a value');
         const target = pop();
         if (target === T_UNINIT_THIS) {
-          if (ref.cls !== className && ref.cls !== superName) fail('constructor', `this is initialised by a constructor of ${ref.cls}`);
+          if (ref.cls !== own && ref.cls !== above) fail('constructor', `this is initialised by a constructor of ${classes.nameOf(ref.cls)}`);
           replaceAll(T_UNINIT_THIS, own);
           thisInit = 1;
         } else if (isUninitWord(target)) {
-          const made = classAt(u2(wordPayload(target) + 1));
-          if (made !== ref.cls) fail('uninitialised', `a new ${made} is initialised by a constructor of ${ref.cls}`);
-          const word = classes.word(made);
+          const word = classAt(u2(wordPayload(target) + 1));
+          if (word !== ref.cls) fail('uninitialised', `a new ${classes.nameOf(word)} is initialised by a constructor of ${classes.nameOf(ref.cls)}`);
           replaceAll(target, word);
-          protectedRule(ref.cls, ref.name, ref.desc, false, word);
+          protectedRule(ref, false, word);
         } else if (target === T_NULL || isClassWord(target)) {
           fail('uninitialised', 'a constructor is called on an object that is already initialised');
         } else {
@@ -1108,7 +1165,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         }
       } else {
         // a method of the class itself or of a superclass, on an object of the class itself (4.10.1.9)
-        needAssignable(popRef(), className);
+        needAssignable(popRef(), own);
         needAssignable(own, ref.cls);
       }
     }
