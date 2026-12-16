@@ -9,7 +9,7 @@ import type {
   UnsortedSuggestion,
 } from '@seikou/nas/nas-api';
 import { bestDynamicRange } from '@seikou/nas/dynamic-range';
-import { anyFilter, namesLanguage, offerMatches, type OfferFilters, type TitleOffer } from '@seikou/nas/offers';
+import { anyFilter, editionOffer, offerMatches, type OfferFilters, type TitleOffer } from '@seikou/nas/offers';
 import type { DiscDbHit } from './discdb';
 import { discEpisodeCount, foundEpisodeCount, guessEpisodes } from './episodes';
 import type { EpisodeShare } from './episodes';
@@ -140,7 +140,12 @@ export interface CatalogueInput {
   readonly firstSeen: (discId: string) => number;
   /** The edition key the viewer picked for a title, else null: a season holding it shows it instead of the preferred one. */
   readonly editionPick?: (titleId: string) => string | null;
-  /** Filters a title's detail was asked with: each of its seasons shows its first matching edition when the one it would show does not match, and every edition says whether it matches. */
+  /**
+   * Filters a title's detail was asked with: each of its seasons shows its first matching edition when the one it
+   * would show does not match, and every edition says whether it matches. A whole build for them, to compare
+   * `withEditionFilters` with: the server makes a filtered detail from the built catalogue instead.
+   * @internal
+   */
   readonly editionFilters?: (titleId: string) => OfferFilters | null;
   /**
    * False builds every season as one set, as before editions were sorted: for comparing the two. Default true.
@@ -1450,19 +1455,36 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   };
 }
 
+/**
+ * A title's detail as asked for with `filters`, made from the detail the person gets without them (the shared one, or
+ * the one built with their pick) and the season parts of the catalogue it came from (`part`, `Catalogue.seasonEdition`
+ * for the title): in each season that lists editions, every edition says whether it matches (by `editionOffer`, as a
+ * title's offers are made), and when the shown edition does not match the first matching one in the list is shown,
+ * with its discs, episodes and extras. Equal to the detail a build with `editionFilters` gives, with no build. With no
+ * filter set the detail comes back as it is; it is never changed in place.
+ */
+export function withEditionFilters(
+  detail: TitleDetail, filters: OfferFilters, part: (seasonId: string, key: string) => SeasonEdition | null,
+): TitleDetail {
+  if (!anyFilter(filters)) return detail;
+  const seasons = detail.seasons.map((s): SeasonDetail => {
+    if (s.editions.length === 0) return s;
+    const matching = new Set(s.editions.filter((ed) => offerMatches(editionOffer(ed), filters)).map((ed) => ed.key));
+    const current = s.editions.find((ed) => ed.shown)?.key;
+    const wanted = current !== undefined && matching.has(current) ? current : (s.editions.find((ed) => matching.has(ed.key))?.key ?? current);
+    const swapped = wanted !== current && wanted !== undefined ? part(s.id, wanted) : null;
+    const shown = swapped !== null ? wanted : current;
+    const editions = s.editions.map((ed): EditionSummary => ({ ...ed, shown: ed.key === shown, matches: matching.has(ed.key) }));
+    return swapped !== null ? { ...s, discs: swapped.discs, episodes: swapped.episodes, extras: swapped.extras, editions } : { ...s, editions };
+  });
+  return { ...detail, seasons };
+}
+
 /** Editions in the order they formed: first seen, then key. */
 const byFirstSeen = (a: Edition, b: Edition): number => a.firstSeen - b.firstSeen || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
 /** Codes that name no language. */
 const NO_LANGUAGE = new Set(['und', 'zxx', 'mis', 'mul']);
-
-/**
- * An edition's facts for the library's filters: its audio and subtitle codes, those that name no language left out,
- * and its country. A title's offers and a filtered detail's `matches` both read an edition through this.
- */
-function editionOffer(ed: Edition): TitleOffer {
-  return { audio: ed.languages.audio.filter(namesLanguage), subtitles: ed.languages.subtitles.filter(namesLanguage), country: ed.region };
-}
 
 /** An edition's region for the preferred-edition rule: its own, else Japan for Japanese audio only, US for English audio. */
 function preferenceRegion(ed: Edition): string | null {

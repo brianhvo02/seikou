@@ -16,10 +16,17 @@ import type { EncodeTitle } from '@seikou/nas/encode-title';
 import type { AnilistPlace, AnilistSeasons, TitleDetail } from '@seikou/nas/nas-api';
 import type { TmdbSeason, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import { buildEncodeCatalogue } from '@seikou/titles/encode-catalogue';
-import { anilistSeries } from '@seikou/titles/catalogue';
+import { anilistSeries, buildCatalogue } from '@seikou/titles/catalogue';
 import { encodeCatalogueOf } from '../routes/encodes';
 import type { EncodeIndex } from '../encodes/index-store';
 import { displayTitles } from '@seikou/titles/series-split';
+
+// every catalogue build the service makes, counted
+vi.mock('@seikou/titles/catalogue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@seikou/titles/catalogue')>();
+  return { ...actual, buildCatalogue: vi.fn(actual.buildCatalogue) };
+});
+const buildCatalogueSpy = vi.mocked(buildCatalogue);
 
 // Every title and path here is made up (ruling R4).
 
@@ -2043,8 +2050,7 @@ describe('TitleService editions', () => {
       const filtered = s.titleDetail('anilist:990', {}, { country: 'US' })!;
       expect(marks(filtered)).toEqual([['kite-a', false, false], ['kite-b', true, true]]);
       expect(filtered.seasons[0]!.discs).toHaveLength(3);
-      // answered from the cache the second time
-      expect(s.titleDetail('anilist:990', {}, { country: 'US' })).toBe(filtered);
+      expect(s.titleDetail('anilist:990', {}, { country: 'US' })).toEqual(filtered);
       // the next unfiltered call, and one with no filter set, answer exactly as before
       expect(s.titleDetail('anilist:990', {})).toEqual(shared);
       expect(s.titleDetail('anilist:990', {}, {})).toEqual(shared);
@@ -2056,18 +2062,19 @@ describe('TitleService editions', () => {
       s.close();
     });
 
-    it('keeps its cache within its bound', async () => {
+    it('builds no catalogue and keeps no detail of its own', async () => {
       const s = await regional();
-      const first = s.titleDetail('anilist:990', {}, { country: 'US' })!;
-      // sixteen more filtered details push the first one out
-      const countries = Array.from({ length: 16 }, (_, i) => `X${String.fromCharCode(65 + i)}`);
-      const built = countries.map((country) => s.titleDetail('anilist:990', {}, { country })!);
-      expect(s.titleDetail('anilist:990', {}, { country: countries.at(-1)! })).toBe(built.at(-1));
-      const again = s.titleDetail('anilist:990', {}, { country: 'US' })!;
-      expect(again).not.toBe(first);
-      expect(again).toEqual(first);
-      // the oldest left in turn
-      expect(s.titleDetail('anilist:990', {}, { country: countries[0]! })).not.toBe(built[0]);
+      const before = buildCatalogueSpy.mock.calls.length;
+      const picked = s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })!;
+      const builds = buildCatalogueSpy.mock.calls.length;
+      // the pick is built, so the count sees builds
+      expect(builds).toBe(before + 1);
+      const countries = Array.from({ length: 26 }, (_, i) => `X${String.fromCharCode(65 + i)}`);
+      for (const country of [...countries, 'US', 'JP']) s.titleDetail('anilist:990', {}, { country });
+      expect(marks(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' }, { country: 'JP' })!)).toEqual([['kite-a', true, true], ['kite-b', false, false]]);
+      expect(buildCatalogueSpy.mock.calls.length).toBe(builds);
+      // the picked detail is still the cached one: filtered requests never push it out
+      expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).toBe(picked);
       s.close();
     });
   });

@@ -49,6 +49,19 @@ export function offerMatches(offer: TitleOffer, filters: OfferFilters): boolean 
 }
 
 /**
+ * An edition's facts for the filters: its audio and subtitle codes, those that name no language left out, and its
+ * region as the country. Takes the catalogue's edition or the `EditionSummary` built from it, which carry the same
+ * facts, so a title's offers and a detail's `matches` read an edition one way.
+ * @internal
+ */
+export function editionOffer(edition: {
+  readonly region: string | null;
+  readonly languages: { readonly audio: readonly string[]; readonly subtitles: readonly string[] };
+}): TitleOffer {
+  return { audio: edition.languages.audio.filter(namesLanguage), subtitles: edition.languages.subtitles.filter(namesLanguage), country: edition.region };
+}
+
+/**
  * Whether any of the filters is set.
  * @internal
  */

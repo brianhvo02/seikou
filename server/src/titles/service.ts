@@ -15,12 +15,12 @@ import { nasTitleId } from '@seikou/nas/encode-title';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
 import type { EncodeNames } from '@seikou/titles/encode-catalogue';
 import { normalizeTitle } from '@seikou/nas/title-text';
-import { anyFilter, type OfferFilters } from '@seikou/nas/offers';
+import type { OfferFilters } from '@seikou/nas/offers';
 import { isCode, replaceAtomically } from '@seikou/titles/atomic-json';
 import type { LibraryRoot } from '../config';
 import type { Library } from '../library';
 import type { ArtCache } from '@seikou/titles/art';
-import { anilistSeries, artIdOf, buildCatalogue, byDiscPath, isAnilistTv, musicGroupOf } from '@seikou/titles/catalogue';
+import { anilistSeries, artIdOf, buildCatalogue, byDiscPath, isAnilistTv, musicGroupOf, withEditionFilters } from '@seikou/titles/catalogue';
 import type { Catalogue, CatalogueInput, FolderCover, Series } from '@seikou/titles/catalogue';
 import { completeChain, hasPlainSeasons, labelledChain, seasonLabels, seriesLinks, shiftable } from '@seikou/titles/season-labels';
 import type { SeasonLabel, TmdbSeasonIndex } from '@seikou/titles/season-labels';
@@ -58,7 +58,7 @@ const REFRESH_MS = 30 * DAY_MS;
 const SEARCH_CACHE_MS = 30 * DAY_MS;
 /** How often the timer checks whether a retry or refresh is due. */
 const TICK_MS = DAY_MS;
-/** The most title details built with a viewer's edition pick or filters kept between rebuilds (`TitleService.titleDetail`). */
+/** The most title details built with a viewer's edition pick kept between rebuilds (`TitleService.titleDetail`). */
 const MAX_PICK_BUILDS = 16;
 /** Entries loaded per PREQUEL/SEQUEL chain, at most, so a long franchise can't make one disc fetch without end; it is also the place a TMDB entry takes in the encodes' walk order (the last). */
 const MAX_CHAIN_ENTRIES = 30;
@@ -1502,30 +1502,31 @@ export class TitleService {
   /**
    * A title's detail as one viewer sees it: with `picks` (title id to edition key, the person's player settings) naming
    * an edition one of its seasons holds and doesn't already show, the seasons holding it show it; else the shared
-   * detail. With `filters` set (`anyFilter`), every edition of a season that lists editions says whether it matches
-   * them, and a season whose shown edition does not match shows its first matching one; nothing is saved. Such a
-   * detail comes from a build with that one pick and those filters, made on first use and kept until the next rebuild
-   * (at most `MAX_PICK_BUILDS`), so the shared catalogue, other viewers and the fansub units never see a pick or a filter.
+   * detail. Such a detail comes from a build with that one pick, made on first use and kept until the next rebuild (at
+   * most `MAX_PICK_BUILDS`), so the shared catalogue, other viewers and the fansub units never see a pick. With
+   * `filters` set, that detail is then marked and its seasons moved to a matching edition by `withEditionFilters`, from
+   * the built catalogue's season parts: no build, nothing cached, nothing saved.
    */
   titleDetail(titleId: string, picks: Readonly<Record<string, string>>, filters?: OfferFilters): TitleDetail | null {
     const shared = this.built.detail(titleId);
     if (!shared || !this.input) return shared;
     const id = shared.title.id;
+    const built = this.built;
+    const detail = this.pickedDetail(shared, picks);
+    return detail !== null && filters !== undefined ? withEditionFilters(detail, filters, (seasonId, key) => built.seasonEdition(id, seasonId, key)) : detail;
+  }
+
+  /** `shared`, or the detail built with the person's pick of an edition it doesn't already show (`titleDetail`). */
+  private pickedDetail(shared: TitleDetail, picks: Readonly<Record<string, string>>): TitleDetail | null {
+    const id = shared.title.id;
     // a pick by any key of an edition (an edition tag that joined it) names it, read in each season on its own: one
     // tag can join an edition in one season and be an edition of its own in another
     const pick = Object.hasOwn(picks, id) ? picks[id]! : null;
     const built = this.built;
-    const picked = pick !== null && shared.seasons.some((s) => s.editions.some((e) => e.key === built.editionKey(id, s.id, pick) && !e.shown));
-    // filters mark editions, so they need a build only where a season lists them
-    const filtered = filters !== undefined && anyFilter(filters) && shared.seasons.some((s) => s.editions.length > 0) ? filters : null;
-    if (!picked && filtered === null) return shared;
-    const cacheKey = [id, picked ? pick : '', filtered?.audio ?? '', filtered?.subtitles ?? '', filtered?.country ?? ''].join('\n');
+    if (pick === null || !this.input || !shared.seasons.some((s) => s.editions.some((e) => e.key === built.editionKey(id, s.id, pick) && !e.shown))) return shared;
+    const cacheKey = `${id}\n${pick}`;
     if (this.pickBuilds.has(cacheKey)) return this.pickBuilds.get(cacheKey)!;
-    const detail = buildCatalogue({
-      ...this.input,
-      ...(picked ? { editionPick: (t: string) => (t === id ? pick : null) } : {}),
-      ...(filtered !== null ? { editionFilters: (t: string) => (t === id ? filtered : null) } : {}),
-    }).detail(id);
+    const detail = buildCatalogue({ ...this.input, editionPick: (t) => (t === id ? pick : null) }).detail(id);
     this.pickBuilds.set(cacheKey, detail);
     while (this.pickBuilds.size > MAX_PICK_BUILDS) this.pickBuilds.delete(this.pickBuilds.keys().next().value!);
     return detail;

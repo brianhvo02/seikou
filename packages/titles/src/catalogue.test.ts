@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { OwnerChoice, OwnTitle, TitleSummary } from '@seikou/nas/nas-api';
+import type { OwnerChoice, OwnTitle, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
 import type { OfferFilters } from '@seikou/nas/offers';
-import { anilistSeries, artIdOf } from './catalogue';
+import { anilistSeries, artIdOf, withEditionFilters } from './catalogue';
 import type { Catalogue, FolderCover } from './catalogue';
 import { build, entry, ev, id, LR1, LR2, LR_ONE, LR_PARTS, LR_SPLIT, LR_TWO, lrByVolume, lrListed, lrVols, owner, pl } from './catalogue-fixtures';
 import type { Playlist } from './catalogue-fixtures';
@@ -1674,6 +1674,73 @@ describe('editions', () => {
       for (const season of [kite().detail('anilist:990')!.seasons[0]!, kite({ editionFilters: () => null }).detail('anilist:990')!.seasons[0]!]) {
         expect(season.editions.every((e) => !('matches' in e))).toBe(true);
       }
+    });
+
+    describe('made from the built catalogue (withEditionFilters)', () => {
+      type Input = Parameters<typeof build>[0];
+      /** The made detail equals the whole build's, and the detail it was made from is left as it was. */
+      const same = (input: Input, titleId: string, filters: OfferFilters, pick?: string): TitleDetail => {
+        const shared = build(input);
+        const base = pick !== undefined ? build({ ...input, editionPick: () => pick }).detail(titleId)! : shared.detail(titleId)!;
+        const before = structuredClone(base);
+        const made = withEditionFilters(base, filters, (seasonId, key) => shared.seasonEdition(titleId, seasonId, key));
+        const whole = build({ ...input, editionFilters: () => filters, ...(pick !== undefined ? { editionPick: () => pick } : {}) }).detail(titleId)!;
+        expect(made).toEqual(whole);
+        expect(base).toEqual(before);
+        return made;
+      };
+      const kiteInput = (): Input => ({ entries: [KITE], evidence: [...us, ...jp], matches: jp.map((d, i) => filed(d.path, 'anilist:990', 1, i + 1)), owner: owner(usChoices), firstSeen });
+      const shownKey = (d: TitleDetail, i = 0): string => d.seasons[i]!.editions.find((e) => e.shown)!.key;
+
+      it('matches the whole build for one season: preferred matches, second matches, none, two filters apart', () => {
+        expect(shownKey(same(kiteInput(), 'anilist:990', { country: 'JP' }))).toBe(jpKey);
+        expect(shownKey(same(kiteInput(), 'anilist:990', { audio: 'eng' }))).toBe(usKey);
+        expect(shownKey(same(kiteInput(), 'anilist:990', { country: 'FR' }))).toBe(jpKey);
+        expect(shownKey(same(kiteInput(), 'anilist:990', { subtitles: 'jpn', country: 'US' }))).toBe(jpKey);
+      });
+
+      it("matches the whole build over a person's pick, kept or overridden", () => {
+        expect(shownKey(same(kiteInput(), 'anilist:990', { country: 'JP' }, usKey))).toBe(jpKey);
+        expect(shownKey(same(kiteInput(), 'anilist:990', { audio: 'jpn' }, usKey))).toBe(usKey);
+        expect(shownKey(same(kiteInput(), 'anilist:990', { audio: 'eng' }, 'set:nowhere'))).toBe(usKey);
+      });
+
+      it('matches the whole build for a series of two seasons whose editions hold different extras', () => {
+        const k1 = entry('anilist:990', { english: 'Paper Kite' }, { year: 2020, episodes: 12, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: 'anilist:991', format: 'TV', startDate: 20220101 }] });
+        const k2 = entry('anilist:991', { english: 'Paper Kite 2' }, { year: 2022, episodes: 12, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: 'anilist:990', format: 'TV', startDate: 20200101 }] });
+        const jpBonus = ev('media2/Paper Kite Vol.1-6/Bonus', { playlists: [pl('00001', 10, ['b1'])], languages: { audio: ['jpn'], subtitles: ['jpn'] } });
+        const us2 = [1, 2].map((n) => ev(`media1/Paper Kite 2 US/Disc ${n}`, { playlists: eps(6), discTitles: [{ lang: 'eng', name: 'Paper Kite 2' }], languages: { audio: ['eng', 'jpn'], subtitles: ['eng'] } }));
+        const usBonus2 = ev('media1/Paper Kite 2 US/Extras', { playlists: [pl('00001', 10, ['u1'])], discTitles: [{ lang: 'eng', name: 'Paper Kite 2' }], languages: { audio: ['eng'], subtitles: ['eng'] } });
+        const jp2 = [1, 2].map((n) => ev(`media2/Paper Kite 2 JP/Vol.${n}`, { playlists: eps(6), discTitles: [{ lang: 'jpn', name: 'x' }], languages: { audio: ['jpn'], subtitles: ['jpn'] } }));
+        const input: Input = {
+          entries: [k1, k2], evidence: [...us, ...jp, jpBonus, ...us2, usBonus2, ...jp2],
+          matches: [
+            ...jp.map((d, i) => filed(d.path, 'anilist:990', 1, i + 1)), filed(jpBonus.path, 'anilist:990', 1, null, true),
+            ...us2.map((d, i) => filed(d.path, 'anilist:991', null, i + 1)), filed(usBonus2.path, 'anilist:991', null, null, true),
+            ...jp2.map((d, i) => filed(d.path, 'anilist:991', null, i + 1)),
+          ],
+          owner: owner(usChoices),
+          firstSeen: { ...firstSeen, ...Object.fromEntries([...us2, usBonus2].map((d) => [d.discId, 1000])), ...Object.fromEntries([jpBonus, ...jp2].map((d) => [d.discId, 2000])) },
+        };
+        const plain = build(input).detail('anilist:990')!;
+        // the case is what it says: two seasons of two editions, whose editions' extras differ
+        expect(plain.seasons.map((s) => s.editions.length)).toEqual([2, 2]);
+        expect(plain.seasons[0]!.extras).toHaveLength(1);
+        expect(plain.seasons[1]!.extras).toHaveLength(0);
+        for (const filters of [{ audio: 'eng' }, { country: 'US' }, { country: 'JP' }, { subtitles: 'jpn' }, { audio: 'kor' }]) {
+          const made = same(input, 'anilist:990', filters);
+          if (filters.audio === 'eng') {
+            expect(made.seasons.map((s) => s.extras.length)).toEqual([0, 1]);
+            expect(made.title).toEqual(plain.title);
+          }
+        }
+        same(input, 'anilist:990', { country: 'JP' }, `set:${us2[0]!.discId}`);
+      });
+
+      it('gives the detail back as it is with no filter set', () => {
+        const base = build(kiteInput()).detail('anilist:990')!;
+        expect(withEditionFilters(base, {}, () => null)).toBe(base);
+      });
     });
 
     it('leaves a season of one edition as it is', () => {
