@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { OwnerChoice, OwnTitle } from '@seikou/nas/nas-api';
+import type { OwnerChoice, OwnTitle, TitleSummary } from '@seikou/nas/nas-api';
 import { anilistSeries, artIdOf } from './catalogue';
 import type { Catalogue, FolderCover } from './catalogue';
 import { build, entry, ev, id, LR1, LR2, LR_ONE, LR_PARTS, LR_SPLIT, LR_TWO, lrByVolume, lrListed, lrVols, owner, pl } from './catalogue-fixtures';
@@ -1441,12 +1441,25 @@ describe('editions', () => {
       // an unnumbered film with a Special Features folder beside its feature
       filmWithSpecials(),
     ];
+    // apart from each title's offers, which only editions give: a lone edition's facts, checked below
+    const noOffers = (t: TitleSummary): TitleSummary => {
+      const { offers: _offers, ...rest } = t;
+      return rest;
+    };
+    const wholeWithoutOffers = (cat: Catalogue) => {
+      const w = whole(cat);
+      return { ...w, titles: w.titles.map(noOffers), details: w.details.map((d) => d && { ...d, title: noOffers(d.title), related: d.related.map(noOffers) }) };
+    };
     for (const input of inputs) {
       const on = build(input);
       const off = build({ ...input, editions: false });
-      expect(whole(on)).toStrictEqual(whole(off));
+      expect(wholeWithoutOffers(on)).toStrictEqual(wholeWithoutOffers(off));
+      expect(whole(off).titles.filter((t) => t.offers !== undefined)).toEqual([]);
       for (const t of on.titles) for (const s of on.detail(t.id)!.seasons) expect(s.editions).toEqual([]);
     }
+    expect(inputs.map((input) => build(input).titles.filter((t) => t.offers !== undefined).map((t) => [t.id, t.offers]))).toEqual([
+      [], [], [], [['anilist:990', [{ audio: ['jpn'], subtitles: ['jpn'], country: 'JP' }]]], [], [],
+    ]);
     // the one visible change: each disc row's episode range
     const quietOn = build(inputs[2]!);
     expect(ranges(quietOn.detail('tmdb-tv:8')!.seasons[0]!)).toEqual([['Disc 1', 1, 3], ['Disc 2', 4, 6]]);
@@ -1477,6 +1490,78 @@ describe('editions', () => {
     const off = kite({ editions: false }).detail('anilist:990')!.seasons[0]!;
     expect(off.editions).toEqual([]);
     expect(off.discs.map((d) => d.copies.length)).toEqual([2, 2, 1, 1, 1, 1]);
+  });
+
+  describe('offers', () => {
+    const offersOf = (cat: Catalogue, titleId: string) => cat.titles.find((t) => t.id === titleId)?.offers;
+
+    it('sends each edition of a season with its own languages and country', () => {
+      expect(offersOf(kite(), 'anilist:990')).toEqual([
+        { audio: ['eng', 'jpn'], subtitles: ['eng'], country: 'US' },
+        { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' },
+      ]);
+    });
+
+    it("sends each season's lone edition, with its country", () => {
+      const lantern = entry('tmdb-tv:31', { english: 'Lantern Road' }, { seasons: [1, 2].map((n) => ({ number: n, episodes: 3, runtimeMin: 24 })) });
+      const s1 = ev('media3/Lantern Road S1/Disc 1', { playlists: THREE_EPISODES, discTitles: [{ lang: 'jpn', name: 'x' }], languages: { audio: ['jpn'], subtitles: ['jpn'] } });
+      const s2 = ev('media3/Lantern Road S2/Disc 1', { playlists: THREE_EPISODES, discTitles: [{ lang: 'eng', name: 'x' }], languages: { audio: ['eng'], subtitles: ['eng', 'spa'] } });
+      const cat = build({ entries: [lantern], evidence: [s1, s2], matches: [filed(s1.path, 'tmdb-tv:31', 1, 1), filed(s2.path, 'tmdb-tv:31', 2, 1)] });
+      expect(cat.detail('tmdb-tv:31')!.seasons.map((s) => s.editions)).toEqual([[], []]);
+      expect(offersOf(cat, 'tmdb-tv:31')).toEqual([
+        { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' },
+        { audio: ['eng'], subtitles: ['eng', 'spa'], country: 'US' },
+      ]);
+    });
+
+    it('sends two editions with the same facts once', () => {
+      const reissue = [1, 2].map((n) => ev(`media3/Paper Kite US Reissue/Disc ${n}`, {
+        playlists: eps(6), discTitles: [{ lang: 'eng', name: 'Paper Kite' }], languages: { audio: ['eng', 'jpn'], subtitles: ['eng'] },
+      }));
+      const cat = kite({
+        evidence: [...us, ...jp, ...reissue],
+        matches: [...jp.map((d, i) => filed(d.path, 'anilist:990', 1, i + 1)), ...reissue.map((d, i) => filed(d.path, 'anilist:990', 1, i + 1))],
+        firstSeen: { ...firstSeen, ...Object.fromEntries(reissue.map((d) => [d.discId, 3000])) },
+      });
+      expect(cat.detail('anilist:990')!.seasons[0]!.editions).toHaveLength(3);
+      expect(offersOf(cat, 'anilist:990')).toEqual([
+        { audio: ['eng', 'jpn'], subtitles: ['eng'], country: 'US' },
+        { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' },
+      ]);
+    });
+
+    it("takes a season's extras disc into its edition and leaves the title's own extras out", () => {
+      const v = 'media5/Ember Blade';
+      const cat = build({
+        entries: [S3, FILM, S1, S2],
+        evidence: [
+          ev(`${v}/S1D1`, { discTitles: [{ lang: 'jpn', name: 'x' }], languages: { audio: ['jpn'], subtitles: ['jpn'] } }),
+          ev(`${v}/S1 Extras`, { languages: { audio: ['jpn'], subtitles: ['eng'] } }),
+          ev(`${v}/Series Extras`, { languages: { audio: ['fra'], subtitles: ['fra'] } }),
+        ],
+        matches: [filed(`${v}/S1D1`, 'anilist:300', 1, 1), filed(`${v}/S1 Extras`, 'anilist:300', 1, null, true)],
+        owner: owner({ [id(`${v}/Series Extras`)]: { kind: 'extras', titleId: 'anilist:300', season: null } }),
+      });
+      expect(cat.detail('anilist:300')!.extras).toHaveLength(1);
+      expect(offersOf(cat, 'anilist:300')).toEqual([{ audio: ['jpn'], subtitles: ['jpn', 'eng'], country: 'JP' }]);
+    });
+
+    it('sends none for a music title', () => {
+      const group = 'Music/[2024.05.01] Fictive Band - Night Tour [CD+BD]';
+      const cat = build({
+        entries: [], evidence: [ev(`${group}/BD`, { discTitles: [{ lang: 'jpn', name: 'x' }], languages: { audio: ['jpn'], subtitles: [] } })],
+        matches: [{ discId: id(`${group}/BD`), status: 'music', group, name: 'Night Tour' }],
+      });
+      const music = cat.titles.find((t) => t.kind === 'music')!;
+      expect(music).toBeDefined();
+      expect(music.offers).toBeUndefined();
+    });
+
+    it('sends none for an edition with no known languages and no country', () => {
+      const cat = build({ entries: [S3, FILM, S1, S2], evidence: [ev('media5/Ashfall/BD')], matches: [filed('media5/Ashfall/BD', 'anilist:500', null, null)] });
+      expect(cat.titles.find((t) => t.id === 'anilist:500')).toBeDefined();
+      expect(offersOf(cat, 'anilist:500')).toBeUndefined();
+    });
   });
 
   it('the switch lists the preferred edition first, then by first seen, whichever is shown', () => {

@@ -9,6 +9,7 @@ import type {
   UnsortedSuggestion,
 } from '@seikou/nas/nas-api';
 import { bestDynamicRange } from '@seikou/nas/dynamic-range';
+import { namesLanguage, type TitleOffer } from '@seikou/nas/offers';
 import type { DiscDbHit } from './discdb';
 import { discEpisodeCount, foundEpisodeCount, guessEpisodes } from './episodes';
 import type { EpisodeShare } from './episodes';
@@ -1171,6 +1172,30 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     return { discs: of(s.discs, shown), extras: of(s.extras, shown), editions, slotCount };
   };
 
+  /**
+   * A title's offers for the library's filters: each season's editions (a lone one too) as their facts, in the order
+   * they formed, codes that name no language left out; an edition with none of them and a repeat of facts already
+   * sent are dropped. A title's own extras are in no edition, so they add nothing.
+   */
+  const titleOffers = (seasons: readonly SeasonBuild[]): { offers?: TitleOffer[] } => {
+    const offers: TitleOffer[] = [];
+    const seen = new Set<string>();
+    for (const s of seasons) {
+      const keys = [...new Set([...s.discs, ...s.extras].flatMap((p) => (p.edition !== undefined ? [p.edition] : [])))];
+      for (const ed of keys.map((k) => editionByKey.get(k)!).sort(byFirstSeen)) {
+        const offer: TitleOffer = {
+          audio: ed.languages.audio.filter(namesLanguage), subtitles: ed.languages.subtitles.filter(namesLanguage), country: ed.region,
+        };
+        if (offer.audio.length === 0 && offer.subtitles.length === 0 && offer.country === null) continue;
+        const key = JSON.stringify(offer);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        offers.push(offer);
+      }
+    }
+    return offers.length > 0 ? { offers } : {};
+  };
+
   const fileArt = new Map<string, string>();
   const releases = musicReleaseInfo(musicGroups, builds, input, artId, (cover) => {
     const id = folderCoverArtId(cover);
@@ -1256,6 +1281,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       ...(placed.some((p) => p.e.threeD === true) ? { threeD: true } : {}),
       ...(placed.some((p) => p.e.format === 'dvd') ? { dvd: true } : {}),
       ...titleLanguages([...b.seasons.values()].flatMap((s) => s.discs.map((p) => p.e.languages))),
+      ...(b.kind !== 'music' ? titleOffers(shownSeasons) : {}),
       ...(release ? { music: release.music } : {}),
     };
     summaries.set(b.id, summary);
