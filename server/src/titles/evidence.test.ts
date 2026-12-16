@@ -217,7 +217,7 @@ describe('stream languages', () => {
     const bdmv = join(tmp, 'M/BDMV');
     const item = (clipId: string, outTime: number, audio: string[], pg: string[]) => ({
       clipId, inTime: 0, outTime,
-      video: [{ pid: 0x1011, codingType: CodingType.H264 }],
+      video: [{ pid: 0x1011, codingType: CodingType.AVC }],
       audio: audio.map((lang) => ({ pid: 0x1100, codingType: CodingType.AC3, lang })),
       pg: pg.map((lang) => ({ pid: 0x1200, codingType: CodingType.PG, lang })),
     });
