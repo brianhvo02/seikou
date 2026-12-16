@@ -68,12 +68,13 @@ export const TITLE_DISCS: Readonly<Record<string, string>> = {
 
 /**
  * Two releases of a made-up show (anilist:900401) whose discs both start at Disc 1, so the library shows them as two
- * editions: a US set, and a Japanese one (its folder carries a made-up catalogue number with a Japanese publisher's
- * prefix). Their playlists are stretched to episode length, since shorter discs count as bonus discs and never split.
+ * editions: a US set (its folder tagged `[US]`, so the library's Country filter finds it), and a Japanese one (its
+ * folder carries a made-up catalogue number with a Japanese publisher's prefix). Their playlists are stretched to
+ * episode length, since shorter discs count as bonus discs and never split.
  */
 export const EDITION_DISCS: Readonly<Record<string, string>> = {
-  'Anime/Paper Kite US/Paper Kite Vol.1': 'disc-textst',
-  'Anime/Paper Kite US/Paper Kite Vol.2': 'disc-levels',
+  'Anime/Paper Kite [US]/Paper Kite Vol.1': 'disc-textst',
+  'Anime/Paper Kite [US]/Paper Kite Vol.2': 'disc-levels',
   'Anime/Paper Kite Vol.1-2 [TCBD-9001]/Paper Kite Vol.1': 'disc-hdr',
   'Anime/Paper Kite Vol.1-2 [TCBD-9001]/Paper Kite Vol.2': 'disc-mpeg2',
 };

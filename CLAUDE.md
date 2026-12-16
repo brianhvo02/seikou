@@ -60,6 +60,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | A disc listed in more than one place (seasons and films, each with its share of the episodes) | `2026-12-13-places-on-a-disc-design.md` |
 | Episodes inside a play-all (a season of discs with no playlist per episode) | `2026-12-11-play-all-episodes-design.md` |
 | Filing patterns (matcher rules measured against a library filed by hand) | `2026-12-12-filing-patterns-design.md` |
+| Library filters (audio, subtitles, country) | `2026-12-16-library-filters-design.md` |
 
 Documentation: `docs/integrating.md` is for people embedding the packages (not a help page). The player documentation (`getting-started.md`, `playing-discs.md`, `nas.md`, `troubleshooting.md`, `self-hosting.md`) is served at `/help` (`src/ui/help/`; `vite/markdown.ts` builds `virtual:help-pages` from `docs/*.md` and rewrites links with `helpHref`; help navigation goes through `NasHistory.pushPath`); `contributing.md` stays on GitHub. Change a page's statements when the behaviour they describe changes. The developer reference is the static site at `/developers/<package>/<export>`.
 

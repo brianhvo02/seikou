@@ -6,6 +6,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Added
+
+- **Filter the library by language and country:** **Audio**, **Subtitles** and **Country** pickers under the search box narrow the NAS library to titles with a release that fits, each choice showing how many titles it leaves. Filters set together must fit one release. A title opened from a filtered list shows the matching release first, without changing the one you picked for yourself, and the filters stay in the address for Back, reloads and bookmarks. Needs the NAS updated.
+
 ### Fixed
 
 - **A disc's languages are its film's.** Some discs listed only English, or no subtitles, because their languages were read from a long reel of menu or bonus clips; they are now read from the main title. Needs the NAS updated, and shows up as its next scans read each Blu-ray again.

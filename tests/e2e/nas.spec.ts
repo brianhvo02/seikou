@@ -1267,13 +1267,66 @@ test('a season with two editions shows the Japanese release first and the other 
       await other.click();
       await expect(other).toHaveAttribute('aria-checked', 'true');
       await expect(page.getByTestId('disc-card')).toHaveCount(2);
-      await expect(page.getByTestId('disc-copy').first()).toContainText('Paper Kite US/Paper Kite Vol.1');
+      await expect(page.getByTestId('disc-copy').first()).toContainText('Paper Kite [US]/Paper Kite Vol.1');
       await expect(page.getByTestId('disc-copy').first()).not.toContainText('TCBD');
     } finally {
       // put this person's pick back, so a rerun starts on the preferred edition
       if ((await japan.getAttribute('aria-checked')) !== 'true') await japan.click();
       await expect(japan).toHaveAttribute('aria-checked', 'true');
     }
+  });
+});
+
+test('the library filters by country and opens the matching edition', async ({ page, browserName }) => {
+  // Paper Kite leads with its Japanese set (an AniList title prefers Japan); its other set's folder carries [US], so
+  // Country: United States lists the title and opens it on that set, though it isn't the one the title leads with.
+  await exclusivelyAsync('catalogue', async () => {
+    await openTitles(page, browserName);
+    const country = page.getByTestId('filter-country');
+    await expect(country.locator('option', { hasText: /^United States \(1\)$/ })).toHaveCount(1);
+    await country.selectOption('US');
+    await expect.poll(() => pathOf(page)).toBe('/nas?country=US');
+    // only the matching title is listed, and the unfiltered rows (Continue watching, Recently added) are gone
+    await expect(page.getByTestId('title-row')).toHaveCount(1);
+    await expect(page.getByTestId('title-row')).toHaveAttribute('data-name', 'Paper Kite');
+    await expect(page.getByTestId('fold-recent')).toHaveCount(0);
+    await expect(page.getByTestId('continue-row')).toHaveCount(0);
+
+    await page.getByTestId('title-row').click();
+    await expect(page.getByTestId('series-name')).toHaveText('Paper Kite');
+    await expect(page.getByTestId('filter-line')).toContainText('Showing editions from the United States.');
+    await page.locator('[data-testid="season-row"][data-label="Season 1"]').click();
+    await expect(page.getByTestId('season-screen')).toBeVisible();
+    const options = page.getByTestId('edition-option');
+    const us = options.filter({ hasNotText: 'Japan' });
+    await expect(us).toHaveAttribute('aria-checked', 'true');
+    await expect(us).toHaveAttribute('data-match', 'true');
+    await expect(options.filter({ hasText: 'Japan' })).toHaveAttribute('aria-checked', 'false');
+    await expect(page.getByTestId('disc-copy').first()).toContainText('Paper Kite [US]/Paper Kite Vol.1');
+
+    // Back to the filtered list, the picker still set; a reload keeps it
+    await page.goBack();
+    await expect(page.getByTestId('series-name')).toHaveText('Paper Kite');
+    await page.goBack();
+    await expect(page.getByTestId('title-library')).toBeVisible();
+    expect(pathOf(page)).toBe('/nas?country=US');
+    await expect(country).toHaveValue('US');
+    await expect(page.getByTestId('title-row')).toHaveCount(1);
+    await page.reload();
+    await expect(page.getByTestId('filter-country')).toHaveValue('US', { timeout: 15_000 });
+    await expect(page.getByTestId('title-row')).toHaveCount(1);
+
+    // Clear filters: the whole library again, and Paper Kite on its Japanese set (a filter never saves a pick)
+    await page.getByTestId('filter-clear').click();
+    await expect.poll(() => pathOf(page)).toBe('/nas');
+    await expect(page.getByTestId('filter-country')).toHaveValue('');
+    await expect(page.getByTestId('fold-recent')).toBeVisible();
+    expect(await page.getByTestId('title-row').count()).toBeGreaterThan(1);
+    await page.locator('[data-testid="title-row"][data-name="Paper Kite"]').click();
+    await expect(page.getByTestId('filter-line')).toHaveCount(0);
+    await page.locator('[data-testid="season-row"][data-label="Season 1"]').click();
+    await expect(options.filter({ hasText: 'Japan' })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('disc-copy').first()).toContainText('[TCBD-9001]/Paper Kite Vol.1');
   });
 });
 
@@ -1338,9 +1391,12 @@ test('on a phone the header is compact, and the alphabet bars sit clear of the l
     expect(body!.x - (l!.x + l!.width)).toBeGreaterThanOrEqual(8);
     expect(r!.x - (body!.x + body!.width)).toBeGreaterThanOrEqual(8);
     expect(r!.x + r!.width).toBeLessThanOrEqual(390);
-    // the pinned header stays compact: heading, search and one row of shelves that swipes sideways
+    // the pinned header stays compact: heading, search, one row of filters and one row of shelves, each swiping sideways
     const header = (await page.getByTestId('titles-sticky').boundingBox())!;
-    expect(header.height).toBeLessThanOrEqual(170);
+    const filterBar = (await page.getByTestId('filter-bar').boundingBox())!;
+    expect(header.height - filterBar.height).toBeLessThanOrEqual(170);
+    const filterRows = await page.locator('[data-testid="filter-bar"] .title-filter').evaluateAll((pills) => new Set(pills.map((p) => Math.round(p.getBoundingClientRect().top))).size);
+    expect(filterRows).toBe(1);
     const shelves = await page.locator('.title-shelves [data-testid="title-shelf"]').evaluateAll((chips) => new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top))).size);
     expect(shelves).toBe(1);
     // Starfall Wanderer reads ほしふり: a tap on は re-sorts by reading, a tap on S back to A–Z

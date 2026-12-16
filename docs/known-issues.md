@@ -1519,6 +1519,8 @@ Fill in from `probe.html` on each device.
 - **One release re-read across parts can get two keys.** When season parts split a release's discs across two seasons, each season keys the edition from its own lowest disc.
 - **A lone disc keeps two sets from numbering apart.** Two sets numbered two ways are numbered each on its own only when each holds two discs or more and neither set folder sits in the other's. A single disc beside them could be either set's, so the season keeps one numbering and the differently numbered discs go to Unsorted with no disc number; the owner files them.
 - **Edition counts in lists.** A title card's disc count includes every edition's discs, and an unknown-region edition is labelled by its disc count alone.
+- **One key sorted in two places in a season keeps the first set's facts** (spec `superpowers/specs/2026-12-16-library-filters-design.md`). When a box set is re-read across a season's parts and another set is filed in the second part under the same edition tag, the season reads that key as the edition seen first, so its languages and country are the first set's alone. A library filter can then miss the title, and the edition switch shows the first set's languages. *Revisit if* the owner files sets that way.
+- **A filter can lead a season with an edition the app can't open.** A title opened from a filtered list shows the first matching edition, even when all its discs are of a format the app did not say it opens (an HD DVD or Video CD set on an older site); the season then lists no discs. An edition pick does the same today. *Revisit if* such sets sit beside a Blu-ray release of the same season.
 
 ## A disc in more than one place
 

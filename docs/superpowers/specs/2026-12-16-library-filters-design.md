@@ -68,8 +68,8 @@ sends none.
 
 One set of facts serves the list, the server's `matches` and the edition labels the title screen already shows: the
 catalogue's own `Edition.languages` and `Edition.region`, which cover every disc filed in the edition's season,
-its extras discs included (a title's own extras belong to no edition and are left out). `offers` reads each edition as
-the summaries already do (`editionByKey`). So a title in a filtered list always opens with a matching edition, and
+its extras discs included (a title's own extras belong to no edition and are left out). The catalogue keeps each
+season's editions by title, season and key, and both `offers` and the summaries read them from there. So a title in a filtered list always opens with a matching edition, and
 the marked edition shows the language it was matched on. (The author's call.)
 
 The catalogue already builds an `Edition` (region, languages) for every season's disc sets, including a lone one; only
