@@ -761,9 +761,9 @@ On 2026-12-16.
   methods with a `jsr`, no structural rejection, 10 methods with a wrong return. Distinct: 59,516 classes (45:
   36,901, 46: 20, 47: 22,595), 518,804 methods, 33,188,178 bytes, `jsr` 1,059, `ret` 473, 421 methods with a `jsr`,
   2 with a wrong return.
-- The corpus (`scripts/make-verify-corpus.ts`, `tests/bdj/verify/`): 233 cases in 237 class files, at versions 45,
+- The corpus (`scripts/make-verify-corpus.ts`, `tests/bdj/verify/`): 233 cases in 237 class files (236 in 240 since the three cases of a class named as an array type, below), at versions 45,
   47, 49 and 51; 40 of them valid. HotSpot 8 under `-Xverify:all` (`tools/bdj-classlib/oracle.sh`) accepts 70 and
-  refuses 163: 137 `VerifyError`, 6 `ClassFormatError`, 5 `NoClassDefFoundError`, 6 `IllegalAccessError`, 9
+  refuses 163 (166 of the 236: one more `ClassFormatError`, two more `NoClassDefFoundError`): 137 `VerifyError`, 6 `ClassFormatError`, 5 `NoClassDefFoundError`, 6 `IllegalAccessError`, 9
   `IncompatibleClassChangeError` (the counts are `tests/bdj/verify/hotspot.json`'s). Version 45 is written as 45.3:
   HotSpot reads a 45.0 to 45.2 Code attribute with narrower fields and refuses the assembler's as malformed.
 - Verdicts the rules of section 7 should know of:
@@ -796,7 +796,9 @@ On 2026-12-16.
 - The corpus: 182 of the 233 cases are compared (every family but `subroutine`, `access`, `class` and `missing`,
   less six cases of family `valid` that are subroutines) and all 182 agree, with no exception listed: 123 refused
   where HotSpot throws `VerifyError`, 54 accepted with it, 4 refused as `structure` where it throws
-  `ClassFormatError`, 1 accepted where it throws `IllegalAccessError`.
+  `ClassFormatError`, 1 accepted where it throws `IllegalAccessError`. Since the three cases of a class named as an
+  array type joined them: 185 of 236 compared, all agreeing (5 `ClassFormatError` refused as `structure`, 2
+  `NoClassDefFoundError` refused as `structure`, mapped by case id).
 - The class library (`tests/bdj/verify-library.test.ts`): 3,709 classes; **31,693 methods accepted, none refused**;
   427 methods of 90 classes that cannot link skipped; 31,693 + 427 = 32,120 (27,604 + 3,989 + 527). 793 missing
   classes named. Every class HotSpot accepted (3,706) that links here is accepted whole.
@@ -842,16 +844,40 @@ On 2026-12-16.
     stores under 300 handlers 45 ms; assignability between 255-dimension arrays 34 ms; calls with a long chain's
     receiver and arguments 20 ms; superclass walks of a 2,000-class chain 14 ms; `new` under 65,535 locals 13 ms.
     The chain shifted through its locals is accepted at k = 250 in 9 ms and refused from k = 500 after 16 ms.
-    Outside the count and bounded by the method's size, each done once: the structural check (at its worst
-    28 ms: 21,000 calls naming a 63,503-character descriptor the check's cache holds under another string), the
-    scan for leaders, the exception table's ranges. `ClassFacts.lookup` and `protectedIn` are asked once a name
-    and once a member reference a method; what they cost is the facts' to bound.
+    Outside the count, each done once and bounded by the method's size: the scan for leaders and the exception
+    table's ranges. `ClassFacts.lookup` and `protectedIn` are asked once a name and once a member reference a
+    method; what they cost is the facts' to bound.
+  - **The structural check is outside the count, and is not bounded by the method's size.** It reads every
+    descriptor the code names, so it is bounded by the bytes of the constants the code names, which a class file
+    can make large: 250 distinct descriptors of 60,000 characters cost 74 ms in `checkStructure` alone, and 2,000
+    of them (120 MB of constants) 3.6 s, after which `verifyCode` ran the structural pass again (1.9 s) before the
+    flow refused the method (the third review's measurement). A descriptor its process-wide cache
+    (`descriptorSlots`) holds under another string object is compared whole at every call that names it: 21,000
+    calls of one of 63,503 characters take 28 ms. That cache also grows with every distinct descriptor and is never
+    emptied. `verifyCode` now takes the structural check's answer from a caller that has run it, so the pass need
+    not run twice.
+  - `new` counts `max_locals + sp` for its scan, so a method of 65,535 locals is refused for the budget after
+    about 255 `new`s. The disc-library run must report any method this refuses.
   - `FRAME_BUDGET` is 4,194,304 words (16 MB) for one method: the number of leaders reached times
     (`max_locals` + `max_stack` + 2). It can refuse legitimate code with many branch targets and many slots (65,535
     locals allow 63 leaders; 1,000 locals and 1,000 stack slots allow 2,095).
   - **The run over the disc library must report** its largest work count, and every method refused for the work
     budget or for `FRAME_BUDGET`, since either refuses code that is not wrong.
 - Owed by later work:
+  - **Before the verifier enters the player** (the stage that puts it in both interpreters): count the descriptor
+    bytes the structural pass reads against the work budget, or cap a constant's and a class file's size where a
+    class is defined; run the structural pass once for a method, handing its answer to `verifyCode`; bound the
+    process-wide `descriptorSlots` cache or scope it to a class.
+  - **A class's name is checked where the class is defined**, owed by that stage and by the loader work: neither
+    `parseClassFile` nor `Loader.define` checks that `this_class` and `super_class` are class names (4.2.1), and
+    `ClassLoader.defineClass` with a null name takes the file's. A class named `[I` made `this` an `int[]` to the
+    verifier, which accepted `aload_0; iconst_0; iaload` in its instance method: a wrong accept from the first
+    build, found by the third review. The verifier now refuses every method of a class whose name or superclass's
+    name is not a class name, as `structure`, and three corpus cases hold it to HotSpot (`class-named-int-array`
+    and `class-named-object-array`: `NoClassDefFoundError`, HotSpot will not define them; `superclass-named-array`:
+    `ClassFormatError`). The oracle defines a class file that claims an array's name directly, since
+    `Class.forName` answers such a name with the array type and never asks a loader. The check belongs at
+    definition, where a name that is refused never becomes a class at all.
   - **Loading constraints (7.5)** owe way 1 of 7.4's condition: a descriptor of a boot-jar member, reached from a
     class outside the boot jars (a reference or an override), that names a class the boot loader cannot load is a
     violation when the other loader has or later defines that name.

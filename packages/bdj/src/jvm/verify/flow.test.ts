@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { assembleClass, type AsmMethod, type Const } from '../../../../../tests/helpers/jvm-asm';
 import { handFacts, type HandFacts } from '../../../../../tests/helpers/verify-facts';
 import { parseClassFile } from '../classfile';
+import { checkStructure } from '../native/code-check';
 import { verifyInputOf } from './facts';
 import { WORK_BUDGET, verifyCode, verifyCodeCounted } from './flow';
 import type { ClassFacts, VerifyInput, VerifyVerdict } from './types';
@@ -360,6 +361,47 @@ describe('verifyCode', () => {
     expect(reasons.get('accepted') ?? 0).toBeGreaterThan(0);
     expect(reasons.get('wrong-type') ?? 0).toBeGreaterThan(0);
     expect([...reasons.values()].reduce((a, b) => a + b, 0)).toBe(10000);
+  });
+});
+
+describe('verifyCode: the method\'s own class', () => {
+  const raw = (code: readonly number[], extra: Partial<VerifyInput>): VerifyInput => ({
+    code: new Uint8Array(code), maxStack: 2, maxLocals: 2, handlers: [], argSlots: 1, desc: '()V',
+    cp: [null, { tag: 'utf8', value: 'p/Text' }, { tag: 'class', name: 1 }, { tag: 'utf8', value: 'm' }, { tag: 'utf8', value: '()V' }, { tag: 'nat', name: 3, desc: 4 }, { tag: 'methodref', cls: 2, nat: 5 }],
+    className: 'p/Me', superName: OBJ, methodName: 'run', access: 0x0001, major: 49, ...extra,
+  });
+  const structure = { ok: false, reason: 'structure', pc: 0 };
+
+  it('refuses a method of a class named as an array type: this would be an array', () => {
+    // aload_0; iconst_0; iaload; pop; return: this of a class named [I would be an int[]
+    expect(verifyCode(raw([ALOAD_0, ICONST_0, IALOAD, POP, RETURN], { className: '[I' }), FACTS)).toMatchObject(structure);
+    // aload_0; iconst_0; aaload; invokevirtual p/Text.m: an element of this, used as a p/Text
+    expect(verifyCode(raw([ALOAD_0, ICONST_0, AALOAD, INVOKEVIRTUAL, 0, 6, RETURN], { className: '[Lp/Text;' }), FACTS)).toMatchObject(structure);
+    // aload_0; arraylength; pop; return
+    expect(verifyCode(raw([ALOAD_0, ARRAYLENGTH, POP, RETURN], { className: '[Lx' }), FACTS)).toMatchObject(structure);
+    // the same code in a class with a class's name is refused for what it does
+    expect(refused(verifyCode(raw([ALOAD_0, ARRAYLENGTH, POP, RETURN], {}), FACTS))).toEqual({ reason: 'not-assignable', pc: 1 });
+    expect(accepted(verifyCode(raw([RETURN], {}), FACTS))).toBe(true);
+  });
+
+  it('refuses a class or superclass name that is no class name, whatever the code', () => {
+    for (const name of ['', '[I', '[[Lp/Text;', 'p.Me', 'p/Me;', 'p/[Me', 'p//Me', '/p/Me', 'p/Me/', 'Lp/Me;']) {
+      expect(verifyCode(raw([RETURN], { className: name }), FACTS), `class ${name}`).toMatchObject(structure);
+      expect(verifyCode(raw([RETURN], { superName: name }), FACTS), `superclass ${name}`).toMatchObject(structure);
+    }
+    for (const name of ['Me', 'p/Me', 'p/q/Me$1', 'p/<Me>', 'p/M-e']) {
+      expect(accepted(verifyCode(raw([RETURN], { className: name, access: 0x0009, argSlots: 0 }), FACTS)), name).toBe(true);
+    }
+    expect(accepted(verifyCode(raw([RETURN], { className: OBJ, superName: null }), FACTS))).toBe(true);
+  });
+
+  it('takes the structural check\'s answer from a caller that has it, and gives the same verdict', () => {
+    for (const code of [[RETURN], [ALOAD_0, ARRAYLENGTH, POP, RETURN], [POP, RETURN], [0xfe]]) {
+      const input = raw(code, {});
+      expect(verifyCode(input, FACTS, checkStructure(input)), String(code)).toEqual(verifyCode(input, FACTS));
+    }
+    // the answer given is the one used: a refusal handed in is the verdict
+    expect(verifyCode(raw([RETURN], {}), FACTS, { ok: false, reason: 'pc 7: told so' })).toEqual({ ok: false, reason: 'structure', pc: 7, detail: 'pc 7: told so' });
   });
 });
 

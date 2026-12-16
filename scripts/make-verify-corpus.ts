@@ -637,6 +637,10 @@ function cases(): CaseSpec[] {
     one('duplicate-method', 'class', 45, '()V', [RETURN], { methods: [{ name: 'twice', desc: '()V', access: PUBLIC_STATIC, code: [RETURN] }, { name: 'twice', desc: '()V', access: PUBLIC_STATIC, code: [RETURN] }] }),
     one('bad-method-descriptor', 'class', 47, '()V', [RETURN], { methods: [{ name: 'odd', desc: '(Q)V', access: PUBLIC_STATIC, code: [RETURN] }] }),
     one('abstract-method-in-concrete-class', 'class', 49, '()V', [RETURN], { methods: [{ name: 'later', desc: '()V', access: ACC_PUBLIC | 0x0400 }] }),
+    // a class whose name is an array type's descriptor: `this` in its methods would be an array
+    { ...one('class-named-int-array', 'class', 49, '()V', [RETURN], { methods: [{ name: 'peek', desc: '()I', access: ACC_PUBLIC, code: [ALOAD_0, ICONST_0, IALOAD, IRETURN] }] }), name: '[I' },
+    { ...one('class-named-object-array', 'class', 47, '()V', [RETURN], { methods: [{ name: 'peek', desc: '()Ljava/lang/Object;', access: ACC_PUBLIC, code: [ALOAD_0, ICONST_0, AALOAD, ARETURN] }] }), name: '[Ljava/lang/String;' },
+    { ...one('superclass-named-array', 'class', 45, '()V', [RETURN]), superName: '[Ljava/lang/Object;' },
   );
 
   // -- missing: a class that names one that cannot be loaded --

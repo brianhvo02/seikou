@@ -56,9 +56,15 @@
  * grows with a name's length or a frame's width without counting it. A constant is read once: its class word, its
  * member and its descriptor's types are kept by the constant's index, and the reading is counted by the length of
  * what is read. Types are compared and taken apart by number (state.ts), never by name. Whatever walks the locals
- * (a merge, a constructor call's replacement, the scan at `new`) counts them. What is not counted is bounded by the
- * method's own size, each done once: the structural check, the scan for leaders, the exception table's ranges and
- * the arrays made for them.
+ * (a merge, a constructor call's replacement, the scan at `new`) counts them. What is not counted, each done once: the
+ * scan for leaders, the exception table's ranges and the arrays made for them, bounded by the method's own size;
+ * and the structural check, which is not: it reads every descriptor the code names, so it is bounded by the bytes
+ * of the constants the code names (250 distinct descriptors of 60,000 characters cost it 74 ms, 2,000 of them
+ * 3.6 s), and its cache of descriptors is the process's and never emptied. Whoever puts the verifier where a disc's
+ * classes reach it has to bound that first.
+ *
+ * The method's class and superclass must have class names (4.2.1): `this` is of the method's class, and a class
+ * named `[I` would make it an array. Nothing checks the name where a class is defined, so it is checked here.
  */
 
 import type { CpEntry } from '../classfile';
@@ -144,6 +150,24 @@ const single = (w: number): boolean => w !== T_LONG && w !== T_LONG2 && w !== T_
 const anyReference = (w: number): boolean => w === T_NULL || w === T_UNINIT_THIS || isClassWord(w) || isUninitWord(w);
 /** Whether `name` is what a Class constant may hold: a class's internal name, or an array type's descriptor of at most 255 dimensions. */
 const validClassName = (name: string): boolean => (name.charCodeAt(0) === 0x5b ? /^\[{1,255}(?:[BCDFIJSZ]|L[^;[]+;)$/.test(name) : name.length > 0);
+/**
+ * Whether `name` is a class's or interface's name in internal form (4.2.1): identifiers divided by slashes, none of
+ * them empty, with no `.`, `;` or `[` anywhere. An array type's descriptor is not one.
+ */
+function legalClassName(name: string): boolean {
+  let segment = 0;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c === 0x2e || c === 0x3b || c === 0x5b) return false; // . ; [
+    if (c === 0x2f) {
+      if (segment === 0) return false;
+      segment = 0;
+    } else {
+      segment++;
+    }
+  }
+  return segment > 0;
+}
 /** The run-time package of a class by its name (everything up to the last slash). */
 const packageOf = (name: string): string => name.slice(0, Math.max(0, name.lastIndexOf('/')));
 
@@ -151,18 +175,29 @@ const packageOf = (name: string): string => name.slice(0, Math.max(0, name.lastI
  * Verifies a method by type inference: accepted, refused with a reason and a pc, or `load` with the name of a class
  * that must be loaded before a verdict can be reached (the method is then verified again from its start). It is a
  * pure function of the method and of what `facts` answers; it loads nothing and never throws for bad input. jsr,
- * jsr_w and ret are refused as `unsupported` where the code can reach one.
+ * jsr_w and ret are refused as `unsupported` where the code can reach one. The structural check runs first, unless
+ * the caller gives its answer for this very method as `checked` (the flow writes into that answer's `starts`, so it
+ * serves one verification).
  */
-export function verifyCode(input: VerifyInput, facts: ClassFacts): VerifyVerdict {
-  return verifyCodeCounted(input, facts).verdict;
+export function verifyCode(input: VerifyInput, facts: ClassFacts, checked?: StructureVerdict): VerifyVerdict {
+  return verifyCodeCounted(input, facts, checked).verdict;
 }
+
+/** What `checkStructure` answers: given to `verifyCode` by a caller that has run it on the same method already. */
+export type StructureVerdict = ReturnType<typeof checkStructure>;
 
 /**
  * `verifyCode`, with the work the flow did (WORK_BUDGET's unit; 0 for a method the structural check refused): what
  * a measuring tool reads to find how near a method came to the budget.
  */
-export function verifyCodeCounted(input: VerifyInput, facts: ClassFacts): { readonly verdict: VerifyVerdict; readonly work: number } {
-  const structure = checkStructure(input);
+export function verifyCodeCounted(input: VerifyInput, facts: ClassFacts, checked?: StructureVerdict): { readonly verdict: VerifyVerdict; readonly work: number } {
+  // `this` is of the method's class: a class named as an array type would make it an array (the name of a class is
+  // not checked where one is defined, so it is here)
+  if (!legalClassName(input.className) || (input.superName !== null && !legalClassName(input.superName))) {
+    const which = legalClassName(input.className) ? 'superclass' : 'class';
+    return { verdict: { ok: false, reason: 'structure', pc: 0, detail: `the method's ${which} has a name that is no class name` }, work: 0 };
+  }
+  const structure = checked ?? checkStructure(input);
   if (!structure.ok) {
     const at = /\bpc (\d+)/.exec(structure.reason);
     return { verdict: { ok: false, reason: 'structure', pc: at === null ? 0 : Number(at[1]), detail: structure.reason }, work: 0 };

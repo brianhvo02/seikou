@@ -90,7 +90,17 @@ describe('the verifier corpus', () => {
     const VALID_SUBROUTINES: readonly string[] = [
       'finally-jsr-valid', 'subroutine-nested', 'subroutine-shared', 'subroutine-jsr-w', 'subroutine-local-untouched', 'subroutine-local-untouched-two-types',
     ];
-    const later = (c: VerifyCase): boolean => LATER.includes(c.family) || VALID_SUBROUTINES.includes(c.id);
+    /**
+     * Cases of the family `class` the verifier answers already: a class or a superclass named as an array type, which
+     * it refuses as `structure` because `this` would be an array. HotSpot refuses to define the first two at all
+     * (`NoClassDefFoundError`, for the name) and calls the third malformed.
+     */
+    const CLASS_NAMES: Readonly<Record<string, string>> = {
+      'class-named-int-array': 'java.lang.NoClassDefFoundError',
+      'class-named-object-array': 'java.lang.NoClassDefFoundError',
+      'superclass-named-array': 'java.lang.ClassFormatError',
+    };
+    const later = (c: VerifyCase): boolean => (LATER.includes(c.family) && !(c.id in CLASS_NAMES)) || VALID_SUBROUTINES.includes(c.id);
 
     /**
      * Our verdict on a case as HotSpot's is recorded: the case's class is verified whole, every method with code,
@@ -129,8 +139,10 @@ describe('the verifier corpus', () => {
         // accepted by both; refused by both; a malformed class file is refused by ours as well (by the parser or the
         // structural check); any other error is thrown where HotSpot resolves a member, after its verifier accepted
         // the class, so ours accepts it too (the access rules at resolution are compared with their own family)
+        // a class file named as an array type is one HotSpot will not define: refused by ours too, case by case
         const agree =
-          theirs === 'accept' ? verdict === 'accept'
+          c.id in CLASS_NAMES ? theirs === CLASS_NAMES[c.id] && verdict === 'refuse'
+          : theirs === 'accept' ? verdict === 'accept'
           : theirs === 'java.lang.VerifyError' ? verdict === 'refuse'
           : theirs === 'java.lang.ClassFormatError' ? verdict !== 'accept'
           : verdict === 'accept';
@@ -138,13 +150,13 @@ describe('the verifier corpus', () => {
       }
       console.log(`verify-corpus: ${compared.length} cases compared (HotSpot / ours): ${JSON.stringify(counts)}`);
       expect(disagreements).toEqual([]);
-      expect(compared.length).toBe(cases.length - cases.filter((c) => LATER.includes(c.family)).length - VALID_SUBROUTINES.length);
-      expect(compared.length).toBe(182);
+      expect(compared.length).toBe(cases.length - cases.filter((c) => LATER.includes(c.family)).length - VALID_SUBROUTINES.length + Object.keys(CLASS_NAMES).length);
+      expect(compared.length).toBe(185);
     });
 
     it('answers unsupported for the valid subroutines, and for nothing else it is compared on', () => {
       const cases: VerifyCase[] = JSON.parse(read('cases.json'));
-      const unsupported = cases.filter((c) => !LATER.includes(c.family) && /: unsupported: /.test(ours(c).why)).map((c) => c.id);
+      const unsupported = cases.filter((c) => (!LATER.includes(c.family) || c.id in CLASS_NAMES) && /: unsupported: /.test(ours(c).why)).map((c) => c.id);
       expect(unsupported).toEqual([...VALID_SUBROUTINES]);
       expect(cases.filter((c) => VALID_SUBROUTINES.includes(c.id)).every((c) => c.family === 'valid')).toBe(true);
     });
@@ -153,8 +165,8 @@ describe('the verifier corpus', () => {
       const cases: VerifyCase[] = JSON.parse(read('cases.json'));
       const hotspot: Record<string, string> = JSON.parse(read('hotspot.json'));
       const malformed = cases.filter((c) => !later(c) && hotspot[c.id] === 'java.lang.ClassFormatError');
-      expect(malformed.map((c) => c.id).sort()).toEqual(['code-length-zero', 'handler-empty-range', 'handler-entry-mid-instruction', 'max-locals-below-arguments']);
-      for (const c of malformed) {
+      expect(malformed.map((c) => c.id).sort()).toEqual(['code-length-zero', 'handler-empty-range', 'handler-entry-mid-instruction', 'max-locals-below-arguments', 'superclass-named-array']);
+      for (const c of [...malformed, ...cases.filter((c) => c.id in CLASS_NAMES)]) {
         const { verdict, why } = ours(c);
         expect(verdict, c.id).toBe('refuse');
         expect(why, c.id).toMatch(/^\S+ pc \d+: structure: /);

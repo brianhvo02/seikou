@@ -61,6 +61,11 @@ public final class Oracle {
             if (b == null) throw new ClassNotFoundException(name);
             return defineClass(name, b, 0, b.length);
         }
+
+        /** Defines the class file kept under `name`, without asking anything for the name first. */
+        Class<?> define(String name) throws ClassNotFoundException {
+            return findClass(name);
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -97,7 +102,9 @@ public final class Oracle {
             if (main == null) main = name;
         }
         try {
-            Class<?> c = Class.forName(main, false, new CaseLoader(bytes));
+            // a name that is an array type's descriptor is never asked of a loader (Class.forName answers the array
+            // type itself), so a class file that claims one is defined directly: the verdict is what defining it throws
+            Class<?> c = main.startsWith("[") ? new CaseLoader(bytes).define(main) : Class.forName(main, false, new CaseLoader(bytes));
             Method run = null;
             for (Method m : c.getDeclaredMethods()) { // links the class
                 if (m.getName().equals(method)) run = m;
