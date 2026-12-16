@@ -91,7 +91,7 @@ describe('regionOf with a country tag in a folder name', () => {
 describe('regionOf with the main title\'s languages', () => {
   const eng = { discTitles: [{ lang: 'eng', name: 'x' }] };
   const langs = (audio: string[], subtitles: string[]) => ({ languages: { audio, subtitles } });
-  it('is Japan for Japanese subtitles, whatever the audio', () => {
+  it('is Japan for Japanese subtitles on discs of Japanese and English alone', () => {
     expect(regionOf([ev('m/a', { ...eng, ...langs(['eng', 'jpn'], ['jpn', 'eng']) })])).toBe('JP');
     expect(regionOf([ev('m/a', langs(['jpn'], ['jpn']))])).toBe('JP');
     expect(regionOf([ev('m/a', { ...eng, ...langs(['eng'], []) }), ev('m/b', { ...eng, ...langs(['eng'], ['jpn']) })])).toBe('JP');
@@ -104,6 +104,9 @@ describe('regionOf with the main title\'s languages', () => {
     expect(regionOf([ev('m/a', langs(['jpn', 'eng'], ['eng']))])).toBeNull();
     expect(regionOf([ev('m/a', langs(['eng'], ['eng']))])).toBeNull();
     expect(regionOf([ev('m/a', langs(['eng', 'fra', 'deu', 'ita', 'spa'], ['eng', 'fra', 'deu']))])).toBeNull();
+    // a disc made for many countries carries Japanese among the rest
+    expect(regionOf([ev('m/a', langs(['eng', 'fra', 'spa', 'jpn'], ['eng', 'fra', 'spa', 'jpn']))])).toBeNull();
+    expect(regionOf([ev('m/a', langs(['eng', 'deu', 'fra', 'jpn'], ['eng', 'deu', 'fra', 'jpn']))])).toBeNull();
     expect(regionOf([ev('m/a', { ...eng, ...langs(['jpn', 'eng'], ['eng']) })])).toBe('US');
   });
   it('gives way to a folder tag and a Japanese catalogue number', () => {

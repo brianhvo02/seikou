@@ -89,27 +89,30 @@ function countryTags(segments: readonly string[]): Set<string> {
   return out;
 }
 
-/** The languages a North American disc carries beside English. */
+/** The languages a North American disc carries: English, with French or Spanish. */
 const NORTH_AMERICAN = new Set(['eng', 'fra', 'spa']);
+/** The languages a Japanese disc of a foreign film carries. */
+const JAPANESE = new Set(['jpn', 'eng']);
 
 /**
- * The country the discs' own languages point to: `JP` when any carries Japanese subtitles (Japanese audio says
- * nothing: a disc sold abroad keeps it), `US` when they carry English with French or Spanish and no other language;
- * else null. A code that names no language (`und`, `zxx`) is passed over.
+ * The country the discs' own languages point to, when they carry few enough to say: `JP` for Japanese subtitles on
+ * discs of Japanese and English alone (Japanese audio says nothing: a disc sold abroad keeps it), `US` for English with
+ * French or Spanish and no other language; else null. A disc made for many countries at once carries Japanese among a
+ * dozen languages and names none. A code that names no language (`und`, `zxx`, `mul`) is passed over.
  */
 function countryOfLanguages(evidence: readonly DiscEvidence[]): string | null {
   const named = (codes: readonly string[]): string[] => codes.filter((c) => c !== 'und' && c !== 'zxx' && c !== 'mul');
   const subtitles = new Set(evidence.flatMap((e) => named(e.languages?.subtitles ?? [])));
-  if (subtitles.has('jpn')) return 'JP';
   const all = new Set([...subtitles, ...evidence.flatMap((e) => named(e.languages?.audio ?? []))]);
-  const northAmerican = all.has('eng') && (all.has('fra') || all.has('spa')) && [...all].every((l) => NORTH_AMERICAN.has(l));
-  return northAmerican ? 'US' : null;
+  const within = (set: ReadonlySet<string>): boolean => [...all].every((l) => set.has(l));
+  if (subtitles.has('jpn') && within(JAPANESE)) return 'JP';
+  return all.has('eng') && (all.has('fra') || all.has('spa')) && within(NORTH_AMERICAN) ? 'US' : null;
 }
 
 /**
  * The country a release is from, by the first of these that answers: `JP` for a catalogue number with a known Japanese
  * prefix; the one country its folder names are tagged with (`[JP]`, `.USA.`); the country its discs' languages point to
- * (Japanese subtitles, or English with French or Spanish alone); `JP` when the discs' only title language is `jpn` and
+ * (Japanese subtitles beside English at most, or English with French or Spanish alone); `JP` when the discs' only title language is `jpn` and
  * `US` when their title languages are `eng` alone (a guess: many discs made for other countries carry English titles
  * only); else null.
  * @internal
