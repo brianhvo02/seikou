@@ -34,9 +34,13 @@ export function sameRuntimePackage(a: JClass, b: JClass): boolean {
 
 /**
  * Whether `c` is exempt from access checks as the class library arranges: a subclass of the class library's own
- * `sun.reflect.MagicAccessorImpl` (reflection's generated accessors).
+ * `sun.reflect.MagicAccessorImpl` that is either the class library's (from the boot jars) or an accessor its
+ * reflection generated for itself (JClass.reflectionAccessor). A class's name or superclass alone grants nothing: any
+ * other class that extends MagicAccessorImpl is a class like any other (and a disc's cannot link, the class being
+ * package-private).
  */
 function magic(c: JClass): boolean {
+  if (!c.fromBootJars && !c.reflectionAccessor) return false;
   for (let s = c.superClass; s !== null; s = s.superClass) if (s.name === MAGIC_ACCESSOR && s.fromBootJars) return true;
   return false;
 }

@@ -1573,7 +1573,7 @@ describe('calls, returns and exceptions', () => {
       { name: 'k', desc: '()I', access: 0x0009 | 0x0100 },
       { name: 'viaK', desc: '()I', access: 0x0009, maxLocals: 0, maxStack: 1, code: [INVOKESTATIC, { c: ['method', cls, 'k', '()I'] }, IRETURN_] },
     ]);
-    nJvm.loader.define(cls, bytes, null, null);
+    nJvm.loader.defineLibraryClass(cls, bytes);
     const c = nJvm.loader.loadBoot(cls)!;
     const viaK = c.methods.get('viaK()I')!;
     expect(codeFor(viaK)).not.toBe(0);
@@ -2492,7 +2492,7 @@ describe('the driver\'s call of a native the loop leaves to it', () => {
       }
       gone.natives.register(natives);
       methods.push({ name: 't', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [...code, ICONST_0, IRETURN_] });
-      gone.loader.define(cls, assembleClass(cls, methods), null, null);
+      gone.loader.defineLibraryClass(cls, assembleClass(cls, methods));
       const c = gone.loader.loadBoot(cls)!;
       expect(executeMethodNative(gone, native, c.methods.get('t(I)I')!, [5])).toMatchObject({ exit: EXIT_RETURNED, value: 0 });
       for (let i = 0; i < 40; i++) goneIds.add(c.methods.get(`n${i}(I)I`)!.id);
@@ -2506,14 +2506,14 @@ describe('the driver\'s call of a native the loop leaves to it', () => {
       methods.push({ name: `m${i}`, desc: '(JI)J', access: 0x0009 });
     }
     nJvm.natives.register(natives);
-    nJvm.loader.define(cls, assembleClass(cls, methods), null, null);
+    nJvm.loader.defineLibraryClass(cls, assembleClass(cls, methods));
     const c = nJvm.loader.loadBoot(cls)!;
     const taken = [...c.methods.values()].filter((m) => goneIds.has(m.id));
     expect(taken.length, 'a method of the new class took a dead method\'s id').toBeGreaterThan(0);
     for (const m of taken) {
       const i = Number(m.name.slice(1));
       const callerName = callName('TakesIdsCaller');
-      nJvm.loader.define(callerName, assembleClass(callerName, [{ name: 't', desc: '(J)J', maxLocals: 2, maxStack: 4, code: [LLOAD, 0, BIPUSH, 9, INVOKESTATIC, { c: ['method', cls, m.name, '(JI)J'] }, LRETURN] }]), null, null);
+      nJvm.loader.defineLibraryClass(callerName, assembleClass(callerName, [{ name: 't', desc: '(J)J', maxLocals: 2, maxStack: 4, code: [LLOAD, 0, BIPUSH, 9, INVOKESTATIC, { c: ['method', cls, m.name, '(JI)J'] }, LRETURN] }]));
       const t = nJvm.loader.loadBoot(callerName)!.methods.get('t(J)J')!;
       for (const v of [4n, -11n]) expect(executeMethodNative(nJvm, native, t, [v])).toMatchObject({ exit: EXIT_RETURNED, value: v * 3n + 9n + BigInt(i) });
     }
@@ -2526,10 +2526,10 @@ describe('the driver\'s call of a native the loop leaves to it', () => {
       const gone = newJvm(native);
       const cls = callName('Collected');
       gone.natives.register({ [`${cls}.n(I)I`]: (_c: unknown, v: JValue) => ((v as number) * 2) | 0 });
-      gone.loader.define(cls, assembleClass(cls, [
+      gone.loader.defineLibraryClass(cls, assembleClass(cls, [
         { name: 'n', desc: '(I)I', access: 0x0009 },
         { name: 't', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 'n', '(I)I'] }, IRETURN_] },
-      ]), null, null);
+      ]));
       const c = gone.loader.loadBoot(cls)!;
       expect(executeMethodNative(gone, native, c.methods.get('t(I)I')!, [21])).toMatchObject({ exit: EXIT_RETURNED, value: 42 });
       const w = new WeakRef(c.methods.get('n(I)I')!);

@@ -854,3 +854,38 @@ On 2026-12-16.
   `Unsafe.theUnsafe`, a private field, from a class of the test's) and one in `packages/bdj/src/session.test.ts` (a call
   of `java.lang.Shutdown.halt`, a package-private class, from a class of the test's). Each is code Java forbids,
   rightly refused; under `off` and `count` every test passes as before.
+- A class's superclass and superinterfaces are class references of the class (§5.3.5, §5.4.3.1): for a class from
+  anywhere but the boot jars, each must be accessible to it, else a refusal (`superclass-not-accessible`,
+  `superinterface-not-accessible`; IllegalAccessError under `on`), and for a class of a loader with a protection
+  domain `ClassLoader.checkPackageAccess` runs on each. Without this a disc's class could extend the class library's
+  package-private `sun.reflect.MagicAccessorImpl` and so take no access check at all.
+- Only reflection's own accessors skip the access checks: the class library's subclasses of `MagicAccessorImpl` (from
+  the boot jars), and a class `Unsafe.defineClass` defines into an instance of the library's
+  `sun.reflect.DelegatingClassLoader` under a name its accessor generator gives (`JClass.reflectionAccessor`). A disc
+  reaches neither: Unsafe is the class library's (`getUnsafe` asks for a caller of the bootstrap loader, `theUnsafe` is
+  private), and DelegatingClassLoader is package-private in a restricted package. A class's name or superclass grants
+  nothing on its own.
+- An instance initialisation method is looked up in the named class only (§5.4.3.3): `invokespecial X.<init>` that
+  only a superclass of X declares is a refusal (`class-change/init-not-declared`; NoSuchMethodError under `on`).
+  The corpus owes a case for it, with HotSpot's verdict.
+- The table's natives are bound only to methods of classes from the boot jars: a class of another loader that takes a
+  library class's name (`sun/misc/Unsafe` in a loader of its own) is refused them (`access/native-outside-library`;
+  UnsatisfiedLinkError under `on`). Every other decision that asked `loader === null` to mean the class library (the
+  loop's C calls and String fields, `@CallerSensitive`, the java.lang.invoke package's own callers, the graphics
+  intrinsics' classes, the frames reflection skips) asks `fromBootJars` instead, the java.lang.invoke one also taking a
+  class its host is a library class of, or a species the library spins (`bootGeneratedName`). Tests whose made-up
+  classes stand in for the class library (registered natives, java.lang.invoke's package-private methods) define them
+  through `Loader.defineLibraryClass`, which nothing under `packages/bdj/src` calls.
+- An anonymous class of a boot host takes the host's own name followed by `$$Lambda$` and a number, never a name in
+  another package.
+- Under `count`, ClassLoader.checkPackageAccess and the installed security manager's Java code run where nothing ran
+  before (at resolution and as a class links): classes may initialise earlier and the timing changes, though no result
+  does. A proxy of a non-public interface of the class library would now be LinkageError under `on` (the proxy's name
+  is in the interface's package, which `bootGeneratedName` does not take).
+- Owed before `on` becomes the default:
+  - `invokevirtual` of a static method on the C loop under `off` and `count` still stops the JVM (the driver's old
+    fatal error; the two tests that would show it are skipped there); under `on` it is IncompatibleClassChangeError.
+  - Four tests run code Java forbids and fail under `BDJ_VERIFY=on`: three in `tests/bdj/native-differential.test.ts`
+    and one in `packages/bdj/src/session.test.ts` (listed above). They need `verify: 'off'` or rewriting.
+  - The boundary work owes the access checks of the classes a method-handle constant and a bootstrap method's
+    arguments name (`natives/invoke.ts`), which resolve without `checkClassReference`.

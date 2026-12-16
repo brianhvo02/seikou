@@ -202,17 +202,23 @@ export function classHash(c: JClass): string {
  */
 const BOOT_GENERATED: readonly RegExp[] = [/^java\/lang\/invoke\/BoundMethodHandle\$Species_[LIJFD][LIJFD0-9]*$/, /^com\/sun\/proxy\/\$Proxy[0-9]+$/];
 
-/** The names of the anonymous classes the class library defines with a host of its own: the lambda metafactory's. */
-const BOOT_ANONYMOUS: readonly RegExp[] = [/^[^[;.]+\$\$Lambda\$[0-9]+$/];
-
 /**
  * Whether the class library itself defines classes of `name` into the bootstrap loader at run time: by
- * Unsafe.defineClass or a proxy (`anonymous` false), or by Unsafe.defineAnonymousClass with a host of the bootstrap
- * loader (`anonymous` true).
+ * Unsafe.defineClass or a proxy (`host` null), or by Unsafe.defineAnonymousClass with `host`, a class of the bootstrap
+ * loader, where the only name it gives is the lambda metafactory's, the host's own name followed by `$$Lambda$` and a
+ * number (so in the host's package, never another's).
  */
-export function bootGeneratedName(name: string, anonymous: boolean): boolean {
-  return (anonymous ? BOOT_ANONYMOUS : BOOT_GENERATED).some((r) => r.test(name));
+export function bootGeneratedName(name: string, host: string | null): boolean {
+  if (host === null) return BOOT_GENERATED.some((r) => r.test(name));
+  const rest = name.startsWith(`${host}$$Lambda$`) ? name.slice(host.length + 9) : '';
+  return /^[0-9]+$/.test(rest);
 }
+
+/** The names reflection's accessor generator gives the classes it defines (sun.reflect.MethodAccessorGenerator). */
+const REFLECTION_ACCESSOR = /^sun\/reflect\/Generated(SerializationConstructor|Constructor|Method)Accessor[0-9]+$/;
+
+/** Where a class's bytes came from, which decides what it is trusted with (JClass.fromBootJars, JClass.reflectionAccessor). */
+type Origin = 'boot-jars' | 'reflection-accessor' | 'other';
 
 /** A field descriptor (§4.3.2). */
 const FIELD_DESCRIPTOR = /^\[*(?:[BCDFIJSZ]|L[^;[.]+;)$/;
@@ -269,6 +275,8 @@ interface JClassInit {
   readonly fromBootJars?: boolean;
   /** The host of a class Unsafe.defineAnonymousClass made (JClass.host). */
   readonly host?: JClass | null;
+  /** Whether the class is one reflection's accessor generator made (JClass.reflectionAccessor). */
+  readonly reflectionAccessor?: boolean;
 }
 
 /** A class's statics object found no room in the heap: the loader throws OutOfMemoryError for it. */
@@ -303,6 +311,13 @@ export class JClass {
   readonly fromBootJars: boolean;
   /** The host class of a class made by Unsafe.defineAnonymousClass, whose access it shares; null for any other. */
   readonly host: JClass | null;
+  /**
+   * Whether the class is one the class library's reflection made for itself: an accessor its generator defined, by
+   * Unsafe.defineClass, into one of its own DelegatingClassLoaders (Loader.defineAtRunTime). Such a class, like the
+   * class library's own subclasses of MagicAccessorImpl, takes no access checks (access.ts); no other class does,
+   * whatever its name or superclass.
+   */
+  readonly reflectionAccessor: boolean;
   /** The class file's hash once known (classHash); undefined until then. */
   fileHash: string | undefined = undefined;
   /** Reads the class file again from the boot jars, for the hash of a class made from them (classHash). */
@@ -374,6 +389,7 @@ export class JClass {
     this.loader = init.loader;
     this.fromBootJars = init.fromBootJars === true;
     this.host = init.host ?? null;
+    this.reflectionAccessor = init.reflectionAccessor === true;
     this.protectionDomain = init.protectionDomain;
     this.componentType = init.componentType;
     this.isPrimitive = init.primitive;
@@ -771,7 +787,7 @@ export class Loader {
       return component ? this.arrayOf(component) : null;
     }
     const bytes = this.bootPath.find(`${name}.class`);
-    return bytes ? this.defineFrom(name, bytes, null, null, true) : null;
+    return bytes ? this.defineFrom(name, bytes, null, null, 'boot-jars') : null;
   }
 
   private bootComponent(desc: string): JClass | null {
@@ -861,8 +877,8 @@ export class Loader {
    * names another class, LinkageError on a second definition, ClassCircularityError, IncompatibleClassChangeError and
    * the class-file errors; the superclass and interfaces are resolved through `loader`, so this may throw LoadPending.
    */
-  define(name: string, bytes: Uint8Array, loader: JObject | null, protectionDomain: JObject | null): JClass {
-    return this.defineFrom(name, bytes, loader, protectionDomain, false);
+  define(name: string, bytes: Uint8Array, loader: JObject | null, protectionDomain: JObject | null, origin: Origin = 'other'): JClass {
+    return this.defineFrom(name, bytes, loader, protectionDomain, origin === 'reflection-accessor' ? origin : 'other');
   }
 
   /**
@@ -872,13 +888,21 @@ export class Loader {
    * (bootGeneratedName), else LinkageError; into any other loader, never in a `java` package (SecurityException, as
    * ClassLoader.preDefineClass answers for its own route). Each is a refusal (Jvm.refuse): counted, and thrown only
    * when the JVM verifies (`on`).
+   *
+   * `byUnsafe` says the definition is Unsafe.defineClass's. A class so defined into an instance of the class library's
+   * own `sun.reflect.DelegatingClassLoader`, under a name its accessor generator gives, is reflection's accessor
+   * (JClass.reflectionAccessor): only the class library reaches that pair. Unsafe is the class library's alone
+   * (`getUnsafe` asks for a caller of the bootstrap loader, `theUnsafe` is private), and DelegatingClassLoader is a
+   * package-private class of a restricted package, so no disc's class makes, extends or names one.
    */
-  defineAtRunTime(name: string, bytes: Uint8Array, loader: JObject | null, protectionDomain: JObject | null): JClass {
+  defineAtRunTime(name: string, bytes: Uint8Array, loader: JObject | null, protectionDomain: JObject | null, byUnsafe = false): JClass {
+    const delegating = byUnsafe && loader !== null ? this.boot.get('sun/reflect/DelegatingClassLoader') : undefined;
+    const accessor = delegating !== undefined && delegating.fromBootJars && classOf(loader!) === delegating && REFLECTION_ACCESSOR.test(name);
     if (this.jvm.verify !== 'off') {
       const hash = (): string => fnv64Hex(bytes);
       if (loader === null) {
         const held = this.bootPath.find(`${name}.class`) !== null;
-        if (held || !bootGeneratedName(name, false)) {
+        if (held || !bootGeneratedName(name, null)) {
           const reason = held ? 'boot-name-held' : 'boot-name-not-generated';
           if (this.jvm.refuse({ kind: 'loading-constraint', reason, classHash: hash() })) {
             throw this.error('java/lang/LinkageError', `a class cannot be defined into the bootstrap loader under the name ${externalName(name)}`);
@@ -888,28 +912,32 @@ export class Loader {
         throw this.error('java/lang/SecurityException', `Prohibited package name: ${externalName(packageOf(name))}`);
       }
     }
-    return this.define(name, bytes, loader, protectionDomain);
+    return this.define(name, bytes, loader, protectionDomain, accessor ? 'reflection-accessor' : 'other');
   }
 
   /**
    * Defines `bytes` in the bootstrap loader as a class of the class library, as if read from the boot jars
-   * (fromBootJars: its intrinsics and loop hooks bind, and it is trusted as the library's code). For a host's or a
-   * test's stand-in for a library class only: no Java code reaches it (Java's definitions go through defineAtRunTime).
+   * (fromBootJars: its intrinsics and loop hooks bind, and it is trusted as the library's code). For tests' stand-ins
+   * for library classes only: nothing in the package calls it (a test checks), and no Java code reaches it (Java's
+   * definitions go through defineAtRunTime).
+   *
+   * @internal
    */
   defineLibraryClass(name: string, bytes: Uint8Array): JClass {
-    const cls = this.defineFrom(name, bytes, null, null, true);
+    const cls = this.defineFrom(name, bytes, null, null, 'boot-jars');
     cls.hashBytes = undefined;
     cls.fileHash = fnv64Hex(bytes);
     return cls;
   }
 
-  private defineFrom(name: string, bytes: Uint8Array, loader: JObject | null, protectionDomain: JObject | null, fromBootJars: boolean): JClass {
+  private defineFrom(name: string, bytes: Uint8Array, loader: JObject | null, protectionDomain: JObject | null, origin: Origin): JClass {
+    const fromBootJars = origin === 'boot-jars';
     const file = this.parse(name, bytes);
     if (file.name !== name) throw this.error('java/lang/NoClassDefFoundError', `${name} (wrong name: ${file.name})`);
     if (this.findDefined(loader, name)) throw this.error('java/lang/LinkageError', `duplicate class definition for name: "${name}"`);
     const hash = this.hashFor(bytes, fromBootJars);
     if (!fromBootJars) this.checkFormat(file, hash);
-    const cls = this.link(file, loader, protectionDomain, file.name, fromBootJars, null, hash);
+    const cls = this.link(file, loader, protectionDomain, file.name, origin, null, hash);
     if (fromBootJars) cls.hashBytes = () => this.bootPath.find(`${name}.class`);
     else cls.fileHash = hash;
     if (loader === null) this.boot.set(name, cls);
@@ -958,13 +986,13 @@ export class Loader {
     if (
       host.loader === null &&
       this.jvm.verify !== 'off' &&
-      !bootGeneratedName(file.name, true) &&
+      !bootGeneratedName(file.name, host.name) &&
       this.jvm.refuse({ kind: 'loading-constraint', reason: 'boot-name-not-generated', classHash: hash ?? NO_HASH })
     ) {
       throw this.error('java/lang/LinkageError', `an anonymous class of a host of the bootstrap loader cannot be named ${externalName(file.name)}`);
     }
     this.checkFormat(file, hash);
-    const cls = this.link(file, host.loader, host.protectionDomain, `${file.name}/${++this.anonymousCount}`, false, host, hash);
+    const cls = this.link(file, host.loader, host.protectionDomain, `${file.name}/${++this.anonymousCount}`, 'other', host, hash);
     cls.fileHash = hash;
     // No loader finds the class by name, so its own Class entries resolve to it directly.
     file.cp.forEach((e, i) => {
@@ -985,15 +1013,14 @@ export class Loader {
   /**
    * The call of `ClassLoader.checkPackageAccess(target, domain)` the JDK expects of the VM when a class a Java class
    * loader defined, with protection domain `domain`, resolves `target` (an array's element class: pass that), on
-   * `from`'s defining loader: under a security manager it applies the JDK's rule for restricted packages (`sun.*`
-   * among them) with the same Java code as on HotSpot. Null when no call is due: `from` has no loader or no domain,
-   * `target` is primitive or of `from`'s own loader and domain, or the check has passed for that domain and class
+   * that defining loader, `loader`: under a security manager it applies the JDK's rule for restricted packages (`sun.*`
+   * among them) with the same Java code as on HotSpot; a refusal carries `classHash`, the resolving class's. Null when
+   * no call is due: there is no loader or no domain,
+   * `target` is primitive or of that loader and domain, or the check has passed for that domain and class
    * before. An exception it throws is a refusal (Jvm.refuse), thrown on when the JVM verifies; asked only when it
    * verifies anything.
    */
-  packageAccessCheck(from: JClass, target: JClass): NativeResult | null {
-    const loader = from.loader;
-    const domain = from.protectionDomain;
+  packageAccessCheck(loader: JObject | null, domain: JObject | null, classHash: string, target: JClass): NativeResult | null {
     if (loader === null || domain === null || target.isPrimitive || (target.loader === loader && target.protectionDomain === domain)) return null;
     if (this.packageChecked.get(domain)?.has(target) === true) return null;
     const check = this.loadBoot('java/lang/ClassLoader')?.methods.get('checkPackageAccess(Ljava/lang/Class;Ljava/security/ProtectionDomain;)V');
@@ -1005,7 +1032,7 @@ export class Loader {
       return undefined;
     };
     return new Invoke(check, [loader, this.jvm.mirror(target), domain], passed, (e) =>
-      this.jvm.refuse({ kind: 'access', reason: 'package-access', classHash: classHash(from) }) ? new ThrowResult(e) : passed(),
+      this.jvm.refuse({ kind: 'access', reason: 'package-access', classHash }) ? new ThrowResult(e) : passed(),
     );
   }
 
@@ -1050,11 +1077,12 @@ export class Loader {
     loader: JObject | null,
     protectionDomain: JObject | null,
     key: string,
-    fromBootJars: boolean,
+    origin: Origin,
     host: JClass | null,
     hash: string | undefined,
   ): JClass {
     const name = file.name;
+    const fromBootJars = origin === 'boot-jars';
     // Per thread, as HotSpot's placeholders are: another thread may be defining the same class at the same time.
     const thread = this.jvm.currentThread?.id ?? -1;
     const busy = `${thread}:${loader === null ? '' : this.jvm.heap.identityHash(loader)}:${key}`;
@@ -1086,15 +1114,52 @@ export class Loader {
       throw e;
     }
     this.defining.delete(busy);
+    if (origin === 'other' && this.jvm.verify !== 'off') this.checkSupertypes(file, superClass, interfaces, loader, protectionDomain, host, hash);
     if (!fromBootJars && this.jvm.verify !== 'off') this.checkFinals(file, superClass, loader, hash);
     const isInterface = (file.access & ACC_INTERFACE) !== 0;
     const objectClass = name === 'java/lang/Object' ? null : this.objectClass();
     try {
-      return this.linked(this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass, fromBootJars, host));
+      return this.linked(this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass, origin, host));
     } catch (e) {
       if (e instanceof NoRoomForStatics) this.forget(e.cls);
       if (e instanceof NoRoomForStatics || e instanceof NoRoomForTables) throw this.jvm.heap.outOfMemory();
       throw e;
+    }
+  }
+
+  /**
+   * The superclass and each superinterface of a class from anywhere but the boot jars, resolved as class references
+   * of the class (§5.3.5, §5.4.3.1): each is accessible to it (public, or in its run-time package or its host's), else
+   * a refusal of kind `access`, IllegalAccessError when the JVM verifies; and for a class a Java class loader defines
+   * with a protection domain, ClassLoader.checkPackageAccess (packageAccessCheck), through LoadPending, the definition
+   * being made again once it has run. Reflection's own accessors, which extend the class library's package-private
+   * bases from their own loaders, are not asked (JClass.reflectionAccessor).
+   */
+  private checkSupertypes(
+    file: ClassFile,
+    superClass: JClass | null,
+    interfaces: readonly JClass[],
+    loader: JObject | null,
+    protectionDomain: JObject | null,
+    host: JClass | null,
+    hash: string | undefined,
+  ): void {
+    const pkg = packageOf(file.name);
+    const accessible = (s: JClass): boolean => {
+      if ((s.access & ACC_PUBLIC) !== 0 || (s.loader === loader && packageOf(s.name) === pkg)) return true;
+      for (let h = host; h !== null; h = h.host) if (s.loader === h.loader && packageOf(s.name) === packageOf(h.name)) return true;
+      return false;
+    };
+    const supertypes: [JClass, string][] = interfaces.map((i) => [i, 'superinterface']);
+    if (superClass !== null) supertypes.unshift([superClass, 'superclass']);
+    for (const [s, what] of supertypes) {
+      if (!accessible(s) && this.jvm.refuse({ kind: 'access', reason: `${what}-not-accessible`, classHash: hash ?? NO_HASH })) {
+        throw this.error('java/lang/IllegalAccessError', `class ${externalName(file.name)} cannot access its ${what} ${externalName(s.name)}`);
+      }
+    }
+    for (const [s] of supertypes) {
+      const check = this.packageAccessCheck(loader, protectionDomain, hash ?? NO_HASH, s);
+      if (check !== null) throw new LoadPending(check);
     }
   }
 
@@ -1169,7 +1234,7 @@ export class Loader {
     loader: JObject | null,
     protectionDomain: JObject | null,
     objectClass: JClass | null,
-    fromBootJars: boolean,
+    origin: Origin,
     host: JClass | null,
   ): JClass {
     const name = file.name;
@@ -1179,7 +1244,8 @@ export class Loader {
       superClass: isInterface ? null : superClass,
       interfaces,
       loader,
-      fromBootJars,
+      fromBootJars: origin === 'boot-jars',
+      reflectionAccessor: origin === 'reflection-accessor',
       host,
       protectionDomain,
       componentType: null,

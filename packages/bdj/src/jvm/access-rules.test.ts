@@ -10,7 +10,8 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Jvm, JvmOptions, Refusal, VerifyMode } from './jvm';
@@ -36,7 +37,7 @@ const CONFORMANCE = file('../../../../tests/bdj/conformance.jar');
 
 const ICONST_0 = 0x03, ICONST_1 = 0x04, ICONST_2 = 0x05, BIPUSH = 0x10, LDC_W = 0x13, IRETURN = 0xac, ARETURN = 0xb0, RETURN = 0xb1;
 const ALOAD_0 = 0x2a, ALOAD_1 = 0x2b, ALOAD_2 = 0x2c, ALOAD_3 = 0x2d, ACONST_NULL = 0x01, POP = 0x57, DUP = 0x59, ARRAYLENGTH = 0xbe;
-const GETFIELD = 0xb4, INVOKEVIRTUAL = 0xb6, INVOKESPECIAL = 0xb7, INVOKESTATIC = 0xb8, NEW = 0xbb;
+const GETSTATIC = 0xb2, GETFIELD = 0xb4, INVOKEVIRTUAL = 0xb6, INVOKESPECIAL = 0xb7, INVOKESTATIC = 0xb8, NEW = 0xbb, ANEWARRAY = 0xbd, ATHROW = 0xbf, INSTANCEOF = 0xc1;
 const ACC_PUBLIC = 0x0001, ACC_PRIVATE = 0x0002, ACC_PROTECTED = 0x0004, ACC_STATIC = 0x0008;
 
 const c = (k: Const): { c: Const } => ({ c: k });
@@ -105,11 +106,36 @@ const CALLS = assembleClass('zz/Calls', [
 /** A class of the class library's kind with a protected instance method and a package-private static one. */
 const BASE = assembleClass('zz/p/Base', [
   init(),
+  { name: '<init>', desc: '(I)V', access: ACC_PUBLIC, maxLocals: 2, code: [ALOAD_0, INVOKESPECIAL, m('java/lang/Object', '<init>', '()V'), RETURN] },
   { name: 'pm', desc: '()I', access: ACC_PROTECTED, code: [ICONST_1, IRETURN] },
   { name: 'packaged', desc: '()I', access: ACC_STATIC, code: [ICONST_2, IRETURN] },
 ]);
+/** A package-private class and a package-private interface of the class library's kind. */
+const HIDDEN = assembleClass('zz/p/Hidden', [init(), { name: 'x', desc: '()I', access: ACC_PUBLIC | ACC_STATIC, code: [ICONST_1, IRETURN] }], [], 'java/lang/Object', { access: 0x0020 });
+const HIDDEN_I = assembleClass('zz/p/HiddenI', [], [], 'java/lang/Object', { access: 0x0600 });
+const RF = 'sun/reflect/ReflectionFactory';
+/**
+ * make(): an instance of zz/Impl made by a serialization constructor (ReflectionFactory.newConstructorForSerialization,
+ * Object's constructor run on a zz/Impl), which the class library's MethodAccessorGenerator spins as a class of its own
+ * in a DelegatingClassLoader; 1 when the object is a zz/Impl.
+ */
+const SER = assembleClass('zz/Ser', [{
+  name: 'make',
+  desc: '()I',
+  maxStack: 6,
+  code: [
+    INVOKESTATIC, m(RF, 'getReflectionFactory', `()L${RF};`),
+    LDC_W, cls('zz/Impl'),
+    LDC_W, cls('java/lang/Object'), ICONST_0, ANEWARRAY, cls('java/lang/Class'),
+    INVOKEVIRTUAL, m('java/lang/Class', 'getDeclaredConstructor', '([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;'),
+    INVOKEVIRTUAL, m(RF, 'newConstructorForSerialization', '(Ljava/lang/Class;Ljava/lang/reflect/Constructor;)Ljava/lang/reflect/Constructor;'),
+    ICONST_0, ANEWARRAY, cls('java/lang/Object'),
+    INVOKEVIRTUAL, m('java/lang/reflect/Constructor', 'newInstance', '([Ljava/lang/Object;)Ljava/lang/Object;'),
+    INSTANCEOF, cls('zz/Impl'), IRETURN,
+  ],
+}]);
 const TEST_JAR = storedZip(
-  ([['zz/Def', DEF], ['zz/Host', HOST], ['zz/Held', HELD], ['zz/Abs', ABS], ['zz/Impl', IMPL], ['zz/IFace', IFACE], ['zz/Calls', CALLS], ['zz/p/Base', BASE]] as const).map(
+  ([['zz/Def', DEF], ['zz/Host', HOST], ['zz/Held', HELD], ['zz/Abs', ABS], ['zz/Impl', IMPL], ['zz/IFace', IFACE], ['zz/Calls', CALLS], ['zz/p/Base', BASE], ['zz/p/Hidden', HIDDEN], ['zz/p/HiddenI', HIDDEN_I], ['zz/Ser', SER]] as const).map(
     ([n, b]) => [`${n}.class`, b] as const,
   ),
 );
@@ -119,7 +145,51 @@ const one = (name: string, methods: AsmMethod[] = [{ name: 'x', desc: '()I', cod
   assembleClass(name, methods, [], superName);
 const PROXY = one('com/sun/proxy/$Proxy77');
 const ANON = one('zz/Host$$Lambda$9', [{ name: 'call', desc: '()I', code: [INVOKESTATIC, m('zz/Host', 'secret', '()I'), IRETURN] }]);
-const ACCESSOR = one('sun/reflect/GeneratedMethodAccessor9999', [{ name: 'call', desc: '()I', code: [INVOKESTATIC, m('zz/Host', 'secret', '()I'), IRETURN] }], 'sun/reflect/MagicAccessorImpl');
+const SECRET_CALL: AsmMethod = { name: 'call', desc: '()I', code: [INVOKESTATIC, m('zz/Host', 'secret', '()I'), IRETURN] };
+/** Named as reflection's accessors are, and extending their base, but defined by an ordinary class loader. */
+const ACCESSOR = one('sun/reflect/GeneratedMethodAccessor9999', [SECRET_CALL], 'sun/reflect/MagicAccessorImpl');
+/** A disc's class that extends reflection's base, to be exempt from access checks as reflection's accessors are. */
+const EVIL = one('x/Evil', [SECRET_CALL], 'sun/reflect/MagicAccessorImpl');
+/** The same, reading Unsafe.theUnsafe (another class, since each rule a class breaks is counted once). */
+const EVIL_UNSAFE = one('x/EvilUnsafe', [{ name: 'unsafe', desc: '()I', code: [GETSTATIC, c(['field', 'sun/misc/Unsafe', 'theUnsafe', 'Lsun/misc/Unsafe;']), POP, ICONST_1, IRETURN] }], 'sun/reflect/MagicAccessorImpl');
+/** A disc's class that extends a package-private class of the library, and one that implements a package-private interface of it. */
+const SUB = one('x/Sub', [{ name: 'call', desc: '()I', code: [ICONST_1, IRETURN] }], 'zz/p/Hidden');
+const IMPLEMENTER = assembleClass('x/Implementer', [{ name: 'call', desc: '()I', code: [ICONST_1, IRETURN] }], [], 'java/lang/Object', { interfaces: ['zz/p/HiddenI'] });
+/** new x/A, then invokespecial x/A.<init>(I)V, which only its superclass declares: no constructor of x/A runs. */
+const NO_INIT = one('x/A', [
+  init('zz/p/Base'),
+  { name: 'call', desc: '()I', maxStack: 3, code: [NEW, cls('x/A'), DUP, ICONST_1, INVOKESPECIAL, m('x/A', '<init>', '(I)V'), ICONST_1, IRETURN] },
+], 'zz/p/Base');
+/** An anonymous class of a boot host named into another package, where it would reach java.lang's package-private Shutdown. */
+const ANON_ELSEWHERE = one('java/lang/Zq$$Lambda$1', [{ name: 'call', desc: '()I', code: [LDC_W, cls('java/lang/Shutdown'), POP, ICONST_1, IRETURN] }]);
+/** A disc's class named as the class library's Unsafe, with a native method of the library's Unsafe's name. */
+const NATIVE_TWIN = one('sun/misc/Unsafe', [{ name: 'addressSize', desc: '()I', access: ACC_PUBLIC | ACC_STATIC | 0x0100 }, { name: 'call', desc: '()I', code: [INVOKESTATIC, m('sun/misc/Unsafe', 'addressSize', '()I'), IRETURN] }]);
+/** A disc's class that implements a public interface of a restricted (sun.*) package. */
+const RESTRICTED_SUPER = assembleClass('zz/q/Handler', [{ name: 'x', desc: '()I', code: [ICONST_1, IRETURN] }], [], 'java/lang/Object', { interfaces: ['sun/misc/SignalHandler'] });
+
+/**
+ * x/Catch.call(): throws a RuntimeException under two handlers, the first of whose catch type is no Class constant
+ * (patched to its name's Utf8), the second RuntimeException's.
+ */
+const BAD_CATCH = ((): Uint8Array => {
+  const bytes = one('x/Catch', [{
+    name: 'call', desc: '()I', maxStack: 2,
+    code: [NEW, cls('java/lang/RuntimeException'), DUP, INVOKESPECIAL, m('java/lang/RuntimeException', '<init>', '()V'), ATHROW, POP, ICONST_1, IRETURN],
+    handlers: [[0, 8, 8, 'zz/NotAClass'], [0, 8, 8, 'java/lang/RuntimeException']],
+  }]);
+  const cf = parseClassFile(bytes);
+  const at = cf.cp.findIndex((e) => e?.tag === 'class' && (cf.cp[e.name] as { value: string }).value === 'zz/NotAClass');
+  const nameAt = (cf.cp[at] as { name: number }).name;
+  const entry = [0, 0, 0, 8, 0, 8, at >> 8, at & 0xff];
+  for (let i = 0; i + entry.length <= bytes.length; i++) {
+    if (entry.every((b, j) => bytes[i + j] === b)) {
+      bytes[i + 6] = nameAt >> 8;
+      bytes[i + 7] = nameAt & 0xff;
+      return bytes;
+    }
+  }
+  throw new Error('no handler entry');
+})();
 const IMPOSTER = one(
   'zz/p/Imposter',
   [
@@ -172,7 +242,9 @@ interface Run {
 interface Case {
   readonly name: string;
   readonly run: (jvm: Jvm) => Promise<string>;
-  readonly on: { readonly outcome: string; readonly kinds: readonly Refusal['kind'][] };
+  readonly on: { readonly outcome: string; readonly kinds: readonly Refusal['kind'][]; readonly reasons?: readonly string[] };
+  /** The refusals under `count`, as `kind/reason`, where they are more than under `on` (which stops at the first). */
+  readonly countReasons?: readonly string[];
   /** Modes it does not run in under `off` and `count` (where the JVM itself would fail, as it always did). */
   readonly fatalOffIn?: readonly KernelMode[];
 }
@@ -270,14 +342,69 @@ const CASES: readonly Case[] = [
     on: { outcome: 'java.lang.LinkageError', kinds: ['loading-constraint'] },
   },
   {
-    name: 'a reflection accessor (a MagicAccessorImpl subclass, in a loader of its own) reaches a private method',
+    name: 'a class named as reflection\'s accessors and extending their base, defined by an ordinary class loader, is no accessor',
     run: (jvm) =>
       runOnThread(jvm, (t) =>
         newClassLoader(jvm, null, (loader) =>
           unsafeDefine(jvm, t, 'sun/reflect/GeneratedMethodAccessor9999', ACCESSOR, loader, null, (mirror) => callWithDefaults(jvm, t, nativeData(mirror as JObject) as ReturnType<Jvm['bootClass']>, 'call')),
         ),
       ),
-    on: { outcome: 'ok 42', kinds: [] },
+    on: { outcome: IAE, kinds: ['access'], reasons: ['access/superclass-not-accessible'] },
+    countReasons: ['access/superclass-not-accessible', 'access/method-not-accessible'],
+  },
+  {
+    name: 'a disc\'s class extending MagicAccessorImpl calls a private method of the library',
+    run: (jvm) => runCorpusCase(jvm, [EVIL], 'call'),
+    on: { outcome: IAE, kinds: ['access'], reasons: ['access/superclass-not-accessible'] },
+    countReasons: ['access/superclass-not-accessible', 'access/method-not-accessible'],
+  },
+  {
+    name: 'a disc\'s class extending MagicAccessorImpl reads Unsafe.theUnsafe',
+    run: (jvm) => runCorpusCase(jvm, [EVIL_UNSAFE], 'unsafe'),
+    on: { outcome: IAE, kinds: ['access'], reasons: ['access/superclass-not-accessible'] },
+    countReasons: ['access/superclass-not-accessible', 'access/field-not-accessible'],
+  },
+  {
+    name: 'a disc\'s class extending a package-private class of the library',
+    run: (jvm) => runCorpusCase(jvm, [SUB], 'call'),
+    on: { outcome: IAE, kinds: ['access'], reasons: ['access/superclass-not-accessible'] },
+  },
+  {
+    name: 'a disc\'s class implementing a package-private interface of the library',
+    run: (jvm) => runCorpusCase(jvm, [IMPLEMENTER], 'call'),
+    on: { outcome: IAE, kinds: ['access'], reasons: ['access/superinterface-not-accessible'] },
+  },
+  {
+    name: 'reflection\'s own accessor, spun for a serialization constructor, still makes its object',
+    run: (jvm) => runOnThread(jvm, (t) => callWithDefaults(jvm, t, jvm.bootClass('zz/Ser'), 'make')),
+    on: { outcome: 'ok 1', kinds: [], reasons: [] },
+  },
+  {
+    name: 'invokespecial of an instance initialisation method the named class does not declare (only its superclass does)',
+    run: (jvm) => runCorpusCase(jvm, [NO_INIT], 'call'),
+    on: { outcome: 'java.lang.NoSuchMethodError', kinds: ['class-change'], reasons: ['class-change/init-not-declared'] },
+  },
+  {
+    name: 'an anonymous class of a boot host, named into another package',
+    run: (jvm) =>
+      runOnThread(jvm, (t) =>
+        callBoot(jvm, t, 'zz/Def', 'defineAnon', [jvm.mirror(jvm.bootClass('zz/Host')), byteArray(jvm, ANON_ELSEWHERE)], (mirror) =>
+          callWithDefaults(jvm, t, nativeData(mirror as JObject) as ReturnType<Jvm['bootClass']>, 'call'),
+        ),
+      ),
+    on: { outcome: 'java.lang.LinkageError', kinds: ['loading-constraint'], reasons: ['loading-constraint/boot-name-not-generated'] },
+  },
+  {
+    name: 'a native method of a disc\'s class, named as one of the library\'s natives',
+    run: (jvm) => runCorpusCase(jvm, [NATIVE_TWIN], 'call'),
+    on: { outcome: 'java.lang.UnsatisfiedLinkError', kinds: ['access'], reasons: ['access/native-outside-library'] },
+  },
+  {
+    // a catch type that is no Class constant: ClassFormatError under off, and so under count; under on the entry is
+    // passed over as a refused one is
+    name: 'a handler whose catch type is no Class constant',
+    run: (jvm) => runCorpusCase(jvm, [BAD_CATCH], 'call'),
+    on: { outcome: 'ok 1', kinds: [], reasons: [] },
   },
   {
     name: 'a class of another loader in a boot package\'s name calls a protected method of the boot class on another receiver',
@@ -350,13 +477,36 @@ for (const mode of MODES) {
               expect(run.refusals).toEqual([]);
               offOutcomes.set(k.name, outcome);
             } else {
-              expect(run.refusals.map((r) => r.kind)).toEqual(k.on.kinds);
+              expect(run.refusals.map((r) => r.kind)).toEqual(verify === 'count' && k.countReasons ? k.countReasons.map((r) => r.split('/')[0]) : k.on.kinds);
+              const reasons = verify === 'count' ? (k.countReasons ?? k.on.reasons) : k.on.reasons;
+              if (reasons !== undefined) expect(run.refusals.map((r) => `${r.kind}/${r.reason}`)).toEqual(reasons);
               for (const r of run.refusals) expect(r.classHash).toMatch(/^[0-9a-f]{16}$/);
               if (verify === 'on') expect(outcome).toBe(k.on.outcome);
               else expect(outcome).toBe(offOutcomes.get(k.name));
             }
           }, 60_000);
         }
+
+        it('marks the class reflection spins for a serialization constructor as reflection\'s accessor, and nothing else', async () => {
+          const made: ReturnType<Jvm['bootClass']>[] = [];
+          const define = jvm.loader.define.bind(jvm.loader);
+          jvm.loader.define = (...a: Parameters<typeof define>) => {
+            const c = define(...a);
+            made.push(c);
+            return c;
+          };
+          try {
+            expect(await runOnThread(jvm, (t) => callWithDefaults(jvm, t, jvm.bootClass('zz/Ser'), 'make'))).toBe('ok 1');
+            expect(await runCorpusCase(jvm, [one('x/Plain')], 'x')).toBe('ok 1');
+          } finally {
+            jvm.loader.define = define;
+          }
+          const accessors = made.filter((c) => c.reflectionAccessor);
+          expect(accessors.map((c) => /^sun\/reflect\/GeneratedSerializationConstructorAccessor[0-9]+$/.test(c.name))).toEqual([true]);
+          expect(accessors[0]!.loader).not.toBeNull();
+          expect(accessors[0]!.fromBootJars).toBe(false);
+          expect(made.some((c) => c.name === 'x/Plain' && !c.reflectionAccessor)).toBe(true);
+        });
 
         it('binds no intrinsic to a class defined at run time into the bootstrap loader under a class library name', async () => {
           if (verify === 'on') return; // refused (the name is the jars')
@@ -407,6 +557,50 @@ describe('ClassLoader.checkPackageAccess under a security manager', () => {
   }
 });
 
+describe('ClassLoader.checkPackageAccess for a superinterface, under a security manager', () => {
+  for (const mode of MODES) {
+    for (const verify of SWITCHES) {
+      it(`is called as a class of a loader with a protection domain links to a sun.* interface (${mode}, ${verify})`, async () => {
+        const refusals: Refusal[] = [];
+        const jvm = jvmInMode(mode, options(verify, refusals, [RT, TEST_JAR]));
+        try {
+          await jvm.boot();
+          const outcome = await runOnThread(jvm, (t) =>
+            callBoot(jvm, t, 'zz/Def', 'install', [], () =>
+              callBoot(jvm, t, 'zz/Def', 'domain', [], (pd) =>
+                newClassLoader(jvm, null, (loader) =>
+                  unsafeDefine(jvm, t, 'zz/q/Handler', RESTRICTED_SUPER, loader, pd as JObject, (mirror) => callWithDefaults(jvm, t, nativeData(mirror as JObject) as ReturnType<Jvm['bootClass']>, 'x')),
+                ),
+              ),
+            ),
+          );
+          if (verify === 'off') expect(refusals).toEqual([]);
+          else expect(refusals.map((r) => `${r.kind}/${r.reason}`)).toEqual(['access/package-access']);
+          expect(outcome).toBe(verify === 'on' ? 'java.security.AccessControlException' : 'ok 1');
+        } finally {
+          jvm.dispose();
+        }
+      }, 120_000);
+    }
+  }
+});
+
+describe('the class library\'s trust', () => {
+  it('is minted by no code of the package but the boot jars\' loading: nothing under packages/bdj/src calls defineLibraryClass', () => {
+    const root = fileURLToPath(new URL('../..', import.meta.url));
+    const callers: string[] = [];
+    const walk = (dir: string): void => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const at = join(dir, e.name);
+        if (e.isDirectory()) walk(at);
+        else if (e.name.endsWith('.ts') && !e.name.endsWith('.test.ts') && /\.defineLibraryClass\(/.test(readFileSync(at, 'utf8'))) callers.push(at.slice(root.length));
+      }
+    };
+    walk(join(root, 'src'));
+    expect(callers).toEqual([]);
+  });
+});
+
 describe('the conformance programs that use reflection, lambdas and access control, verifying', () => {
   for (const mode of MODES) {
     it.each([
@@ -452,11 +646,15 @@ describe('the names the bootstrap loader takes at run time', () => {
     }
     const missing = [...named].filter((n) => !held.has(n));
     expect(missing.length).toBeGreaterThan(793);
-    expect(missing.filter((n) => bootGeneratedName(n, false) || bootGeneratedName(n, true))).toEqual([]);
+    expect(missing.filter((n) => bootGeneratedName(n, null) || /\$\$Lambda\$[0-9]+$/.test(n))).toEqual([]);
     // the shapes do take what the class library was measured defining
-    for (const n of ['java/lang/invoke/BoundMethodHandle$Species_LL', 'java/lang/invoke/BoundMethodHandle$Species_L3', 'com/sun/proxy/$Proxy0']) expect(bootGeneratedName(n, false), n).toBe(true);
-    expect(bootGeneratedName('java/util/stream/Collectors$$Lambda$12', true)).toBe(true);
-    expect(bootGeneratedName('java/lang/invoke/BoundMethodHandle$Species_L', false)).toBe(true);
+    for (const n of ['java/lang/invoke/BoundMethodHandle$Species_LL', 'java/lang/invoke/BoundMethodHandle$Species_L3', 'com/sun/proxy/$Proxy0']) expect(bootGeneratedName(n, null), n).toBe(true);
+    expect(bootGeneratedName('java/util/stream/Collectors$$Lambda$12', 'java/util/stream/Collectors')).toBe(true);
+    // an anonymous class takes its host's name and package, never another's
+    expect(bootGeneratedName('java/lang/Zq$$Lambda$1', 'zz/Host')).toBe(false);
+    expect(bootGeneratedName('zz/Host$$Lambda$1', 'zz/Host')).toBe(true);
+    expect(bootGeneratedName('zz/Host$Inner$$Lambda$1', 'zz/Host')).toBe(false);
+    expect(bootGeneratedName('java/lang/invoke/BoundMethodHandle$Species_L', null)).toBe(true);
     expect(held.has('java/lang/invoke/BoundMethodHandle$Species_L')).toBe(true);
   });
 });

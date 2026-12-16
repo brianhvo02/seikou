@@ -85,6 +85,7 @@ import {
   multiArray,
   checkFinalPut,
   classChange,
+  nativeOf,
   refused,
   resolveClass,
   resolveField,
@@ -1512,7 +1513,7 @@ function callIntrinsic(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBase: nu
 function callNativeFromLoop(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBase: number, pc: number, next: number): void {
   const info = callInfoOf(m);
   const kinds = info.kinds;
-  const fn = (m.native ??= jvm.natives.get(m.nativeKey));
+  const fn = nativeOf(jvm, m);
   const n = t.native!;
   const count = kinds.length;
   if (fn === undefined || count > 5) {
@@ -1641,7 +1642,7 @@ function nativeAtMarker(jvm: Jvm, t: JThread, id: number, depth: number, marker:
   }
   const kinds = info.kinds;
   const count = kinds.length;
-  const fn = (m.native ??= jvm.natives.get(m.nativeKey));
+  const fn = nativeOf(jvm, m);
   if (fn === undefined || count > 5) {
     leaveMarker(t, argsBase + m.argSlots);
     callNative(jvm, t, m, argsBase, U32[(caller + FRAME_PC) >>> 2]!, U32[(caller + FRAME_NEXT_PC) >>> 2]!);
@@ -1941,7 +1942,7 @@ function runNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], ho
   let failed = false;
   let r: NativeResult;
   try {
-    const fn = (m.native ??= jvm.natives.get(m.nativeKey));
+    const fn = nativeOf(jvm, m);
     r = fn ? fn({ jvm, thread: t, method: m }, ...args) : jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
   } catch (e) {
     if (e instanceof JavaThrowable) r = new ThrowResult(e.obj);
@@ -2013,8 +2014,9 @@ function resolveCatch(jvm: Jvm, t: JThread, index: number): void {
     tableHandlerResolved(m, index, resolveClass(jvm, m.cls, h.catchType));
     U32[(at + THREAD_UNWIND_FROM) >>> 2] = index;
   } catch (e) {
-    // a rule of resolution refused (a PendingThrow when the JVM verifies) passes the entry over, as a Java error does
-    if (e instanceof JavaThrowable || (e instanceof PendingThrow && jvm.verify !== 'off')) {
+    // a rule of resolution refused (a PendingThrow when the JVM verifies, `on`) passes the entry over, as a Java error
+    // does; under `off` and `count` a PendingThrow goes on as it always did
+    if (e instanceof JavaThrowable || (e instanceof PendingThrow && jvm.verify === 'on')) {
       U32[(at + THREAD_UNWIND_FROM) >>> 2] = index + 1;
       return;
     }

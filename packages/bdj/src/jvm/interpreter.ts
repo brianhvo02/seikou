@@ -11,6 +11,7 @@ import type { CpEntry } from './classfile';
 import { ACC_ABSTRACT, ACC_FINAL, ACC_PRIVATE, LoadPending, classHash, externalName, selectMethod } from './loader';
 import { classAccessible, finalPutAllowed, memberAccessible, protectedAcrossLoaders } from './access';
 import type { Refusal } from './jvm';
+import type { NativeFn } from './natives/index';
 import { tableHandlerResolved } from './native/tables';
 import { frameCount } from './native/frames';
 import type { JClass, JField, JMethod } from './loader';
@@ -374,7 +375,7 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
   let failed = false;
   let r: NativeResult;
   try {
-    const fn = (m.native ??= jvm.natives.get(m.nativeKey));
+    const fn = nativeOf(jvm, m);
     r = fn ? fn({ jvm, thread: t, method: m }, ...args) : jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
   } catch (e) {
     if (e instanceof JavaThrowable) r = new ThrowResult(e.obj);
@@ -556,8 +557,9 @@ export function handlerFor(jvm: Jvm, m: JMethod, pc: number, exc: JObject): numb
       // the block's copy of the exception table, if the JVM keeps one, learns the class too
       if (jvm.tables !== undefined) tableHandlerResolved(m, i, type);
     } catch (e) {
-      // a rule of resolution refused (a PendingThrow when the JVM verifies) passes the entry over, as a Java error does
-      if (e instanceof JavaThrowable || (e instanceof PendingThrow && jvm.verify !== 'off')) continue;
+      // a rule of resolution refused (a PendingThrow when the JVM verifies, `on`) passes the entry over, as a Java
+      // error does; under `off` and `count` a PendingThrow goes on as it always did
+      if (e instanceof JavaThrowable || (e instanceof PendingThrow && jvm.verify === 'on')) continue;
       if (!(e instanceof LoadPending)) throw e;
       // The frame's loader has not loaded the catch type yet; the exception's own superclasses decide by name.
       const name = utf8(m.cls, (cpEntry(m.cls, h.catchType) as { name: number }).name);
@@ -587,6 +589,19 @@ export function refused(jvm: Jvm, kind: Refusal['kind'], reason: string, cls: JC
   return jvm.verify !== 'off' && jvm.refuse({ kind, reason, classHash: classHash(cls) });
 }
 
+/**
+ * The native function bound to native method `m`, by its native-table key, bound once (JMethod.native); undefined for
+ * none. The table's natives are the class library's: one bound to a method of a class from anywhere but the boot jars
+ * is a refusal of kind `access`, and unbound (UnsatisfiedLinkError) when the JVM verifies, so a class that takes a
+ * library class's name in a loader of its own gets none of its natives.
+ */
+export function nativeOf(jvm: Jvm, m: JMethod): NativeFn | undefined {
+  if (m.native !== undefined) return m.native;
+  const fn = jvm.natives.get(m.nativeKey);
+  if (fn !== undefined && !m.cls.fromBootJars && refused(jvm, 'access', 'native-outside-library', m.cls)) return undefined;
+  return (m.native = fn);
+}
+
 /** An array class's element class (the class itself for any other). */
 function elementOf(c: JClass): JClass {
   let e = c;
@@ -609,7 +624,7 @@ function checkClassReference(jvm: Jvm, cls: JClass, c: JClass): void {
   if (cls.fromBootJars && e.file !== null && !e.fromBootJars && refused(jvm, 'loading-constraint', 'library-names-run-time-class', cls)) {
     throw new PendingThrow('java/lang/NoClassDefFoundError', externalName(e.name));
   }
-  const check = jvm.loader.packageAccessCheck(cls, e);
+  const check = jvm.loader.packageAccessCheck(cls.loader, cls.protectionDomain, classHash(cls), e);
   if (check !== null) throw new LoadPending(check);
 }
 
@@ -702,6 +717,11 @@ export function resolveMethod(jvm: Jvm, cls: JClass, index: number): JMethod {
     (e.tag === 'methodref' ? signaturePolymorphic(jvm, cls, owner, name, desc) : null) ??
     (e.tag === 'imethodref' ? owner.findInterfaceMethod(name, desc) : owner.findMethod(name, desc));
   if (!m) throw new PendingThrow('java/lang/NoSuchMethodError', `${externalName(owner.name)}.${name}${desc}`);
+  // an instance initialisation method is looked up in the named class only (§5.4.3.3): one of a superclass makes no
+  // object of the named class
+  if (name === '<init>' && m.cls !== owner && refused(jvm, 'class-change', 'init-not-declared', cls)) {
+    throw new PendingThrow('java/lang/NoSuchMethodError', `${externalName(owner.name)}.${name}${desc}`);
+  }
   if (jvm.verify !== 'off') checkMemberReference(jvm, cls, owner, m.cls, m.access, name + desc, 'method');
   cls.resolved[index] = m;
   return m;
