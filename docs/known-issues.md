@@ -734,6 +734,26 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **With the C module, the class and method tables count against the Java heap.** A JVM made with the native
   module keeps each class's and method's record, and each method's code once asked for, in the block as untraced
   objects: about 0.26 MB after start-up, up to about 0.8 MB with every method's code written.
+- **The C module is off in browsers.** BD-J's C loop and its heavy natives in C (inflate, CRC and Adler, image and
+  span drawing, pixels through a colour model, PNG rows, the plane copy; spec
+  `docs/superpowers/specs/2026-12-15-bdj-natives-in-c-design.md`) run only where the module is switched on: tests
+  (`BDJ_NATIVE=1`) and the native host the Apple TV app will be built on. Browsers run the TypeScript interpreter and
+  the TypeScript natives, which with a JIT are not the bottleneck; in Node the C loop's cold round is still about 14 ms
+  slower than the TypeScript interpreter's (56 against 42 ms). The C loop also trusts bytecode it has checked only for
+  its structure: reference values that bytecode stores into fields, statics and arrays are not type-checked, a
+  title's code can name members its access rules should hide, and a collection that meets a value made up as a
+  reference stops the runtime as a corrupt heap. A typed bytecode verifier, a later stage the owner chose to land
+  before the branch merges, closes these. *Revisit when* that verifier has landed and the C module is weighed for
+  browsers.
+- **Some of BD-J's drawing and image work stays in TypeScript with the C module on.** Only the common cases moved
+  into C: the `DirectColorModel` with eight contiguous bits a component (and no premultiplied alpha) and the
+  `IndexColorModel`; 8-bit PNG rows (RGBA, RGB, palette and grey); and the SRC, SRC_OVER and XOR rules. Other colour
+  models and bit depths, the CLEAR rule, and any rule the intrinsic does not know run in TypeScript as before, as does
+  any call C refuses. An image drawn with uneven rows (cut by the source or the back buffer differently on different
+  rows) goes to C one row a call, with the per-row work in JavaScript. A browser's graphics plane is a shared buffer
+  the module cannot reach, so there the back buffer is copied into it in TypeScript; only a native host that maps
+  the plane copies it in C. On the measured discs none of these is a visible cost. *Revisit if* a disc's menus are
+  slow on the native host in one of these cases.
 - **A thread whose frames are in the block has a smaller stack and costs heap.** A thread given its values and frame
   records in the block (`jvm/native/threads-native.ts`) holds at most 1,048,576 slots of values (8 MiB) and 4,000
   frames, where a thread run by the TypeScript interpreter has the same frame limit but values that grow without one,

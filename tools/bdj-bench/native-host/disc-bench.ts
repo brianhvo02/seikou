@@ -14,16 +14,19 @@
  * on the C loop the plane is the host's own mapping, Java's back buffer copied into it by the C module
  * (`planeCopies` counts those copies).
  * A disc may wait for its playlist to reach a time before it draws: the player's clock runs ahead of wall time, so such
- * waits are short, and the time Java ran (`javaMs`) is the figure to compare. With a key (`KEY=right` and so on), that
- * key goes in once the menu has settled, the player's clock now kept to wall time, and `change` is the time from the
- * key to the last flush before the plane is still for 1.5 s again.
+ * waits are short, and the time Java ran (`javaMs`) is the figure to compare. With keys (`KEY=right`, or a sequence
+ * `KEY=right,ok,up`), the first key goes in once the menu has settled, the player's clock now kept to wall time, and
+ * each next one once the plane has been still for 1.5 s again (`STILL=<ms>` changes the wait, for a change with longer
+ * pauses between its flushes). `changes` has one entry per key: the key, the span from it to the last flush before the
+ * plane went still again (`javaMs` the time Java ran in it; the key's own snapshot when it drew nothing), the flushes in
+ * it, and with `PROFILE=natives` each native's own time in it. `change` is the first entry, for older readers.
  *
  * At each point the host's counters are read (host.c): wall time split into the C loop, the JavaScript after each kind
  * of exit, Java's slices outside the loop, collections, the time outside Java's slices and the host asleep, and every
  * exit counted by what it was about. Names are printed only for the class library's classes (loaded by the boot loader
  * from the boot jars); the disc's own code is one bucket, never named. Nothing the disc prints or logs is shown.
  *
- * Arguments (run.sh passes them): <disc folder> <ts|c> [key] [profile], profile `natives` (each native's, intrinsic's
+ * Arguments (run.sh passes them): <disc folder> <ts|c> [keys] [profile] [still ms], keys comma-separated, profile `natives` (each native's, intrinsic's
  * and loop hook's own time, by a wrapper that adds its own cost), `count` (the TypeScript interpreter's instruction
  * count, which slows it) or `link` (the time the C loop's tables and code take to build, from the functions bundle.mjs
  * wraps). The results are one JSON line after `RESULT `.
@@ -59,7 +62,8 @@ declare const print: (s: string) => void;
 declare const scriptArgs: string[];
 declare const hostExit: (code: number) => void;
 
-const [discDir = '', engine = 'ts', keyArg = '', profile = ''] = scriptArgs;
+const [discDir = '', engine = 'ts', keyArg = '', profile = '', stillArg = ''] = scriptArgs;
+const keyList = keyArg.split(',').map((k) => k.trim()).filter((k) => k !== '');
 const say = (s: string): void => print(s);
 const n = hostNative();
 if (n === undefined) throw new Error('disc-bench runs only in the native host');
@@ -271,7 +275,8 @@ const player = new Player({
 });
 
 const STEP_MS = 640 / 48;
-const STILL_MS = 1500;
+const STILL_MS = stillArg === '' ? 1500 : Number(stillArg);
+if (!(STILL_MS > 0)) throw new Error('STILL is a number of milliseconds');
 const TIMEOUT_MS = 300_000;
 const ring = createRing(48_000, 2);
 const views = ringViews(ring);
@@ -287,6 +292,26 @@ await player.handle({ type: 'open', disc: { kind: 'files', entries } });
 /** Where the player's clock follows wall time from (once the menu has settled). */
 let wallFrom: { clock: number; at: number } | null = null;
 let keyAt: Snapshot | null = null;
+/** The key in the sequence now being timed, and each key's span once the plane is still after it. */
+let keyIndex = -1;
+let flushesAtKey = 0;
+let nativesAtKey = new Map<string, { calls: number; ms: number }>();
+const changes: Array<{ key: string; flushes: number; from: Snapshot; to: Snapshot; hash: string | null; natives: Array<{ key: string; calls: number; ms: number }> | null }> = [];
+/** Each native's own time since `before` (a copy of nativeTime), the most first. */
+const nativesSince = (before: Map<string, { calls: number; ms: number }>): Array<{ key: string; calls: number; ms: number }> =>
+  [...nativeTime]
+    .map(([k, v]) => ({ key: k, calls: v.calls - (before.get(k)?.calls ?? 0), ms: v.ms - (before.get(k)?.ms ?? 0) }))
+    .filter((e) => e.calls > 0)
+    .sort((x, y) => y.ms - x.ms);
+const pressKey = async (): Promise<void> => {
+  keyIndex++;
+  keyAt = snapshot();
+  points[`key ${keyIndex}`] = keyAt;
+  points['key'] ??= keyAt;
+  flushesAtKey = flushes;
+  nativesAtKey = new Map([...nativeTime].map(([k, v]) => [k, { ...v }]));
+  await player.handle({ type: 'menuKey', key: keyList[keyIndex] as MenuKey });
+};
 let failure = '';
 for (;;) {
   const now = performance.now();
@@ -307,15 +332,21 @@ for (;;) {
     points['settled'] = { ...lastFlush!, keys };
     planeHashes['settled'] = plane?.hash() ?? null;
     wallFrom = { clock: clock.ms, at: performance.now() };
-    if (!keyArg) break;
-    keyAt = snapshot();
-    points['key'] = keyAt;
-    await player.handle({ type: 'menuKey', key: keyArg as MenuKey });
+    if (keyList.length === 0) break;
+    await pressKey();
     continue;
   }
-  points['change'] = lastFlush!.at > keyAt!.at ? { ...lastFlush!, keys } : { ...keyAt!, keys };
-  planeHashes['change'] = plane?.hash() ?? null;
-  break;
+  const to = lastFlush!.at > keyAt!.at ? { ...lastFlush!, keys } : { ...keyAt!, keys };
+  const hash = plane?.hash() ?? null;
+  changes.push({ key: keyList[keyIndex]!, flushes: flushes - flushesAtKey, from: keyAt!, to, hash, natives: profile === 'natives' ? nativesSince(nativesAtKey) : null });
+  points[`change ${keyIndex}`] = to;
+  if (keyIndex === 0) {
+    points['change'] = to;
+    planeHashes['change'] = hash;
+  }
+  planeHashes[`change ${keyIndex}`] = hash;
+  if (keyIndex + 1 >= keyList.length) break;
+  await pressKey();
 }
 if (bytecodes) setBytecodeProfile(null);
 points['end'] = snapshot();
@@ -376,6 +407,7 @@ const span = (a: Snapshot, b: Snapshot) => {
   };
 };
 const has = (k: string): boolean => points[k] !== undefined;
+const changeSpans = changes.map((c) => ({ key: c.key, flushes: c.flushes, ...span(c.from, c.to), ...(c.natives !== null ? { natives: c.natives } : {}) }));
 const result = {
   engine,
   profile: profile || null,
@@ -385,7 +417,8 @@ const result = {
   startup: has('playlist') ? span(points['open']!, points['playlist']!) : null,
   drawn: has('drawn') ? span(points['open']!, points['drawn']!) : null,
   settled: has('settled') ? span(points['open']!, points['settled']!) : null,
-  change: has('change') ? span(points['key']!, points['change']!) : null,
+  change: changeSpans[0] ?? null,
+  changes: changeSpans,
   natives: profile === 'natives' ? { playlist: nativesAtPlaylist, end: [...nativeTime].map(([k, v]) => ({ key: k, ...v })).sort((x, y) => y.ms - x.ms) } : null,
   link: profile === 'link' ? { playlist: linkAtPlaylist, end: linkTimes() } : null,
   bytecodes: bytecodes ? { playlist: bytecodesAtPlaylist, end: [...bytecodes.bytecodes.values()].reduce((x, y) => x + y, 0) } : null,

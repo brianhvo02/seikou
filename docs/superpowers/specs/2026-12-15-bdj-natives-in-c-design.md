@@ -1,6 +1,6 @@
 # BD-J's heavy natives in C
 
-Status: design, not built. It follows `2026-12-14-bdj-native-interpreter-design.md` (the C loop), whose section 10
+Status: built (2026-12-16; every goal of section 2 met, measured in section 8). It follows `2026-12-14-bdj-native-interpreter-design.md` (the C loop), whose section 10
 holds the measurements this design starts from.
 
 ## 1. Why
@@ -36,6 +36,8 @@ Measured on the Mac host with the JIT off and the C loop, medians of three runs:
    (2.6 s now).
 4. Every plane hash, trace golden and intrinsic test is unchanged, in both modes. Nothing Java can see changes.
 5. The default TypeScript mode is no slower, on JavaScriptCore without a JIT and in Node.
+
+As built, each goal against its figure is in section 8, "Against the goals".
 
 The goals of the C loop's design on the television (menu changes at 25 frames a second or better, Java start-up under
 5 s) are what this serves; they are measured there when the Apple TV app is built, not here.
@@ -424,3 +426,61 @@ TypeScript interpreter and the TypeScript copy.
 The default TypeScript mode, which never calls the plane copy (`sh tools/bdj-bench/run-jsc.sh`, three alternating
 runs): warm medians 1,317, 1,313 and 1,335 ms before, 1,318, 1,320 and 1,340 ms after; cold 400, 407 and 411 ms
 before, 406, 410 and 415 ms after.
+
+**Against the goals.** On the Mac host, JavaScriptCore's JIT off, Java on the C loop (`ENGINE=c`), medians of three
+runs without a profile, alternating with the code before this work (the commit of its plan, which has the C loop and
+no natives in C, run from a separate checkout with its own packages). The bench now takes key sequences
+(`KEY=right,ok,up`): each key goes in once the plane has been still for 1.5 s, and each is timed from the key to the
+last flush before the plane is still again. BDJ_DISC_B's menu page is `ok` after `right`; on BDJ_DISC_A `right` is a
+focus move, then `ok` (a selection) and `up` (a move to another menu) each draw a new menu, the changes the goal was
+set on. Flushes are those the bench saw between the key and the plane going still; they depend on how much animation
+fits in the wall time, so the faster code shows more on BDJ_DISC_A. On both discs the plane's hash when it is still
+after each key is the same on the C loop as on the TypeScript interpreter.
+
+| goal | before | after | goal | met |
+|---|---|---|---|---|
+| 1. BDJ_DISC_B's `ok` change (`right,ok,left`), Java time | 5,475 ms (13 to 17 flushes) | 792 ms (12 flushes) | at most 1,000 ms | yes |
+| 2. BDJ_DISC_A's `ok` change (`right,ok,up`), Java time | 665 ms (7 flushes) | 129 ms (14 flushes) | at most 150 ms | yes |
+| 2. BDJ_DISC_A's `up` change, the same run, Java time | 797 ms (7 or 8 flushes) | 116 ms (15 flushes) | at most 150 ms | yes |
+| 3. BDJ_DISC_A, Java time to the first playlist call (no key) | 8,557 ms | 2,395 ms | at most 3,500 ms | yes |
+| 3. BDJ_DISC_B, the same | 2,469 ms | 1,838 ms | at most 2,000 ms | yes |
+| 4. Plane hashes, goldens, intrinsic tests, both modes | | unchanged | unchanged | yes |
+| 5. Default mode, JavaScriptCore (`run-jsc.sh`), cold / warm | 414 / 1,311 ms | 411 / 1,315 ms | no slower | yes |
+| 5. Default mode, Node (`interp-bench.ts`), cold / warm | 43 / 105 ms | 42 / 105 ms | no slower | yes |
+
+The wall time to the first playlist call went from 10,564 to 6,145 ms on BDJ_DISC_A and from 2,739 to 2,111 ms on
+BDJ_DISC_B; most of what is left on BDJ_DISC_A is the disc waiting for its playlist's time. The runs: start-up
+8,664, 8,557 and 8,538 ms before, 2,395, 2,383 and 2,397 ms after (BDJ_DISC_A); 2,469, 2,491 and 2,451 ms before,
+1,842, 1,832 and 1,838 ms after (BDJ_DISC_B). BDJ_DISC_B's `ok`: 5,477, 5,437 and 5,475 ms before, 792, 788 and
+797 ms after. BDJ_DISC_A's `ok`: 668, 665 and 662 ms before, 129, 131 and 128 ms after; `up`: 800, 784 and 797 ms
+before, 115, 116 and 118 ms after. The `right` moves take 17 to 18 ms before and 11 to 13 ms after on both discs.
+`run-jsc.sh`, the medians of its three runs: cold 404, 414 and 421 ms before, 406, 411 and 412 ms after; warm 1,304,
+1,311 and 1,340 ms before, 1,312, 1,326 and 1,315 ms after.
+
+In Node with its JIT, for the later decision about browsers (one run of each, before and after):
+`interp-bench.ts` with the C loop as WebAssembly (`BDJ_NATIVE=1`) cold 58 and 56 ms, warm 63 and 64 ms, against the
+TypeScript interpreter's 43 and 42 ms cold, 105 and 105 ms warm; so the C loop's cold round is still about 14 ms
+slower than the TypeScript interpreter's in Node. `tests/bdj/bench-startup.ts` (three runs in one process, Java time
+to the first playlist; the first run includes the JavaScript engine's own warm-up): BDJ_DISC_A in the default mode
+1,044, 742 and 739 ms before, 1,056, 745 and 733 ms after; with the C loop 867, 752 and 742 ms before, 674, 574 and
+571 ms after. BDJ_DISC_B in the default mode 659, 363 and 366 ms before, 645, 372 and 367 ms after; with the C loop
+461, 365 and 360 ms before, 432, 348 and 356 ms after.
+
+What is left, from one run of each sequence with `PROFILE=natives` (whose wrappers add their own cost: Java 2,665 ms
+to BDJ_DISC_A's first playlist, 129 and 140 ms for its changes, 921 ms for BDJ_DISC_B's `ok`). To BDJ_DISC_A's first
+playlist the largest own times are `drawSpanN(IIII)` 147 ms (27,928 calls), `Inflater.inflateBytes` 85 ms (26,803),
+`ClassLoader.defineClass1` 52 ms, `BigInteger.mulAdd` 32 ms, `drawImageN` 32 ms and `updateGraphicN` 22 ms. In
+BDJ_DISC_A's `ok` and `up` changes, `drawSpanN` 18 and 30 ms (7,814 and 11,684 calls), `drawImageN` 18 and 30 ms, and
+their exits about as much again (33 and 55 ms for `drawSpanN`'s); everything else is under 6 ms. In BDJ_DISC_B's `ok`
+change, `inflateBytes` 54 ms (16,163 calls; 89 ms with its exits), `Object.notifyAll` and `Object.wait` 43 and 27 ms
+(85 and 65 ms with exits), `drawSpanN` 28 ms, `drawImageN` 21 ms, the `setPixels` hook 16 ms, `updateGraphicN`
+14 ms, and four collections, 52 ms.
+
+`drawSpanN(IIII)`'s own time, which rose when drawing moved to C, measured again: 65 ms to BDJ_DISC_A's first
+playlist before this work (26,860 calls, 2.4 µs each) and 148 ms after (27,928 calls, 5.3 µs each); with the C fill
+replaced by the TypeScript fill, 145 ms (5.2 µs). No call took more than 0.5 ms in either, so no collection pause of
+JavaScriptCore's lands in it; both fill the same pixels (20.3 and 21.0 million, none declined to the bytecode); and
+the profiler's two clock readings a call cost the same before and after. The rise is real time spent around the fill,
+spread evenly over the calls, about 80 ms on BDJ_DISC_A's start-up; its cause is not known (the intrinsic's own
+code is the same but for the module's checks).
+

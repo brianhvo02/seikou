@@ -5,8 +5,9 @@
 # (JIT=1 leaves the JIT on, for comparison).
 # sh tools/bdj-bench/native-host/run.sh disc <alias> runs a local BD-J disc's Java start-up instead (disc-bench.ts):
 # the disc is fixtures/local/<alias> of this checkout, or of the main checkout when this is a worktree; ENGINE=c runs
-# Java on the C loop (the TypeScript interpreter by default), KEY=<menu key> also times one menu change, and
-# PROFILE=natives, count or link measures what disc-bench.ts says. Without the disc it says so and stops (exit 0).
+# Java on the C loop (the TypeScript interpreter by default), KEY=<menu key> also times one menu change and
+# KEY=<key>,<key>,... a sequence of them, each once the plane has been still for 1.5 s (STILL=<ms> changes that wait),
+# and PROFILE=natives, count or link measures what disc-bench.ts says. Without the disc it says so and stops (exit 0).
 set -e
 cd "$(dirname "$0")/../../.."
 ENTRY=tools/bdj-bench/interp-bench.ts
@@ -18,7 +19,7 @@ if [ "$1" = disc ]; then
   if [ ! -d "$DISC/BDMV" ]; then echo "no disc for $ALIAS in fixtures/local: skipped"; exit 0; fi
   case "${ENGINE:-ts}" in ts|c) ;; *) echo "ENGINE is ts or c" >&2; exit 2;; esac
   ENTRY=tools/bdj-bench/native-host/disc-bench.ts
-  set -- "$(cd "$DISC" && pwd)" "${ENGINE:-ts}" "${KEY:-}" "${PROFILE:-}"
+  set -- "$(cd "$DISC" && pwd)" "${ENGINE:-ts}" "${KEY:-}" "${PROFILE:-}" "${STILL:-}"
 fi
 OUT=${TMPDIR:-/tmp}/seikou-native-host
 HERE=tools/bdj-bench/native-host
