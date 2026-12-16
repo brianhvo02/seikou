@@ -237,6 +237,8 @@ interface Placed {
   readonly vol?: DiscVolume | null;
   readonly reread?: string;
   readonly edition?: string;
+  /** Where its edition was sorted (`<title id>\n<season id>`): the edition's facts are read there (`editionIn`). */
+  readonly sortedAt?: string;
   /** On a disc of more than one film, the playlist that is this title's (`DiscFilm`). */
   readonly playlist?: string;
   /** The disc's episodes this place holds, by their order on the disc (`DiscListing.episodes`). */
@@ -825,7 +827,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   const editionOfDisc = new Map<string, string>();
   /** The edition each filing is in: a disc of more than one film is filed once in each film's title. */
   const editionOfFiled = new Map<Filed, string>();
-  const editionByKey = new Map<string, Edition>();
+  /** Where each filing's edition was sorted (`<title id>\n<season id>`). */
+  const sortedAtOfFiled = new Map<Filed, string>();
+  /**
+   * Every edition by where it was sorted and its key (`<title id>\n<season id>\n<key>`): one tag, or a disc filed in
+   * two titles, gives an edition in each place, each with its own discs' facts.
+   */
+  const editionsAt = new Map<string, Edition>();
   /**
    * An edition tag key that joined an edition, to the key the edition goes by, keyed by the title and season the sort
    * ran in (`<title id>\n<season id>\n<key>`): one tag can join an edition in one season and found its own in another.
@@ -858,17 +866,20 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         sorted = filmSets(sorted, input.firstSeen, bonus, entries.get(b.id)?.runtimeMin ?? b.row?.runtimeMin ?? null);
         for (const x of sorted) fixed.add(x.tag!.key);
       }
+      const where = `${b.id}\n${s?.id ?? '#discs'}`;
       for (const ed of sortEditions(sorted, owner.editions, (e) => input.firstSeen(e.discId), fixed)) {
         for (const x of ed.discs) {
           const filed = discs.find((f) => f.e.discId === x.e.discId);
-          if (filed) editionOfFiled.set(filed, ed.key);
+          if (filed) {
+            editionOfFiled.set(filed, ed.key);
+            sortedAtOfFiled.set(filed, where);
+          }
           if (filed?.also) continue;
           editionOfDisc.set(x.e.discId, ed.key);
-          sortedIn.set(x.e.discId, `${b.id}\n${s?.id ?? '#discs'}`);
+          sortedIn.set(x.e.discId, where);
         }
-        for (const alias of ed.keys.slice(1)) editionAlias.set(`${b.id}\n${s?.id ?? '#discs'}\n${alias}`, ed.key);
-        const seen = editionByKey.get(ed.key);
-        if (!seen || ed.firstSeen < seen.firstSeen) editionByKey.set(ed.key, ed);
+        for (const alias of ed.keys.slice(1)) editionAlias.set(`${where}\n${alias}`, ed.key);
+        editionsAt.set(`${where}\n${ed.key}`, ed);
       }
     }
   }
@@ -1023,8 +1034,9 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const r = f.also ? undefined : moved.get(f.e.discId);
     const shown = r ? resolve(r.target.seriesId, r.target.place, false, true) : null;
     const edition = editionOfFiled.get(f);
+    const sortedAt = sortedAtOfFiled.get(f);
     const placed: Placed = {
-      e: f.e, disc: f.disc, vol: f.vol, ...(edition !== undefined ? { edition } : {}), ...(f.playlist !== undefined ? { playlist: f.playlist } : {}),
+      e: f.e, disc: f.disc, vol: f.vol, ...(edition !== undefined ? { edition } : {}), ...(sortedAt !== undefined ? { sortedAt } : {}), ...(f.playlist !== undefined ? { playlist: f.playlist } : {}),
       ...(f.share !== undefined ? { share: f.share } : {}), ...(f.also ? { also: true as const } : {}), ...(f.label !== undefined ? { label: f.label } : {}),
     };
     if (r && shown !== null && typeof shown !== 'string') put(shown, { ...placed, reread: r.reasonText }, false);
@@ -1144,6 +1156,21 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     return key;
   };
   /**
+   * A season's editions in the order they formed, each read where it was sorted, so a key used in two seasons or two
+   * titles gives each its own facts. One key sorted in two places within a season (a re-read disc) keeps the edition
+   * seen first.
+   */
+  const editionsIn = (s: SeasonBuild): Edition[] => {
+    const byKey = new Map<string, Edition>();
+    for (const p of [...s.discs, ...s.extras]) {
+      if (p.edition === undefined || p.sortedAt === undefined) continue;
+      const ed = editionsAt.get(`${p.sortedAt}\n${p.edition}`);
+      const seen = byKey.get(p.edition);
+      if (ed && (!seen || ed.firstSeen < seen.firstSeen)) byKey.set(p.edition, ed);
+    }
+    return [...byKey.values()].sort(byFirstSeen);
+  };
+  /**
    * What a season shows: with two or more editions, the shown edition's discs and extras (the viewer's pick where the
    * season holds it, else the preferred edition) and every edition summed up, the preferred one first and the others
    * in the order they formed; else all of them and no editions. With filters for the title (`editionFilters`), every
@@ -1151,9 +1178,9 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
    * `slotCount` counts the disc and extras slots of every edition.
    */
   const showEditions = (b: TitleBuild, s: SeasonBuild): { discs: Placed[]; extras: Placed[]; editions: EditionSummary[]; slotCount: number } => {
-    const keys = [...new Set([...s.discs, ...s.extras].flatMap((p) => (p.edition !== undefined ? [p.edition] : [])))];
+    const byTime = editionsIn(s);
+    const keys = byTime.map((ed) => ed.key);
     if (keys.length < 2) return { discs: s.discs, extras: s.extras, editions: [], slotCount: slots(s.discs).length + slots(s.extras).length };
-    const byTime = keys.map((k) => editionByKey.get(k)!).sort(byFirstSeen);
     const ownerPick = owner.editions.preferred.get(b.id);
     const preferred = preferredEdition(sourceOf(b), byTime, ownerPick !== undefined ? keyIn(s, ownerPick) : null);
     // the switch's order: the preferred edition, then the others as they formed (never the shown one first)
@@ -1190,11 +1217,11 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const offers: TitleOffer[] = [];
     const seen = new Set<string>();
     for (const s of seasons) {
-      const keys = [...new Set([...s.discs, ...s.extras].flatMap((p) => (p.edition !== undefined ? [p.edition] : [])))];
-      for (const ed of keys.map((k) => editionByKey.get(k)!).sort(byFirstSeen)) {
+      for (const ed of editionsIn(s)) {
         const offer = editionOffer(ed);
         if (offer.audio.length === 0 && offer.subtitles.length === 0 && offer.country === null) continue;
-        const key = JSON.stringify(offer);
+        // the same languages in another order are the same facts
+        const key = JSON.stringify({ ...offer, audio: [...offer.audio].sort(), subtitles: [...offer.subtitles].sort() });
         if (seen.has(key)) continue;
         seen.add(key);
         offers.push(offer);

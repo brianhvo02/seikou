@@ -67,6 +67,14 @@ describe('readOfferFilters', () => {
     expect(readOfferFilters(new URLSearchParams('country=1X'))).toEqual({});
     expect(readOfferFilters(new URLSearchParams('audio=ja&subs=eng&country=JPN'))).toEqual({ subtitles: 'eng' });
   });
+
+  it('drops letters outside ASCII that change case into ASCII ones', () => {
+    // a dotless i upper-cases to I, a long s to S, the Kelvin sign lower-cases to k
+    expect(readOfferFilters(new URLSearchParams('country=\u0131t'))).toEqual({});
+    expect(readOfferFilters(new URLSearchParams('country=u\u017F'))).toEqual({});
+    expect(readOfferFilters(new URLSearchParams('audio=\u212Aor'))).toEqual({});
+    expect(readOfferFilters(new URLSearchParams('subs=\u212Aor&country=it'))).toEqual({ country: 'IT' });
+  });
 });
 
 describe('writeOfferFilters', () => {

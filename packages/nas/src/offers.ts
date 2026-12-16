@@ -31,6 +31,8 @@ export interface OfferFilters {
 
 const LANGUAGE = /^[a-z]{3}$/;
 const COUNTRY = /^[A-Z]{2}$/;
+/** ASCII letters only, tested before a case change: `ı` upper-cases to `I` and `K` (Kelvin) lower-cases to `k`. */
+const ASCII_LETTERS = /^[A-Za-z]+$/;
 /** Codes that name no language: undetermined, no linguistic content, uncoded, multiple. */
 const NOT_LANGUAGES: ReadonlySet<string> = new Set(['und', 'zxx', 'mis', 'mul']);
 
@@ -55,14 +57,18 @@ export function anyFilter(filters: OfferFilters): boolean {
 }
 
 /**
- * Reads `audio`, `subs`, `country`; drops a malformed value. A language is lower-cased and a country upper-cased
- * before the shape is tested.
+ * Reads `audio`, `subs`, `country`; drops a malformed value. A value of ASCII letters only is lower-cased (a language)
+ * or upper-cased (a country) before its shape is tested.
  * @internal
  */
 export function readOfferFilters(params: URLSearchParams): OfferFilters {
-  const audio = params.get('audio')?.toLowerCase();
-  const subtitles = params.get('subs')?.toLowerCase();
-  const country = params.get('country')?.toUpperCase();
+  const ascii = (key: string): string | undefined => {
+    const value = params.get(key);
+    return value !== null && ASCII_LETTERS.test(value) ? value : undefined;
+  };
+  const audio = ascii('audio')?.toLowerCase();
+  const subtitles = ascii('subs')?.toLowerCase();
+  const country = ascii('country')?.toUpperCase();
   return {
     ...(audio !== undefined && LANGUAGE.test(audio) ? { audio } : {}),
     ...(subtitles !== undefined && LANGUAGE.test(subtitles) ? { subtitles } : {}),
