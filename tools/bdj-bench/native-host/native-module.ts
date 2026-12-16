@@ -3,9 +3,11 @@
  * The BD-J C module compiled into the benchmark's native host (main.swift), as the NativeModule the JVM uses for the
  * WebAssembly one. The host puts `__bdjNative` on the global object: `open`, which opens the block's bytes at the start
  * of the host's reservation and answers them as one ArrayBuffer over that memory (no copy), and the module's functions
- * (JSObjectMakeFunctionWithCallback), which take and give numbers only, the C collector (`collect`) among them.
+ * (JSObjectMakeFunctionWithCallback), which take and give numbers only, the C collector (`collect`) among them; and
+ * `plane_open` and `plane_copy`, the graphics plane the host maps and the C copy of Java's back buffer into it.
  */
 import type { BlockBacking } from '@seikou/bdj/jvm/block';
+import { PLANE_LAYOUT, initGraphicsPlane } from '@seikou/bdj/graphics-plane';
 import { nativeModuleFrom, type NativeModule } from '@seikou/bdj/jvm/native/module';
 import { configuredHeapSizes, createHeapOn, heapBlockSizes, type HeapSizes } from '@seikou/bdj/jvm/store';
 
@@ -67,6 +69,13 @@ export interface HostNative {
   pixels_indexed(dst: number, dstAt: number, src: number, srcAt: number, count: number, table: number, mask: number, flags: number): number;
   /** bdj_png_row: a PNG row's samples into pixels (pixels.c); a KERNEL_ code. */
   png_row(kind: number, row: number, spos: number, out: number, at: number, colInc: number, count: number, transparent: number): number;
+  /**
+   * Maps the graphics plane (a header of `headerBytes`, then `width` × `height` pixels) once, zeroed, and answers it as
+   * an ArrayBuffer over that memory; the same layout again answers the same buffer, another throws.
+   */
+  plane_open(headerBytes: number, width: number, height: number): ArrayBuffer;
+  /** bdj_plane_copy into the plane plane_open mapped, at the size the host recorded; a KERNEL_ code. */
+  plane_copy(src: number, stride: number, x0: number, y0: number, x1: number, y1: number): number;
 }
 
 /** The host's `__bdjNative`, when this runs in the native host. */
@@ -74,12 +83,30 @@ export function hostNative(): HostNative | undefined {
   return (globalThis as unknown as { __bdjNative?: HostNative }).__bdjNative;
 }
 
+/** The plane buffers hostPlane has initialised. */
+const initialised = new WeakSet<ArrayBuffer>();
+
+/**
+ * The graphics plane the host maps (plane_open at graphics-plane.ts's PLANE_LAYOUT), its header's defaults written
+ * the first time (initGraphicsPlane): the buffer the Player's plane reader and the BD-J worker's writer must share for
+ * the module's copy to be taken (kernels.ts planeRowsCopy compares the buffers).
+ */
+export function hostPlane(n: HostNative): ArrayBuffer {
+  const buffer = n.plane_open(PLANE_LAYOUT.headerBytes, PLANE_LAYOUT.width, PLANE_LAYOUT.height);
+  if (!initialised.has(buffer)) {
+    initGraphicsPlane(buffer);
+    initialised.add(buffer);
+  }
+  return buffer;
+}
+
 /**
  * The host's C module, with the process's heap made on its block at `sizes` (store.ts createHeapOn; the configured
  * sizes by default, which a Jvm must then ask for too, or it discards the heap). The module is registered before the
  * heap is made, so the heap has the C collector's reserve past its top and is collected in C, as in native mode:
  * call once, before the first Jvm, and give the module to every Jvm as `JvmOptions.native`. The host's memory is fresh
- * from mmap, so zero; a second heap on it would need it zeroed again (createHeapOn clears nothing).
+ * from mmap, so zero; a second heap on it would need it zeroed again (createHeapOn clears nothing). The module offers
+ * the plane copy over the host's plane (hostPlane).
  */
 export function hostModule(n: HostNative, sizes: HeapSizes = configuredHeapSizes()): NativeModule {
   const { maxBytes } = heapBlockSizes(sizes);
@@ -112,6 +139,7 @@ export function hostModule(n: HostNative, sizes: HeapSizes = configuredHeapSizes
       bdj_png_row: n.png_row,
     },
     buffer,
+    { buffer: hostPlane(n), copy: n.plane_copy },
   );
   // the block is laid out at its maximum from the start (Block takes the backing's length, capped at the maximum), so
   // it never asks to grow

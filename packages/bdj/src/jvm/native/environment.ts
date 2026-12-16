@@ -48,3 +48,12 @@ export function environmentModule(): NativeModule {
   createHeapOn(sizes, memoryBacking(module.memory));
   return module;
 }
+
+/**
+ * The C module whose memory the process's heap is on now (a native host's, a worker's, the environment's mode's), or
+ * undefined when the heap is on none: what the BD-J worker's host asks for the plane copy (kernels.ts planeRowsCopy).
+ */
+export function heapModule(): NativeModule | undefined {
+  const buffer = heapBuffer();
+  return buffer === null ? undefined : moduleOfBuffer(buffer);
+}

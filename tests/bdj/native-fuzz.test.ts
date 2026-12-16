@@ -40,6 +40,11 @@
  * them, boolean[]s and other arrays, with shifts, masks, kinds, column steps and ranges of every sign and size, the
  * destination often the source: each must answer the refusal an independent check gives, and the block must then
  * equal a model on which this file converted the pixels of every call that was not refused, in the kernels' order.
+ * A seventh calls the plane copy (bdj_plane_copy, whose plane in WebAssembly is a Java int[] standing in for the
+ * host's) the same way, with sources forged as above, the plane itself among them, planes that are null, misaligned
+ * or too large, rectangles in and out of the plane, and strides of every sign and size: each must answer the refusal
+ * an independent check gives, and the block must then equal a model on which graphics-plane.ts's loop copied the rows
+ * of every call that was not refused, with its count of opaque pixels in RESULT_COUNT, nothing else.
  * Every part that compares the block across calls leaves out the module's C stack, which any export may write (a
  * frame of a function clang did not inline), and only it: where it lies is read from the module (nativeStackRange).
  *
@@ -66,7 +71,7 @@ import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
   BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, PIXELS_BYTES, PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, KERNEL_BAD_ARGUMENT, NATIVE_AREA, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
-  HEAP_MARKS_BYTES, HEAP_RESULT, RESULT_BYTES, STREAM_SLOT_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
+  HEAP_MARKS_BYTES, HEAP_RESULT, RESULT_BYTES, RESULT_COUNT, STREAM_SLOT_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
 } from '@seikou/bdj/jvm/native/layout';
@@ -1736,6 +1741,164 @@ describe('drawing kernels handed forged arrays and ranges', () => {
     console.log(`native drawing fuzz: ${JSON.stringify(counts)}`);
     expect(wrong, 'calls').toEqual([]);
     for (const k of ['ok', 'ok, the same array', 'bad argument', 'bad array', 'bad range']) expect(counts[k] ?? 0, k).toBeGreaterThan(300);
+  }, 300_000);
+});
+
+describe('the plane copy handed forged arrays, rectangles and strides', () => {
+  beforeAll(async () => {
+    dropHeap();
+    await freshHeap();
+  }, 120_000);
+
+  it('10,000 seeded calls answer the refusal an independent check gives, or change exactly the plane\'s pixels and RESULT_COUNT as graphics-plane.ts copies', () => {
+    const r = rng(SEED ^ 0x706c6e65);
+    const intClass = jvm.loader.arrayOf(jvm.loader.primitive('I'));
+    const others = [
+      jvm.loader.arrayOf(jvm.loader.primitive('F')),
+      jvm.loader.arrayOf(jvm.loader.primitive('B')),
+      jvm.loader.arrayOf(jvm.bootClass('java/lang/Object')),
+    ];
+    const anyInt = (): number => (r(0x10000) * 0x10000 + r(0x10000)) | 0;
+    const pixel = (): number => ((([0, 255, r(256)][r(3)]! << 24) | (r(0x10000) * 0x100 + r(0x100))) | 0);
+    // in WebAssembly the "plane" is a Java int[] (the player's module offers no plane copy): 96 x 64 pixels
+    const PW = 96;
+    const PH = 64;
+    const plane = jvm.heap.newArray(intClass, PW * PH);
+    for (let i = 0; i < PW * PH; i++) I32[((plane + 16) >>> 2) + i] = pixel();
+    const arrays: number[] = [];
+    const objects: number[] = [];
+    const forged: number[] = [];
+    for (let k = 0; k < 200; k++) {
+      const pick = r(10);
+      if (pick < 7) {
+        const n = r(10) === 0 ? 0 : 1 + r(r(3) === 0 ? 4000 : 300);
+        const a = jvm.heap.newArray(intClass, n);
+        for (let i = 0; i < n; i++) I32[((a + 16) >>> 2) + i] = pixel();
+        arrays.push(a);
+        objects.push(a);
+        for (let at = a + 16; at + 16 <= a + 16 + 4 * n; at += 8) {
+          if (r(16) !== 0) continue;
+          I32[at >>> 2] = intClass.classId;
+          I32[(at >>> 2) + 3] = r(2) === 0 ? r(64) : anyInt();
+          forged.push(at);
+        }
+      } else if (pick < 9) objects.push(jvm.heap.newArray(others[r(others.length)]!, r(40)));
+      else objects.push(jvm.heap.newObject(jvm.bootClass('java/lang/Object')));
+    }
+    const top = U32[HEAP_TOP >>> 2]!;
+    const first = U32[HEAP_MARKS >>> 2]! + U32[HEAP_MARKS_BYTES >>> 2]!;
+    const starts = U32[HEAP_STARTS >>> 2]!;
+    /** The int[]'s length when `ref` is one, by this file's own reading of the block; -1 otherwise. */
+    const intArrayLength = (ref: number): number => {
+      if (ref < first || ref % 8 !== 0 || ref + 16 > top) return -1;
+      if (((U8[starts + (ref >>> 6)]! >>> ((ref >>> 3) & 7)) & 1) === 0) return -1;
+      if (U32[ref >>> 2] !== intClass.classId) return -1;
+      const n = U32[(ref >>> 2) + 3]!;
+      return n <= 0x7fffffff && ref + 16 + 4 * n <= top ? n : -1;
+    };
+    const pickRef = (): number => {
+      const where = r(20);
+      return where < 12 ? arrays[r(arrays.length)]!
+        : where < 13 ? plane
+        : where < 14 ? objects[r(objects.length)]!
+        : where < 16 ? (objects[r(objects.length)]! + 4 * (r(33) - 16)) >>> 0
+        : where < 17 ? forged[r(forged.length)]! + (r(3) === 0 ? 4 * (r(5) - 2) : 0)
+        : where < 18 ? STREAM_ARENA + 8 * r(4096)
+        : where < 19 ? top + 8 * r(64) - (r(4) === 0 ? 8 : 0)
+        : anyInt() >>> 0;
+    };
+    // a model of the block: the plane's pixels and RESULT_COUNT as graphics-plane.ts's loop leaves them, nothing else
+    const model = Uint8Array.from(U8.subarray(0, top));
+    const modelInts = new Int32Array(model.buffer, 0, top >>> 2);
+    const counts: Record<string, number> = {};
+    const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
+    const wrong: string[] = [];
+    for (let k = 0; k < 10_000 && wrong.length < 5; k++) {
+      const src = pickRef();
+      const sn = intArrayLength(src);
+      const pickPlane = r(40);
+      const at = pickPlane === 0 ? 0 : pickPlane === 1 ? plane + 16 + 1 + r(3) : plane + 16;
+      const pw = pickPlane === 2 ? r(3) - 1 : pickPlane === 3 ? anyInt() : PW;
+      const ph = pickPlane === 4 ? r(3) - 1 : PH;
+      const shape = r(10);
+      let x0: number;
+      let y0: number;
+      let x1: number;
+      let y1: number;
+      let stride: number;
+      if (shape < 7) {
+        x0 = r(PW);
+        y0 = r(PH);
+        x1 = x0 + r(PW - x0);
+        y1 = y0 + r(PH - y0);
+        const len = sn < 0 ? 300 : sn;
+        const s = r(8);
+        stride = s === 0 ? -(1 + r(200)) : s === 1 ? 0 : s === 2 ? anyInt() : s === 3 ? 0x40000000 * (1 + r(2)) : Math.max(1, Math.floor(len / Math.max(1, y1 + 1))) + r(8) - 4;
+        if (shape === 6) {
+          const which = r(5);
+          if (which === 0) x1 = PW + r(4);
+          else if (which === 1) y1 = PH + r(4);
+          else if (which === 2) x0 = -1 - r(4);
+          else if (which === 3) y0 = -1 - r(4);
+          else x1 = x0 - 1 - r(3);
+        }
+      } else {
+        x0 = r(2) === 0 ? anyInt() : r(PW + 8) - 4;
+        y0 = r(2) === 0 ? anyInt() : r(PH + 8) - 4;
+        x1 = r(2) === 0 ? anyInt() : r(PW + 8) - 4;
+        y1 = r(2) === 0 ? anyInt() : r(PH + 8) - 4;
+        stride = r(2) === 0 ? anyInt() : r(400) - 200;
+      }
+      // the plane's pixels may not run past the end of the 32-bit address space
+      const goodPlane = at !== 0 && at % 4 === 0 && pw > 0 && ph > 0 && pw * ph * 4 - 1 <= 0xffffffff - at;
+      const inPlane = x0 >= 0 && y0 >= 0 && x1 >= x0 && y1 >= y0 && x1 < pw && y1 < ph;
+      const want = !goodPlane || !inPlane ? KERNEL_BAD_ARGUMENT : sn < 0 ? KERNEL_BAD_ARRAY : KERNEL_OK;
+      // the plane's rows past the array that stands in for it are past the test's own plane: only PW x PH ones are made
+      if (want === KERNEL_OK && pw !== PW) {
+        k--;
+        continue;
+      }
+      count(want === KERNEL_OK ? (src === plane ? 'ok, the plane itself' : 'ok') : want === KERNEL_BAD_ARGUMENT ? 'bad argument' : 'bad array');
+      const what = `call ${k}: planeCopyAt(${at}, ${pw}, ${ph}, ${src}, ${stride}, ${x0}, ${y0}, ${x1}, ${y1})`;
+      const t0 = performance.now();
+      const code = native.planeCopyAt(at, pw, ph, src, stride, x0, y0, x1, y1);
+      if (performance.now() - t0 > 50) wrong.push(`${what} took ${performance.now() - t0} ms`);
+      if (code !== want) {
+        wrong.push(`${what} answered ${code}, not ${want}`);
+        continue;
+      }
+      if (code === KERNEL_OK) {
+        // graphics-plane.ts's loop, on the model
+        const n = x1 - x0 + 1;
+        const s0 = (src + 16) >>> 2;
+        const p0 = at >>> 2;
+        let opaque = 0;
+        let stopped = false;
+        for (let y = y0; y <= y1; y++) {
+          const s = y * stride + x0;
+          if (s < 0 || s + n > sn) {
+            stopped = y > y0;
+            break;
+          }
+          for (let i = 0; i < n; i++) {
+            const v = modelInts[s0 + s + i]!;
+            const was = modelInts[p0 + y * PW + x0 + i]!;
+            if ((v ^ was) >>> 24 !== 0) opaque += (v >>> 24 !== 0 ? 1 : 0) - (was >>> 24 !== 0 ? 1 : 0);
+            modelInts[p0 + y * PW + x0 + i] = v;
+          }
+        }
+        if (stopped) count('stopped part of the way');
+        modelInts[(HEAP_RESULT + RESULT_COUNT) >>> 2] = opaque;
+      }
+      const differs = differsApartFromStack(model, top);
+      if (differs >= 0) {
+        wrong.push(`${what}: the block differs from the model first at ${differs}`);
+        break;
+      }
+    }
+    console.log(`native plane copy fuzz: ${JSON.stringify(counts)}`);
+    expect(wrong, 'calls').toEqual([]);
+    for (const k of ['ok', 'ok, the plane itself', 'bad argument', 'bad array', 'stopped part of the way']) expect(counts[k] ?? 0, k).toBeGreaterThan(30);
   }, 300_000);
 });
 

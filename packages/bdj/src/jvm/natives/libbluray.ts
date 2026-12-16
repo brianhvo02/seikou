@@ -362,6 +362,8 @@ export function registerLibblurayNatives(table: NativeTable, host: BdjHost, font
         y0 as number,
         x1 as number,
         y1 as number,
+        // the same int[], for a host that copies it in C; used before anything can collect
+        rgb === null ? undefined : (rgb as JArray),
       ),
 
     'org/videolan/Logger.logN(ZLjava/lang/String;ILjava/lang/String;)V': (ctx, error, file, line, msg) => {

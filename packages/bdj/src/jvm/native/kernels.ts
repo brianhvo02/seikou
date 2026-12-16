@@ -1,6 +1,6 @@
 /*
  * Original code for Seikou: TypeScript's side of the C module's kernels, the exports that do a native's heavy work
- * over Java arrays (packages/bdj/native/arrays.h, streams.c, draw.c, pixels.c): the calls, the answers read from the result
+ * over Java arrays (packages/bdj/native/arrays.h, streams.c, draw.c, pixels.c, plane.c): the calls, the answers read from the result
  * area in the block's header (HEAP_RESULT), and counts of the calls C handled and refused, so that a test can tell that
  * the C functions ran rather than every call falling to TypeScript. Natives, intrinsics and hooks reach C only through
  * the functions here: C checks every reference and range it is handed, and a refusal (null or false here) leaves the
@@ -13,7 +13,7 @@
 
 import type { JArray } from '../values';
 import { I32, U32 } from '../store';
-import { HEAP_RESULT, KERNEL_OK, PIXELS_BYTES, RESULT_SUM } from './layout';
+import { HEAP_RESULT, KERNEL_OK, PIXELS_BYTES, RESULT_COUNT, RESULT_SUM } from './layout';
 import type { NativeModule } from './module';
 
 /** The kernels, by the name their counts are kept under. */
@@ -176,4 +176,31 @@ export function kernelPngRow(m: NativeModule, kind: number, row: JArray, spos: n
   }
   handled.pngRow++;
   return true;
+}
+
+/**
+ * The plane copy for one call of updateGraphicN (GraphicsPlaneWriter.draw's `copy`): rows y0 to y1, columns x0 to x1
+ * (inclusive, already clipped to the plane) of the back buffer, rows `stride` apart, copied into the plane in C; the
+ * change in the plane's count of opaque pixels, or null when C refused, having written nothing (the TypeScript loop then
+ * copies).
+ */
+export type PlaneRowsCopy = (stride: number, x0: number, y0: number, x1: number, y1: number) => number | null;
+
+/**
+ * A copy of the int[] `src` into the plane whose buffer is `planeBuffer`, in C: defined only when `m` is a native
+ * host's module offering the copy over that very buffer (module.ts PlaneCopy); undefined otherwise, and always in
+ * WebAssembly. `src` is a Java reference: use the copy at once, with nothing that can collect between this call and it.
+ */
+export function planeRowsCopy(m: NativeModule | undefined, planeBuffer: ArrayBufferLike, src: number): PlaneRowsCopy | undefined {
+  const plane = m?.planeCopy;
+  if (m === undefined || plane === undefined || plane.buffer !== planeBuffer) return undefined;
+  checkOn(m);
+  return (stride, x0, y0, x1, y1) => {
+    if (plane.copy(src, stride, x0, y0, x1, y1) !== KERNEL_OK) {
+      refused.planeCopy++;
+      return null;
+    }
+    handled.planeCopy++;
+    return resultWord(RESULT_COUNT);
+  };
 }

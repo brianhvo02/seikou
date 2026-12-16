@@ -230,6 +230,21 @@ to make the plane's memory itself, as it makes the block's, so that the measurem
 goals 1 and 2 depend on it. Moving the plane into the module's memory would change the contract between the two workers and is not part
 of this.
 
+As built: `bdj_plane_copy` (`plane.c`) takes the plane as a pointer with its width and height, then the `int[]`, the
+stride and the rectangle `GraphicsPlaneWriter.draw` has already clipped; it refuses a rectangle that is not inside the
+plane, a plane pointer that is null, misaligned or would pass the end of the address space, and a source that is no
+`int[]`, before it writes anything. Row y's source is y × stride + x0 in 64 bits, and the copy stops at the first row
+that leaves the array, as the TypeScript loop does, the rows before it written and their opaque pixels counted in
+`RESULT_COUNT`. In WebAssembly it is exported only for the tests, which hand it a Java `int[]` standing in for the plane;
+the player's module has no `planeCopy`. A native host maps the plane itself (the Mac host's `plane_open`, once, at
+`PLANE_LAYOUT`) and offers `plane_copy(src, stride, x0, y0, x1, y1)`, which calls C with the pointer and size it
+recorded: JavaScript never passes an address. `nativeModuleFrom` takes that as the module's `planeCopy`;
+`Libbluray.updateGraphicN` passes the back buffer's reference to `BdjHost.updateGraphic`, and the worker's host uses the
+copy (`planeRowsCopy`) only when the heap's module offers one over the very buffer its plane writer has, inside the
+writer's lock, adding the count to the plane's opaque count. Everywhere else, the browser included, the TypeScript loop
+runs as before. On one thread the plane may be a plain `ArrayBuffer`: the lock is then never found held, so its
+`Atomics.wait` is never reached.
+
 ### 4.4 zlib in the tree
 
 zlib 1.3.1's inflate side only (`inflate.c`, `inftrees.c`, `inffast.c`, `adler32.c`, `crc32.c`, `zutil.c` and their
@@ -386,3 +401,25 @@ there too), against the code before that change, medians of three alternating ru
 BDJ_DISC_B's `ok` change): neither disc's images are grey or palette PNGs at 8 bits. These runs are some 7 to 15%
 faster than those above for the same code (the host's own state on the day), so they are compared only with each
 other.
+
+**The plane copy for native hosts.** On the Mac host, JavaScriptCore's JIT off, Java on the C loop, the host mapping the
+graphics plane and `updateGraphicN` copying into it in C; before is the code before it. Java times are medians of three
+runs alternating with the code before; own times are medians of three such runs with `PROFILE=natives`.
+
+| | before | after |
+|---|---|---|
+| BDJ_DISC_A, Java time to the first playlist | 2,806 ms | 2,425 ms |
+| BDJ_DISC_B, Java time to the first playlist | 1,844 ms | 1,842 ms |
+| BDJ_DISC_B, Java time of the `ok` change | 1,100 ms | 800 ms |
+| `updateGraphicN` own time, BDJ_DISC_A to the first playlist | 391 ms | 16.9 ms |
+| `updateGraphicN` own time, BDJ_DISC_A to the bench's end (77 to 79 calls) | 800 ms | 32.7 ms |
+| `updateGraphicN` own time, BDJ_DISC_B to the bench's end, the `ok` change included (16 calls) | 379 ms | 15.4 ms |
+
+BDJ_DISC_B calls `updateGraphicN` only after its first playlist, so its start-up does not move. The `ok` change now
+meets its goal of at most 1,000 ms. The planes the two engines leave are the same: on each disc the plane's hash when
+it has settled, and on BDJ_DISC_B after the `ok` change, is the same with the C loop and the C copy as with the
+TypeScript interpreter and the TypeScript copy.
+
+The default TypeScript mode, which never calls the plane copy (`sh tools/bdj-bench/run-jsc.sh`, three alternating
+runs): warm medians 1,317, 1,313 and 1,335 ms before, 1,318, 1,320 and 1,340 ms after; cold 400, 407 and 411 ms
+before, 406, 410 and 415 ms after.

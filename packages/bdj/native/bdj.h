@@ -314,6 +314,19 @@ int32_t bdj_pixels_indexed(uint32_t dst, int32_t dst_at, uint32_t src, int32_t s
  */
 int32_t bdj_png_row(uint32_t kind, uint32_t row, int32_t spos, uint32_t out, int32_t at, int32_t col_inc, int32_t count, int32_t transparent);
 
+/*
+ * Rows y0 to y1, columns x0 to x1 (inclusive) of the int[] `src`, rows `stride` elements apart, copied to the same place
+ * in the graphics plane of `plane_width` x `plane_height` pixels at `plane`, memory of the host's and not the block's
+ * (plane.c, as packages/bdj/src/graphics-plane.ts draws): the change in the number of pixels with a non-zero alpha in
+ * the result area's RESULT_COUNT. Row y's source is y * `stride` + x0, in 64 bits; the copy stops at the first row
+ * whose span leaves `src`, the rows before it written and counted, as the TypeScript loop stops. KERNEL_OK; or a
+ * refusal, writing nothing: KERNEL_BAD_ARGUMENT for a rectangle that is empty or not inside the plane, or a `plane`
+ * that is null, misaligned or would pass the end of the address space; KERNEL_BAD_ARRAY as arrays.h answers it.
+ * Exported in WebAssembly too, only so that tests compare it with TypeScript: there the player's module offers no
+ * member for it.
+ */
+int32_t bdj_plane_copy(uint32_t *plane, int32_t plane_width, int32_t plane_height, uint32_t src, int32_t stride, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
+
 #ifndef __wasm__
 /*
  * A native build: registers the allocator inflate streams take their state and window from (`take`, STREAM_SLOT_BYTES

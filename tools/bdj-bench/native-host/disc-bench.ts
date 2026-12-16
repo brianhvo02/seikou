@@ -10,6 +10,9 @@
  * - `playlist`: Java's first selectPlaylist reaching the engine (what tests/bdj/bench-startup.ts times);
  * - `drawn`: the first flush of the graphics plane while it is visible (the first frame Java draws that shows);
  * - `settled`: the last flush before the visible plane has been still for 1.5 s (the menu fully drawn).
+ * The plane's hash is printed when it is found still (`planeHashes`), so that the two engines' planes can be compared;
+ * on the C loop the plane is the host's own mapping, Java's back buffer copied into it by the C module
+ * (`planeCopies` counts those copies).
  * A disc may wait for its playlist to reach a time before it draws: the player's clock runs ahead of wall time, so such
  * waits are short, and the time Java ran (`javaMs`) is the figure to compare. With a key (`KEY=right` and so on), that
  * key goes in once the menu has settled, the player's clock now kept to wall time, and `change` is the time from the
@@ -42,11 +45,12 @@ import { Scheduler } from '@seikou/bdj/jvm/threads';
 import { Collector } from '@seikou/bdj/jvm/collector';
 import { NativeTable } from '@seikou/bdj/jvm/natives/index';
 import { heapStats } from '@seikou/bdj/jvm/store';
+import { kernelCounts } from '@seikou/bdj/jvm/native/kernels';
 import { setBytecodeProfile, type BytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass } from '@seikou/bdj/jvm/loader';
 import { fakeVideoCodecApi } from '../../../tests/helpers/fake-video-decoder';
-import { hostModule, hostNative } from './native-module';
+import { hostModule, hostNative, hostPlane } from './native-module';
 
 declare const readFile: (path: string, mode: string) => ArrayBuffer;
 declare const listFiles: (dir: string) => string | null;
@@ -213,6 +217,8 @@ const events: EngineEvent[] = [];
 const clock = { ms: 1000 };
 let plane = null as GraphicsPlaneReader | null;
 const points: Record<string, Snapshot> = {};
+/** The plane's hash when it was found still (`settled`, and `change` after a key): for comparing the engines' planes. */
+const planeHashes: Record<string, string | null> = {};
 let lastFlush = null as Snapshot | null;
 let flushes = 0;
 let firstPlaylist = false;
@@ -255,7 +261,11 @@ const player = new Player({
   createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined }),
   setTimer: () => () => undefined,
   textStAdditions: false,
-  bdj: seikouBdjProvider({ missing: [], createWorker: () => inProcessWorker(onFromBdj, onBoot), loadClassLibrary: async () => classes }),
+  // on the C loop the plane is the host's own mapping, which the module's plane copy writes (native-module.ts hostPlane)
+  bdj: {
+    ...seikouBdjProvider({ missing: [], createWorker: () => inProcessWorker(onFromBdj, onBoot), loadClassLibrary: async () => classes }),
+    ...(engine === 'c' ? { createGraphicsPlane: () => new GraphicsPlaneReader(hostPlane(n)) } : {}),
+  },
   playerSettings: { audioLanguage: 'eng', pgLanguage: 'eng', menuLanguage: 'eng', country: 'us' },
 });
 
@@ -294,6 +304,7 @@ for (;;) {
   const keys = n.keys_read();
   if (points['settled'] === undefined) {
     points['settled'] = { ...lastFlush!, keys };
+    planeHashes['settled'] = plane?.hash() ?? null;
     wallFrom = { clock: clock.ms, at: performance.now() };
     if (!keyArg) break;
     keyAt = snapshot();
@@ -302,6 +313,7 @@ for (;;) {
     continue;
   }
   points['change'] = lastFlush!.at > keyAt!.at ? { ...lastFlush!, keys } : { ...keyAt!, keys };
+  planeHashes['change'] = plane?.hash() ?? null;
   break;
 }
 if (bytecodes) setBytecodeProfile(null);
@@ -376,6 +388,9 @@ const result = {
   natives: profile === 'natives' ? { playlist: nativesAtPlaylist, end: [...nativeTime].map(([k, v]) => ({ key: k, ...v })).sort((x, y) => y.ms - x.ms) } : null,
   link: profile === 'link' ? { playlist: linkAtPlaylist, end: linkTimes() } : null,
   bytecodes: bytecodes ? { playlist: bytecodesAtPlaylist, end: [...bytecodes.bytecodes.values()].reduce((x, y) => x + y, 0) } : null,
+  planeHashes,
+  planeCopies: kernelCounts().handled.planeCopy,
+  planeCopiesRefused: kernelCounts().refused.planeCopy,
 };
 say(`RESULT ${JSON.stringify(result)}`);
 say(`disc-bench (${engine}${profile ? `, ${profile}` : ''}): ${Object.entries(result.pointsMs).map(([k, v]) => `${k} ${v.toFixed(0)} ms`).join(', ')}${failure ? `; ${failure}` : ''}`);

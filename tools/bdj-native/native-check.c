@@ -14,7 +14,8 @@
  * bdj_native_done pops (with forged threads it must refuse); runs the kernels (CRC-32 and Adler-32 through zlib) over
  * arrays laid out by hand and with forged arrays and ranges they must refuse; runs the drawing kernels (draw.c) over
  * the whole alpha table, whose hash must be the TypeScript's, over back buffers drawn onto themselves, and with forged
- * arrays and ranges; and compares the module's fmod and fmodf (fmod.c) with this machine's C library over a million
+ * arrays and ranges; runs the plane copy (plane.c) into a plane in this process's memory against a restatement of
+ * graphics-plane.ts's loop, and with forged planes, rectangles and arrays; and compares the module's fmod and fmodf (fmod.c) with this machine's C library over a million
  * operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
@@ -2122,6 +2123,191 @@ __attribute__((noinline)) static void check_drawing(uint32_t first) {
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
+/* One forged call of check_plane: bdj_plane_copy(plane, pw, ph, src, 64, x0, y0, x1, y1) and the code it must answer. */
+struct plane_case { uint32_t *plane; int32_t pw, ph; uint32_t src; int32_t x0, y0, x1, y1, code; };
+
+/* check_plane's generator, and a pixel from it whose alpha is often 0 or 255. */
+static uint32_t plane_seed;
+static uint32_t plane_next(void) {
+  plane_seed = plane_seed * 1664525u + 1013904223u;
+  return plane_seed;
+}
+static uint32_t plane_pixel(void) {
+  uint32_t a = plane_next();
+  uint32_t alpha = (a >> 30) == 0 ? 0u : (a >> 30) == 1 ? 255u : (a >> 22) & 255u;
+  return alpha << 24 | (plane_next() >> 8);
+}
+
+/* graphics-plane.ts GraphicsPlaneWriter.draw's copy restated (the rectangle clipped already): rows y0..y1 of `src`
+ * (length `length`), `stride` apart, into `plane` (`width` wide) until a row leaves `src`; the opaque change. */
+static int64_t ref_plane_copy(uint32_t *plane, int32_t width, const uint32_t *src, int64_t length, int32_t stride, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+  int64_t n = (int64_t)x1 - x0 + 1, opaque = 0;
+  for (int64_t y = y0; y <= y1; y++) {
+    int64_t s = y * stride + x0;
+    if (s < 0 || s + n > length) break;
+    for (int64_t i = 0; i < n; i++) {
+      uint32_t v = src[s + i], was = plane[y * width + x0 + i];
+      if (((v ^ was) >> 24) != 0) opaque += ((v >> 24) != 0) - ((was >> 24) != 0);
+      plane[y * width + x0 + i] = v;
+    }
+  }
+  return opaque;
+}
+
+/*
+ * The plane copy (bdj_plane_copy; plane.c) into a 1920 x 1080 plane in this process's own memory, as a native host's
+ * is, from int[]s laid out by hand at `first`: 300 seeded rectangles and strides (the whole of a back buffer, sources
+ * too short for every row, negative strides, alphas gained and lost) against this file's restatement of
+ * graphics-plane.ts's loop, pixels and opaque count alike; then rectangles past the plane, forged and wrong arrays, and
+ * a null, misaligned or empty plane, each refused with its code, the plane, the block and the result area as they
+ * were. No call reads at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_plane(uint32_t first) {
+  enum { INTS_ID = 3, FLOATS_ID, TABLE_ID };
+  enum { PW = 1920, PH = 1080, BW = 640, BH = 360 };
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t end = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  const struct { uint32_t id, flags; } kinds[] = {
+    {INTS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY},
+    {FLOATS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY},
+    {TABLE_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t rec = bdj_class_record(kinds[k].id);
+    set_word(rec + BDJ_CLASS_FLAGS, kinds[k].flags);
+    set_word(rec + BDJ_CLASS_ELEMENT_BYTES, 4);
+  }
+  set_word(BDJ_HEAP_TOP, end);
+  /* back buffers: a whole one of BW x BH, and shorter ones the rows run past */
+  static const uint32_t lengths[] = {BW * BH, 100000, 20000, 3000, 500, 0};
+  enum { BUFFERS = sizeof lengths / sizeof lengths[0] };
+  uint32_t bufs[BUFFERS];
+  for (unsigned k = 0; k < BUFFERS; k++) {
+    bufs[k] = bdj_alloc(16 + 4 * lengths[k]);
+    if (bufs[k] == 0) {
+      fail("the plane check's arrays could not be allocated", k);
+      return;
+    }
+    set_word(bufs[k] + BDJ_OBJECT_CLASS, INTS_ID);
+    set_word(bufs[k] + BDJ_OBJECT_LENGTH, lengths[k]);
+  }
+  uint32_t floats = bdj_alloc(16 + 64), table = bdj_alloc(16 + 64), holder = bdj_alloc(16 + 256);
+  set_word(floats + BDJ_OBJECT_CLASS, FLOATS_ID);
+  set_word(floats + BDJ_OBJECT_LENGTH, 16);
+  set_word(table + BDJ_OBJECT_CLASS, TABLE_ID);
+  set_word(table + BDJ_OBJECT_LENGTH, 16);
+  set_word(holder + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(holder + BDJ_OBJECT_LENGTH, 64);
+  uint32_t forged = holder + 16 + 64;
+  set_word(forged + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(forged + BDJ_OBJECT_LENGTH, 8);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  uint32_t *plane = malloc(4u * PW * PH), *want = malloc(4u * PW * PH);
+  if (plane == NULL || want == NULL) {
+    fail("no memory for the plane check", 0);
+    return;
+  }
+  plane_seed = 20261216;
+  for (uint32_t i = 0; i < PW * PH; i++) plane[i] = want[i] = (i % 3 == 0) ? plane_pixel() : 0;
+  unsigned calls = 0, cut = 0, negative = 0, gained = 0, lost = 0, whole = 0;
+  for (unsigned k = 0; k < 300; k++) {
+    unsigned b;
+    int32_t stride, x0, y0, x1, y1;
+    unsigned shape = (plane_next() >> 8) % 10;
+    if (k < 3 || shape == 0) {
+      b = 0;
+      stride = BW;
+      x0 = 0, y0 = 0, x1 = BW - 1, y1 = BH - 1;
+      whole++;
+    } else {
+      /* half the time the whole back buffer, else a shorter one */
+      b = (plane_next() >> 31) == 0 ? 0 : 1 + (plane_next() >> 8) % (BUFFERS - 1);
+      x0 = (int32_t)((plane_next() >> 8) % PW);
+      y0 = (int32_t)((plane_next() >> 8) % PH);
+      x1 = x0 + (int32_t)((plane_next() >> 8) % 200);
+      y1 = y0 + (int32_t)((plane_next() >> 8) % 60);
+      if (x1 >= PW) x1 = PW - 1;
+      if (y1 >= PH) y1 = PH - 1;
+      uint32_t x = plane_next();
+      stride = shape == 1 ? -(int32_t)(1 + (x >> 8) % PW) : shape == 2 ? (int32_t)((x >> 8) % 400) : x1 + 1 + (int32_t)((x >> 8) % 100);
+      if (stride < 0) negative++;
+    }
+    uint32_t *srcp = (uint32_t *)(block + bufs[b] + 16);
+    for (uint32_t i = 0; i < lengths[b]; i += 1 + (plane_next() >> 29)) srcp[i] = plane_pixel();
+    int64_t opaque = ref_plane_copy(want, PW, srcp, lengths[b], stride, x0, y0, x1, y1);
+    for (int64_t y = y0; y <= y1; y++) {
+      int64_t s = y * stride + x0;
+      if (s < 0 || s + (x1 - x0 + 1) > (int64_t)lengths[b]) {
+        cut++;
+        break;
+      }
+    }
+    set_word(BDJ_HEAP_RESULT + BDJ_RESULT_COUNT, 0xdeadbeefu);
+    bdj_trace_max = 0;
+    if (bdj_plane_copy(plane, PW, PH, bufs[b], stride, x0, y0, x1, y1) != BDJ_KERNEL_OK) fail("a plane copy was refused", k);
+    if (bdj_trace_max >= top) fail("a plane copy read at or past the top", k);
+    if ((int32_t)word(BDJ_HEAP_RESULT + BDJ_RESULT_COUNT) != (int32_t)opaque) fail("a plane copy's opaque count differs from the reference", k);
+    if (memcmp(plane, want, 4u * PW * PH) != 0) fail("a plane copy's pixels differ from the reference", k);
+    if (opaque > 0) gained++;
+    if (opaque < 0) lost++;
+    calls++;
+  }
+  if (cut < 3 || negative < 3 || gained < 3 || lost < 3 || whole < 3) fail("too few plane copies of some kind to mean anything", cut);
+  /* refusals (the table static: it is larger than a frame may be) */
+  static struct plane_case cases[24];
+  unsigned n = 0;
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 0, PW, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 0, 0, PH, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], -1, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, -1, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 5, 0, 4, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 5, 0, 4, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], INT32_MAX, 0, INT32_MAX, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){NULL, PW, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){(uint32_t *)((uint8_t *)plane + 2), PW, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, 0, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, -1, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, 0, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, forged, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, floats, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, table, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0] + 4, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0] + 8, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, top, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, 0xfffffff8u, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  cases[n++] = (struct plane_case){plane, PW, PH, BDJ_STREAM_ARENA, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  const unsigned CASES = n;
+  uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
+  uint8_t area[BDJ_RESULT_BYTES];
+  memcpy(area, block + BDJ_HEAP_RESULT, sizeof area);
+  unsigned refused = 0;
+  for (unsigned k = 0; k < CASES; k++) {
+    bdj_trace_max = 0;
+    int32_t c = bdj_plane_copy(cases[k].plane, cases[k].pw, cases[k].ph, cases[k].src, 64, cases[k].x0, cases[k].y0, cases[k].x1, cases[k].y1);
+    if (bdj_trace_max >= top) fail("a refused plane copy read at or past the top", k);
+    if (c != cases[k].code) fail("a plane copy handed a forged argument answered the wrong code", k);
+    else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused plane copy wrote the result area", k);
+    else if (memcmp(plane, want, 4u * PW * PH) != 0) fail("a refused plane copy wrote the plane", k);
+    else refused++;
+  }
+  if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused plane copy changed the block", 0);
+  if (failures == 0) {
+    printf("native-check: plane copy: %u seeded rectangles into a %u x %u plane as graphics-plane.ts's loop (%u cut short, %u with a negative stride, %u gaining and %u losing opaque pixels), pixels and counts alike; %u forged planes, rectangles and arrays refused with their codes, the plane, the block and the result area unchanged, no access at or past the top\n",
+           calls, PW, PH, cut, negative, gained, lost, refused);
+  }
+  free(plane);
+  free(want);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 /* One forged call of check_pixels: which export (0 direct, 1 indexed, 2 PNG row), its arguments in the order the
  * comments above each group of cases give, and the code it must answer. */
 struct pixels_case { unsigned which; uint32_t a; int32_t b; uint32_t c; int32_t d, e; uint32_t f; int32_t g; uint32_t h; int32_t code; };
@@ -2436,6 +2622,7 @@ int main(void) {
   check_streams(first);
   check_drawing(first);
   check_pixels(first);
+  check_plane(first);
   check_fmod();
 
   static uint32_t at_of[LIVE], n_of[LIVE];

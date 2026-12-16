@@ -21,8 +21,9 @@ import { I32, U32, U8, collectDue, resetHeap } from '@seikou/bdj/jvm/store';
 import { ZipArchive, adler32, crc32, inflateAll } from '@seikou/bdj/jvm/zip';
 import { DataFormat, ZInflater } from '@seikou/bdj/jvm/natives/zip';
 import {
-  kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, kernelPixelsDirect, kernelPixelsIndexed, kernelPngRow, resetKernelCounts, resultWord,
+  kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, kernelPixelsDirect, kernelPixelsIndexed, kernelPngRow, planeRowsCopy, resetKernelCounts, resultWord,
 } from '@seikou/bdj/jvm/native/kernels';
+import { GraphicsPlaneWriter, PLANE_HEIGHT, PLANE_LAYOUT, PLANE_WIDTH, createGraphicsPlane } from '@seikou/bdj/graphics-plane';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
 import type { Jvm as JvmType } from '@seikou/bdj/jvm/jvm';
 import type { JThread } from '@seikou/bdj/jvm/threads';
@@ -34,10 +35,10 @@ import {
 } from '@seikou/bdj/jvm/native/streams';
 import {
   BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, PIXELS_BYTES, PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, HEAP_CLASS_DIRECTORY, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_RESULT, HEAP_STREAM_SLOTS, HEAP_TOP, INFLATE_WINDOW_BYTES, KERNEL_BAD_ARGUMENT,
-  KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_SUM, STREAM_ARENA, STREAM_ARENA_BYTES, STREAM_SLOTS,
+  KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_COUNT, RESULT_SUM, STREAM_ARENA, STREAM_ARENA_BYTES, STREAM_SLOTS,
   STREAM_SLOT_BYTES, STREAMS_COLLECT_AT, STREAMS_MAX, TABLE_PAYLOAD,
 } from '@seikou/bdj/jvm/native/layout';
-import type { NativeModule } from '@seikou/bdj/jvm/native/module';
+import type { NativeModule, WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { VirtualClock, keepAlive } from '../helpers/jvm-asm';
 import { jvmInMode } from '../helpers/bdj-modes';
 
@@ -1748,5 +1749,165 @@ describe('the class library\'s jars through C', () => {
       expect(collectDue()).toBe(false);
     }
     expect(openStreamCount()).toBe(open);
+  });
+});
+
+// last in the file: its 1920 x 1080 stand-in plane and back buffers move HEAP_TOP up by some 20 MB, which would slow
+// every later test that hashes the block to the top
+describe('the plane copy', () => {
+  let intClass: JClass;
+  let wasm: WasmNativeModule;
+  beforeAll(() => {
+    intClass = jvm.loader.arrayOf(jvm.loader.primitive('I'));
+    wasm = m as WasmNativeModule;
+  });
+  const W = PLANE_WIDTH;
+  const H = PLANE_HEIGHT;
+  /** The plane's count of pixels with a non-zero alpha over rows y0..y1, columns x0..x1 of `px` (W wide). */
+  const opaqueIn = (px: Int32Array, x0: number, y0: number, x1: number, y1: number): number => {
+    let n = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (px[y * W + x]! >>> 24 !== 0) n++;
+    return n;
+  };
+
+  it('bdj_plane_copy over an int[] standing in for the plane leaves GraphicsPlaneWriter.draw\'s pixels and opaque count, for 300 seeded rectangles', () => {
+    const r = rng(0x706c616e);
+    const pixel = (): number => (([0, 255, r(256)][r(3)]! << 24) | (r(0x10000) * 0x100 + r(0x100))) | 0;
+    // the stand-in plane, and the TypeScript plane beside it, both starting with the same pixels
+    const stand = jvm.heap.newArray(intClass, W * H);
+    const buffer = createGraphicsPlane();
+    const writer = new GraphicsPlaneWriter(buffer);
+    const tsPixels = new Int32Array(buffer, PLANE_LAYOUT.headerBytes, W * H);
+    for (let i = 0; i < W * H; i += 1 + r(5)) tsPixels[i] = pixel();
+    ints(stand).set(tsPixels);
+    // the back buffers: one of the whole plane, and shorter ones, which the rows often run past
+    const pool = [W * H, 1_000_000, 300_000, 100_000, 20_000, 3_000, 500, 0].map((n) => {
+      const a = jvm.heap.newArray(intClass, n);
+      return a;
+    });
+    const counts = { calls: 0, cut: 0, cutMidway: 0, negative: 0, gained: 0, lost: 0, whole: 0 };
+    for (let k = 0; k < 300; k++) {
+      const shape = r(10);
+      let src: JArray;
+      let stride: number;
+      let x0: number;
+      let y0: number;
+      let x1: number;
+      let y1: number;
+      if (k < 3 || shape === 0) {
+        src = pool[0]!;
+        stride = W;
+        [x0, y0, x1, y1] = [0, 0, W - 1, H - 1];
+        counts.whole++;
+      } else {
+        src = pool[1 + r(pool.length - 1)]!;
+        x0 = r(W + 40) - 20;
+        y0 = r(H + 40) - 20;
+        x1 = x0 + r(r(4) === 0 ? 600 : 80);
+        y1 = y0 + r(r(4) === 0 ? 300 : 40);
+        stride = shape === 1 ? -(1 + r(W)) : shape === 2 ? r(W) : shape === 3 ? r(1200) : x1 + 1 + r(200);
+        if (stride < 0) counts.negative++;
+      }
+      const s = ints(src);
+      for (let i = r(7); i < s.length; i += 1 + r(7)) s[i] = pixel();
+      const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(W - 1, x1), cy1 = Math.min(H - 1, y1);
+      if (cx1 < cx0 || cy1 < cy0) continue;
+      const before = opaqueIn(tsPixels, cx0, cy0, cx1, cy1);
+      writer.draw(s, stride, x0, y0, x1, y1);
+      const want = opaqueIn(tsPixels, cx0, cy0, cx1, cy1) - before;
+      U32[(HEAP_RESULT + RESULT_COUNT) >>> 2] = 0xdeadbeef;
+      const code = wasm.planeCopyAt(stand + 16, W, H, src, stride, cx0, cy0, cx1, cy1);
+      expect(code, `call ${k}`).toBe(KERNEL_OK);
+      expect(resultWord(RESULT_COUNT), `call ${k}: the opaque change`).toBe(want);
+      const standBytes = new Uint8Array(U8.buffer, stand + 16, W * H * 4);
+      expect(Buffer.compare(new Uint8Array(tsPixels.buffer, tsPixels.byteOffset, tsPixels.byteLength), standBytes), `call ${k}: the pixels`).toBe(0);
+      counts.calls++;
+      if (want > 0) counts.gained++;
+      if (want < 0) counts.lost++;
+      for (let y = cy0; y <= cy1; y++) {
+        const s0 = y * stride + cx0;
+        if (s0 < 0 || s0 + cx1 - cx0 + 1 > s.length) {
+          counts.cut++;
+          if (y > cy0) counts.cutMidway++;
+          break;
+        }
+      }
+    }
+    console.log(`plane copy: ${JSON.stringify(counts)}`);
+    expect(counts.calls).toBeGreaterThan(200);
+    for (const k of ['cut', 'cutMidway', 'negative', 'gained', 'lost', 'whole'] as const) expect(counts[k], k).toBeGreaterThan(2);
+  }, 120_000);
+
+  it('rectangles outside the plane, a forged or wrong array and a bad plane are refused with the block and the result area as they were', () => {
+    const stand = jvm.heap.newArray(intClass, 64 * 32);
+    const target = jvm.heap.newArray(intClass, 64 * 32);
+    ints(target).fill(-1);
+    const holder = jvm.heap.newArray(intClass, 128);
+    const forged = (holder + 16 + 64) >>> 0;
+    I32[forged >>> 2] = intClass.classId;
+    I32[(forged >>> 2) + 3] = 8;
+    const floats = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('F')), 64);
+    const p = stand + 16;
+    type Call = readonly [what: string, call: () => number, code: number];
+    const calls: Call[] = [
+      ['x1 past the plane', () => wasm.planeCopyAt(p, 64, 32, target, 64, 0, 0, 64, 0), KERNEL_BAD_ARGUMENT],
+      ['y1 past the plane', () => wasm.planeCopyAt(p, 64, 32, target, 64, 0, 0, 0, 32), KERNEL_BAD_ARGUMENT],
+      ['a negative x0', () => wasm.planeCopyAt(p, 64, 32, target, 64, -1, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['a negative y0', () => wasm.planeCopyAt(p, 64, 32, target, 64, 0, -1, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['an empty rectangle', () => wasm.planeCopyAt(p, 64, 32, target, 64, 5, 0, 4, 0), KERNEL_BAD_ARGUMENT],
+      ['a plane of width 0', () => wasm.planeCopyAt(p, 0, 32, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['a negative plane height', () => wasm.planeCopyAt(p, 64, -32, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['a null plane', () => wasm.planeCopyAt(0, 64, 32, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['a misaligned plane', () => wasm.planeCopyAt(p + 2, 64, 32, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['a plane past the end of the address space', () => wasm.planeCopyAt(0xfffff000, 0x7fffffff, 2, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['a null source', () => wasm.planeCopyAt(p, 64, 32, 0, 64, 0, 0, 0, 0), KERNEL_BAD_ARRAY],
+      ['a forged source', () => wasm.planeCopyAt(p, 64, 32, forged, 64, 0, 0, 0, 0), KERNEL_BAD_ARRAY],
+      ['a float[] source', () => wasm.planeCopyAt(p, 64, 32, floats, 64, 0, 0, 0, 0), KERNEL_BAD_ARRAY],
+      ['a misaligned source', () => wasm.planeCopyAt(p, 64, 32, target + 4, 64, 0, 0, 0, 0), KERNEL_BAD_ARRAY],
+      ['a source past the top', () => wasm.planeCopyAt(p, 64, 32, U32[HEAP_TOP >>> 2]! + 64, 64, 0, 0, 0, 0), KERNEL_BAD_ARRAY],
+    ];
+    const area = (): number[] => Array.from(U32.subarray(HEAP_RESULT >>> 2, (HEAP_RESULT + RESULT_BYTES) >>> 2));
+    for (let i = 0; i < RESULT_BYTES / 4; i++) U32[(HEAP_RESULT >>> 2) + i] = 0x5a5a5a5a ^ i;
+    const sentinel = area();
+    const before = blockHash();
+    for (const [what, call, code] of calls) {
+      expect(call(), what).toBe(code);
+      expect(area(), `the result area after ${what}`).toEqual(sentinel);
+    }
+    expect(blockHash()).toBe(before);
+    // what the TypeScript loop leaves for a negative stride, a stride whose product passes 2^31, and a source cut short
+    const cases: readonly (readonly [string, number, number, number])[] = [
+      // [what, stride, source length, rows written]
+      ['a negative stride: only row 0', -1, 64 * 32, 1],
+      ['a stride whose row 1 passes 2^31', 0x40000000, 64 * 32, 1],
+      ['a source two rows long', 64, 2 * 64, 2],
+      ['a source of no whole row', 64, 3, 0],
+    ];
+    for (const [what, stride, len, rows] of cases) {
+      ints(stand).fill(0);
+      const src = jvm.heap.newArray(intClass, len);
+      ints(src).fill(-1);
+      expect(wasm.planeCopyAt(p, 64, 32, src, stride, 0, 0, 3, 5), what).toBe(KERNEL_OK);
+      expect(resultWord(RESULT_COUNT), what).toBe(rows * 4);
+      const px = ints(stand);
+      for (let y = 0; y < 6; y++) expect(Array.from(px.subarray(y * 64, y * 64 + 5)), `${what}: row ${y}`).toEqual([...new Array<number>(4).fill(y < rows ? -1 : 0), 0]);
+    }
+  });
+
+  it('planeRowsCopy is defined only for a module offering the copy over that very buffer, counts its calls and answers null on a refusal', () => {
+    const plane = createGraphicsPlane();
+    expect(planeRowsCopy(undefined, plane, 8)).toBeUndefined();
+    expect(planeRowsCopy(m, plane, 8)).toBeUndefined(); // a WebAssembly module offers none
+    const answers: number[] = [];
+    const host = { ...m, planeCopy: { buffer: plane, copy: () => answers.shift()! } };
+    expect(planeRowsCopy(host, createGraphicsPlane(), 8)).toBeUndefined(); // another plane
+    const copy = planeRowsCopy(host, plane, 8)!;
+    resetKernelCounts();
+    U32[(HEAP_RESULT + RESULT_COUNT) >>> 2] = -3 >>> 0;
+    answers.push(KERNEL_OK, KERNEL_BAD_ARRAY);
+    expect(copy(64, 0, 0, 1, 1)).toBe(-3);
+    expect(copy(64, 0, 0, 1, 1)).toBeNull();
+    expect(kernelCounts().handled.planeCopy).toBe(1);
+    expect(kernelCounts().refused.planeCopy).toBe(1);
   });
 });

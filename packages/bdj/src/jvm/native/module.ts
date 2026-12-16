@@ -46,6 +46,21 @@ export interface NativeExports {
 /** The exports a module must have. */
 const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row'];
 
+/**
+ * The plane copy a native host offers (packages/bdj/native/plane.c, bdj_plane_copy over the graphics plane the host
+ * mapped): the host, not JavaScript, chooses the plane's memory and its size.
+ */
+export interface PlaneCopy {
+  /** The graphics plane's buffer (graphics-plane.ts's layout) over the memory the copy writes. */
+  readonly buffer: ArrayBufferLike;
+  /**
+   * Rows y0 to y1, columns x0 to x1 (inclusive, inside the plane) of the int[] `src`, rows `stride` apart, copied to the
+   * same place in the plane, as GraphicsPlaneWriter.draw copies them, the change in opaque pixels in the result area's
+   * RESULT_COUNT: a KERNEL_ code (a refusal having written nothing). Called through kernels.ts planeRowsCopy.
+   */
+  copy(src: number, stride: number, x0: number, y0: number, x1: number, y1: number): number;
+}
+
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
   /**
@@ -200,12 +215,22 @@ export interface NativeModule {
    * loadNativeModule): then the heap holds nothing of them.
    */
   readonly hostStreams: boolean;
+  /**
+   * The copy of Java's back buffer into the graphics plane in C, where a native host owns both memories
+   * (nativeModuleFrom given a plane); absent in WebAssembly, where the plane is a buffer the module cannot reach.
+   */
+  readonly planeCopy?: PlaneCopy;
 }
 
 /** The C module as WebAssembly instantiates it, over a `WebAssembly.Memory` it may grow. */
 export interface WasmNativeModule extends NativeModule {
   /** The memory the module imports: the block lives in it from byte 0. */
   readonly memory: WebAssembly.Memory;
+  /**
+   * bdj_plane_copy over a "plane" in the module's own memory at byte `plane` (`planeWidth` x `planeHeight` words): for
+   * tests, which compare it with GraphicsPlaneWriter.draw over a Java int[] standing in for the plane. A KERNEL_ code.
+   */
+  planeCopyAt(plane: number, planeWidth: number, planeHeight: number, src: number, stride: number, x0: number, y0: number, x1: number, y1: number): number;
 }
 
 /**
@@ -256,20 +281,25 @@ function memoryFor(opts: { initialBytes: number; maxBytes: number }): WebAssembl
 
 /** The module's exports as a NativeModule, checked; registered for moduleOfBuffer. */
 function wrap(instance: WebAssembly.Instance, memory: WebAssembly.Memory): WasmNativeModule {
-  return moduleOver(instance.exports as unknown as NativeExports, memory, 'bdj.wasm', false);
+  const module = moduleOver(instance.exports as unknown as NativeExports, memory, 'bdj.wasm', false, undefined);
+  // a WebAssembly module's own export, which a native host's NativeExports never has (it takes a pointer)
+  const planeCopy = instance.exports['bdj_plane_copy'];
+  if (typeof planeCopy !== 'function') throw new Error('bdj.wasm has no export bdj_plane_copy: it is not this code\'s module');
+  return Object.assign(module, { planeCopyAt: planeCopy as WasmNativeModule['planeCopyAt'] });
 }
 
 /**
  * The C module's functions `exports` over the block's bytes `buffer` as a NativeModule, checked as a WebAssembly
  * module's are (every export there, the same layout version) and registered for moduleOfBuffer: for a host that
  * compiles the C code natively and gives the block to JavaScript as one buffer that never detaches nor grows. The heap
- * goes on that buffer with createHeapOn, before any Jvm made with the module.
+ * goes on that buffer with createHeapOn, before any Jvm made with the module. `plane`, when the host maps the graphics
+ * plane itself, becomes the module's planeCopy.
  */
-export function nativeModuleFrom(exports: NativeExports, buffer: ArrayBufferLike): NativeModule {
-  return moduleOver(exports, { buffer }, 'the native module', true);
+export function nativeModuleFrom(exports: NativeExports, buffer: ArrayBufferLike, plane?: PlaneCopy): NativeModule {
+  return moduleOver(exports, { buffer }, 'the native module', true, plane);
 }
 
-function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExports, memory: M, name: string, hostStreams: boolean): NativeModule & { readonly memory: M } {
+function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExports, memory: M, name: string, hostStreams: boolean, plane: PlaneCopy | undefined): NativeModule & { readonly memory: M } {
   for (const key of EXPORTS) {
     if (typeof e[key] !== 'function') throw new Error(`${name} has no export ${key}: it is not this code's module`);
   }
@@ -309,6 +339,7 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     pixelsIndexed: e.bdj_pixels_indexed,
     pngRow: e.bdj_png_row,
     hostStreams,
+    ...(plane !== undefined ? { planeCopy: plane } : {}),
   };
   loaded.push(new WeakRef(module));
   return module;

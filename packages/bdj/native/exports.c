@@ -44,6 +44,8 @@ BDJ_EXPORT("bdj_pixels_direct") int32_t bdj_pixels_direct(uint32_t dst, int32_t 
 BDJ_EXPORT("bdj_pixels_indexed") int32_t bdj_pixels_indexed(uint32_t dst, int32_t dst_at, uint32_t src, int32_t src_at, int32_t count, uint32_t table, int32_t mask,
                                                             uint32_t flags);
 BDJ_EXPORT("bdj_png_row") int32_t bdj_png_row(uint32_t kind, uint32_t row, int32_t spos, uint32_t out, int32_t at, int32_t col_inc, int32_t count, int32_t transparent);
+BDJ_EXPORT("bdj_plane_copy") int32_t bdj_plane_copy(uint32_t *plane, int32_t plane_width, int32_t plane_height, uint32_t src, int32_t stride, int32_t x0, int32_t y0,
+                                                    int32_t x1, int32_t y1);
 
 #include "alloc.c"
 #include "collect.c"
@@ -54,6 +56,7 @@ BDJ_EXPORT("bdj_png_row") int32_t bdj_png_row(uint32_t kind, uint32_t row, int32
 #include "arrays.h"
 #include "streams.c"
 #include "pixels.c"
+#include "plane.c"
 #include "draw.c"
 
 uint32_t bdj_class_record(uint32_t id) {

@@ -9,6 +9,12 @@
 // start, and opens read-write only the block's bytes when JavaScript asks for them (`__bdjNative.open`), handing them
 // to JavaScript as one ArrayBuffer without a copy. A refused reservation ends the program.
 //
+// The graphics plane. As the Apple TV app will, the program maps the BD-J graphics plane's memory itself, apart from
+// the block (`__bdjNative.plane_open`, once), hands it to JavaScript as one ArrayBuffer without a copy, and copies Java's
+// back buffer into it in C (`plane_copy`, the module's bdj_plane_copy). The pointer and the plane's size C is given are
+// the ones this program mapped and recorded (Plane, below): JavaScript passes only the Java array and the rectangle, never
+// an address or a size, so it cannot make C write anywhere else.
+//
 // Usage: native-host <bundle.js> <prelude.js> [arguments for the bundle]   (run.sh builds both and runs it)
 import Darwin
 import Foundation
@@ -39,6 +45,16 @@ enum Block {
     /// The bytes opened read-write and handed to JavaScript, once.
     static var opened = 0
     static var buffer: JSObjectRef?
+}
+
+enum Plane {
+    /// The mapping's layout: a header of `headerBytes`, then `width` × `height` 32-bit pixels (0 until plane_open).
+    static var headerBytes = 0
+    static var width: Int32 = 0
+    static var height: Int32 = 0
+    static var buffer: JSObjectRef?
+    /// The first pixel, nil until plane_open: the mapping's start plus its header, 4-aligned (the mapping is page-aligned, the header a whole number of words).
+    static var pixels: UnsafeMutablePointer<UInt32>?
 }
 
 guard let p = mmap(nil, Block.reserved, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0), p != MAP_FAILED else {
@@ -178,6 +194,36 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
         Block.buffer = buffer
         Block.opened = bytes
         return buffer
+    }),
+    // plane_open(headerBytes, width, height): maps the graphics plane (fresh, so zero) once and answers it as an
+    // ArrayBuffer over that memory; the same three numbers again answer the same buffer, any others throw
+    ("plane_open", { c, _, _, n, a, exception in
+        let header = arg(c, n, a, 0), w = arg(c, n, a, 1), h = arg(c, n, a, 2)
+        guard header.isFinite, w.isFinite, h.isFinite, header >= 0, header <= 4096, header.truncatingRemainder(dividingBy: 4) == 0,
+              w >= 1, w <= 8192, h >= 1, h <= 8192, w == w.rounded(), h == h.rounded()
+        else { return throwError(c, exception, "plane_open: \(header), \(w) x \(h) is not a plane's layout") }
+        if let buffer = Plane.buffer {
+            if Int(header) == Plane.headerBytes && Int32(w) == Plane.width && Int32(h) == Plane.height { return buffer }
+            return throwError(c, exception, "plane_open: the plane is open already, at another size")
+        }
+        let bytes = Int(header) + Int(w) * Int(h) * 4
+        guard let m = mmap(nil, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), m != MAP_FAILED else {
+            return throwError(c, exception, "plane_open: mapping \(bytes) bytes was refused (errno \(errno))")
+        }
+        guard let buffer = JSObjectMakeArrayBufferWithBytesNoCopy(c, m, bytes, nil, nil, exception) else { munmap(m, bytes); return JSValueMakeUndefined(c) }
+        JSValueProtect(c, buffer)
+        Plane.headerBytes = Int(header)
+        Plane.width = Int32(w)
+        Plane.height = Int32(h)
+        Plane.pixels = (m + Int(header)).bindMemory(to: UInt32.self, capacity: Int(w) * Int(h))
+        Plane.buffer = buffer
+        return buffer
+    }),
+    // plane_copy(src, stride, x0, y0, x1, y1): bdj_plane_copy on the plane plane_open mapped, at the size it recorded
+    ("plane_copy", { c, _, _, n, a, exception in
+        guard let pixels = Plane.pixels else { return throwError(c, exception, "plane_copy: no plane is open") }
+        let i = { (k: Int) in Int32(bitPattern: u32(arg(c, n, a, k))) }
+        return JSValueMakeNumber(c, Double(bdj_plane_copy(pixels, Plane.width, Plane.height, u32(arg(c, n, a, 0)), i(1), i(2), i(3), i(4), i(5))))
     }),
     ("alloc", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_alloc(u32(arg(c, n, a, 0))))) }),
     ("layout_version", { c, _, _, _, _, _ in JSValueMakeNumber(c, Double(bdj_layout_version())) }),

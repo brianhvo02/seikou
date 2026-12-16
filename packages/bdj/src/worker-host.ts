@@ -16,6 +16,8 @@ import type { BdjSoundClip, DecodedPicture, ScreenRect, SoundAction, VideoArea }
 import { playlistInfo, titleInfos } from './disc-info';
 import { updateGraphic, type GraphicsPlaneWriter } from './graphics-plane';
 import type { BdjHost, PlaylistInfo, TitleInfo } from './host';
+import { heapModule } from './jvm/native/environment';
+import { planeRowsCopy } from './jvm/native/kernels';
 import type { SharedRegisterView } from './shared-registers';
 import type { StatusBlockReader } from './status-block';
 import type { BdjCallName, BdjWireValue } from './worker-protocol';
@@ -131,9 +133,16 @@ export class WorkerBdjHost implements BdjHost {
     return this.int('setVirtualPackage', [vpPath, psrBackup]);
   }
 
-  /** Java_org_videolan_Libbluray_updateGraphicN, into the shared graphics plane (graphics-plane.ts). */
-  updateGraphic(width: number, height: number, argb: Int32Array | null, x0: number, y0: number, x1: number, y1: number): void {
-    if (this.opts.plane) updateGraphic(this.opts.plane, width, height, argb, x0, y0, x1, y1);
+  /**
+   * Java_org_videolan_Libbluray_updateGraphicN, into the shared graphics plane (graphics-plane.ts); copied in C when
+   * the heap's module is a native host's that offers the copy over this very plane and `ref` names the back buffer.
+   */
+  updateGraphic(width: number, height: number, argb: Int32Array | null, x0: number, y0: number, x1: number, y1: number, ref?: number): void {
+    const plane = this.opts.plane;
+    if (!plane) return;
+    // `ref` is a Java reference: planeRowsCopy is made and used in this call, with nothing between that can collect
+    const copy = ref !== undefined && argb !== null ? planeRowsCopy(heapModule(), plane.buffer, ref) : undefined;
+    updateGraphic(plane, width, height, argb, x0, y0, x1, y1, copy);
   }
 
   /** A background still for the engine (natives/havi.ts); no reply, as displayImage returns at once. */
