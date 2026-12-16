@@ -889,3 +889,44 @@ On 2026-12-16.
     and one in `packages/bdj/src/session.test.ts` (listed above). They need `verify: 'off'` or rewriting.
   - The boundary work owes the access checks of the classes a method-handle constant and a bootstrap method's
     arguments name (`natives/invoke.ts`), which resolve without `checkClassReference`.
+
+**Loading constraints** (2026-12-16).
+
+- The table is `packages/bdj/src/jvm/constraints.ts` (`LoadingConstraints`), held by the `Loader` and used only when the
+  JVM verifies anything (`count` or `on`; under `off` it stays empty). Per class name, sets of loaders that must give
+  the name one class, closed under transitivity, each with the class one of them gives it. Recorded, all or none,
+  when a field or method reference resolves to a member a class of another loader declares (each class name of the
+  member's descriptor; a signature-polymorphic method takes none), and as a class links, for each method that
+  overrides a superclass's or implements a superinterface's (its own, a superclass's or a default) declared by a
+  class of another loader. Checked then, and whenever a loader of a set comes to give the name a class: at a
+  definition (before the class is made, so a refused one leaves nothing behind) and when a Java loader's `loadClass`
+  answers. Refusals: `loading-constraint/field-reference`, `method-reference`, `override`, `class-defined`,
+  `class-loaded`; LinkageError under `on`. A refused resolution is not cached and records nothing.
+- **The class library's missing names (way 1 of 7.4).** The bootstrap loader's side of a constraint is decided as it
+  joins one: the class it has, else the class it loads from the jars then (defined and linked, never initialised, no
+  Java code asked), else "none can ever be loaded" when the jars lack the name or its class cannot link (the jars are
+  fixed). A set marked so admits no class from any of its loaders. So a disc's class of a name the library lacks is
+  refused when it would cross into the library's code: passed to a library method, returned from one, read or stored
+  through a library field, or returned by a disc's override or implementation of a library method, whichever of the
+  link and the disc's definition comes first. Names the library defines into the bootstrap loader at run time
+  (`bootGeneratedName`) are left undecided until defined. Loading the bootstrap side early is what 5.4 allows (a class
+  may be loaded at any time before the action that needs it, its errors thrown at that action); 5.3.4 alone, with
+  the bootstrap side never loaded, is satisfied vacuously, and HotSpot over these jars would run such a program. That
+  is the one place this rule refuses more than 5.3.4: a disc class standing where the library's code names a class it
+  does not have. On HotSpot with a whole JDK the name is the JDK's class, so the same link is a constraint against
+  it; here the library has none, and the library's code was verified as if none could exist.
+- Size: one entry per name and loader recorded, the names from descriptors of members linked across loaders and the
+  loaders defining loaders of linked classes, so bounded by what is loaded; a merge copies at most the loaders of one
+  name. The loaders it names are roots, as the loader table's are (classes are never unloaded, so a defining loader
+  lives as long as the JVM). BDJ_DISC_A's start-up to its second playlist selection records 184 entries, BDJ_DISC_B's
+  163.
+- Both interpreters resolve through `resolveField` and `resolveMethod`; the C loop and the frameless path use only
+  what those cached, so a constraint is recorded before any call site is quickened, and a class defined after it is
+  refused at its definition. Method selection (vtables, the C loop's interface tables) uses methods whose overrides
+  were constrained as their classes linked.
+- BDJ_DISC_A and BDJ_DISC_B started through `tests/bdj/replay-player.ts` to their second playlist selection, under
+  `BDJ_VERIFY=count` and `on`, in both interpreters: **nothing refused**, the same selections as with the switch off
+  (ret [1,1]), start-up times within the run-to-run spread (A 7.1 to 8.6 s, B 3.2 to 3.7 s).
+- Owed: method handles resolved by `MethodHandleNatives.resolve` (natives/invoke.ts) record no constraint between the
+  lookup's types and the member's declaring loader (5.4.3.5); the corpus owes HotSpot's verdict on two-loader cases
+  (a parameter, a return, a field, an override, a definition after the link), which its one-loader oracle cannot run.

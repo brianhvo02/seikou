@@ -22,6 +22,8 @@ import type { NativeFn } from './natives/index';
 import type { IntrinsicFn, LoopHook } from './natives/intrinsics/index';
 import { HOOKED_GOTO, codeChecksum, guardedHook } from './natives/intrinsics/common';
 import { NoRoomForTables, tableClassInitialised, tableClassLinked, withTableRetry } from './native/tables';
+import { LoadingConstraints, descriptorNames } from './constraints';
+import type { BootAnswer } from './constraints';
 
 /** access_flags bit: declared public (JVM Specification, Java SE 8, §4.1, §4.5, §4.6). */
 export const ACC_PUBLIC = 0x0001;
@@ -747,13 +749,52 @@ export class Loader {
   private overBudget = false;
   /** Per protection domain, the classes ClassLoader.checkPackageAccess has passed for it (packageAccessCheck). */
   private readonly packageChecked = new Map<JObject, Set<JClass>>();
+  /**
+   * The loading constraints (§5.3.4), kept when the JVM verifies anything (Jvm.verify not `off`); empty otherwise. The
+   * loaders it names are roots, as this loader's own table's are.
+   */
+  readonly constraints: LoadingConstraints;
+  /** The names the bootstrap loader has been found never to load (bootAnswer): the boot jars are fixed. */
+  private readonly bootNever = new Set<string>();
 
   constructor(
     private readonly jvm: Jvm,
     readonly bootPath: ClassPath,
     /** The class ids of every class this loader makes and of their statics objects, as the heap's table has them. */
     readonly ids: number[] = [],
-  ) {}
+  ) {
+    this.constraints = new LoadingConstraints(
+      (loader, name) => this.byLoader.get(loader)?.get(name) ?? null,
+      (name) => this.bootAnswer(name),
+    );
+  }
+
+  /**
+   * The bootstrap loader's class of `name` for a loading constraint, asked as the bootstrap loader joins one: the class
+   * it has, else the class it loads from the boot jars now (loading defines and links, it initialises nothing and asks
+   * no Java code), else `none` when the jars do not hold the name or the class cannot link (its superclass or an
+   * interface is missing at some distance): the jars are fixed, so it can never load one. A name the class library
+   * defines into the bootstrap loader at run time (bootGeneratedName) is not decided until it is defined (null).
+   */
+  private bootAnswer(name: string): BootAnswer {
+    const hit = this.boot.get(name);
+    if (hit !== undefined) return hit;
+    if (bootGeneratedName(name, null)) return null;
+    if (this.bootNever.has(name)) return 'none';
+    let c: JClass | null;
+    try {
+      c = this.loadBoot(name);
+    } catch (e) {
+      // what the jars hold that cannot link is NoClassDefFoundError or another LinkageError; anything else (no room
+      // for the class) is not an answer
+      const linkage = this.boot.get('java/lang/LinkageError');
+      if (!(e instanceof JavaThrowable) || linkage === undefined || !classOf(e.obj).isSubclassOf(linkage)) throw e;
+      c = null;
+    }
+    if (c !== null) return c;
+    this.bootNever.add(name);
+    return 'none';
+  }
 
   /**
    * The collector's roots this loader holds: each class's mirror, initialisation error, signers, statics object,
@@ -771,6 +812,7 @@ export class Loader {
       for (const r of c.constantRefs) exact(r);
     }
     for (const l of this.byLoader.keys()) exact(l);
+    for (const l of this.constraints.loaders()) exact(l);
   }
 
   /** The class id of boolean[] (bastore stores the low bit only into one), made on first use. */
@@ -851,7 +893,15 @@ export class Loader {
       [loader, this.jvm.heap.newString(externalName(name))],
       (ret) => {
         if (ret === null || ret === undefined) return this.jvm.throwNew('java/lang/NoClassDefFoundError', name);
-        this.record(loader, name, nativeData(ret as JObject) as JClass);
+        const c = nativeData(ret as JObject) as JClass;
+        if (this.jvm.verify !== 'off') {
+          // the loader gives the name a class: the constraints on what it may give it (§5.3.4)
+          const violation = this.constraints.defined(name, loader, c);
+          if (violation !== null && this.jvm.refuse({ kind: 'loading-constraint', reason: 'class-loaded', classHash: classHash(c) })) {
+            return this.jvm.throwNew('java/lang/LinkageError', violation);
+          }
+        }
+        this.record(loader, name, c);
         return ret;
       },
       (e) => {
@@ -942,6 +992,8 @@ export class Loader {
     else cls.fileHash = hash;
     if (loader === null) this.boot.set(name, cls);
     else this.record(loader, name, cls);
+    // link checked the constraints for a new class of the name; the sets that hold the loader now give it this one
+    if (this.jvm.verify !== 'off' && !fromBootJars) this.constraints.defined(name, loader, cls);
     this.setConstants(cls);
     this.counted(file);
     return cls;
@@ -1116,6 +1168,7 @@ export class Loader {
     this.defining.delete(busy);
     if (origin === 'other' && this.jvm.verify !== 'off') this.checkSupertypes(file, superClass, interfaces, loader, protectionDomain, host, hash);
     if (!fromBootJars && this.jvm.verify !== 'off') this.checkFinals(file, superClass, loader, hash);
+    if (!fromBootJars && this.jvm.verify !== 'off') this.checkConstraints(file, superClass, interfaces, loader, key === name, hash);
     const isInterface = (file.access & ACC_INTERFACE) !== 0;
     const objectClass = name === 'java/lang/Object' ? null : this.objectClass();
     try {
@@ -1185,6 +1238,78 @@ export class Loader {
         }
       }
     }
+  }
+
+  /**
+   * The loading constraints of a class about to be made (§5.3.4), from anywhere but the boot jars, when the JVM
+   * verifies anything: for each method of it that overrides a superclass's, and each method of a superinterface it
+   * implements (by a method of its own, a superclass's, or a superinterface's default), declared by a class of another
+   * loader, each class name of the descriptor must be one class to both loaders; and, for a class found by its name
+   * (`named`), the name must be free for its loader to give a new class. Recorded all or none; a violation is a refusal
+   * of kind `loading-constraint` (`override` or `class-defined`), LinkageError when the JVM verifies.
+   */
+  private checkConstraints(
+    file: ClassFile,
+    superClass: JClass | null,
+    interfaces: readonly JClass[],
+    loader: JObject | null,
+    named: boolean,
+    hash: string | undefined,
+  ): void {
+    const pairs: [string, JObject | null, JObject | null][] = [];
+    const across = (desc: string, a: JObject | null, b: JObject | null): void => {
+      if (a !== b) for (const n of descriptorNames(desc)) pairs.push([n, a, b]);
+    };
+    const pkg = packageOf(file.name);
+    const own = new Map<string, boolean>();
+    for (const m of file.methods) {
+      const key = m.name + m.desc;
+      own.set(key, (m.access & ACC_STATIC) === 0);
+      if ((m.access & (ACC_STATIC | ACC_PRIVATE)) !== 0 || m.name === '<init>' || m.name === '<clinit>') continue;
+      for (let c: JClass | null = superClass; c !== null; c = c.superClass) {
+        const sm = c.methods.get(key);
+        if (sm === undefined || (sm.access & (ACC_STATIC | ACC_PRIVATE)) !== 0) continue;
+        if ((sm.access & (ACC_PUBLIC | ACC_PROTECTED)) !== 0 || (c.loader === loader && packageOf(c.name) === pkg)) across(m.desc, loader, c.loader);
+      }
+    }
+    if ((file.access & ACC_INTERFACE) === 0) {
+      const inherited = superClass?.allInterfaces() ?? new Set<JClass>();
+      const all = new Set<JClass>(inherited);
+      for (const i of interfaces) {
+        all.add(i);
+        for (const j of i.allInterfaces()) all.add(j);
+      }
+      for (const i of all) {
+        for (const im of i.methods.values()) {
+          if ((im.access & (ACC_STATIC | ACC_PRIVATE)) !== 0 || im.name === '<clinit>') continue;
+          const key = im.name + im.desc;
+          if (own.get(key) === true) {
+            across(im.desc, loader, i.loader);
+            continue;
+          }
+          // an interface the superclass has already: its implementations were constrained as the superclass linked
+          if (inherited.has(i)) continue;
+          let impl: JMethod | undefined;
+          for (let c: JClass | null = superClass; c !== null && impl === undefined; c = c.superClass) {
+            const sm = c.methods.get(key);
+            if (sm !== undefined && !sm.isStatic) impl = sm;
+          }
+          if (impl !== undefined) across(im.desc, impl.cls.loader, i.loader);
+          else {
+            for (const j of all) {
+              const dm = j.methods.get(key);
+              if (dm !== undefined && !dm.isAbstract && (dm.access & (ACC_STATIC | ACC_PRIVATE)) === 0) across(im.desc, j.loader, i.loader);
+            }
+          }
+        }
+      }
+    }
+    if (pairs.length === 0 && !named) return;
+    const violation = this.constraints.recordAll(pairs, named ? { name: file.name, loader } : undefined);
+    if (violation === null) return;
+    // which rule: the new class itself (its name already constrained to another class), or an override
+    const reason = named && this.constraints.defined(file.name, loader, null) !== null ? 'class-defined' : 'override';
+    if (this.jvm.refuse({ kind: 'loading-constraint', reason, classHash: hash ?? NO_HASH })) throw this.error('java/lang/LinkageError', violation);
   }
 
   /**

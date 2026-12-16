@@ -17,6 +17,7 @@ import { frameCount } from './native/frames';
 import type { JClass, JField, JMethod } from './loader';
 import { JavaThrowable, isWide } from './values';
 import type { JObject, JValue, Ref } from './values';
+import { descriptorNames } from './constraints';
 import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { linkCallSite, resolveConstant, signaturePolymorphic } from './natives/invoke';
@@ -661,6 +662,18 @@ export function classChange(jvm: Jvm, cls: JClass, reason: string, message: stri
   return new PendingThrow('java/lang/IncompatibleClassChangeError', message);
 }
 
+/**
+ * The loading constraints of a member reference of `cls` resolved to a member that a class of loader `declaring`
+ * declares, with descriptor `desc` (§5.3.4, §5.4.3.2, §5.4.3.3, §5.4.3.4), when the JVM verifies anything and the two
+ * loaders differ: each class name of the descriptor must be one class to both. A violation is a refusal of kind
+ * `loading-constraint` (`reason`), LinkageError when the JVM verifies; nothing is recorded then.
+ */
+function checkConstraints(jvm: Jvm, cls: JClass, declaring: JObject | null, desc: string, reason: string): void {
+  if (cls.loader === declaring) return;
+  const violation = jvm.loader.constraints.recordAll(descriptorNames(desc).map((n) => [n, cls.loader, declaring] as const));
+  if (violation !== null && refused(jvm, 'loading-constraint', reason, cls)) throw new PendingThrow('java/lang/LinkageError', violation);
+}
+
 /** The class constant `index` of `cls` resolved (§5.4.3.1), cached in `cls.resolved`; throws PendingThrow or the loader's errors. */
 export function resolveClass(jvm: Jvm, cls: JClass, index: number): JClass {
   const hit = cls.resolved[index];
@@ -685,7 +698,10 @@ export function resolveField(jvm: Jvm, cls: JClass, index: number): JField {
   const name = utf8(cls, nat.name);
   const f = owner.findField(name, utf8(cls, nat.desc));
   if (!f) throw new PendingThrow('java/lang/NoSuchFieldError', name);
-  if (jvm.verify !== 'off') checkMemberReference(jvm, cls, owner, f.cls, f.access, name, 'field');
+  if (jvm.verify !== 'off') {
+    checkMemberReference(jvm, cls, owner, f.cls, f.access, name, 'field');
+    checkConstraints(jvm, cls, f.cls.loader, f.desc, 'field-reference');
+  }
   cls.resolved[index] = f;
   return f;
 }
@@ -713,16 +729,20 @@ export function resolveMethod(jvm: Jvm, cls: JClass, index: number): JMethod {
   if (e.tag === 'imethodref' && !owner.isInterface && refused(jvm, 'class-change', 'interface-methodref-names-class', cls)) {
     throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Found class ${externalName(owner.name)}, but interface was expected`);
   }
-  const m =
-    (e.tag === 'methodref' ? signaturePolymorphic(jvm, cls, owner, name, desc) : null) ??
-    (e.tag === 'imethodref' ? owner.findInterfaceMethod(name, desc) : owner.findMethod(name, desc));
+  // a signature-polymorphic method takes the call site's descriptor, whose types the method handle tests at run time:
+  // it is no member of the descriptor's classes, so no constraint is made for it
+  const polymorphic = e.tag === 'methodref' ? signaturePolymorphic(jvm, cls, owner, name, desc) : null;
+  const m = polymorphic ?? (e.tag === 'imethodref' ? owner.findInterfaceMethod(name, desc) : owner.findMethod(name, desc));
   if (!m) throw new PendingThrow('java/lang/NoSuchMethodError', `${externalName(owner.name)}.${name}${desc}`);
   // an instance initialisation method is looked up in the named class only (§5.4.3.3): one of a superclass makes no
   // object of the named class
   if (name === '<init>' && m.cls !== owner && refused(jvm, 'class-change', 'init-not-declared', cls)) {
     throw new PendingThrow('java/lang/NoSuchMethodError', `${externalName(owner.name)}.${name}${desc}`);
   }
-  if (jvm.verify !== 'off') checkMemberReference(jvm, cls, owner, m.cls, m.access, name + desc, 'method');
+  if (jvm.verify !== 'off') {
+    checkMemberReference(jvm, cls, owner, m.cls, m.access, name + desc, 'method');
+    if (polymorphic === null) checkConstraints(jvm, cls, m.cls.loader, m.desc, 'method-reference');
+  }
   cls.resolved[index] = m;
   return m;
 }
