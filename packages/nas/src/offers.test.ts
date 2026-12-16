@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { anyFilter, namesLanguage, offerMatches, readOfferFilters, writeOfferFilters, type TitleOffer } from './offers';
+import { anyFilter, editionOffer, languageCode, namesLanguage, offerMatches, readOfferFilters, writeOfferFilters, type TitleOffer } from './offers';
 
 const JP: TitleOffer = { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' };
 const US: TitleOffer = { audio: ['jpn', 'eng'], subtitles: ['eng'], country: 'US' };
@@ -110,5 +110,40 @@ describe('namesLanguage', () => {
     for (const code of ['und', 'zxx', 'mis', 'mul']) expect(namesLanguage(code)).toBe(false);
     expect(namesLanguage('jpn')).toBe(true);
     expect(namesLanguage('eng')).toBe(true);
+  });
+});
+
+describe('languageCode', () => {
+  it('folds each of the twenty bibliographic forms to its terminology form', () => {
+    const pairs: [string, string][] = [
+      ['alb', 'sqi'], ['arm', 'hye'], ['baq', 'eus'], ['bur', 'mya'], ['chi', 'zho'], ['cze', 'ces'], ['dut', 'nld'],
+      ['fre', 'fra'], ['geo', 'kat'], ['ger', 'deu'], ['gre', 'ell'], ['ice', 'isl'], ['mac', 'mkd'], ['mao', 'mri'],
+      ['may', 'msa'], ['per', 'fas'], ['rum', 'ron'], ['slo', 'slk'], ['tib', 'bod'], ['wel', 'cym'],
+    ];
+    expect(pairs).toHaveLength(20);
+    for (const [b, t] of pairs) {
+      expect(languageCode(b)).toBe(t);
+      expect(languageCode(t)).toBe(t);
+    }
+    expect(languageCode('jpn')).toBe('jpn');
+  });
+});
+
+describe('B and T forms of one language', () => {
+  it('editionOffer folds them and keeps one of each', () => {
+    const offer = editionOffer({ region: 'FR', languages: { audio: ['fre', 'fra', 'eng'], subtitles: ['ger', 'deu', 'und'] } });
+    expect(offer).toEqual({ audio: ['fra', 'eng'], subtitles: ['deu'], country: 'FR' });
+  });
+
+  it('readOfferFilters reads a B form as the T form', () => {
+    expect(readOfferFilters(new URLSearchParams('audio=fre&subs=CHI'))).toEqual({ audio: 'fra', subtitles: 'zho' });
+  });
+
+  it('a DVD and a Blu-ray of one language match the same filter', () => {
+    const dvd = editionOffer({ region: null, languages: { audio: ['fre'], subtitles: [] } });
+    const bd = editionOffer({ region: null, languages: { audio: ['fra'], subtitles: [] } });
+    const filters = readOfferFilters(new URLSearchParams('audio=fre'));
+    expect(offerMatches(dvd, filters)).toBe(true);
+    expect(offerMatches(bd, filters)).toBe(true);
   });
 });

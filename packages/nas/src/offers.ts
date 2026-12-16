@@ -37,6 +37,31 @@ const ASCII_LETTERS = /^[A-Za-z]+$/;
 const NOT_LANGUAGES: ReadonlySet<string> = new Set(['und', 'zxx', 'mis', 'mul']);
 
 /**
+ * ISO 639-2's twenty bibliographic codes and the terminology code each stands for. DVDs name languages by the
+ * bibliographic form (`fre`), Blu-rays by whatever the disc says, so one language reaches the library in two spellings.
+ */
+const TERMINOLOGY: ReadonlyMap<string, string> = new Map([
+  ['alb', 'sqi'], ['arm', 'hye'], ['baq', 'eus'], ['bur', 'mya'], ['chi', 'zho'], ['cze', 'ces'], ['dut', 'nld'],
+  ['fre', 'fra'], ['geo', 'kat'], ['ger', 'deu'], ['gre', 'ell'], ['ice', 'isl'], ['mac', 'mkd'], ['mao', 'mri'],
+  ['may', 'msa'], ['per', 'fas'], ['rum', 'ron'], ['slo', 'slk'], ['tib', 'bod'], ['wel', 'cym'],
+]);
+
+/**
+ * A language code in the one form the filters use: a bibliographic code (`fre`, `ger`, `chi`) becomes its terminology
+ * code (`fra`, `deu`, `zho`); every other code is returned as given. An edition's offer and an address's filter both
+ * pass through here, so "French" is one filter value whichever form a disc used.
+ * @internal
+ */
+export function languageCode(code: string): string {
+  return TERMINOLOGY.get(code) ?? code;
+}
+
+/** The codes that name a language, each in the filters' form, once each, in their first order. */
+function filterCodes(codes: readonly string[]): string[] {
+  return [...new Set(codes.filter(namesLanguage).map(languageCode))];
+}
+
+/**
  * Whether `offer` has every filter that is set: the audio code among its audio, the subtitle code among its
  * subtitles, the country equal to its own. Codes compare as given. With no filter set every offer matches.
  * @internal
@@ -49,8 +74,8 @@ export function offerMatches(offer: TitleOffer, filters: OfferFilters): boolean 
 }
 
 /**
- * An edition's facts for the filters: its audio and subtitle codes, those that name no language left out, and its
- * region as the country. Takes the catalogue's edition or the `EditionSummary` built from it, which carry the same
+ * An edition's facts for the filters: its audio and subtitle codes, those that name no language left out and each
+ * folded by `languageCode` (a code that folds onto one already there is kept once), and its region as the country. Takes the catalogue's edition or the `EditionSummary` built from it, which carry the same
  * facts, so a title's offers and a detail's `matches` read an edition one way.
  * @internal
  */
@@ -58,7 +83,7 @@ export function editionOffer(edition: {
   readonly region: string | null;
   readonly languages: { readonly audio: readonly string[]; readonly subtitles: readonly string[] };
 }): TitleOffer {
-  return { audio: edition.languages.audio.filter(namesLanguage), subtitles: edition.languages.subtitles.filter(namesLanguage), country: edition.region };
+  return { audio: filterCodes(edition.languages.audio), subtitles: filterCodes(edition.languages.subtitles), country: edition.region };
 }
 
 /**
@@ -72,7 +97,8 @@ export function anyFilter(filters: OfferFilters): boolean {
 /**
  * Reads `audio`, `subs`, `country`; drops a malformed value. A value of ASCII letters only is lower-cased (a language)
  * or upper-cased (a country) before its shape is tested. A language code that names no language (`namesLanguage`) is
- * dropped too, since no picker ever offers one.
+ * dropped too, since no picker ever offers one, and a bibliographic code is read as its terminology code
+ * (`languageCode`): `audio=fre` means `fra`.
  * @internal
  */
 export function readOfferFilters(params: URLSearchParams): OfferFilters {
@@ -80,8 +106,12 @@ export function readOfferFilters(params: URLSearchParams): OfferFilters {
     const value = params.get(key);
     return value !== null && ASCII_LETTERS.test(value) ? value : undefined;
   };
-  const audio = ascii('audio')?.toLowerCase();
-  const subtitles = ascii('subs')?.toLowerCase();
+  const lower = (key: string): string | undefined => {
+    const value = ascii(key)?.toLowerCase();
+    return value === undefined ? undefined : languageCode(value);
+  };
+  const audio = lower('audio');
+  const subtitles = lower('subs');
   const country = ascii('country')?.toUpperCase();
   return {
     ...(audio !== undefined && LANGUAGE.test(audio) && namesLanguage(audio) ? { audio } : {}),
