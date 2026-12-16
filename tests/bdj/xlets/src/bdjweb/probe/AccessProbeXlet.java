@@ -1,3 +1,11 @@
+/*
+ * Original code for Seikou: a sandbox probe for the BD-J verifier's design, written from the Java SE API alone.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
 package bdjweb.probe;
 
 import java.lang.reflect.Field;

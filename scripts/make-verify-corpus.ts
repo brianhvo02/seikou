@@ -280,6 +280,9 @@ function supportClasses(): Map<string, Uint8Array> {
 // ---- the cases ----
 
 function cases(): CaseSpec[] {
+  // A family groups cases by the rule they exercise, not by the verdict expected: a case of any family may be accepted
+  // (protected-field-own-receiver) and the verdict is only ever HotSpot's, recorded in hotspot.json. Only `valid`
+  // promises acceptance (verify-corpus.test.ts checks it).
   const list: CaseSpec[] = [];
   const add = (...c: CaseSpec[]): void => void list.push(...c);
   const self = (id: string): string => className(id);

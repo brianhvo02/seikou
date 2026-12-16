@@ -688,7 +688,12 @@ Each ends with every BD-J suite passing in both modes and its figures written in
   `setAccessible(true)` on a public field of the same class is refused too (`ReflectPermission
   "suppressAccessChecks"`). In ours the three answers are the same, with the same permissions named, in both
   interpreter modes. So the access check on `Unsafe`'s private field cannot be passed by reflection from a disc, as
-  long as the security manager stays installed and the caller tests behind it are right.
+  long as the security manager stays installed and the caller tests behind it are right. To repeat it: copy
+  `fixtures/synthetic/disc-bdj-store` to a scratch folder, replace its `BDMV/JAR/00000.jar` with `probe.jar` and its
+  `BDMV/BDJO/00000.bdjo` with one `buildBdjo` (`tests/helpers/bdjo-builder.ts`) writes for jar `00000`, HAVi
+  configuration 1 and one application (control code 1, an organisation of its own, initial class
+  `bdjweb.probe.AccessProbeXlet`); run `tools/bdj-trace/run.sh <folder> --seconds 15` and read the probe's `logN`
+  lines on stderr, and `replayBdj(<folder>, { log })` (`tests/bdj/replay.ts`) with and without `BDJ_NATIVE=1` for ours.
 - **Subroutines.** The rules of 7.3 are stricter than the specification's text where it is silent. Real methods
   they refuse stop working once the verifier is on; stage 1 counts them before that.
 

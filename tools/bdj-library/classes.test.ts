@@ -1,3 +1,11 @@
+/*
+ * Original code for Seikou: tests of the class-file counts (classes.ts), written from the class-file format of the
+ * Java Virtual Machine Specification, Java SE 8.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -46,5 +54,15 @@ describe('classCounts on made-up classes', () => {
   it('hashes a class by FNV-1a 64 of its bytes, 16 hex digits', () => {
     expect(classHash(new Uint8Array())).toBe('cbf29ce484222325');
     expect(classHash(new TextEncoder().encode('a'))).toBe('af63dc4c8601ec8c');
+  });
+  it('agrees with FNV-1a 64 computed in BigInt on seeded random bytes', () => {
+    let seed = 0x5eed;
+    const next = (): number => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 24;
+    for (let n = 0; n < 200; n++) {
+      const bytes = Uint8Array.from({ length: n * 7 }, next);
+      let h = 0xcbf29ce484222325n;
+      for (const b of bytes) h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn;
+      expect(classHash(bytes), `length ${bytes.length}`).toBe(h.toString(16).padStart(16, '0'));
+    }
   });
 });

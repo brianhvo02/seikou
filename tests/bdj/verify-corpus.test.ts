@@ -1,10 +1,18 @@
-// The verifier's corpus against HotSpot (docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md, section 8):
-// the committed class files are what scripts/make-verify-corpus.ts generates, and HotSpot's recorded verdicts
-// (tools/bdj-classlib/oracle.sh) cover every case.
+/*
+ * Original code for Seikou: the verifier's corpus against HotSpot (docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md,
+ * section 8). The committed class files are what scripts/make-verify-corpus.ts generates, HotSpot's recorded verdicts
+ * (tools/bdj-classlib/oracle.sh) cover every case, and they were recorded for these very bytes. Written from the Java
+ * Virtual Machine Specification, Java SE 8; HotSpot is only a black box whose answers are recorded.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { casesJson, verifyCorpus, type VerifyCase } from '../../scripts/make-verify-corpus';
+import { classHash } from '../../tools/bdj-library/classes';
 
 const dir = fileURLToPath(new URL('./verify/', import.meta.url));
 const read = (rel: string): string => readFileSync(dir + rel, 'utf8');
@@ -35,6 +43,14 @@ describe('the verifier corpus', () => {
     const hotspot: Record<string, string> = JSON.parse(read('hotspot.json'));
     expect(Object.keys(hotspot).sort()).toEqual(cases.map((c) => c.id).sort());
     for (const [id, v] of Object.entries(hotspot)) expect(VERDICTS.has(v), `${id}: ${v}`).toBe(true);
+  });
+
+  it('has its verdicts recorded for the committed bytes', () => {
+    // hotspot-hashes.json is written by the oracle from the files it judged: a class file changed since is unjudged
+    const judged: Record<string, string> = JSON.parse(read('hotspot-hashes.json'));
+    const committed = readdirSync(dir + 'corpus').filter((f) => f.endsWith('.class')).sort();
+    expect(Object.keys(judged).sort()).toEqual(committed);
+    for (const f of committed) expect(classHash(new Uint8Array(readFileSync(dir + 'corpus/' + f))), f).toBe(judged[f]);
   });
 
   it('records the verdicts the corpus is built around', () => {
