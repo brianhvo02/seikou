@@ -248,6 +248,24 @@ writer's lock, adding the count to the plane's opaque count. Everywhere else, th
 runs as before. On one thread the plane may be a plain `ArrayBuffer`: the lock is then never found held, so its
 `Atomics.wait` is never reached.
 
+### 4.3a What a native host must do
+
+Nothing in the repository checks these for a host other than the Mac host (`tools/bdj-bench/native-host/main.swift`),
+which does each of them:
+
+- Reserve the block's address space before anything runs: at least 4 GiB + 16 bytes from the block's base that fault
+  on access (`PROT_NONE`), since C reaches the block only at its base plus a 32-bit offset with accesses of at most
+  8 bytes (`bdj.h`), and attach the module to its start (`bdj_attach`, which refuses a base that is not 8-aligned).
+  The Mac host reserves 4 GiB + 64 KiB and opens read-write only the block's bytes as the heap asks for them.
+- Give `bdj_stream_memory` an allocator over memory outside that reservation (the Mac host's is `malloc` and `free`),
+  so that no Java reference can name zlib's state; until it is called every `bdj_inflate_open` is refused.
+- Choose the plane's pointer and size itself, never from JavaScript: map the plane, record its pointer, width and
+  height, and call `bdj_plane_copy` with those, taking from JavaScript only the `int[]`, the stride and the rectangle
+  (the Mac host's `plane_open` and `plane_copy`).
+
+With the C loop on, containment of deliberately hostile bytecode rests on that guard reservation until the typed
+bytecode verifier lands.
+
 ### 4.4 zlib in the tree
 
 zlib 1.3.1's inflate side only (`inflate.c`, `inftrees.c`, `inffast.c`, `adler32.c`, `crc32.c`, `zutil.c` and their

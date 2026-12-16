@@ -436,6 +436,8 @@ export function sideTableSizes(): { readonly monitors: number; readonly nativeDa
 }
 const sweepHooks = new Set<(live: (at: number) => boolean) => void>();
 const sources = new Set<RootSource>();
+/** What runs when the heap's block now is discarded (onHeapDiscard), cleared with it. */
+let discarding: (() => void)[] = [];
 /** The JVMs not yet disposed: resetHeap refuses while any is. */
 const live = new Set<object>();
 
@@ -598,6 +600,9 @@ export function configureHeap(want: HeapSizes | undefined): void {
 }
 
 function discard(): void {
+  const runs = discarding;
+  discarding = [];
+  for (const run of runs) run();
   block = null;
   collector = null;
   shapeTableClass = 0;
@@ -727,6 +732,15 @@ export function heapBuffer(): ArrayBufferLike | null {
  */
 export function addHeapRoots(roots: RootSource): void {
   sources.add(roots);
+}
+
+/**
+ * Runs `run` once, when the heap's block now is discarded (a heap made again, or reset), before anything of it is
+ * gone; nothing when there is no block. For what the process keeps outside the block about it, such as a native host's
+ * inflate streams (native/streams.ts), which a heap made again would otherwise find still open.
+ */
+export function onHeapDiscard(run: () => void): void {
+  if (block !== null) discarding.push(run);
 }
 
 /** Registers a JVM: its roots are read at every collection until it is disposed. */

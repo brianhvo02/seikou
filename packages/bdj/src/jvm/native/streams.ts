@@ -11,7 +11,9 @@
  * each block of the heap. On a native host's module (NativeModule.hostStreams) the handles run to STREAMS_MAX - 1, and
  * the state and window are the host's memory: nothing here is in the heap.
  *
- * Every stream belongs to an owner, a JVM's disposal token (Jvm.owner): disposing the JVM closes its streams. The class
+ * Every stream belongs to an owner, a JVM's disposal token (Jvm.owner): disposing the JVM closes its streams, and
+ * discarding the heap's block closes every stream still open (onHeapDiscard), so that no handle outlives its heap in
+ * a native host's table. A handle C refused to open goes to the bottom of the free list. The class
  * library never ends the Inflater a PNG decode makes, so natives/zip.ts also closes the stream of every Inflater a
  * collection finds dead; and since the heap does not see the slots or the host's memory a stream holds, the streams ask
  * for a collection themselves (askForCollection) when they run short: on a WebAssembly module when an open leaves fewer
@@ -38,7 +40,7 @@ import type { Jvm } from '../jvm';
 import type { JArray } from '../values';
 import type { EntryInflater } from '../zip';
 import { HEADER_BYTES } from '../block';
-import { I32, U32, U8, addHeapRoots, allocate, askForCollection, collectionCount, heapGeneration } from '../store';
+import { I32, U32, U8, addHeapRoots, allocate, askForCollection, collectionCount, heapGeneration, onHeapDiscard } from '../store';
 import {
   HEAP_RESULT, HEAP_STREAM_SLOTS, INFLATE_MESSAGE_OTHER, INFLATE_WINDOW_BYTES, JAR_CHUNK_BYTES, KERNEL_OK, RESULT_IN, RESULT_MESSAGE, RESULT_OUT, RESULT_SUM,
   RESULT_ZLIB, STREAMS_COLLECT_AT, STREAMS_MAX,
@@ -127,7 +129,7 @@ let streams: (Stream | undefined)[] = [];
 let freeHandles: number[] = [];
 let nextHandle = 1;
 let openCount = 0;
-/** The block these belong to: a heap made again starts with none (its JVMs were all disposed, closing them). */
+/** The block these belong to: a heap made again starts with none (closeAll closed them as the block was discarded). */
 let generation = 0;
 /** The heap's collectionCount when the streams last looked. */
 let collectionsSeen = 0;
@@ -164,6 +166,27 @@ function sameBlock(): void {
       for (const s of streams) if (s !== undefined && s.window !== 0) exact(s.window);
     },
   });
+  onHeapDiscard(() => {
+    if (generation === mine) closeAll();
+  });
+}
+
+/**
+ * Closes every stream still open, when the heap's block is discarded: a JVM never disposed leaves its streams open, and
+ * a native host keeps them in a table of its own that outlives the block, where the next heap's opens would find their
+ * handles taken. A WebAssembly stream's state is in the block's own arena, which a new heap starts empty: those are only
+ * marked closed.
+ */
+function closeAll(): void {
+  for (const s of streams) {
+    if (s === undefined || !s.open) continue;
+    s.open = false;
+    if (s.module.hostStreams) s.module.inflateClose(s.handle);
+  }
+  streams = [];
+  freeHandles = [];
+  nextHandle = 1;
+  openCount = 0;
 }
 
 /** Takes in the collections run since the streams last looked: the count they start from again, and the next step. */
@@ -212,7 +235,7 @@ export function openStream(jvm: Jvm, nowrap: boolean): NativeStream | null {
 /**
  * A free handle no greater than `last`, taken from the free list, else the next never given out; 0 when there is none.
  * A heap is on one kind of module, but a test may open a host's streams and a WebAssembly module's in one heap, and a
- * host's handle past the arena's slots must never be offered to the arena (C refuses it, and it would go back on top).
+ * host's handle past the arena's slots must never be offered to the arena (C would refuse it).
  */
 function takeHandle(last: number): number {
   let k = freeHandles.length - 1;
@@ -236,7 +259,8 @@ function open(jvm: Jvm, m: NativeModule, last: number, nowrap: boolean): Stream 
     }
   }
   if (m.inflateOpen(handle, window, nowrap ? 1 : 0) !== KERNEL_OK) {
-    freeHandles.push(handle);
+    // at the bottom of the free list, so that the next open tries every other handle before this one again
+    freeHandles.unshift(handle);
     return null;
   }
   const s = new Stream(handle, jvm.owner, nowrap, m, window);

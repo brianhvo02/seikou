@@ -2160,9 +2160,11 @@ static int64_t ref_plane_copy(uint32_t *plane, int32_t width, const uint32_t *sr
  * The plane copy (bdj_plane_copy; plane.c) into a 1920 x 1080 plane in this process's own memory, as a native host's
  * is, from int[]s laid out by hand at `first`: 300 seeded rectangles and strides (the whole of a back buffer, sources
  * too short for every row, negative strides, alphas gained and lost) against this file's restatement of
- * graphics-plane.ts's loop, pixels and opaque count alike; then rectangles past the plane, forged and wrong arrays, and
- * a null, misaligned or empty plane, each refused with its code, the plane, the block and the result area as they
- * were. No call reads at or past the top. The block is left as it was.
+ * graphics-plane.ts's loop, pixels and opaque count alike, and strides at an int's limits of either sign; then
+ * rectangles past the plane, coordinates and sizes at an int's limits, forged and wrong arrays, and a null, misaligned,
+ * empty plane or one near the top of the address space whose pixels would pass its end, each refused with its code
+ * (before any pixel of the plane is touched), the plane, the block and the result area as they were. No call reads at
+ * or past the top. The block is left as it was.
  */
 __attribute__((noinline)) static void check_plane(uint32_t first) {
   enum { INTS_ID = 3, FLOATS_ID, TABLE_ID };
@@ -2261,8 +2263,28 @@ __attribute__((noinline)) static void check_plane(uint32_t first) {
     calls++;
   }
   if (cut < 3 || negative < 3 || gained < 3 || lost < 3 || whole < 3) fail("too few plane copies of some kind to mean anything", cut);
+  /* strides at the limits of an int, either sign: the 64-bit row offsets leave the source after a row or none, as the
+   * TypeScript loop stops; rectangles at the plane's corners and its whole */
+  static const int32_t huge_strides[] = {INT32_MAX, INT32_MIN, INT32_MAX - 1, -INT32_MAX, INT32_MIN + 1, 1 << 30, -(1 << 30)};
+  static const int32_t huge_rects[][4] = {{0, 0, PW - 1, PH - 1}, {0, 0, 0, 1}, {PW - 1, PH - 1, PW - 1, PH - 1}, {0, 1, BW - 1, 2}, {PW - 1, 0, PW - 1, PH - 1}};
+  unsigned huge = 0;
+  for (unsigned i = 0; i < sizeof huge_strides / sizeof huge_strides[0]; i++) {
+    for (unsigned j = 0; j < sizeof huge_rects / sizeof huge_rects[0]; j++) {
+      const int32_t *r = huge_rects[j];
+      uint32_t *srcp = (uint32_t *)(block + bufs[0] + 16);
+      for (uint32_t e = 0; e < lengths[0]; e += 1 + (plane_next() >> 29)) srcp[e] = plane_pixel();
+      int64_t opaque = ref_plane_copy(want, PW, srcp, lengths[0], huge_strides[i], r[0], r[1], r[2], r[3]);
+      set_word(BDJ_HEAP_RESULT + BDJ_RESULT_COUNT, 0xdeadbeefu);
+      bdj_trace_max = 0;
+      if (bdj_plane_copy(plane, PW, PH, bufs[0], huge_strides[i], r[0], r[1], r[2], r[3]) != BDJ_KERNEL_OK) fail("a plane copy with a huge stride was refused", i * 8 + j);
+      if (bdj_trace_max >= top) fail("a plane copy with a huge stride read at or past the top", i * 8 + j);
+      if ((int32_t)word(BDJ_HEAP_RESULT + BDJ_RESULT_COUNT) != (int32_t)opaque) fail("a plane copy with a huge stride counted otherwise than the reference", i * 8 + j);
+      if (memcmp(plane, want, 4u * PW * PH) != 0) fail("a plane copy with a huge stride left other pixels than the reference", i * 8 + j);
+      huge++;
+    }
+  }
   /* refusals (the table static: it is larger than a frame may be) */
-  static struct plane_case cases[24];
+  static struct plane_case cases[48];
   unsigned n = 0;
   cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 0, PW, 0, BDJ_KERNEL_BAD_ARGUMENT};
   cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 0, 0, PH, BDJ_KERNEL_BAD_ARGUMENT};
@@ -2284,6 +2306,33 @@ __attribute__((noinline)) static void check_plane(uint32_t first) {
   cases[n++] = (struct plane_case){plane, PW, PH, top, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
   cases[n++] = (struct plane_case){plane, PW, PH, 0xfffffff8u, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
   cases[n++] = (struct plane_case){plane, PW, PH, BDJ_STREAM_ARENA, 0, 0, 0, 0, BDJ_KERNEL_BAD_ARRAY};
+  /* planes near the top of the address space, whose pixels would pass its end: refused before any is touched (a
+   * dereference of these would fault, not merely differ) */
+  uint32_t *near_top = (uint32_t *)(uintptr_t)(UINTPTR_MAX - 4095u), *last_word = (uint32_t *)(uintptr_t)(UINTPTR_MAX - 3u);
+  cases[n++] = (struct plane_case){near_top, PW, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){near_top, 1025, 1, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){near_top, 1, 1025, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){last_word, 1, 2, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){last_word, 2, 1, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){near_top, INT32_MAX, INT32_MAX, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){last_word, INT32_MAX, 1, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){(uint32_t *)(uintptr_t)(UINTPTR_MAX & ~(uintptr_t)3 & ~(uintptr_t)0xffff), PW, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){(uint32_t *)(uintptr_t)(UINTPTR_MAX - 1u), 1, 1, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  /* sizes and coordinates at an int's limits */
+  cases[n++] = (struct plane_case){plane, INT32_MIN, PH, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, INT32_MIN, bufs[0], 0, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], INT32_MIN, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, INT32_MIN, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 0, INT32_MAX, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, 0, 0, INT32_MAX, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], INT32_MIN, INT32_MIN, INT32_MAX, INT32_MAX, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, PW, PH, bufs[0], 0, INT32_MAX, 0, INT32_MAX, BDJ_KERNEL_BAD_ARGUMENT};
+  cases[n++] = (struct plane_case){plane, INT32_MAX, INT32_MAX, bufs[0], INT32_MIN, 0, 0, 0, BDJ_KERNEL_BAD_ARGUMENT};
+  if (n > sizeof cases / sizeof cases[0]) {
+    fail("the plane check's case table overflowed", n);
+    return;
+  }
   const unsigned CASES = n;
   uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
   uint8_t area[BDJ_RESULT_BYTES];
@@ -2300,8 +2349,8 @@ __attribute__((noinline)) static void check_plane(uint32_t first) {
   }
   if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused plane copy changed the block", 0);
   if (failures == 0) {
-    printf("native-check: plane copy: %u seeded rectangles into a %u x %u plane as graphics-plane.ts's loop (%u cut short, %u with a negative stride, %u gaining and %u losing opaque pixels), pixels and counts alike; %u forged planes, rectangles and arrays refused with their codes, the plane, the block and the result area unchanged, no access at or past the top\n",
-           calls, PW, PH, cut, negative, gained, lost, refused);
+    printf("native-check: plane copy: %u seeded rectangles into a %u x %u plane as graphics-plane.ts's loop (%u cut short, %u with a negative stride, %u gaining and %u losing opaque pixels) and %u with strides at an int's limits, pixels and counts alike; %u forged planes (near the top of the address space among them), rectangles, sizes and arrays refused with their codes, the plane, the block and the result area unchanged, no access at or past the top\n",
+           calls, PW, PH, cut, negative, gained, lost, huge, refused);
   }
   free(plane);
   free(want);
