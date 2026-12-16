@@ -11,8 +11,12 @@ import { registerClassLibraryIntrinsics } from '../../packages/bdj-classlib/intr
 import { runBdjWorker, type BdjPort } from '../../packages/bdj/src/bdj-worker';
 import { seikouBdjProvider } from '../../packages/bdj/src/provider';
 import { MemoryBdjStore } from '../../packages/bdj/src/store/bdj-store';
-import { GraphicsPlaneWriter } from '../../packages/bdj/src/graphics-plane';
-import { nativeSpanIntrinsics, imageStat } from './bdj-pixels';
+import { GraphicsPlaneReader, GraphicsPlaneWriter } from '../../packages/bdj/src/graphics-plane';
+import { runtimeHeapSizes } from '../../packages/bdj/src/runtime';
+import { heapStats } from '../../packages/bdj/src/jvm/store';
+import { Scheduler } from '../../packages/bdj/src/jvm/threads';
+import { appDrawingIntrinsics, appPixelIntrinsics, imageStat } from './bdj-pixels';
+import { appNative, exitsLine, hostModule, sessionPlane } from './native-module';
 import { fillIntrinsics } from './bdj-fills';
 import { setBytecodeProfile } from '../../packages/bdj/src/jvm/interpreter';
 import { arrayLength, bytes as arrayBytes } from '../../packages/bdj/src/jvm/object';
@@ -85,7 +89,9 @@ declare const idleWorst: () => number; declare const idleTotal: () => number;
 g.idle = (): boolean => { const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
 /** The last key press: every drawing in the eight seconds after it is logged, to time a change of menu. */
 const trail = { at: 0, busy: 0 };
-const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, busyAtKey: 0, keyToDraw: [] as string[] };
+const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, busyAtKey: 0, keyToDraw: [] as string[], javaAtBoot: null as ReturnType<typeof javaNow> };
+/** The last key's change: Java's counters at the key, and the drawings after it (their times from the key, ms). */
+const change = { key: '', at: null as ReturnType<typeof javaNow>, last: null as ReturnType<typeof javaNow>, draws: [] as number[], busy: 0, javaMs: 0 };
 /**
  * Bytecodes in each of Java's time slices. The scheduler lets the event loop in every 50 slices; at its usual 10,000
  * that was a quarter of a second without a JIT, which held up the picture and the sound.
@@ -93,13 +99,45 @@ const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs:
 const SLICE: number = (globalThis as any).BDJ_SLICE > 0 ? (globalThis as any).BDJ_SLICE : 1000;
 let bdjHandle = (): any => null;
 /**
+ * Native mode: the C module compiled into the app (Sources/NativeLoop.swift) runs Java's threads, with the heap on the
+ * app's block and the natives in C (inflate, drawing, pixels, PNG rows, the plane copy), as the Mac native host runs
+ * them (tools/bdj-bench/native-host). Off with `--bdj-ts`, or when the app could not reserve the block: then the
+ * TypeScript interpreter runs Java, with the app's own Swift loops for inflate, drawing and the plane.
+ */
+const bdjNative = appNative();
+say(typeof bdjNative === 'string' ? `BD-J: TypeScript mode (${bdjNative})` : 'BD-J: native mode (the C loop, natives in C)');
+/** Whether the heap is on the app's block yet (the first BD-J boot lays it, hostModule; one heap a process). */
+let nativeHeap = false;
+/** host.c's marks (host.h HOST_MARK_): Java's slices and the time between them told apart in the exit counters. */
+const MARK_BETWEEN = 16, MARK_SLICE = 17;
+if (typeof bdjNative !== 'string') {
+  const n = bdjNative;
+  const proto = Scheduler.prototype as unknown as { execute(t: unknown): void };
+  const execute = proto.execute;
+  proto.execute = function (this: unknown, t: unknown): void {
+    n.mark(MARK_SLICE);
+    try { execute.call(this, t); } finally { n.mark(MARK_BETWEEN); }
+  };
+}
+/** The exit counters and the collections now, in native mode (null in the TypeScript mode). */
+function javaNow(): { stats: number[]; collections: number; collectMs: number } | null {
+  if (typeof bdjNative === 'string') return null;
+  const h = heapStats();
+  return { stats: bdjNative.stats_peek(), collections: h.collections, collectMs: h.collectMs };
+}
+/** One log line of what Java did between two readings of javaNow: the exits by kind and the collections. */
+function javaLine(from: ReturnType<typeof javaNow>, to: ReturnType<typeof javaNow>): string {
+  if (to === null) return `collections ${heapStats().collections}`;
+  return `${exitsLine(from?.stats ?? null, to.stats)}; collections ${to.collections - (from?.collections ?? 0)} (${(to.collectMs - (from?.collectMs ?? 0)).toFixed(0)} ms)`;
+}
+/**
  * java.util.zip.Inflater over the app's zlib (Sources/Zlib.swift), in place of the JVM's own inflate: the input range
  * is the Inflater's buf/off/len fields, and off/len move on by what zlib consumed, as the JDK's native does.
  */
 declare const zInit: (nowrap: boolean) => number; declare const zError: () => string; declare const zAdler: (id: number) => number;
 declare const zReset: (id: number) => void; declare const zEnd: (id: number) => void;
 declare const zInflate: (id: number, input: Uint8Array | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number) => number[];
-function nativeInflater(table: any): void {
+function appInflater(table: any): void {
   // the views are taken after the last allocation of the call (getField allocates nothing) and before the setFields
   const bytes = (a: any): Uint8Array => { const d = arrayBytes(a); return new Uint8Array(d.buffer, d.byteOffset, d.length); };
   table.register({
@@ -128,7 +166,10 @@ function nativeInflater(table: any): void {
  * rectangle as GraphicsPlaneWriter.draw, the pixel loop in Sources/Pixels.swift.
  */
 declare const pxPlaneDraw: (plane: ArrayBuffer, argb: Int32Array, stride: number, x0: number, y0: number, x1: number, y1: number) => number;
-(GraphicsPlaneWriter.prototype as any).draw = function (this: any, argb: Int32Array, stride: number, x0: number, y0: number, x1: number, y1: number): void {
+const planeDraw = GraphicsPlaneWriter.prototype.draw;
+(GraphicsPlaneWriter.prototype as any).draw = function (this: any, argb: Int32Array, stride: number, x0: number, y0: number, x1: number, y1: number, copy?: unknown): void {
+  // native mode: the module's C copy into the plane the app mapped (kernels.ts planeRowsCopy), the package's own path
+  if (copy !== undefined) return planeDraw.call(this, argb, stride, x0, y0, x1, y1, copy as any);
   const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(1919, x1), cy1 = Math.min(1079, y1);
   if (cx1 < cx0 || cy1 < cy0) return;
   this.lock();
@@ -182,12 +223,32 @@ function bdjWorker(): any {
   const port: BdjPort = { onmessage: null, postMessage: (m: any) => g.setImmediate(() => { if (!closed) worker.onmessage?.({ data: m }); }) };
   const worker: any = {
     onmessage: null,
-    postMessage: (m: any) => g.setImmediate(() => { if (!closed) port.onmessage?.({ data: m } as any); }),
+    postMessage: (m: any) => {
+      // native mode: the heap goes on the app's block at the sizes the runtime will ask its JVM for, before the JVM is
+      // made, and every JVM made without a module of its own takes the module whose memory the heap is on (jvm.ts,
+      // environment.ts), as the Mac host's disc bench does
+      if (m?.type === 'boot' && typeof bdjNative !== 'string' && !nativeHeap) {
+        const t0 = now();
+        const module = hostModule(bdjNative, runtimeHeapSizes(m.memory));
+        g.process = { env: { BDJ_NATIVE: '1' } };
+        nativeHeap = true;
+        bdjNative.stats_start();
+        say(`BD-J: the heap on the app's block in ${(now() - t0).toFixed(0)} ms, ${(module.memory.buffer.byteLength / 1048576).toFixed(0)} MB open; plane copy ${module.planeCopy ? 'in C' : 'ABSENT'}, inflate state in ${module.hostStreams ? 'host memory' : 'the heap'}`);
+      }
+      if (m?.type === 'boot') bdjStat.javaAtBoot = javaNow();
+      g.setImmediate(() => { if (!closed) port.onmessage?.({ data: m } as any); });
+    },
     terminate: () => { closed = true; handle?.runtime?.jvm.threads.halt(); },
   };
   bdjStat.boots++; bdjStat.bootMs = time(); bdjStat.firstDrawMs = 0;
   handle = runBdjWorker(port, {
-    extraIntrinsics: (table: any) => { registerClassLibraryIntrinsics(table); nativeInflater(table); table.intrinsify(nativeSpanIntrinsics); table.intrinsify(fillIntrinsics); timeNatives(table); },
+    // the TypeScript mode keeps the app's own Swift loops for inflate and drawing; native mode leaves those to the
+    // package's natives, which call C, and keeps only what the package has no intrinsic for
+    extraIntrinsics: (table: any) => {
+      registerClassLibraryIntrinsics(table);
+      if (typeof bdjNative === 'string') { appInflater(table); table.intrinsify(appDrawingIntrinsics); }
+      table.intrinsify(appPixelIntrinsics); table.intrinsify(fillIntrinsics); timeNatives(table);
+    },
     loadFreeType: () => { const t0 = now(); return loadFreeType(readBin('freetype.wasm')).then((f) => { say(`BD-J: FreeType ready in ${(now() - t0).toFixed(0)} ms`); return f; }); },
     loadDefaultFont: async () => readBin('default-font.ttf'),
     createStore: () => new MemoryBdjStore(),
@@ -216,8 +277,15 @@ function drawBdj(plane: any): void {
       const width = hd[1]!, height = hd[2]!;
       overlayArgb(2, plane.buffer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, width || 1920, height || 1080);
       bdjStat.draws++;
-      if (!bdjStat.firstDrawMs) { bdjStat.firstDrawMs = time(); if (!profileKeys) reportProfile(); say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start (Java busy ${(idleTotal() / 1000).toFixed(1)} s of it), plane ${width}x${height}`); }
-      if (trail.at && time() - trail.at < 8000) say(`  drawing ${(time() - trail.at).toFixed(0)} ms after the key (Java ${(idleTotal() - trail.busy).toFixed(0)} ms)`);
+      if (!bdjStat.firstDrawMs) {
+        bdjStat.firstDrawMs = time(); if (!profileKeys) reportProfile();
+        say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start (Java busy ${(idleTotal() / 1000).toFixed(1)} s of it), plane ${width}x${height}`);
+        say(`BD-J start-up: ${javaLine(bdjStat.javaAtBoot, javaNow())}`);
+      }
+      if (trail.at && time() - trail.at < 8000) {
+        say(`  drawing ${(time() - trail.at).toFixed(0)} ms after the key (Java ${(idleTotal() - trail.busy).toFixed(0)} ms)`);
+        change.draws.push(time() - trail.at); change.last = javaNow(); change.javaMs = idleTotal() - trail.busy;
+      }
       if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(`${(time() - bdjStat.lastKeyAt).toFixed(0)} (Java ${(idleTotal() - bdjStat.busyAtKey).toFixed(0)})`); bdjStat.lastKeyAt = 0; }
     }
   }
@@ -240,7 +308,7 @@ const player = new Player({
     // a new decoder is a new stream (a seek or another playlist): the pictures the screen still holds from the last one
     // go first, or they keep their later times ahead of the new ones and the picture freezes on the old stream
     create: (init: any) => { vtFlush(); sent.flushes++; const held: any[] = []; const out = (c: any): void => init.output({ timestamp: c.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined }); return { state: 'unconfigured', decodeQueueSize: 0, hevc: false, configure(config: any) { this.state = 'configured'; this.hevc = /^(hvc|hev)/.test(config?.codec ?? ''); say('video ' + config?.codec); },
-      decode(chunk: any) { vtDecode(chunk.data, chunk.timestamp, chunk.type === 'key', this.hevc); sent.units++; sent.bytes += chunk.data.length; if (chunk.type === 'key') sent.keys++; held.push(chunk); if (held.length > HELD) out(held.shift()); },
+      decode(chunk: any) { vtDecode(chunk.data, chunk.timestamp, chunk.type === 'key', this.hevc); sent.units++; sent.bytes += chunk.data.length; if (chunk.type === 'key') sent.keys++; held.push(chunk); if (held.length > HELD) out(held.shift()); }, // not a Java object
       async flush() { while (held.length) out(held.shift()); vtDrain(); }, reset() { held.length = 0; this.state = 'unconfigured'; vtFlush(); sent.flushes++; }, close() { this.state = 'closed'; } }; },
     isConfigSupported: async (config: any) => ({ supported: true, config }),
     makeChunk: (init: any) => init,
@@ -251,11 +319,16 @@ const player = new Player({
   createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(readBin('audio.wasm'))),
   createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined, drawPg: (p: any) => overlay(0, p), drawIg: (p: any) => overlay(1, p),
     drawBdj, clearBdj: () => { bdjPlane = null; bdjShown = false; overlayHide(2); } }),
-  bdj: slowerStart(seikouBdjProvider({
-    missing: [],
-    createWorker: bdjWorker,
-    loadClassLibrary: async () => { const t0 = now(); const c = { rt: readBin('rt-bdj.jar'), libbluray: readBin('libbluray-j2se.jar'), libblurayAwt: readBin('libbluray-awt-j2se.jar') }; say(`BD-J: class library read in ${(now() - t0).toFixed(0)} ms`); return c; },
-  } as any)),
+  bdj: slowerStart({
+    ...seikouBdjProvider({
+      missing: [],
+      createWorker: bdjWorker,
+      loadClassLibrary: async () => { const t0 = now(); const c = { rt: readBin('rt-bdj.jar'), libbluray: readBin('libbluray-j2se.jar'), libblurayAwt: readBin('libbluray-awt-j2se.jar') }; say(`BD-J: class library read in ${(now() - t0).toFixed(0)} ms`); return c; },
+    } as any),
+    // native mode: the plane is the app's own mapping, which the module's C copy writes, made new for each session as a
+    // browser's is (the Mac host's sessionPlane)
+    ...(typeof bdjNative !== 'string' ? { createGraphicsPlane: () => new GraphicsPlaneReader(sessionPlane(bdjNative)) } : {}),
+  }),
   bdjLog: (line: string) => { if (/error|exception|fail/i.test(line)) say('BD-J log: ' + line.slice(0, 160)); },
   setTimer: (ms: number, fn: () => void) => { const id = g.setTimeout(fn, ms); return () => g.clearTimeout(id); },
 } as any);
@@ -353,6 +426,16 @@ g.frame = (): void => {
     if (nativeMs.size) { const top = [...nativeMs].sort((a, b) => b[1].ms - a[1].ms).slice(0, 6); say('BD-J natives: ' + top.map(([k, v]) => `${k.replace(/\(.*$/, '').split('/').pop()} ${v.ms.toFixed(0)} ms/${v.n}`).join('; ')); nativeMs.clear(); }
     if (bdjStat.boots && Object.keys(imageStat).length) say('BD-J images: ' + Object.entries(imageStat).map(([k, n]) => `${k} ${n}`).join(', '));
     if (bdjStat.boots) { const k = bdjStat.keyToDraw.splice(0); say(`BD-J: longest Java turn ${idleWorst().toFixed(0)} ms; ${bdjStat.draws} drawings; key to drawing ${k.length ? k.join(', ') + ' ms' : '-'}`); }
+    // a key's change, once its eight seconds of drawings are over: how many drawings and how fast they came, Java's
+    // time, and in native mode the exits by kind and the collections from the key to its last drawing
+    if (change.key && time() - trail.at >= 8000) {
+      const d = change.draws;
+      const span = d.length > 1 ? d[d.length - 1]! - d[0]! : 0;
+      const rate = span > 0 ? `${((d.length - 1) * 1000 / span).toFixed(1)} a second from the first to the last` : 'no rate (fewer than two)';
+      say(`BD-J change after ${change.key}: ${d.length} drawings, the first ${d.length ? d[0]!.toFixed(0) : '-'} ms and the last ${d.length ? d[d.length - 1]!.toFixed(0) : '-'} ms after the key, ${rate}; Java ${change.javaMs.toFixed(0)} ms`);
+      if (change.last !== null || typeof bdjNative === 'string') say(`BD-J change after ${change.key}: ${javaLine(change.at, change.last ?? javaNow())}`);
+      change.key = '';
+    }
     lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
   }
 };
@@ -380,6 +463,7 @@ g.setActive = (on: boolean): void => {
 /** The remote: play/pause pauses and plays; select opens the pop-up menu when no menu is up; back closes a menu. */
 function remote(k: string): void {
   keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time(); bdjStat.busyAtKey = idleTotal(); trail.at = time(); trail.busy = idleTotal();
+  change.key = k; change.at = javaNow(); change.last = null; change.draws = []; change.javaMs = 0;
   if (profile && profileKeys && bdjStat.keys === 1) { setBytecodeProfile(profile); setTimeout(reportProfile, 25_000); }
   if (k === 'playpause') {
     if (!active) release();
@@ -489,6 +573,7 @@ g.uiPump = (): void => { for (const line of uiTake().split('\n')) if (line) comm
   } else disc = { kind: 'files', entries: unpack(readBin(g.DISC + '.pack')) };
   await play(disc);
   if (g.PLAYLIST) await player.handle({ type: 'playPlaylist', playlistId: g.PLAYLIST } as any);
-  else if (!g.NAS_BASE && g.DISC !== 'real') await player.handle({ type: 'playPlaylist', playlistId: '00000' } as any);
+  // a packed disc plays its playlist 00000 at once, but for the owner's own pack and the synthetic BD-J discs, which start as a player starts them
+  else if (!g.NAS_BASE && g.DISC !== 'real' && !String(g.DISC).startsWith('disc-bdj')) await player.handle({ type: 'playPlaylist', playlistId: '00000' } as any);
   if (g.AUDIO >= 0) g.setTimeout(() => void player.handle({ type: 'selectAudio', index: g.AUDIO } as any).catch((e: any) => say('audio pick failed ' + e)), 800);
 })().catch((e) => say('FAILED ' + (e?.stack ?? e)));

@@ -11,19 +11,69 @@ targets:
       - sdk: libz.tbd
     sources:
       - Sources
-      # the BD-J C module: exports.c includes alloc.c, fmod.c and loop.c, so it alone is compiled; the native check's
-      # flags (tools/bdj-native/native-check.sh), the optimisation level whatever the configuration
+      # the BD-J C module: exports.c includes the module's other C files, so it alone is compiled, with the native
+      # check's flags (tools/bdj-native/native-check.sh) at -O2 whatever the configuration. zlib's inflate side
+      # (packages/bdj/native/zlib, unmodified) is compiled as native-check.sh compiles it. Both add Z_PREFIX, which
+      # renames zlib's functions (z_inflate and so on) in every file that includes zlib.h: the app also links the
+      # system's zlib (Sources/Zlib.swift, for the TypeScript mode's Inflater), and the module's copy, built with
+      # Z_SOLO, must not stand in for it. -Wno-comma turns off a warning Xcode's defaults add and the native check
+      # does not ask for (the array copy's backward loops write `i -= 4, ...` on purpose).
       - path: ../packages/bdj/native/exports.c
-        compilerFlags: [-std=c11, -O2, -Wall, -Wextra, -Werror, -Wframe-larger-than=1024, -fno-strict-aliasing]
+        compilerFlags: [-std=c11, -O2, -Wall, -Wextra, -Werror, -Wframe-larger-than=1024, -fno-strict-aliasing, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wno-comma]
       - path: ../packages/bdj/native/alloc.c
+        buildPhase: none
+      - path: ../packages/bdj/native/collect.c
         buildPhase: none
       - path: ../packages/bdj/native/fmod.c
         buildPhase: none
       - path: ../packages/bdj/native/loop.c
         buildPhase: none
+      - path: ../packages/bdj/native/streams.c
+        buildPhase: none
+      - path: ../packages/bdj/native/pixels.c
+        buildPhase: none
+      - path: ../packages/bdj/native/plane.c
+        buildPhase: none
+      - path: ../packages/bdj/native/draw.c
+        buildPhase: none
+      - path: ../packages/bdj/native/zlib/adler32.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      - path: ../packages/bdj/native/zlib/crc32.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      - path: ../packages/bdj/native/zlib/inffast.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      - path: ../packages/bdj/native/zlib/inflate.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      - path: ../packages/bdj/native/zlib/inftrees.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      - path: ../packages/bdj/native/zlib/zutil.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      # the Mac native host's counters around the loop (exits by kind, time in C and in each exit's JavaScript)
+      - path: ../tools/bdj-bench/native-host/host.c
+        compilerFlags: [-std=c11, -O2, -Wall, -Wextra, -Werror, -fno-strict-aliasing, -Wno-enum-float-conversion]
       - path: build/native-smoke.js
         buildPhase: resources
       - path: build/bench.js
+        buildPhase: resources
+      - path: build/interp.js
+        buildPhase: resources
+      - path: ../tests/bdj/conformance/Arith.out
+        buildPhase: resources
+      - path: ../tests/bdj/conformance/Arrays.out
+        buildPhase: resources
+      - path: ../tests/bdj/conformance/Exceptions.out
+        buildPhase: resources
+      - path: ../tests/bdj/conformance/Init.out
+        buildPhase: resources
+      - path: ../tests/bdj/conformance/Strings.out
+        buildPhase: resources
+      - path: ../tests/bdj/conformance/Collections.out
+        buildPhase: resources
+      - path: ../tests/bdj/conformance/Reflect.out
+        buildPhase: resources
+      - path: ../tests/bdj/conformance/Sorted.out
+        buildPhase: resources
+      - path: ../tests/bdj/conformance/FieldReflect.out
         buildPhase: resources
       - path: build/engine.js
         buildPhase: resources
@@ -50,6 +100,11 @@ targets:
       - path: build/real.pack
         buildPhase: resources
         optional: true
+      # fixtures/synthetic/disc-bdj-menu packed (node js/pack.mjs ../fixtures/synthetic/disc-bdj-menu build/disc-bdj-menu.pack):
+      # a BD-J menu for the simulator's check of native mode (--disc disc-bdj-menu)
+      - path: build/disc-bdj-menu.pack
+        buildPhase: resources
+        optional: true
       - path: ../fixtures/synthetic/disc1/BDMV/STREAM/00001.m2ts
         buildPhase: resources
       - path: ../packages/bdj-classlib/rt-bdj.jar
@@ -74,4 +129,4 @@ targets:
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge.h
-        HEADER_SEARCH_PATHS: [$(SRCROOT)/../packages/bdj/native]
+        HEADER_SEARCH_PATHS: [$(SRCROOT)/../packages/bdj/native, $(SRCROOT)/../tools/bdj-bench/native-host]

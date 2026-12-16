@@ -36,7 +36,15 @@ final class Bench: ObservableObject {
         if CommandLine.arguments.contains("--reserve") { reserveProbe { self.say($0) }; return }
         if CommandLine.arguments.contains("--swift-loop") { swiftLoopBench { self.say($0) }; crossingBench { self.say($0) }; say("swift loop done"); return }
         guard let ctx = JSContext() else { return say("no JSContext") }
-        NativeLoop.install(ctx)
+        // --bdj-ts: BD-J on the TypeScript interpreter, the C module left out of the context
+        if args.contains("--bdj-ts") { ctx.setObject("native mode off: --bdj-ts", forKeyedSubscript: "__bdjNativeStatus" as NSString) } else { NativeLoop.install(ctx) }
+        // whether this context has a JIT, as the Mac native host checks: a counting loop's time a turn, in a function
+        // called often enough to be compiled (about 4.5 ns a turn in JavaScriptCore's interpreter on an M-series Mac,
+        // 0.3 with its JIT). The Apple TV has none; the simulator has one unless launched with --jit-off.
+        let loopNs = ctx.evaluateScript("(() => { const now = () => Date.now(); function f(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + i) | 0; return s; } for (let k = 0; k < 200; k++) f(1e4); const t0 = now(); const s = f(2e7); return (now() - t0) * 1e6 / 2e7 + (s & 0); })()")?.toDouble() ?? 0
+        say("JavaScript: a counting loop takes \(String(format: "%.2f", loopNs)) ns a turn, so the JIT is \(loopNs > 2 ? "off" : "ON")\(args.contains("--jit-off") ? " (launched with --jit-off)" : "")")
+        // --bench-args "<arguments>": the arguments of --script interp (tools/bdj-bench/interp-bench.ts: [rounds [micro|each|count]])
+        ctx.setObject(args.firstIndex(of: "--bench-args").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "", forKeyedSubscript: "BENCH_ARGS" as NSString)
         ctx.exceptionHandler = { [weak self] _, e in self?.say("exception: \(e?.toString() ?? "?") \(e?.objectForKeyedSubscript("stack")?.toString() ?? "")") }
         let sayFn: @convention(block) (String) -> Void = { [weak self] s in self?.say(s) }
         let nowFn: @convention(block) () -> Double = { CACurrentMediaTime() * 1000 }
@@ -250,8 +258,16 @@ final class Bench: ObservableObject {
         ctx.evaluateScript(src, withSourceURL: url)
         // the player's frame loop: sixty times a second on this thread (promises settle as each call returns)
         guard let frame = ctx.objectForKeyedSubscript("frame"), !frame.isUndefined else {
-            // a measurement: its promises (a WebAssembly module compiling, say) settle on this thread's run loop
-            while true { RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05)); ctx.evaluateScript("0") }
+            // a measurement: its promises (a WebAssembly module compiling, say) settle on this thread's run loop; a
+            // script with the Mac host's timers (js/interp-host.js) has them run as that host runs them: each call runs
+            // the timers due and answers the milliseconds to the next (-1: none)
+            let runTimers = ctx.objectForKeyedSubscript("__runTimers").flatMap { $0.isUndefined ? nil : $0 }
+            while true {
+                let next = runTimers?.call(withArguments: [])?.toDouble() ?? -1
+                if next == 0 { continue }
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: next > 0 ? min(next, 50) / 1000 : 0.05))
+                ctx.evaluateScript("0")
+            }
         }
         var next = CACurrentMediaTime()
         var wasActive = true
@@ -310,7 +326,12 @@ struct ContentView: View {
 @main
 struct SeikouSpikeApp: App {
     // the BD-J C module's block is reserved before anything else, and before any JavaScript context exists
-    init() { NativeLoop.reserve() }
+    // --jit-off: JavaScriptCore without its JIT, as on the Apple TV, where there is none (the simulator has one): it
+    // reads the option when its first virtual machine is made, so it is set before any context exists
+    init() {
+        if ProcessInfo.processInfo.arguments.contains("--jit-off") { setenv("JSC_useJIT", "0", 1) }
+        NativeLoop.reserve()
+    }
     var body: some Scene { WindowGroup { ContentView() } }
 }
 

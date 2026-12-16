@@ -18,3 +18,9 @@ cat js/shims.js build/audio.bundle.js > build/audio.js
 # the BD-J C module compiled into the app, its smoke (js/native-smoke.ts; launch argument --native-smoke)
 ../node_modules/.bin/esbuild js/native-smoke.ts --bundle --format=iife --platform=neutral --main-fields=module,main --outfile=build/native-smoke.bundle.js --log-level=warning
 cat js/shims.js build/native-smoke.bundle.js > build/native-smoke.js
+# the Mac native host's benchmark (tools/bdj-bench/interp-bench.ts, the conformance programs checked against HotSpot's
+# output, cold and warm, exits by kind), bundled as the Mac host's run.sh bundles it and wrapped the same way, after the
+# app's stand-ins for that host's functions (js/interp-host.js) and its timers (launch argument --script interp)
+node ../tools/bdj-bench/native-host/bundle.mjs ../tools/bdj-bench/interp-bench.ts build/interp.bundle.mjs
+if grep -qE '^(import|export) ' build/interp.bundle.mjs; then echo "the interp bundle imports or exports: it cannot be wrapped" >&2; exit 1; fi
+{ cat js/shims.js js/interp-host.js ../tools/bdj-bench/native-host/timers.js; echo '(async () => { "use strict";'; cat build/interp.bundle.mjs; echo '})().catch((e) => say("bench FAILED " + ((e && e.stack) || e)));'; } > build/interp.js

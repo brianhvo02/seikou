@@ -1,75 +1,39 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// The BD-J C module compiled into the app (Sources/NativeLoop.swift), as the NativeModule the TypeScript side uses for
-// the WebAssembly one. The app puts `__bdjNative` on the global object: the block's ArrayBuffer (over memory the app
-// reserved, handed over without a copy) and the module's functions, which take and give numbers only.
-import type { BlockBacking } from '../../packages/bdj/src/jvm/block';
-import type { NativeModule } from '../../packages/bdj/src/jvm/native/module';
-import { HEAP_HEADER_BYTES, HEAP_MAX, LAYOUT_VERSION } from '../../packages/bdj/src/jvm/native/layout';
+// The BD-J C module compiled into the app (Sources/NativeLoop.swift). The app's `__bdjNative` is the Mac native host's
+// (tools/bdj-bench/native-host/main.swift), function for function, so the TypeScript that makes the NativeModule of it
+// is that host's own: hostModule lays the process's heap on the app's block and offers the plane copy over the plane
+// the app maps; sessionPlane gives each BD-J session that plane made new.
+import { hostNative, type HostNative } from '../../tools/bdj-bench/native-host/native-module';
 
-/** What the app installs as `__bdjNative`: each function is the C export of the same name, less its `bdj_` prefix. */
-interface AppNative {
-  /** The block: a fixed length the app opened read-write at launch, never detached. */
-  readonly buffer: ArrayBuffer;
-  /** The bytes the app reserved from the block's start (the buffer, then memory that faults on access). */
-  readonly reserved: number;
-  alloc(bytes: number): number;
-  layout_version(): number;
-  selftest(x: number): number;
-  class_record(id: number): number;
-  method_record(id: number): number;
-  assignable(from: number, to: number): number;
-  select(receiver: number, method: number, iface: number): number;
-  slot_check(thread: number, at: number, n: number, ref: number, mode: number): number;
-  run(thread: number, budget: number): number;
-  fmod(x: number, y: number): number;
-  fmodf(x: number, y: number): number;
-}
-
-/** The app's module, with the backing the heap is made on (store.ts createHeapOn). */
-export interface AppModule {
-  readonly module: NativeModule;
-  /** The block's memory for createHeapOn: the whole buffer from the start, so it never needs to grow. */
-  readonly backing: BlockBacking;
-  /** The layout version the C was compiled from. */
-  readonly version: number;
-}
+export { hostModule, sessionPlane, type HostNative } from '../../tools/bdj-bench/native-host/native-module';
 
 /**
- * The app's C module, or the reason there is none: the app reserved no memory (`__bdjNativeStatus` says why), or the
- * C was compiled from another layout than this script's.
+ * The app's C module functions, or the reason there are none: the app reserved no memory or was launched with
+ * `--bdj-ts` (`__bdjNativeStatus` says which). hostModule refuses C compiled from another layout than this script's
+ * (module.ts nativeModuleFrom), naming both versions.
  */
-export function appNativeModule(): AppModule | string {
-  const g = globalThis as unknown as { __bdjNative?: AppNative; __bdjNativeStatus?: string };
-  const n = g.__bdjNative;
-  if (n === undefined) return `no native module: ${g.__bdjNativeStatus ?? 'the app installed none'}`;
-  const version = n.layout_version() >>> 0;
-  if (version !== LAYOUT_VERSION) {
-    return `the app's C was compiled from layout version ${version.toString(16)}, this script has ${LAYOUT_VERSION.toString(16)}: rebuild one of them`;
+export function appNative(): HostNative | string {
+  return hostNative() ?? `no native module: ${(globalThis as { __bdjNativeStatus?: string }).__bdjNativeStatus ?? 'the app installed none'}`;
+}
+
+/** The exit kinds of host.h's counters by number (packages/bdj/native/bdj.h's EXIT_ values; 15 counts any larger). */
+const EXIT_NAMES = ['NONE', 'NEEDS_STACK', 'BUDGET', 'RETURNED', 'CALL', 'RESOLVE', 'INIT_CLASS', 'THROW_NEW', 'THROW', 'MONITOR', 'NO_ROOM', 'UNSUPPORTED', 'HOOK', '13', '14', 'OTHER'];
+/** host.h: the stats' values are the wall time, the time in C, the calls, the instructions, then 16 exit counts, then 20 times. */
+const EXIT_KINDS = 16;
+
+/**
+ * One line of host.c's counters between two readings (stats_peek or stats_read): the calls of the C loop, its time
+ * and the instructions it ran, then the exits of each kind with the milliseconds of JavaScript each kind's exits
+ * caused, the most first; then the time charged to collections and to the time between Java's slices.
+ */
+export function exitsLine(before: readonly number[] | null, after: readonly number[]): string {
+  const d = (i: number): number => after[i]! - (before?.[i] ?? 0);
+  const kinds: string[] = [];
+  for (let k = 0; k < EXIT_KINDS; k++) {
+    const exits = d(4 + k);
+    if (exits > 0) kinds.push(`${EXIT_NAMES[k]} ${exits} (${(d(4 + EXIT_KINDS + k) / 1e6).toFixed(0)} ms)`);
   }
-  const buffer = n.buffer;
-  if (buffer.byteLength < HEAP_HEADER_BYTES) return `the app's block is ${buffer.byteLength} bytes, shorter than the heap's header`;
-  // the header's maximum, read through one view: the buffer never detaches, so it stays good
-  const header = new Int32Array(buffer, 0, HEAP_HEADER_BYTES >>> 2);
-  const maxAt = HEAP_MAX >>> 2;
-  // WebAssembly has no memory object to give here: the driver and the tables read only `memory.buffer`, which is the
-  // block's buffer (tables.ts openTables compares it with the heap's), and nothing calls `memory.grow`
-  const memory = { buffer, grow: (): number => { throw new RangeError('the app\'s block has a fixed length'); } } as unknown as WebAssembly.Memory;
-  const module: NativeModule = {
-    memory,
-    alloc: (bytes) => (bytes >= 0 && bytes <= header[maxAt]! ? n.alloc(bytes) >>> 0 : 0),
-    layoutVersion: () => n.layout_version() >>> 0,
-    selftest: (x) => n.selftest(x) >>> 0,
-    classRecord: (id) => n.class_record(id) >>> 0,
-    methodRecord: (id) => n.method_record(id) >>> 0,
-    assignable: (from, to) => n.assignable(from, to) !== 0,
-    select: (receiver, method, iface) => n.select(receiver, method, iface ? 1 : 0) >>> 0,
-    slotCheck: (thread, at, count, ref, mode) => n.slot_check(thread, at, count, ref, mode) >>> 0,
-    run: (thread, budget) => n.run(thread, budget) | 0,
-    fmod: (x, y) => n.fmod(x, y),
-    fmodf: (x, y) => n.fmodf(x, y),
-  };
-  // a heap whose maximum fits the buffer is laid out with its size at the maximum and never grows; one that does not
-  // fit cannot grow past the buffer, and its allocations fail as a full heap's do
-  const backing: BlockBacking = { buffer: () => buffer, grow: (toBytes) => toBytes <= buffer.byteLength };
-  return { module, backing, version };
+  kinds.sort((a, b) => Number(/\((\d+) ms/.exec(b)![1]) - Number(/\((\d+) ms/.exec(a)![1]));
+  const mark = (k: number): string => (d(4 + EXIT_KINDS + k) / 1e6).toFixed(0);
+  return `C loop ${d(2)} calls, ${(d(1) / 1e6).toFixed(0)} ms, ${(d(3) / 1e6).toFixed(2)} M instructions; exits ${kinds.join(', ') || 'none'}; collecting ${mark(18)} ms, between slices ${mark(16)} ms`;
 }

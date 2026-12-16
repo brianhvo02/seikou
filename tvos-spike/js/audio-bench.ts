@@ -25,7 +25,7 @@ const CASES: Array<[file: string, framer: string, codec: number, out: number, la
       const start = now();
       while (now() - start < 3000) {
         const a = now();
-        for (const f of frames) { try { const d = decoder.decode(f.data); if (d.samples.length) seconds += d.samples.length / d.channels.length / d.sampleRate; } catch { /* a frame the decoder refuses */ } }
+        for (const f of frames) { try { const d = decoder.decode(f.data); if (d.samples.length) seconds += d.samples.length / d.channels.length / d.sampleRate; } catch { /* a frame the decoder refuses */ } } // not a Java object
         wall += now() - a; rounds++;
       }
       say(`${label}: ${(seconds / (wall / 1000)).toFixed(1)}x real time (${frames.length} frames, ${rounds} rounds)`);

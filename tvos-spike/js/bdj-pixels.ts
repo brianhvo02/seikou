@@ -131,9 +131,10 @@ const drawSpanColor: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   length = span.width;
   const dirty = getRef(self, g.dirty);
   if (!canAddDirty(t, dirty)) return DECLINE;
-  const data = ints(buf);
   const start = (Math.imul(y, getInt(self, g.width)) + x) | 0;
-  if (start < 0 || start + length > data.length) return DECLINE; // the bytecode throws partway
+  if (start < 0 || start + length > arrayLength(buf)) return DECLINE; // the bytecode throws partway
+  // the view once nothing more can allocate (the clip's helper ran above)
+  const data = ints(buf);
   const xor = getRef(self, g.xorColor);
   if (xor !== null) {
     const value = colorValueSlot(classOf(xor));
@@ -172,9 +173,10 @@ declare const pxImageRows: (data: Int32Array, dst: number, dstStep: number, src:
 function spanPixels(jvm: any, t: any, cls: any, self: JObject, x: number, y: number, length: number, srcArr: JArray | null, srcOffset: number, flipX: boolean, dry: boolean): undefined | typeof DECLINE {
   if (dry) planned.length = 0;
   if (srcArr === null) return DECLINE;
-  const src = ints(srcArr);
+  // lengths here, views only once nothing more can allocate (the clip's helper runs below), as graphics.ts does
+  const srcLength = arrayLength(srcArr);
   // avoid overreading source
-  if (((srcOffset + length) | 0) > src.length) length = (length - ((((srcOffset + length) | 0) - src.length) | 0)) | 0;
+  if (((srcOffset + length) | 0) > srcLength) length = (length - ((((srcOffset + length) | 0) - srcLength) | 0)) | 0;
   // avoid underreading source
   if (srcOffset < 0) {
     length = (length + srcOffset) | 0;
@@ -192,9 +194,8 @@ function spanPixels(jvm: any, t: any, cls: any, self: JObject, x: number, y: num
   length = span.width;
   const dirty = getRef(self, g.dirty);
   if (!canAddDirty(t, dirty)) return DECLINE;
-  const data = ints(buf);
   const dst = (Math.imul(y, getInt(self, g.width)) + x) | 0;
-  if (dst < 0 || dst + length > data.length) return DECLINE; // the bytecode throws partway
+  if (dst < 0 || dst + length > arrayLength(buf)) return DECLINE; // the bytecode throws partway
   const xor = getRef(self, g.xorColor);
   let rule = 0;
   let extraAlpha = 0;
@@ -211,7 +212,7 @@ function spanPixels(jvm: any, t: any, cls: any, self: JObject, x: number, y: num
     extraAlpha = getFloat(composite, c.extraAlpha);
   }
   const readsSrc = xor !== null || rule === SRC || rule === SRC_OVER;
-  if (readsSrc && (srcOffset < 0 || srcOffset + length > src.length)) return DECLINE;
+  if (readsSrc && (srcOffset < 0 || srcOffset + length > srcLength)) return DECLINE;
   if (dry) {
     if (xor !== null || rule === CLEAR || rule === SRC || rule === SRC_OVER) {
       planned.length = length; planned.dst = dst; planned.src = srcOffset; planned.rule = xor !== null ? 0 : rule; planned.extra = extraAlpha; planned.value = value;
@@ -219,7 +220,7 @@ function spanPixels(jvm: any, t: any, cls: any, self: JObject, x: number, y: num
     planned.x = span.x; planned.y = span.y;
     return undefined;
   }
-  if (xor !== null || rule === CLEAR || rule === SRC || rule === SRC_OVER) pxSpanPixels(data, dst, src, srcOffset, length, xor !== null ? 0 : rule, extraAlpha, flipX, value);
+  if (xor !== null || rule === CLEAR || rule === SRC || rule === SRC_OVER) pxSpanPixels(ints(buf), dst, ints(srcArr), srcOffset, length, xor !== null ? 0 : rule, extraAlpha, flipX, value);
   addDirty(dirty, span);
   return undefined;
 }
@@ -377,13 +378,20 @@ const filterRow: IntrinsicFn = (_jvm, _t, _m, stack, base) => {
   return pxUnfilter(bytes(row), prev === null ? null : bytes(prev), type, width, bpp) ? undefined : DECLINE;
 };
 
-/** The two drawSpanN intrinsics, for NativeTable.intrinsify in place of the JVM's own. */
-export const nativeSpanIntrinsics: Readonly<Record<string, IntrinsicFn>> = {
+/**
+ * The drawing and the PNG CRC with their loops in the app, for NativeTable.intrinsify in place of the JVM's own: the
+ * TypeScript mode's. In native mode the JVM's own intrinsics call the C module for these, and the app leaves them be.
+ */
+export const appDrawingIntrinsics: Readonly<Record<string, IntrinsicFn>> = {
   'java/awt/BDGraphicsBase.drawSpanN(IIII)V': drawSpanColor,
   'java/awt/BDGraphicsBase.drawSpanN(III[IIZ)V': drawSpanPixels,
   'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z': drawImage,
-  'java/awt/BDRootWindow.isBackBufferClear()Z': isBackBufferClear,
   'sun/awt/image/PNGImageDecoder.update_crc(I[BII)I': updateCrc,
+};
+
+/** What the JVM has no intrinsic for, with its loops in the app: the back buffer's clear test and PNG's unfiltering, in both modes. */
+export const appPixelIntrinsics: Readonly<Record<string, IntrinsicFn>> = {
+  'java/awt/BDRootWindow.isBackBufferClear()Z': isBackBufferClear,
   'sun/awt/image/PNGImageDecoder.filterRow([B[BIII)V': filterRow,
 };
 // the types the derived code names
