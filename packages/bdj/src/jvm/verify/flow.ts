@@ -44,42 +44,68 @@
  * (subroutines.ts), each with the locals read or written since it was entered. A return address is typed by its
  * subroutine. What makes the merge at a ret sound is that the ret goes to the instruction after the jsr that began
  * the activation it leaves; a type that names only the subroutine does not say so, so this is what is kept true of
- * every frame, and what each rule below is there for:
+ * every frame, and what each rule below is there for. Call the activation of a subroutine S, at a moment of a run,
+ * the last jsr S executed. Then:
  *
- *   for each subroutine S of a frame's list there is one execution of a jsr S, the activation, such that every slot
- *   typed "return address of S" holds the address after that jsr, and every local not marked in S's level holds the
- *   value it had when that jsr ran. The same holds of the frame at that jsr, for each subroutine of its list, with
- *   the locals marked there or in S's level left out; and so on outward.
+ *   for each subroutine S of a frame's list, every slot typed "usable return address of S" holds the address after
+ *   S's activation, and every local not marked in S's level holds the value it had when that jsr ran; and of two
+ *   subroutines of the list, the one that comes first has the earlier activation.
  *
  * - Only jsr makes a return address. It gives the subroutine's first instruction the frame with the address pushed
- *   and S added to the list; every older slot typed as an address of S is dead there (T_DEAD_ADDRESS: it may be
- *   moved, stored and thrown away, and no ret takes it), so the new activation's address is the only one.
+ *   and S added at the end of the list with nothing marked; every older slot typed as an address of S is dead
+ *   there (it may be moved, stored and thrown away, and no ret takes it), so the new activation's address is the
+ *   only usable one.
+ * - jsr S with S in the list is refused (recursive-jsr). So while S is in the list no jsr S runs, and the levels
+ *   of the list before S keep their meaning through S.
  * - Every instruction that reads or writes a local marks it in every level of the list.
  * - Where paths meet, the list is the subroutines both paths are inside; a slot that held an address of a
  *   subroutine dropped there is dead. Dropping only forgets. So a subroutine left by a branch, or by an exception
  *   to a handler that also covers code outside it, is simply no longer in the list, and its addresses return
  *   nowhere. A frame holds a usable return address only of a subroutine in its list.
  * - ret needs a local typed as a usable address of a subroutine S of the list. Its successors are the instructions
- *   after every jsr S reached. Each takes that jsr's list; the locals not marked in S's level as that jsr's frame
- *   has them (their values are the same as when it ran, by the invariant); the marked ones and the stack as the
- *   ret's frame has them. Of the return addresses the ret's frame holds, one stays usable only if its subroutine
- *   comes before S in the ret's list and is in the jsr's list too: then it is the same activation's on both
- *   sides. S's own, and those of subroutines entered inside S, are dead: an address is usable until its
- *   activation ends and never after. A ret through an outer subroutine's address from an inner one leaves both.
- * - jsr S with S in the list is refused (recursive-jsr), judged on the frames the flow ends with: a jsr met early
- *   with S still in its list is not followed, and passes if a later path drops S there.
+ *   after every jsr S followed. Each takes, of that jsr's list, the subroutines the ret's list holds before S (one
+ *   the ret's list has not there was dropped inside S, and may have been entered again since: its activation is
+ *   no longer the jsr's); the locals not marked in S's level as that jsr's frame has them (their values are the
+ *   same as when it ran, by the invariant: the run came from the jsr that is S's activation, and that is the one
+ *   returned to); the marked ones and the stack as the ret's frame has them. A return address stays usable only
+ *   for a subroutine of that new list, where the ret's frame and the jsr's mean the same activation by it. S's
+ *   own, and those of subroutines entered inside S, are dead: an address is usable until its activation ends and
+ *   never after. A ret through an outer subroutine's address from an inner one leaves both.
  *
- * Three rules more are no part of that proof. They refuse what HotSpot 8 was measured to refuse (as a black box;
- * tests/bdj/verify/hotspot.json), so that nothing it refuses is accepted here: a subroutine has one ret instruction
- * (`subroutine`); a subroutine that has a ret is called from inside the same subroutines at every jsr
- * (`subroutine`); and an object not yet initialised may not be on the stack at a jsr or a ret, nor stay usable in a
- * local the subroutine touched. Stack slots that meet must have a type in common (4.10.2.2), which also keeps a
- * usable address from meeting anything but an address.
+ * Objects not yet initialised and subroutines. What must stay true is that every slot of a frame typed by one
+ * `new` holds one object, and that it is not initialised. In the frame a jsr gives the subroutine, every such slot
+ * is unusable: the subroutine cannot reach an object its caller has not initialised (nothing else can hold one),
+ * so it can neither call a constructor on it nor use it. After the return a local the subroutine did not touch is
+ * typed as the jsr's frame has it, the caller's object not yet initialised as before; a local it touched or a stack
+ * slot that holds one the subroutine made is unusable, so the only slots typed by a `new` after a return are the
+ * caller's own, all one object still. A constructor cannot run twice on an object through a copy the subroutine
+ * left alone, because the subroutine could not run it once. `this` of a constructor is not hidden so: a subroutine
+ * may make the constructor call on it. The call is marked in every level of the list, as a local touched is. An
+ * untouched copy of `this` is initialised after the return when the ret's frame says the call was made on every
+ * path, not initialised as before when no level mark says it was made on any, and unusable otherwise.
+ *
+ * Rules that are no part of that proof. They make the verdict the one HotSpot 8 gives (measured as a black box:
+ * tests/bdj/verify/hotspot.json, and generated programs by the ten thousand), so that nothing it refuses is
+ * accepted here and as little as can be proven is refused that it accepts:
+ * - a subroutine has one ret instruction (`subroutine`);
+ * - return addresses of two subroutines that meet in a stack slot refuse the method, as any two types with nothing
+ *   in common do there (4.10.2.2); a dead address is still its subroutine's;
+ * - a stack slot made unusable (an object not yet initialised, across a jsr or a ret) takes anything that meets it
+ *   later, and a stack that holds one may not change: at any instruction reached again, leader or not, every slot
+ *   must be covered by the type it first had there (`sameStack`). HotSpot keeps a frame for every instruction, and
+ *   this is its rule for all of them; without an unusable slot a change inside a block refuses nothing;
+ * - after a return the constructor's "has called another constructor" is the ret's frame's alone;
+ * - the order leaders are followed in: the first one changed at or after the instruction that follows the last
+ *   one executed, going round the code. A jsr is judged recursive by the list it has when it is followed, so the
+ *   verdict depends on the order, and this is the order of a verifier that looks for the next instruction whose
+ *   "changed" bit is set. For the same reason the instruction after a jsr is not given a frame when the jsr is
+ *   followed: the subroutine's ret is marked changed, and gives it when its turn comes.
  *
  * Following a jsr and a ret costs frames, not paths: a jsr, the instruction after it and a ret are leaders, the
  * ret's return to one jsr is worked out from the two frames kept there, again whenever either changes, and every
- * word of it is counted. A nest of k subroutines each called twice (2^k ways down) costs about k^3.4; the budget
- * refuses it somewhere between 64 and 100 deep.
+ * word of it is counted. A nest of k subroutines each called twice (2^k ways down) costs about k^2.7; the budget
+ * refuses it somewhere between 128 and 200 deep. A ret followed again for one jsr works out that jsr's return
+ * only, so m calls of one subroutine cost m returns, not m times m.
  *
  * Cost. Each kept frame is max_locals + max_stack words; a method whose frames together would pass FRAME_BUDGET
  * words is refused as unsupported rather than run out of memory. That bounds memory only. Time is not bounded by the
@@ -116,11 +142,11 @@
 import type { CpEntry } from '../classfile';
 import { OPCODE_LENGTH, checkStructure, returnOpcode } from '../native/code-check';
 import {
-  ClassTable, OBJECT, T_DEAD_ADDRESS, T_DOUBLE, T_DOUBLE2, T_FLOAT, T_INT, T_LONG, T_LONG2, T_NULL, T_TOP, T_UNINIT_THIS, assignableWord,
-  isAddressWord, isClassWord, isReturnWord, isUninitWord, legalClassName, mergeWord, returnWord, uninitWord, wordPayload,
+  ClassTable, OBJECT, T_DOUBLE, T_DOUBLE2, T_FLOAT, T_INT, T_LONG, T_LONG2, T_NULL, T_TOP, T_UNINIT_THIS, assignableWord,
+  deadWord, isAddressWord, isClassWord, isReturnWord, isUninitWord, legalClassName, mergeWord, returnWord, uninitWord, wordPayload,
 } from './state';
 import {
-  NO_SUBROUTINES, enterSubroutine, leaveByRet, levelWords, mergeLists, sameSubroutines, subroutineAt, touchLocal, touched,
+  NO_SUBROUTINES, enterSubroutine, leaveByRet, levelWords, mergeLists, subroutineAt, touchLocal, touched,
   type ListMerge,
 } from './subroutines';
 import type { ClassFacts, ClassInfo, VerifyInput, VerifyReason, VerifyVerdict } from './types';
@@ -132,8 +158,8 @@ const FRAME_BUDGET = 1 << 22;
  * The most work the flow does for one method before it refuses it as `unsupported`. A word merged, copied or
  * scanned, an exception table entry looked at, a superclass stepped over and a character of a name or descriptor
  * read for the first time each count one; a dimension of two array types passed counts three; an instruction
- * INSTRUCTION_WORK. The largest count any method of the class library needs is 95,783
- * (tests/bdj/verify-library.test.ts holds it); this is 175 times that. A method that spends all of it takes 13 to
+ * INSTRUCTION_WORK, and choosing the next leader to follow one. The largest count any method of the class library
+ * needs is 95,784 (tests/bdj/verify-library.test.ts holds it); this is 175 times that. A method that spends all of it takes 13 to
  * 55 ms in Node on a desktop by the kind of work, the most found being stores under 65,535 handlers.
  */
 export const WORK_BUDGET = 1 << 24;
@@ -434,7 +460,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
   let epoch = 1;
   const stored: number[] = [];
   /** The words of one level of a subroutine list (subroutines.ts). */
-  const LW = levelWords(maxLocals);
+  // one mark more than the locals: a constructor's call of another constructor on `this` (THIS_INITIALISED)
+  const LW = levelWords(maxLocals + 1);
+  const THIS_INITIALISED = maxLocals;
   /** The subroutines the carried frame is inside, outermost first: the carry's own copy, written as locals are touched. */
   let subs: Int32Array = NO_SUBROUTINES;
   /**
@@ -696,16 +724,110 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
   const lists = new Map<number, Int32Array>();
   /** The words the kept lists took when they were made: counted against FRAME_BUDGET with the frames. */
   let listWords = 0;
-  const listMerge: ListMerge = { changed: false, work: 0 };
-  const queued = new Uint8Array(n);
-  const work: number[] = [];
+  const listMerge: ListMerge = { changed: false, work: 0, inverted: false };
+  /**
+   * The leaders whose frame changed since they were last followed, one bit a pc, and how many there are. The next
+   * one followed is the first at or after the instruction that follows the last one executed, going round to the
+   * start of the code: the order a verifier that keeps a "changed" bit on every instruction and looks for the next
+   * one set takes (4.10.2.2), and the order that HotSpot's verdict on a jsr of a subroutine still in its list was
+   * measured to depend on.
+   */
+  const changedBits = new Uint32Array((n + 31) >>> 5);
+  /** One bit for each word of `changedBits` that is not zero, so that the next marked leader is found in a few steps. */
+  const changedWords = new Uint32Array((changedBits.length + 31) >>> 5);
+  let pending = 0;
+  /** 1 for a leader whose kept frame, list included, changed since a ret there last gave it to its jsrs. */
+  const fresh = new Uint8Array(n);
+  const mark = (to: number): void => {
+    const word = to >>> 5;
+    const bit = 1 << (to & 31);
+    if ((changedBits[word]! & bit) === 0) {
+      changedBits[word]! |= bit;
+      changedWords[word >>> 5]! |= 1 << (word & 31);
+      pending++;
+    }
+  };
+  /** The lowest set bit of `bits`, which is not zero. */
+  const lowest = (bits: number): number => 31 - Math.clz32(bits & -bits);
+  /** The first word of `changedBits` at or after `from` that is not zero; -1 when there is none. */
+  const nextWord = (from: number): number => {
+    if (from >= changedBits.length) return -1;
+    let group = from >>> 5;
+    let bits = changedWords[group]! & (-1 << (from & 31));
+    while (bits === 0) {
+      spent.work++;
+      if (++group === changedWords.length) return -1;
+      bits = changedWords[group]!;
+    }
+    return (group << 5) + lowest(bits);
+  };
+  /** The first marked leader at or after `from`, going round to the start of the code; unmarks it. There is one. */
+  const take = (from: number): number => {
+    spent.work++;
+    let word = from >>> 5;
+    let bits = changedBits[word]! & (-1 << (from & 31));
+    if (bits === 0) {
+      word = nextWord(word + 1);
+      if (word < 0) word = nextWord(0);
+      bits = changedBits[word]!;
+    }
+    const at = (word << 5) + lowest(bits);
+    bits = changedBits[word]! & ~(1 << (at & 31));
+    changedBits[word] = bits;
+    if (bits === 0) changedWords[word >>> 5]! &= ~(1 << (word & 31));
+    pending--;
+    return at;
+  };
 
+  /** The stack a merge would leave, worked out before any of it is kept. */
+  const mergedStack = new Int32Array(maxStack);
+  /** Whether a jsr or a ret has made a stack slot unusable anywhere in the method: only then is `sameStack` needed. */
+  let unusableOnStack = false;
+  /** The stack each instruction inside a block first had, kept for those reached with an unusable slot on it. */
+  const stacksAt = new Map<number, Int32Array>();
+  /**
+   * Whether a stack slot kept as `a` takes `b` without changing: the same type, anything where the slot is
+   * unusable, a type whose merge with it is `a`, and any object where `a` is an interface (4.10.1.2 treats one as
+   * Object).
+   */
+  const covers = (a: number, b: number): boolean => {
+    if (a === b || a === T_TOP) return true;
+    const m = mergeWord(a, b, classes);
+    if (classes.needed !== null || classes.refused !== null) load();
+    if (m === a) return true;
+    if (!isClassWord(a) || !isClassWord(b)) return false;
+    const yes = assignableWord(b, a, classes);
+    if (yes === 'unloaded') load();
+    return yes === true;
+  };
+  /**
+   * Holds an instruction inside a block to the rule a leader's merge has: reached again with an unusable slot on
+   * the stack, every slot must be covered by what it first had there. (A block is followed again from its leader
+   * whenever the leader's frame moves; without an unusable slot nothing inside it can be refused by this.)
+   */
+  const sameStack = (at: number): void => {
+    spent.work += sp;
+    let unusable = false;
+    for (let i = 0; i < sp; i++) if (stack[i] === T_TOP) unusable = true;
+    if (!unusable) return;
+    const first = stacksAt.get(at);
+    if (first === undefined) {
+      if ((frames.size + 1) * frameWords + listWords + sp > FRAME_BUDGET) throw new Refuse('unsupported', at, 'the method needs more frames than the verifier keeps');
+      listWords += sp;
+      stacksAt.set(at, stack.slice(0, sp));
+      return;
+    }
+    for (let i = 0; i < sp; i++) {
+      if (!covers(first[i]!, stack[i]!)) throw new Refuse('stack-merge', at, `stack slot ${i} changes on a stack with a slot that is unusable`);
+    }
+  };
   /**
    * Merges a frame into the one kept at leader `to`: the locals `loc`, the stack `stk` of `depth` slots, whether
    * a constructor was called (`flag`) and the subroutine list `list`.
    *
    * Stack slots must have a type in common (4.10.2.2): two classes always have, an int and a reference have not,
-   * and that refuses the method. Locals that have none become unusable.
+   * and that refuses the method. Locals that have none become unusable. A stack with an unusable slot (only a
+   * jsr or a ret makes one) stays as it is or refuses: every slot must be covered by the kept one.
    *
    * The lists merge to the subroutines both are inside (subroutines.ts). A subroutine dropped from the kept list
    * is abandoned on some path here: no slot keeps a usable return address of it. So a frame holds a usable return
@@ -727,8 +849,8 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       frames.set(to, kept);
       lists.set(to, list.length === 0 ? NO_SUBROUTINES : list.slice());
       listWords += list.length;
-      queued[to] = 1;
-      work.push(to);
+      fresh[to] = 1;
+      mark(to);
       return;
     }
     if (kept[SP] !== depth) throw new Refuse('stack-merge', to, `stack depths ${kept[SP]} and ${depth} meet`);
@@ -746,16 +868,31 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         if (classes.steps > WORK_BUDGET) budget();
       }
     }
+    // a stack every slot of which the kept one already covers changes nothing, and an unusable slot (an object not
+    // yet initialised, across a jsr or a ret) covers anything; a stack that changes may hold no unusable slot
+    let moved = false;
     for (let i = 0; i < depth; i++) {
       const a = kept[maxLocals + i]!;
       const b = stk[i]!;
-      if (a !== b) {
-        const m = mergeWord(a, b, classes);
+      let m = a;
+      if (a !== b && a !== T_TOP) {
+        m = mergeWord(a, b, classes);
         if (classes.needed !== null || classes.refused !== null) load();
-        if (m === T_TOP) throw new Refuse('stack-merge', to, `stack slot ${i} has types with nothing in common where paths meet`);
-        if (m !== a) {
-          kept[maxLocals + i] = m;
-          changed = true;
+        if (m !== a) moved = true;
+      }
+      mergedStack[i] = m;
+    }
+    if (moved) {
+      let unusable = false;
+      for (let i = 0; i < depth; i++) if (mergedStack[i] === T_TOP) unusable = true;
+      if (!unusable) {
+        for (let i = 0; i < depth; i++) kept[maxLocals + i] = mergedStack[i]!;
+        changed = true;
+      } else {
+        // with an unusable slot the stack may only stay as it is
+        spent.work += depth;
+        for (let i = 0; i < depth; i++) {
+          if (!covers(kept[maxLocals + i]!, stk[i]!)) throw new Refuse('stack-merge', to, `stack slot ${i} has types with nothing in common where paths meet, or changes on a stack with a slot that is unusable`);
         }
       }
     }
@@ -768,6 +905,8 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     if (keptList.length > 0) {
       const merged = mergeLists(keptList, list, LW, listMerge);
       spent.work += listMerge.work;
+      // two subroutines are in one order in every list of a method (each was first entered with or without the other in its list, and lists only shrink)
+      if (listMerge.inverted) throw new Refuse('unsupported', to, 'two subroutines are in opposite orders in the lists of two paths');
       if (listMerge.changed) changed = true;
       if (merged !== keptList) {
         lists.set(to, merged);
@@ -777,15 +916,15 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
           const w = kept[i]!;
           if (isReturnWord(w)) {
             spent.work += merged.length / LW;
-            if (subroutineAt(merged, LW, wordPayload(w)) < 0) kept[i] = T_DEAD_ADDRESS;
+            if (subroutineAt(merged, LW, wordPayload(w)) < 0) kept[i] = deadWord(wordPayload(w));
           }
         }
       }
       if (spent.work > WORK_BUDGET) budget();
     }
-    if (changed && queued[to] === 0) {
-      queued[to] = 1;
-      work.push(to);
+    if (changed) {
+      fresh[to] = 1;
+      mark(to);
     }
   };
   const branch = (to: number): void => mergeInto(to, locals, stack, sp, thisInit, subs);
@@ -806,8 +945,6 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     if (op === 0xcb) return 3;
     return OPCODE_LENGTH[op]!;
   };
-  /** The jsr and jsr_w instructions of the method by the subroutine each calls (its target). */
-  const sitesOf = new Map<number, number[]>();
   for (let at = 0; at < n; at += lengthAt(at)) {
     const op = code[at]!;
     if (op === 0xa8 || op === 0xc9 || op === 0xa9 || (op === 0xc4 && code[at + 1] === 0xa9)) {
@@ -818,13 +955,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       }
       // a jsr, the instruction after it and a ret each keep a frame: a ret merges the two frames into the third
       starts[at]! |= LEADER;
-      if (op === 0xa8 || op === 0xc9) {
-        const target = at + (op === 0xa8 ? s2(at + 1) : s4(at + 1));
-        const sites = sitesOf.get(target);
-        if (sites === undefined) sitesOf.set(target, [at]);
-        else sites.push(at);
-        if (at + lengthAt(at) < n) starts[at + lengthAt(at)]! |= LEADER;
-      }
+      if ((op === 0xa8 || op === 0xc9) && at + lengthAt(at) < n) starts[at + lengthAt(at)]! |= LEADER;
     }
     if ((op >= 0x99 && op <= 0xa8) || op === 0xc6 || op === 0xc7 || op === 0xcb) starts[at + s2(at + 1)]! |= LEADER;
     else if (op === 0xc8 || op === 0xc9) starts[at + s4(at + 1)]! |= LEADER;
@@ -911,9 +1042,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         spent.work += (end - from) * (inside.length / LW);
         for (let j = from; j < end; j++) if (touchLocal(inside, LW, stored[j]!)) changed = true;
       }
-      if (changed && queued[h.handlerPc] === 0) {
-        queued[h.handlerPc] = 1;
-        work.push(h.handlerPc);
+      if (changed) {
+        fresh[h.handlerPc] = 1;
+        mark(h.handlerPc);
       }
     }
   };
@@ -1332,6 +1463,8 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
           if (ref.cls !== own && ref.cls !== above) fail('constructor', `this is initialised by a constructor of ${classes.nameOf(ref.cls)}`);
           replaceAll(T_UNINIT_THIS, own);
           thisInit = 1;
+          spent.work += subs.length / LW;
+          touchLocal(subs, LW, THIS_INITIALISED);
         } else if (isUninitWord(target)) {
           const word = classAt(u2(wordPayload(target) + 1));
           if (word !== ref.cls) fail('uninitialised', `a new ${classes.nameOf(word)} is initialised by a constructor of ${classes.nameOf(ref.cls)}`);
@@ -1355,65 +1488,102 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
 
   /** For each subroutine (by the pc it starts at), the pc of the one ret that returns from it, plus 1; 0 while none was met. */
   const retOf = new Int32Array(n);
-  /** 1 for a jsr last followed with its own subroutine in its list: refused at the end unless a later frame cleared it. */
-  const recursive = new Uint8Array(n);
+  /** 1 for a jsr followed since the ret of its subroutine last gave the instruction after it a frame. */
+  const called = new Uint8Array(n);
+  /** For each subroutine, its jsrs with `called` set, each once. */
+  const calledOf = new Map<number, number[]>();
+  /** 1 for a jsr that was followed at least once, and for each subroutine those jsrs: the ones a ret returns to. */
+  const followed = new Uint8Array(n);
+  const followedOf = new Map<number, number[]>();
   const contLocals = new Int32Array(maxLocals);
   const contStack = new Int32Array(maxStack);
 
   /**
-   * jsr and jsr_w at `at`, calling the subroutine that starts at `sub`. The subroutine's first instruction takes
-   * the frame with the return address pushed and the subroutine added to the list. Any slot that already held a
-   * return address of this subroutine is dead there: an earlier activation's address does not become this one's.
-   * An object not yet initialised may not be on the stack. A jsr met with its own subroutine in the list is not
-   * followed; it is refused when the flow ends, unless the list it is left with by then holds it no longer (the
-   * subroutine was left by a branch on every path here).
+   * jsr and jsr_w at `at`, calling the subroutine that starts at `sub`. A jsr with its own subroutine in the list is
+   * refused. The subroutine's first instruction takes the frame with the return address pushed and the subroutine
+   * added to the list, and in it:
+   * - any slot that already held a return address of this subroutine is dead: an earlier activation's address does
+   *   not become this one's;
+   * - any slot that holds an object made by `new` and not yet initialised is unusable. The subroutine cannot reach
+   *   the caller's uninitialised objects at all, so it can neither call a constructor on one nor use one, and the
+   *   caller's own types for them hold again after the return.
+   * The instruction after the jsr is given its frame by the subroutine's ret, which is followed again for it.
    */
   const jsr = (at: number, sub: number): number => {
     spent.work += subs.length / LW + maxLocals + sp;
-    if (subroutineAt(subs, LW, sub) >= 0) {
-      recursive[at] = 1;
-      return -1;
-    }
-    recursive[at] = 0;
+    if (subroutineAt(subs, LW, sub) >= 0) return fail('recursive-jsr', `jsr of the subroutine at pc ${sub} from inside it`);
     const address = returnWord(sub);
     for (let i = 0; i < sp; i++) {
       const w = stack[i]!;
-      if (isUninitWord(w)) fail('uninitialised', 'an object not yet initialised is on the stack at a jsr');
-      if (w === address) stack[i] = T_DEAD_ADDRESS;
+      if (w === address) stack[i] = deadWord(sub);
+      else if (isUninitWord(w)) {
+        stack[i] = T_TOP;
+        unusableOnStack = true;
+      }
     }
-    for (let i = 0; i < maxLocals; i++) if (locals[i] === address) locals[i] = T_DEAD_ADDRESS;
+    for (let i = 0; i < maxLocals; i++) {
+      const w = locals[i]!;
+      if (w === address) locals[i] = deadWord(sub);
+      else if (isUninitWord(w)) locals[i] = T_TOP;
+    }
     push(address);
     const entered = enterSubroutine(subs, LW, sub);
     spent.work += entered.length;
     mergeInto(sub, locals, stack, sp, thisInit, entered);
-    // the subroutine's ret was met before this jsr's frame was what it is now: its return here is worked out again
+    if (called[at] === 0) {
+      called[at] = 1;
+      const list = calledOf.get(sub);
+      if (list === undefined) calledOf.set(sub, [at]);
+      else list.push(at);
+    }
+    if (followed[at] === 0) {
+      followed[at] = 1;
+      const list = followedOf.get(sub);
+      if (list === undefined) followedOf.set(sub, [at]);
+      else list.push(at);
+    }
     const back = retOf[sub]!;
-    if (back !== 0) returnTo(back - 1, at);
+    if (back !== 0) mark(back - 1);
     return -1;
   };
 
   /**
    * ret at `at` through local `i`: the local holds a usable return address of a subroutine of the list, and the
-   * instruction after every jsr of that subroutine the flow has reached is a successor. A subroutine has one ret:
-   * a second ret instruction that returns from it is refused.
+   * instruction after every jsr of that subroutine the flow has followed is a successor (one it has not followed yet
+   * marks this ret to be followed again when it is). A subroutine has one ret:
+   * a second ret instruction that returns from it is refused. A return is worked out again only for a jsr followed
+   * since the last one, unless the frame here changed: then for every jsr of the subroutine.
    */
   const ret = (at: number, i: number): number => {
     local(i, 1);
     const w = locals[i]!;
     if (!isReturnWord(w)) return fail('return-address', `local ${i} holds no return address a ret may go through`);
     const sub = wordPayload(w);
-    spent.work += subs.length / LW + sp;
+    spent.work += subs.length / LW;
     if (subroutineAt(subs, LW, sub) < 0) return fail('return-address', `local ${i} holds the return address of a subroutine this code is not inside`);
-    for (let k = 0; k < sp; k++) if (isUninitWord(stack[k]!)) fail('uninitialised', 'an object not yet initialised is on the stack at a ret');
     const had = retOf[sub]!;
     if (had !== 0 && had !== at + 1) return fail('subroutine', `the subroutine at pc ${sub} has more than one ret (pc ${had - 1} and pc ${at})`);
     retOf[sub] = at + 1;
-    const sites = sitesOf.get(sub);
-    if (sites !== undefined) {
-      for (const site of sites) {
-        spent.work++;
-        if (frames.has(site)) returnTo(at, site);
+    const all = fresh[at] === 1;
+    fresh[at] = 0;
+    const waiting = calledOf.get(sub);
+    if (all) {
+      const sites = followedOf.get(sub);
+      if (sites !== undefined) {
+        for (const site of sites) {
+          spent.work++;
+          returnTo(at, site);
+        }
       }
+    } else if (waiting !== undefined) {
+      for (const site of waiting) {
+        spent.work++;
+        returnTo(at, site);
+      }
+    }
+    if (waiting !== undefined) {
+      for (const site of waiting) called[site] = 0;
+      waiting.length = 0;
     }
     return -1;
   };
@@ -1424,19 +1594,18 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
    * an address of the jsr's subroutine, or the jsr's list holds its own subroutine): whichever is wrong is followed
    * again, or the method is refused.
    *
-   * The frame: the jsr's list, each level with what the subroutine touched added. A local the subroutine did not
-   * touch has the type it had at the jsr, since its value is the same; one it touched, and the stack, the type at
-   * the ret. A return address at the ret stays usable only for a subroutine that was entered before this one in
-   * the ret's list and that the jsr is inside as well: this subroutine's, and those of subroutines entered inside
-   * it, are dead. An object not yet initialised stays one only in an untouched local that is still that at the
-   * ret (nothing in the subroutine made another by the same `new` or called a constructor on it), and a local
-   * that held one at the jsr and was touched is unusable, whatever the subroutine did with it; `this` of a
-   * constructor is initialised when it is at the ret.
+   * The frame: the levels of the jsr's list that the ret's list holds before the subroutine returned from, each
+   * with what the subroutine touched added. A local the subroutine did not touch has the type it had at the jsr,
+   * since its value is the same; one it touched, and the stack, the type at the ret. A return address stays usable
+   * only for a subroutine of the new list: this subroutine's, those of subroutines entered inside it and those of
+   * subroutines the list dropped are dead. An object not yet initialised is one only in an untouched local, as the
+   * jsr's frame has it: the subroutine could not reach it. One the subroutine made, in a local or on the stack,
+   * is unusable, so that every slot of a frame typed by one `new` holds one object. `this` of a constructor is
+   * initialised when it is at the ret.
    */
   const returnTo = (back: number, site: number): void => {
-    const from = frames.get(back);
-    const call = frames.get(site);
-    if (from === undefined || call === undefined) return;
+    const from = frames.get(back)!;
+    const call = frames.get(site)!;
     const wide = code[site] === 0xc9;
     const sub = site + (wide ? s4(site + 1) : s2(site + 1));
     const to = site + (wide ? 5 : 3);
@@ -1452,11 +1621,12 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       pc = site;
       fail('structure', 'the code falls off its end');
     }
-    /** A return address of the ret's frame as the caller has it. */
+    const list = leaveByRet(fromList, callList, LW, level, listMerge);
+    spent.work += listMerge.work + list.length;
+    /** A return address as the instruction after the jsr has it. */
     const address = (w: number): number => {
-      spent.work += fromList.length / LW + callList.length / LW;
-      const outer = subroutineAt(fromList, LW, wordPayload(w));
-      return outer >= 0 && outer < level && subroutineAt(callList, LW, wordPayload(w)) >= 0 ? w : T_DEAD_ADDRESS;
+      spent.work += list.length / LW;
+      return subroutineAt(list, LW, wordPayload(w)) >= 0 ? w : deadWord(wordPayload(w));
     };
     const initialised = from[FLAGS] === 1;
     for (let i = 0; i < maxLocals; i++) {
@@ -1464,35 +1634,29 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       if (touched(fromList, LW, level, i)) {
         w = from[i]!;
         if (isReturnWord(w)) w = address(w);
-        else if (isUninitWord(w) || isUninitWord(call[i]!)) w = T_TOP;
+        else if (isUninitWord(w)) w = T_TOP;
       } else {
         w = call[i]!;
-        if (w === T_UNINIT_THIS) w = initialised ? own : from[i] === w ? w : T_TOP;
-        else if (isUninitWord(w)) {
-          if (from[i] !== w) w = T_TOP;
-        } else if (isReturnWord(w)) {
-          spent.work += callList.length / LW;
-          if (subroutineAt(callList, LW, wordPayload(w)) < 0) w = T_DEAD_ADDRESS;
-        }
+        if (w === T_UNINIT_THIS) w = initialised ? own : touched(fromList, LW, level, THIS_INITIALISED) ? T_TOP : w;
+        else if (isReturnWord(w)) w = address(w);
       }
       contLocals[i] = w;
     }
     for (let i = 0; i < depth; i++) {
       const w = from[maxLocals + i]!;
-      contStack[i] = isReturnWord(w) ? address(w) : w;
+      contStack[i] = isReturnWord(w) ? address(w) : isUninitWord(w) ? T_TOP : w;
+      if (isUninitWord(w)) unusableOnStack = true;
     }
-    const list = leaveByRet(fromList, callList, LW, level);
-    spent.work += list.length;
-    mergeInto(to, contLocals, contStack, depth, from[FLAGS]! | call[FLAGS]!, list);
+    mergeInto(to, contLocals, contStack, depth, from[FLAGS]!, list);
   };
 
   // ---- the flow ----
 
   pc = 0;
   mergeInto(0, locals, stack, 0, thisInit, subs);
-  while (work.length > 0) {
-    let at = work.pop()!;
-    queued[at] = 0;
+  let cursor = 0;
+  while (pending > 0) {
+    let at = take(cursor);
     const kept = frames.get(at)!;
     for (let i = 0; i < maxLocals; i++) locals[i] = kept[i]!;
     sp = kept[SP]!;
@@ -1509,31 +1673,19 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       budget();
       if (covered[at] === 1) enterHandlers(at);
       const next = step(at);
-      if (next < 0) break;
+      if (next < 0) {
+        cursor = at + lengthAt(at);
+        if (cursor >= n) cursor = 0;
+        break;
+      }
       if (next >= n) fail('structure', 'the code falls off its end');
       if ((starts[next]! & LEADER) !== 0) {
         mergeInto(next, locals, stack, sp, thisInit, subs);
+        cursor = next;
         break;
       }
       at = next;
+      if (unusableOnStack) sameStack(at);
     }
-  }
-
-  // ---- what only the frames the flow ends with can say ----
-
-  for (const [sub, sites] of sitesOf) {
-    let first: Int32Array | null = null;
-    for (const site of sites) {
-      const list = lists.get(site);
-      if (list === undefined) continue;
-      pc = site;
-      spent.work += 1 + list.length / LW;
-      if (recursive[site] === 1) fail('recursive-jsr', `jsr of the subroutine at pc ${sub} from inside it`);
-      // a subroutine that returns is called from inside the same subroutines everywhere
-      if (retOf[sub] === 0) continue;
-      if (first === null) first = list;
-      else if (!sameSubroutines(first, list, LW)) fail('subroutine', `the subroutine at pc ${sub} returns and is called from inside different subroutines`);
-    }
-    budget();
   }
 }

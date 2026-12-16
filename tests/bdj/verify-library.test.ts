@@ -98,8 +98,8 @@ describe('the class library under the verifier', () => {
     expect(result.accepted + result.skipped).toBe(27604 + 3989 + 527);
   });
 
-  it('needs at most 95,783 units of work for a method, 175 times under the budget', () => {
-    expect(result.maxWork).toBe(95783);
+  it('needs at most 95,784 units of work for a method, 175 times under the budget', () => {
+    expect(result.maxWork).toBe(95784);
     expect(Math.floor(WORK_BUDGET / result.maxWork)).toBe(175);
   });
 

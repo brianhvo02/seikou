@@ -104,6 +104,18 @@ describe('the verifier corpus', () => {
      */
     const REFUSED_ON_PURPOSE: Readonly<Record<string, string>> = {};
     /**
+     * The cases HotSpot answers with a plain LinkageError ("Illegal class file encountered"), and our verdict on each.
+     * Its verifier passed them; a later pass of its own over methods with a jsr did not. Every one is about code no
+     * execution reaches and neither verifier follows: with that code replaced by `return`, HotSpot accepts (measured
+     * over a thousand generated programs). Accepting them is right; the one refused is a jsr as the last instruction
+     * of the code, which the structural check refuses wherever it is.
+     */
+    const LATER_PASS: Readonly<Record<string, 'accept' | 'refuse'>> = {
+      'jsr-unreached-major-49': 'refuse',
+      'unreached-handler-falls-into-subroutine': 'accept',
+      'unreached-after-jsr-that-never-returns': 'accept',
+    };
+    /**
      * Cases of the family `class` the verifier answers already: a class or a superclass named as an array type, which
      * it refuses as `structure` because `this` would be an array. HotSpot calls each class file malformed, so they
      * are compared by the rule for malformed class files, like any other.
@@ -152,6 +164,7 @@ describe('the verifier corpus', () => {
           theirs === 'accept' ? verdict === 'accept'
           : theirs === 'java.lang.VerifyError' ? verdict === 'refuse'
           : theirs === 'java.lang.ClassFormatError' ? verdict !== 'accept'
+          : theirs === 'java.lang.LinkageError' ? LATER_PASS[c.id] === verdict
           : verdict === 'accept';
         const onPurpose = REFUSED_ON_PURPOSE[c.id];
         if (onPurpose !== undefined) {
@@ -164,7 +177,8 @@ describe('the verifier corpus', () => {
       console.log(`verify-corpus: ${compared.length} cases compared (HotSpot / ours): ${JSON.stringify(counts)}`);
       expect(disagreements).toEqual([]);
       expect(compared.length).toBe(cases.length - cases.filter((c) => LATER.includes(c.family)).length + CLASS_NAMES.length);
-      expect(compared.length).toBe(243);
+      expect(compared.length).toBe(379);
+      expect(compared.filter((c) => hotspot[c.id] === 'java.lang.LinkageError').map((c) => c.id).sort()).toEqual(Object.keys(LATER_PASS).sort());
     });
 
     it('answers unsupported for no case it is compared on', () => {
@@ -198,7 +212,43 @@ describe('the verifier corpus', () => {
         'ret-without-jsr': 'return-address',
         'subroutine-two-rets': 'subroutine',
         'subroutine-ret-two-levels-and-own': 'subroutine',
-        'subroutine-called-from-two-levels': 'subroutine',
+        'subroutine-called-from-two-levels': 'return-address',
+        'two-levels-outer-called-first': 'return-address',
+        'two-levels-outer-address-on-stack': 'stack-merge',
+        'three-levels-and-two-all-ret': 'return-address',
+        'three-levels-and-two-middle-rets': 'return-address',
+        'three-levels-and-two-inner-rets-middle': 'return-address',
+        'address-two-subroutines-meet-on-stack': 'stack-merge',
+        'address-meets-inner-subroutines-on-stack': 'stack-merge',
+        'address-after-return-meets-another-on-stack': 'stack-merge',
+        'address-loop-to-entry-with-another': 'stack-merge',
+        'recursion-third-call-branched-to': 'recursive-jsr',
+        'recursion-loop-two-calls-then-branched-to': 'recursive-jsr',
+        'recursion-loops-then-branched-to': 'recursive-jsr',
+        'recursion-one-loop-then-branched-to': 'recursive-jsr',
+        'recursion-two-branches-then-branched-to': 'recursive-jsr',
+        'recursion-subroutine-first-three-calls': 'recursive-jsr',
+        'recursion-target-low-reached-after-two-calls': 'recursive-jsr',
+        'recursion-subroutine-first-call-goto-around': 'recursive-jsr',
+        'recursion-self-call': 'recursive-jsr',
+        'recursion-through-handler-inside': 'recursive-jsr',
+        'new-twice-through-untouched-copy': 'wrong-type',
+        'null-then-unusable-slot': 'stack-merge',
+        'unusable-slot-over-one-that-widens': 'stack-merge',
+        'unusable-slot-over-one-that-widens-no-ret': 'stack-merge',
+        'unusable-slot-under-load-that-widens': 'stack-merge',
+        'unusable-slot-handler-widens-under': 'stack-merge',
+        'unusable-slot-over-string-then-interface': 'stack-merge',
+        'constructor-this-on-stack-at-two-calls': 'stack-merge',
+        'unusable-slot-meets-null-after-return': 'stack-merge',
+        'new-used-through-untouched-copy': 'wrong-type',
+        'new-read-by-subroutine-leaving-path': 'wrong-type',
+        'new-read-after-ret-branch': 'wrong-type',
+        'new-site-looped-from-subroutine-copied': 'wrong-type',
+        'new-site-looped-from-subroutine-read': 'wrong-type',
+        'new-on-stack-at-jsr-no-ret-initialised': 'wrong-type',
+        'new-on-stack-at-ret-initialised': 'wrong-type',
+        'new-in-local-by-subroutine-initialised-after': 'wrong-type',
         'subroutine-recursive': 'recursive-jsr',
         'subroutine-local-touched': 'wrong-type',
         'subroutine-local-read-two-classes': 'not-assignable',
@@ -210,8 +260,8 @@ describe('the verifier corpus', () => {
         'stale-address-copy-after-return': 'return-address',
         'stale-address-in-another-subroutine': 'return-address',
         'stale-address-merged-with-null': 'return-address',
-        'new-across-subroutine-on-stack': 'uninitialised',
-        'new-on-stack-into-subroutine-without-ret': 'uninitialised',
+        'new-across-subroutine-on-stack': 'wrong-type',
+        'new-on-stack-into-subroutine-without-ret': 'wrong-type',
         'new-initialised-by-subroutine': 'wrong-type',
         'new-in-local-read-by-subroutine': 'wrong-type',
         'subroutine-sites-different-depths': 'stack-merge',

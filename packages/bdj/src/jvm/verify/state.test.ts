@@ -11,8 +11,8 @@ import { describe, expect, it } from 'vitest';
 import { handFacts } from '../../../../../tests/helpers/verify-facts';
 import type { ClassInfo } from './types';
 import {
-  ClassTable, T_DEAD_ADDRESS, T_DOUBLE, T_DOUBLE2, T_FLOAT, T_INT, T_LONG, T_LONG2, T_NULL, T_TOP, T_UNINIT_THIS, assignable, assignableName, isClassWord,
-  isAddressWord, isReturnWord, isUninitWord, mergeWord, returnWord, uninitWord, wordPayload,
+  ClassTable, T_DOUBLE, T_DOUBLE2, T_FLOAT, T_INT, T_LONG, T_LONG2, T_NULL, T_TOP, T_UNINIT_THIS, assignable, assignableName, isClassWord,
+  deadWord, isAddressWord, isReturnWord, isUninitWord, mergeWord, returnWord, uninitWord, wordPayload,
 } from './state';
 
 const HIERARCHY = {
@@ -88,13 +88,17 @@ describe('mergeWord', () => {
     expect(mergeWord(T_UNINIT_THIS, T_UNINIT_THIS, classes)).toBe(T_UNINIT_THIS);
   });
 
-  it('gives two different return addresses a dead one, and an address and anything else an unusable value', () => {
+  it('keeps a return address by its subroutine: a dead one of the same wins, another subroutine has nothing in common', () => {
     const { classes } = table();
-    expect(mergeWord(returnWord(4), returnWord(9), classes)).toBe(T_DEAD_ADDRESS);
-    expect(mergeWord(returnWord(4), T_DEAD_ADDRESS, classes)).toBe(T_DEAD_ADDRESS);
-    expect(mergeWord(T_DEAD_ADDRESS, returnWord(4), classes)).toBe(T_DEAD_ADDRESS);
-    expect(mergeWord(T_DEAD_ADDRESS, T_NULL, classes)).toBe(T_TOP);
-    expect(isAddressWord(T_DEAD_ADDRESS) && isAddressWord(returnWord(4)) && !isReturnWord(T_DEAD_ADDRESS) && !isAddressWord(T_NULL)).toBe(true);
+    expect(mergeWord(returnWord(4), returnWord(9), classes)).toBe(T_TOP);
+    expect(mergeWord(returnWord(4), deadWord(9), classes)).toBe(T_TOP);
+    expect(mergeWord(deadWord(4), deadWord(9), classes)).toBe(T_TOP);
+    expect(mergeWord(returnWord(4), deadWord(4), classes)).toBe(deadWord(4));
+    expect(mergeWord(deadWord(4), returnWord(4), classes)).toBe(deadWord(4));
+    expect(mergeWord(deadWord(4), deadWord(4), classes)).toBe(deadWord(4));
+    expect(mergeWord(deadWord(4), T_NULL, classes)).toBe(T_TOP);
+    expect(isAddressWord(deadWord(4)) && isAddressWord(returnWord(4)) && !isReturnWord(deadWord(4)) && !isAddressWord(T_NULL)).toBe(true);
+    expect(wordPayload(deadWord(4))).toBe(4);
     expect(mergeWord(returnWord(4), returnWord(4), classes)).toBe(returnWord(4));
     expect(mergeWord(returnWord(4), uninitWord(4), classes)).toBe(T_TOP);
   });

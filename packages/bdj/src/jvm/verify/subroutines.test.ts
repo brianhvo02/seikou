@@ -96,6 +96,7 @@ function verdict(items: readonly Item[], s: Shape = {}): true | { reason: string
   return { reason: v.reason, at: label ?? v.pc };
 }
 
+const SWAP = 0x5f, ALOAD_3 = 0x2d, ASTORE_3 = 0x4e, ATHROW = 0xbf;
 const NOP = 0x00, ACONST_NULL = 0x01, ICONST_0 = 0x03, ICONST_1 = 0x04, LCONST_1 = 0x0a, LDC_W = 0x13;
 const ILOAD_0 = 0x1a, ALOAD_0 = 0x2a, ALOAD_2 = 0x2c, ISTORE_0 = 0x3b, ISTORE_2 = 0x3d, ISTORE_3 = 0x3e;
 const ASTORE_0 = 0x4b, ASTORE_1 = 0x4c, ASTORE_2 = 0x4d, POP = 0x57, DUP = 0x59, IDIV = 0x6c, IINC = 0x84;
@@ -179,6 +180,35 @@ describe('which subroutine a ret leaves', () => {
     ])).toEqual({ reason: 'recursive-jsr', at: 'again' });
   });
 
+  it('judges a jsr by the list it has when it is followed, in the order of the code going round', () => {
+    const S: Item[] = [L('s'), ASTORE_1, ICONST_0, J(IFEQ, 'b'), RET, 1];
+    // the branch out of the subroutine reaches the second call, and the first call's return reaches it before it is followed
+    expect(verdict([J(JSR, 's'), L('b'), J(JSR, 's'), RETURN, ...S])).toBe(true);
+    // it reaches the third call: the second call's return comes only when the ret is followed again, after the third call
+    expect(verdict([J(JSR, 's'), J(JSR, 's'), L('b'), J(JSR, 's'), RETURN, ...S])).toEqual({ reason: 'recursive-jsr', at: 'b' });
+    expect(verdict([J(JSR, 's'), L('b'), J(JSR, 's'), J(JSR, 's'), RETURN, ...S])).toBe(true);
+    // the call branched to is before the subroutine in the code and the path that clears it after: found cleared, going round
+    expect(verdict([J(GOTO, 'main'), L('b'), J(JSR, 's'), RETURN, ...S, L('main'), J(JSR, 's'), J(GOTO, 'b')])).toBe(true);
+    expect(verdict([J(GOTO, 'main'), L('b'), J(JSR, 's'), RETURN, ...S, L('main'), J(JSR, 's'), J(JSR, 's'), J(GOTO, 'b')])).toEqual({ reason: 'recursive-jsr', at: 'b' });
+    expect(verdict([J(GOTO, 'main'), ...S, L('main'), J(JSR, 's'), NOP, L('b'), J(JSR, 's'), RETURN])).toBe(true);
+    expect(verdict([J(GOTO, 'main'), ...S, L('main'), J(JSR, 's'), J(GOTO, 'c'), L('b'), J(JSR, 's'), RETURN, L('c'), J(GOTO, 'b')])).toEqual({ reason: 'recursive-jsr', at: 'b' });
+  });
+
+  it('refuses return addresses of two subroutines that meet on the stack, and makes them unusable in a local', () => {
+    const fork: Item[] = [ICONST_0, J(IFEQ, 'b'), J(JSR, 's1'), L('b'), J(JSR, 's2')];
+    expect(verdict([...fork, L('s1'), J(GOTO, 'x'), L('s2'), J(GOTO, 'x'), L('x'), POP, RETURN])).toEqual({ reason: 'stack-merge', at: 'x' });
+    expect(verdict([...fork, L('s1'), ASTORE_1, J(GOTO, 'x'), L('s2'), ASTORE_1, J(GOTO, 'x'), L('x'), RETURN])).toBe(true);
+    expect(verdict([...fork, L('s1'), ASTORE_1, J(GOTO, 'x'), L('s2'), ASTORE_1, J(GOTO, 'x'), L('x'), RET, 1])).toEqual({ reason: 'return-address', at: 'x' });
+    // two activations of one subroutine are one type
+    expect(verdict([ICONST_0, J(IFEQ, 'b'), J(JSR, 's'), L('b'), J(JSR, 's'), L('s'), POP, RETURN])).toBe(true);
+    // an address that is dead after its return is still its subroutine's: it meets another's as one in use would
+    expect(verdict([ICONST_0, J(IFEQ, 'b'), J(JSR, 's'), J(GOTO, 'x'), L('b'), J(JSR, 't'), L('x'), POP, RETURN, L('s'), DUP, ASTORE_1, RET, 1, L('t'), J(GOTO, 'x')])).toEqual({ reason: 'stack-merge', at: 'x' });
+    // a branch back to a subroutine's first instruction with another subroutine's address
+    expect(verdict([J(JSR, 's'), RETURN, L('s'), ASTORE_0, J(JSR, 't'), RETURN, L('t'), J(GOTO, 's')])).toEqual({ reason: 'stack-merge', at: 's' });
+    // two addresses of two subroutines swapped on the stack: each is still its own
+    expect(verdict([J(JSR, 's'), RETURN, L('s'), J(JSR, 't'), RETURN, L('t'), SWAP, ASTORE_1, ASTORE_2, RET, 1])).toBe(true);
+  });
+
   it('accepts a ret that leaves two levels, and the inner address is dead after it', () => {
     expect(verdict([J(JSR, 's1'), RETURN, L('s1'), ASTORE_0, J(JSR, 's2'), RET, 0, L('s2'), ASTORE_1, RET, 0])).toBe(true);
     // back in the caller of the outer subroutine, the inner one's address in local 1 returns nowhere
@@ -219,10 +249,39 @@ describe('which subroutine a ret leaves', () => {
     ])).toBe(true);
   });
 
-  it('refuses a subroutine with two ret instructions, and one that returns to calls from different subroutines', () => {
+  it('refuses a subroutine with two ret instructions', () => {
     expect(verdict([J(JSR, 's'), RETURN, L('s'), ASTORE_0, ICONST_0, J(IFEQ, 'b'), RET, 0, L('b'), RET, 0])).toMatchObject({ reason: 'subroutine' });
     expect(verdict([J(JSR, 's1'), RETURN, L('s1'), ASTORE_0, ICONST_0, J(IFNE, 'x'), J(JSR, 's2'), L('x'), RET, 0, L('s2'), ASTORE_1, RET, 0])).toMatchObject({ reason: 'subroutine' });
-    expect(verdict([J(JSR, 's'), J(JSR, 't'), RETURN, L('t'), ASTORE_2, J(JSR, 's'), RET, 2, L('s'), ASTORE_1, RET, 1])).toMatchObject({ reason: 'subroutine' });
+  });
+
+  it('keeps after a return only the subroutines the ret was still inside: an outer one the subroutine is also called without is left', () => {
+    // s is called from the method and from inside t: its ret is inside s alone, and after it t's address returns nowhere
+    expect(verdict([J(JSR, 's'), J(JSR, 't'), RETURN, L('t'), ASTORE_2, J(JSR, 's'), L('r'), RET, 2, L('s'), ASTORE_1, RET, 1])).toEqual({ reason: 'return-address', at: 'r' });
+    // t may still end by return, or return on a path that does not call s
+    expect(verdict([J(JSR, 's'), J(JSR, 't'), RETURN, L('t'), ASTORE_2, J(JSR, 's'), RETURN, L('s'), ASTORE_1, RET, 1])).toBe(true);
+    expect(verdict([J(JSR, 's'), J(JSR, 't'), RETURN, L('t'), ASTORE_2, ICONST_0, J(IFEQ, 'k'), J(JSR, 's'), RETURN, L('k'), RET, 2, L('s'), ASTORE_1, RET, 1])).toBe(true);
+    // called only from inside t, s leaves t in the list
+    expect(verdict([J(JSR, 't'), RETURN, L('t'), ASTORE_2, J(JSR, 's'), J(JSR, 's'), RET, 2, L('s'), ASTORE_1, RET, 1])).toBe(true);
+    // three levels and two: C is entered inside [A, B] and inside [A]; after its ret B is left and A is not
+    const abc = (b: Item[], a: Item[]): Item[] => [
+      J(JSR, 'A'), RETURN, L('A'), ASTORE_1, ICONST_0, J(IFEQ, 'viaB'), J(JSR, 'C'), ...a, L('viaB'), J(JSR, 'B'), L('ra'), RET, 1,
+      L('B'), ASTORE_2, J(JSR, 'C'), L('rb'), ...b, L('C'), ASTORE_3, RET, 3,
+    ];
+    expect(verdict(abc([RETURN], [J(GOTO, 'ra')]))).toBe(true);
+    expect(verdict(abc([RET, 2], [J(GOTO, 'ra')]))).toEqual({ reason: 'return-address', at: 'rb' });
+    // B may return through A's address, leaving both
+    expect(verdict(abc([RET, 1], [RETURN]))).toBe(true);
+  });
+
+  it('never meets two subroutines in opposite orders in two lists', () => {
+    // each of A and B calls the other on a path: whichever is entered first never has the other before it
+    const both = (first: string, second: string): Item[] => [
+      ICONST_0, J(IFEQ, 'via'), J(JSR, first), RETURN, L('via'), J(JSR, second), RETURN,
+      L('A'), ASTORE_1, ICONST_0, J(IFEQ, 'X'), J(JSR, 'B'), RETURN,
+      L('B'), ASTORE_2, ICONST_0, J(IFEQ, 'X'), J(JSR, 'A'), RETURN, L('X'), RETURN,
+    ];
+    expect(verdict(both('A', 'B'))).toBe(true);
+    expect(verdict(both('B', 'A'))).toBe(true);
   });
 
   it('answers jsr-version for jsr, jsr_w and ret from version 51, reached or not', () => {
@@ -288,13 +347,77 @@ describe('what a subroutine leaves alone keeps the caller\'s type', () => {
     ])).toBe(true);
   });
 
-  it('keeps an object not yet initialised in a local the subroutine leaves alone, and nowhere else', () => {
-    expect(verdict([NEW, C(['class', OBJ]), ASTORE_2, J(JSR, 's'), ALOAD_2, INVOKESPECIAL, objInit, RETURN, L('s'), ASTORE_1, RET, 1])).toBe(true);
-    // read by the subroutine, or initialised by it: unusable after
-    expect(verdict([NEW, C(['class', OBJ]), ASTORE_2, J(JSR, 's'), L('use'), ALOAD_2, INVOKESPECIAL, objInit, RETURN, L('s'), ASTORE_1, ALOAD_2, POP, RET, 1])).toEqual({ reason: 'wrong-type', at: 'use' });
-    expect(verdict([NEW, C(['class', OBJ]), ASTORE_2, J(JSR, 's'), L('use'), ALOAD_2, POP, RETURN, L('s'), ASTORE_1, ALOAD_2, INVOKESPECIAL, objInit, RET, 1])).toEqual({ reason: 'wrong-type', at: 'use' });
-    // on the stack at a jsr
-    expect(verdict([NEW, C(['class', OBJ]), L('j'), J(JSR, 's'), INVOKESPECIAL, objInit, RETURN, L('s'), ASTORE_1, RET, 1])).toEqual({ reason: 'uninitialised', at: 'j' });
+  it('hides the caller\'s objects not yet initialised from the subroutine, and gives back the ones it left alone', () => {
+    const NEWO: Item[] = [NEW, C(['class', OBJ])];
+    const init: Item[] = [INVOKESPECIAL, objInit];
+    expect(verdict([...NEWO, ASTORE_2, J(JSR, 's'), ALOAD_2, ...init, RETURN, L('s'), ASTORE_1, RET, 1])).toBe(true);
+    // the subroutine can neither read one nor call its constructor, on any path
+    expect(verdict([...NEWO, ASTORE_2, J(JSR, 's'), ALOAD_2, ...init, RETURN, L('s'), ASTORE_1, L('use'), ALOAD_2, POP, RET, 1])).toEqual({ reason: 'wrong-type', at: 'use' });
+    expect(verdict([...NEWO, ASTORE_2, J(JSR, 's'), ALOAD_2, POP, RETURN, L('s'), ASTORE_1, L('use'), ALOAD_2, ...init, RET, 1])).toEqual({ reason: 'wrong-type', at: 'use' });
+    expect(verdict([...NEWO, ASTORE_2, J(JSR, 's'), ALOAD_2, ...init, RETURN, L('s'), ASTORE_1, ICONST_0, J(IFEQ, 'r'), L('use'), ALOAD_2, POP, RETURN, L('r'), RET, 1])).toEqual({ reason: 'wrong-type', at: 'use' });
+    // so a constructor cannot run twice through a copy the subroutine did not touch
+    expect(verdict([...NEWO, DUP, ASTORE_2, ASTORE_3, J(JSR, 's'), ALOAD_3, ...init, RETURN, L('s'), ASTORE_1, L('use'), ALOAD_2, ...init, RET, 1])).toEqual({ reason: 'wrong-type', at: 'use' });
+    // an untouched local is the caller's own at each call: not yet initialised at one, initialised or another object at the next
+    expect(verdict([...NEWO, ASTORE_2, J(JSR, 's'), ALOAD_2, ...init, J(JSR, 's'), RETURN, L('s'), ASTORE_1, RET, 1])).toBe(true);
+    expect(verdict([...NEWO, ASTORE_2, J(JSR, 's'), ALOAD_2, ...init, ...NEWO, ASTORE_2, J(JSR, 's'), ALOAD_2, ...init, RETURN, L('s'), ASTORE_1, RET, 1])).toBe(true);
+    // one overwritten by the subroutine has the subroutine's type
+    expect(verdict([...NEWO, ASTORE_2, J(JSR, 's'), L('use'), ALOAD_2, ...init, RETURN, L('s'), ASTORE_1, ACONST_NULL, ASTORE_2, RET, 1])).toMatchObject({ reason: 'uninitialised' });
+  });
+
+  it('makes an object not yet initialised unusable on the stack across a jsr or a ret, and one the subroutine made after it', () => {
+    const NEWO: Item[] = [NEW, C(['class', OBJ])];
+    const init: Item[] = [INVOKESPECIAL, objInit];
+    expect(verdict([...NEWO, J(JSR, 's'), POP, RETURN, L('s'), ASTORE_1, RET, 1])).toBe(true);
+    expect(verdict([...NEWO, J(JSR, 's'), L('use'), ...init, RETURN, L('s'), ASTORE_1, RET, 1])).toEqual({ reason: 'wrong-type', at: 'use' });
+    expect(verdict([...NEWO, J(JSR, 's'), L('s'), POP, POP, RETURN])).toBe(true);
+    expect(verdict([...NEWO, J(JSR, 's'), L('s'), POP, L('use'), ...init, RETURN])).toEqual({ reason: 'wrong-type', at: 'use' });
+    expect(verdict([J(JSR, 's'), POP, RETURN, L('s'), ASTORE_1, ...NEWO, RET, 1])).toBe(true);
+    expect(verdict([J(JSR, 's'), L('use'), ...init, RETURN, L('s'), ASTORE_1, ...NEWO, RET, 1])).toEqual({ reason: 'wrong-type', at: 'use' });
+    expect(verdict([J(JSR, 's'), L('use'), ALOAD_2, ...init, RETURN, L('s'), ASTORE_1, ...NEWO, ASTORE_2, RET, 1])).toEqual({ reason: 'wrong-type', at: 'use' });
+    expect(verdict([J(JSR, 's'), RETURN, L('s'), ASTORE_1, ...NEWO, ASTORE_2, RET, 1])).toBe(true);
+    // made and initialised inside the subroutine, it is an object like any other after
+    expect(verdict([J(JSR, 's'), ALOAD_2, INVOKEVIRTUAL, C(['method', OBJ, 'hashCode', '()I']), POP, RETURN, L('s'), ASTORE_1, ...NEWO, DUP, ...init, ASTORE_2, RET, 1])).toBe(true);
+  });
+
+  it('lets a stack with an unusable slot stay as it is, at a leader and inside a block, and never change', () => {
+    const NEWO: Item[] = [NEW, C(['class', OBJ])];
+    const STRING: Item[] = [LDC_W, C(['string', 'x'])];
+    const S: Item[] = [L('s'), ASTORE_1, RET, 1];
+    // an unusable slot takes whatever meets it later; nothing takes an unusable slot later
+    expect(verdict([...NEWO, J(JSR, 's'), POP, ACONST_NULL, J(JSR, 's'), POP, RETURN, ...S])).toBe(true);
+    expect(verdict([...NEWO, J(JSR, 's'), POP, ICONST_0, J(JSR, 's'), POP, RETURN, ...S])).toBe(true);
+    expect(verdict([...NEWO, J(JSR, 's'), POP, ...NEWO, J(JSR, 's'), POP, RETURN, ...S])).toBe(true);
+    expect(verdict([ACONST_NULL, J(JSR, 's'), POP, ...NEWO, J(JSR, 's'), POP, RETURN, ...S])).toEqual({ reason: 'stack-merge', at: 's' });
+    // another slot of that stack widens at a leader: null, then a String
+    expect(verdict([ACONST_NULL, ...NEWO, J(JSR, 's'), POP, POP, ...STRING, ...NEWO, J(JSR, 's'), POP, POP, RETURN, ...S])).toEqual({ reason: 'stack-merge', at: 's' });
+    // a local widens and the stack does not
+    expect(verdict([ACONST_NULL, ASTORE_2, L('h'), ...NEWO, J(JSR, 's'), POP, ...STRING, ASTORE_2, J(GOTO, 'h'), ...S])).toBe(true);
+    // the subroutine loads that local over the unusable slot: the stack changes at the instruction after the load, inside a block
+    expect(verdict([ACONST_NULL, ASTORE_2, L('h'), ...NEWO, J(JSR, 's'), POP, ...STRING, ASTORE_2, J(GOTO, 'h'), L('s'), ASTORE_1, ALOAD_2, L('after'), POP, RET, 1])).toEqual({ reason: 'stack-merge', at: 'after' });
+    // the same load before the subroutine makes its own object: no unusable slot under it
+    expect(verdict([ACONST_NULL, ASTORE_2, J(JSR, 's'), POP, ...STRING, ASTORE_2, J(JSR, 's'), POP, RETURN, L('s'), ASTORE_1, ALOAD_2, POP, ...NEWO, RET, 1])).toBe(true);
+    // without a subroutine nothing changes: two objects not yet initialised that meet refuse, a widening slot inside a block does not
+    expect(verdict([ICONST_0, J(IFEQ, 'k'), ...NEWO, J(GOTO, 'c'), L('k'), ...NEWO, L('c'), POP, RETURN])).toEqual({ reason: 'stack-merge', at: 'c' });
+    expect(verdict([ACONST_NULL, ASTORE_2, L('h'), ICONST_0, ALOAD_2, POP, POP, ...STRING, ASTORE_2, J(GOTO, 'h')])).toBe(true);
+  });
+
+  it('keeps a copy of this the subroutine left alone as the call had it, unless a constructor call was made inside', () => {
+    const init = { name: '<init>', access: 0x0001, maxLocals: 4 };
+    const SUPER: Item[] = [INVOKESPECIAL, objInit];
+    const S: Item[] = [L('s'), ASTORE_1, RET, 1];
+    // one call is made with this perhaps initialised: after the other call it is not, as before it
+    expect(verdict([J(JSR, 's'), ICONST_0, J(IFEQ, 'k'), ALOAD_0, ...SUPER, L('k'), J(JSR, 's'), ACONST_NULL, ATHROW, ...S], init)).toBe(true);
+    // called before and after: whether the constructor call was made is the ret's frame's to say, and it cannot
+    expect(verdict([J(JSR, 's'), ALOAD_0, ...SUPER, J(JSR, 's'), L('r'), RETURN, ...S], init)).toEqual({ reason: 'constructor', at: 'r' });
+    // made inside through a copy, on every path or on one
+    expect(verdict([ALOAD_0, ASTORE_3, J(JSR, 's'), RETURN, L('s'), ASTORE_1, ALOAD_3, ...SUPER, RET, 1], init)).toBe(true);
+    expect(verdict([ALOAD_0, ASTORE_3, J(JSR, 's'), ALOAD_0, L('again'), ...SUPER, RETURN, L('s'), ASTORE_1, ALOAD_3, ...SUPER, RET, 1], init)).toEqual({ reason: 'uninitialised', at: 'again' });
+    expect(verdict([ALOAD_0, ASTORE_3, J(JSR, 's'), L('use'), ALOAD_0, ...SUPER, RETURN, L('s'), ASTORE_1, ICONST_0, J(IFEQ, 'r'), ALOAD_3, ...SUPER, L('r'), RET, 1], init)).toEqual({ reason: 'wrong-type', at: 'use' });
+    // made on one path of an inner subroutine: the outer one's caller cannot use its copy either
+    expect(verdict([
+      ALOAD_0, ASTORE_3, J(JSR, 't'), L('use'), ALOAD_0, ...SUPER, RETURN, L('t'), ASTORE_2, J(JSR, 's'), RET, 2,
+      L('s'), ASTORE_1, ICONST_0, J(IFEQ, 'r'), ALOAD_3, ...SUPER, L('r'), RET, 1,
+    ], init)).toEqual({ reason: 'wrong-type', at: 'use' });
   });
 
   it('follows a constructor\'s call of its superclass\'s into and past a subroutine', () => {
@@ -335,7 +458,7 @@ describe('the subroutine lists', () => {
   });
 
   it('merges two lists to the subroutines both hold in the same order, with either one\'s touched locals', () => {
-    const out = { changed: false, work: 0 };
+    const out = { changed: false, work: 0, inverted: false };
     const a = enterSubroutine(enterSubroutine(NO_SUBROUTINES, W, 10), W, 20);
     touchLocal(a, W, 1);
     const b = enterSubroutine(enterSubroutine(NO_SUBROUTINES, W, 10), W, 20);
@@ -355,18 +478,35 @@ describe('the subroutine lists', () => {
     // two orders: what is kept is in the order of both
     const ba = enterSubroutine(enterSubroutine(NO_SUBROUTINES, W, 20), W, 10);
     const ab = enterSubroutine(enterSubroutine(NO_SUBROUTINES, W, 10), W, 20);
+    expect(out.inverted).toBe(false);
     expect(mergeLists(ab, ba, W, out).length).toBe(W);
+    // and the merge says so, since which one is kept depends on which list came first: the flow refuses
+    expect(out.inverted).toBe(true);
+    mergeLists(enterSubroutine(enterSubroutine(enterSubroutine(NO_SUBROUTINES, W, 10), W, 20), W, 30), enterSubroutine(enterSubroutine(NO_SUBROUTINES, W, 10), W, 30), W, out);
+    expect(out.inverted).toBe(false);
   });
 
   it('gives the continuation of a ret the caller\'s list, with what the subroutine touched added to each level', () => {
+    const out = { changed: false, work: 0, inverted: false };
     const site = enterSubroutine(NO_SUBROUTINES, W, 10);
     touchLocal(site, W, 0);
     const inside = enterSubroutine(site, W, 20);
     touchLocal(inside, W, 5);
-    const after = leaveByRet(inside, site, W, 1);
+    const after = leaveByRet(inside, site, W, 1, out);
     expect([...after]).toEqual([10, 0b100001, 0]);
     expect([...site]).toEqual([10, 1, 0]);
-    expect(leaveByRet(enterSubroutine(NO_SUBROUTINES, W, 20), NO_SUBROUTINES, W, 0)).toBe(NO_SUBROUTINES);
+    expect(leaveByRet(enterSubroutine(NO_SUBROUTINES, W, 20), NO_SUBROUTINES, W, 0, out)).toBe(NO_SUBROUTINES);
+  });
+
+  it('keeps of the caller\'s list only the subroutines the ret\'s list holds before the one returned from', () => {
+    const out = { changed: false, work: 0, inverted: false };
+    const list = (...subs: number[]): Int32Array => subs.reduce<Int32Array>((l, sub) => enterSubroutine(l, W, sub), NO_SUBROUTINES);
+    // the subroutine at 30 was entered with [10, 20] here and with [10] elsewhere: its list is [10, 30]
+    expect([...leaveByRet(list(10, 30), list(10, 20), W, 1, out)]).toEqual([10, 0, 0]);
+    // 20 was dropped and entered again inside 30: it is after 30 in the ret's list, and no longer the caller's
+    expect([...leaveByRet(list(10, 30, 20), list(10, 20), W, 1, out)]).toEqual([10, 0, 0]);
+    expect(leaveByRet(list(30), list(10, 20), W, 0, out)).toBe(NO_SUBROUTINES);
+    expect([...leaveByRet(list(10, 20, 30), list(10, 20), W, 2, out)]).toEqual([10, 0, 0, 20, 0, 0]);
   });
 });
 
@@ -395,7 +535,7 @@ describe('the cost of subroutines', () => {
   });
 
   it('refuses a nest too deep for the budgets, having done no more work than the budget allows', () => {
-    for (const k of [100, 400, 3000]) {
+    for (const k of [200, 400, 3000]) {
       const r = verifyCodeCounted(nest(k), FACTS);
       expect(r.verdict, String(k)).toMatchObject(overBudget);
       expect(r.work, String(k)).toBeLessThan(WORK_BUDGET * 1.05);
@@ -403,16 +543,24 @@ describe('the cost of subroutines', () => {
   });
 
   it('pays for a subroutine\'s calls once each: twice the calls, about twice the work', () => {
-    const calls = (m: number): VerifyInput => {
+    const calls = (m: number, locals = 100): VerifyInput => {
       const items: Item[] = [];
       for (let i = 0; i < m; i++) items.push(J(JSR_W, 's'));
-      items.push(RETURN, L('s'), WIDE, 0x3a, 0, 99, ICONST_0, ISTORE_0, WIDE, RET, 0, 99);
-      return method(items, { maxLocals: 100, maxStack: 1 }).input;
+      items.push(RETURN, L('s'), WIDE, 0x3a, (locals - 1) >> 8, (locals - 1) & 255, ICONST_0, ISTORE_0, WIDE, RET, (locals - 1) >> 8, (locals - 1) & 255);
+      return method(items, { maxLocals: locals, maxStack: 1 }).input;
     };
     const [a, b] = [1000, 2000].map((m) => verifyCodeCounted(calls(m), FACTS));
     expect([a!.verdict.ok, b!.verdict.ok]).toEqual([true, true]);
     expect(b!.work / a!.work).toBeLessThan(2.2);
     expect(b!.work).toBeLessThan(2000 * 100 * 12);
+    // 5,000 calls in a frame of 400 locals fit the budget; 13,000 (all a method's code holds) do not, and stop at it
+    const many = verifyCodeCounted(calls(5000, 400), FACTS);
+    expect(many.verdict.ok).toBe(true);
+    expect(many.work).toBeLessThan(WORK_BUDGET);
+    const most = verifyCodeCounted(calls(13000, 400), FACTS);
+    expect(most.verdict).toMatchObject(overBudget);
+    expect(most.work).toBeLessThan(WORK_BUDGET * 1.05);
+    expect(verifyCodeCounted(calls(13000, 4), FACTS).verdict.ok).toBe(true);
   });
 
   it('counts nothing more for a method without subroutines', () => {

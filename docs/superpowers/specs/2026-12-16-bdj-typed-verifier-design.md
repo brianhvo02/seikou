@@ -372,20 +372,33 @@ it is leaving. A return address typed only by its subroutine does not prove it (
 earlier call from another site), and the specification's text leaves several cases open. So the verifier proves
 this invariant, and the rules below are what make it provable:
 
-> At an instruction whose list holds subroutine S, a slot typed "return address of S" holds the address after the
-> `jsr` that began the current activation of S.
+> At an instruction whose list holds subroutine S, a slot typed "usable return address of S" holds the address
+> after the last `jsr S` executed (S's activation), a local not marked in S's level holds the value it had when
+> that `jsr` ran, and of two subroutines of the list the first has the earlier activation.
 
 - A return address is typed by its subroutine (the `jsr`'s target). Only `jsr` makes one. `astore` may put it in a
-  local, the stack instructions may copy it, nothing may load it back from a local, and two different ones merge
-  to unusable.
+  local, the stack instructions may copy it, nothing may load it back from a local. Two of different subroutines
+  merge to unusable in a local and refuse the method on the stack, as any two types with nothing in common do.
 - `jsr S` with S already in the list is refused (no recursion, as the specification says). On entry to S, every
-  slot already typed as a return address of S becomes unusable: an earlier activation's address cannot survive
-  into this one.
-- `ret` through a local needs a return address of some S in the current list. Its successors are the instructions
-  after every `jsr S`; each takes the list that `jsr` had, its untouched locals from that `jsr`, the touched ones
-  and the stack from the `ret`. Every slot typed as a return address of S, or of a subroutine inside S in the
-  list, becomes unusable there. So an address is usable until its activation ends and never after: it cannot be
-  returned through twice.
+  slot already typed as a return address of S is dead: an earlier activation's address cannot survive into this
+  one. A dead address is still its subroutine's, as a type.
+- `ret` through a local needs a usable return address of some S in the current list. Its successors are the
+  instructions after every `jsr S` followed. Each takes, of that `jsr`'s list, the subroutines the `ret`'s list
+  still holds before S (one the `ret`'s list lost was abandoned inside S and may have been entered again, so the
+  `jsr`'s frame no longer speaks of its activation); the untouched locals from that `jsr`; the touched ones and
+  the stack from the `ret`. A return address stays usable there only for a subroutine of that list. So an
+  address is usable until its activation ends and never after: it cannot be returned through twice. A subroutine
+  called from inside another and from outside it therefore leaves the outer one's address dead after its `ret`:
+  the outer subroutine may end by `return`, a branch or an exception, and not by its own `ret` on that path.
+- An object made by `new` and not yet initialised is hidden from a subroutine: in the frame a `jsr` hands on,
+  every slot that holds one is unusable. After the return a local the subroutine did not touch has the caller's
+  type again, the object not yet initialised as before; a touched local or a stack slot holding one the
+  subroutine made is unusable. So every slot typed by one `new` still holds one object that no constructor has
+  run on, and a constructor cannot run twice through a copy the subroutine left alone, because the subroutine
+  could not run it once. `this` of a constructor is not hidden: a subroutine may make the constructor call on it,
+  the call is marked in every level of the list as a touched local is, and an untouched copy is initialised
+  after the return when the `ret`'s frame says the call was made on every path, as the call had it when no mark
+  says it was made on any, and unusable otherwise.
 - A `ret` that leaves several levels (through the address of an outer subroutine from inside an inner one) is
   allowed by the same rule: the invariant holds for the outer subroutine, and the inner ones' addresses die with
   it.
@@ -410,12 +423,21 @@ invariant proved, the interpreters need no test at `ret` for the proof to hold. 
 bitmap and the TypeScript interpreter gains it, as defence only (the author's call): the bitmap allows any address
 after any `jsr` and proves nothing itself.
 
-Three rules more are not needed by the proof; they are there because HotSpot was measured to refuse the shape, and
-accepting what it refuses is a bug: a subroutine has one `ret` instruction; a subroutine that has a `ret` is called
-from inside the same subroutines at every `jsr`; an object not yet initialised may not be on the stack at a `jsr` or
-`ret`, and one in a local the subroutine touched is unusable after it. A `jsr S` met with S in its list is judged on
-the lists the flow ends with, since a later path may drop S there (a subroutine called again after it was left by
-`goto`).
+Rules that are not needed by the proof are there because HotSpot was measured to behave so, and the verdict is
+to be HotSpot's wherever that can be proven safe:
+
+- A subroutine has one `ret` instruction.
+- The order instructions are followed in is HotSpot's: the first one whose frame changed at or after the
+  instruction following the last one executed, going round the code. A `jsr S` is judged recursive by the list it
+  has when it is followed, so the verdict depends on the order (measured: the same subroutine and calls are
+  accepted or refused by where the calls stand in the code). For the same reason a `jsr` does not give the
+  instruction after it a frame; the subroutine's `ret` is followed again and gives it.
+- A stack slot made unusable (an object not yet initialised, across a `jsr` or a `ret`) takes anything that meets
+  it later, and a stack holding one may not change at any instruction reached again: every slot must be covered
+  by the type it first had there (an interface type covers any object). HotSpot keeps a frame at every
+  instruction, so the rule is applied inside blocks too, for stacks with such a slot only; without one a change
+  inside a block can refuse nothing.
+- After a return, whether a constructor has called another constructor is what the `ret`'s frame says.
 
 When HotSpot accepts a shape these rules cannot prove, the anti-goal wins: the method is refused, and stage 1
 counts such methods among the 421 distinct ones. A difference in that direction is listed case by case in the
@@ -976,37 +998,70 @@ On 2026-12-16.
 
 - `verify/subroutines.ts` holds the lists; `flow.ts` the rules of 7.3, with the proof they rest on at its top.
   `verifyCode` answers `unsupported` only for a method over the work or frame budget.
-- The corpus grew from 236 to 272 cases (276 class files; HotSpot accepts 84): 28 subroutine probes and 8 on
-  stacks that meet with different types. 243 are compared (every family but `access`, `class` and `missing`) and
-  all agree, with **no case refused on purpose**: 156 refused with `VerifyError`, 79 accepted, 7 `ClassFormatError`
-  refused as `structure`, 1 accepted where HotSpot throws `IllegalAccessError`. No verdict recorded before changed.
+- The corpus is 408 cases (412 class files; HotSpot accepts 149): the first 28 subroutine probes and 8 on stacks
+  that meet with different types, then 136 more on return addresses, objects not yet initialised, constructors,
+  recursion, levels and unusable stack slots. 379 are compared (every family but `access`, `class` and `missing`)
+  and all agree, with **no case refused on purpose**: 224 refused with `VerifyError`, 144 accepted, 7
+  `ClassFormatError` refused as `structure`, 1 accepted where HotSpot throws `IllegalAccessError`, and 3 that
+  HotSpot answers with a plain `LinkageError` (below). No verdict recorded before changed.
 - What HotSpot 8 was measured to do, each a corpus case, where the specification's text does not decide:
-  - refuses a second `ret` instruction for one subroutine, and a subroutine with a `ret` called from inside
-    different subroutines; accepts the same without a `ret`;
+  - refuses a second `ret` instruction for one subroutine;
   - counts a read as touching a local;
-  - refuses an uninitialised object on the stack at a `jsr`, and one in a local the subroutine read; accepts one
-    in a local the subroutine leaves alone, and `this` of a constructor on the stack;
+  - hides the caller's objects not yet initialised from a subroutine: refuses a subroutine that reads one from a
+    local or calls its constructor, on any path; accepts one in a local the subroutine leaves alone, initialised
+    after the return, also when another call of the subroutine has another type there; accepts one on the stack
+    at a `jsr` or a `ret` that is only popped, and refuses its use. (An earlier entry here said HotSpot refuses
+    one on the stack at a `jsr`: that was a mis-measurement; it refuses the use.)
+  - refuses a constructor run on one object twice through a copy the subroutine left alone
+    (`new-twice-through-untouched-copy`): the rule that hides the object is what refuses it;
+  - refuses return addresses of two subroutines that meet on the stack, also when one is dead; accepts them in a
+    local (unusable there), and two activations of one subroutine on the stack;
   - lets a dead return address be popped or stored, and refuses a `ret` through it or through a copy;
+  - judges recursion by the order it follows instructions in (the `recursion-*` cases: the same subroutine with a
+    branch out to a call is accepted when the call stands before the next call in the code and refused when it
+    stands after);
+  - accepts a subroutine called from inside another and from outside it, and refuses the outer subroutine's own
+    `ret` after such a call (`two-levels-*`, `three-levels-and-two-*`);
   - accepts a subroutine called again after being left by `goto`, a `ret` across two levels, a call of a
     subroutine after another was left without a `ret`;
   - refuses stack slots of int and reference, int and float, long and two ints, two `new`s, a `new` and null
-    where paths meet, used or not; accepts two classes there as their superclass.
+    where paths meet, used or not; accepts two classes there as their superclass;
+  - with an unusable slot on the stack, accepts anything meeting that slot later and refuses any change of the
+    stack, at every instruction (`unusable-slot-*`);
+  - in a constructor, takes "has called another constructor" after a return from the `ret`'s frame alone
+    (`constructor-subroutine-before-and-after-super` is refused at its `return`).
+- A differential run against HotSpot (a scratch generator, not in the repository: programs over `jsr`, `ret`,
+  `astore`, `aload`, `iload`, `dup`, `swap`, `pop`, `ifeq`, `goto`, `athrow`, `new`, constructor calls and
+  handlers, loaded under `-Xverify:all` and linked, never run), over 105,000 class files in three runs, one of
+  them of constructors: 33,779 refused by both, 68,993 accepted by both, **none accepted here that HotSpot
+  refuses with `VerifyError`, none refused here that HotSpot accepts**. Every shape the earlier runs disagreed on
+  is a corpus case now.
+- `LinkageError: Illegal class file encountered` (2,228 of those class files, all accepted here): HotSpot's
+  verifier passed them and a later pass of its own, which only methods with a `jsr` get, did not. It follows code
+  no verifier reaches: a handler over code nothing reaches, the instructions after a `jsr` whose subroutine never
+  returns, a `jsr` as the last instruction. Measured: with every instruction our flow does not reach replaced by
+  `return`, and handlers over none of the reached code dropped, HotSpot accepts all 2,228. None is a wrong accept.
+  Three corpus cases hold the shapes; the comparison pins their ids.
 - The class library: 31,693 accepted, 0 refused, 427 skipped (90 classes that cannot link), no method unsupported;
-  the most work for one method is still 95,783 (the stricter stack merge and the new leaders moved nothing: the
-  library has no `jsr`).
-- The disc library (176 discs, 59,516 distinct classes, run from a scratch script that prints counts only): of
-  the **421 distinct methods with `jsr` or `ret`, 418 are accepted and none is refused by a subroutine rule**
-  (`return-address`, `recursive-jsr`, `subroutine`, `stack-merge`, `uninitialised`, `unsupported`: 0 each). The
-  other 3 are refused for reasons methods without subroutines are refused for too (1 `not-assignable`, 2
-  `handler-type`; they stay refused with reads not counted as touching, so no subroutine rule is behind them). Of
-  518,383 methods without, the stricter stack merge refuses none (`stack-merge`: 0). The most work for a method
-  with a subroutine is 280,537; for any method 852,363.
+  the most work for one method is 95,784: one more than before, because choosing the next leader to follow, now
+  a search going round the code, is counted (the library has no `jsr`; nothing else moved).
+- The disc library (176 discs, 59,516 distinct classes, run from a scratch script that prints counts only, each
+  class's names resolved against its own jar first): **all 421 distinct methods with `jsr` or `ret` are
+  accepted**, and all 518,383 without. (A first run resolved every name against a disc's jars in one fixed order
+  and refused 3 methods, 1 `not-assignable` and 2 `handler-type`: artefacts of a name with two definitions in one
+  disc's jars.) The most work for a method with a subroutine is 216,668; for any method 851,496.
 - Cost: a `jsr`, the instruction after it and a `ret` each keep a frame, and a return is worked out from two kept
   frames, so nested subroutines cost frames and not paths. A nest of k subroutines, each called twice from the one
-  outside it (2^k paths down), measured 1,634 units of work at k = 4, 10,218 at 8, 79,714 at 16, 844,917 at 32
-  and 9,593,752 at 64 (about k^3.4; 13 ms at 64); from 100 deep it is refused as `unsupported` at the work budget
-  (16,777,216 plus one step), and at 3,000 deep at the frame budget, each in under 12 ms.
-- Defence in depth, found by removing each rule and running the tests: the rule that an address is dead as a value
-  once its activation ended, and the rule that `ret` and `jsr` look for the subroutine in the list, each catch
-  what the other does; removing either alone changes no verdict of any test (only the refusal's wording). Both are
-  kept.
+  outside it (2^k paths down), measured 1,400 units of work at k = 4, 5,328 at 8, 22,834 at 16, 127,438 at 32,
+  758,979 at 64 and 5,069,908 at 128 (about k^2.7); from 200 deep it is refused as `unsupported` at the work
+  budget, and at 3,000 deep at the frame budget, each in under 20 ms. Many calls of one subroutine cost one
+  return each: 5,000 calls in a frame of 400 locals take 12.5 M units (18 ms), and 13,000, all a method's code
+  can hold, stop at the budget.
+- Each rule was removed in turn and the tests run: every removal fails a unit test or a corpus case, the hiding
+  of objects not yet initialised among them (an earlier entry here called a comparison at the return redundant;
+  it was not).
+- Owed elsewhere. The structural check (when it is wired in before the flow): a handler whose `handler_pc` is 0
+  over a range nothing reaches is accepted here and is a `ClassFormatError` in HotSpot ("Illegal exception table
+  handler"); and code nothing reaches that falls off the end of the method is refused here as `structure` where
+  HotSpot's verifier accepts it. The measurement stage: a disc class's names are to be resolved against its own
+  jar first, as above.

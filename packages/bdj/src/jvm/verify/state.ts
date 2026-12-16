@@ -62,16 +62,11 @@ export const T_DOUBLE2 = 6;
 export const T_NULL = 7;
 /** `this` in a constructor before the constructor of its class or superclass was called. */
 export const T_UNINIT_THIS = 8;
-/**
- * A return address whose activation has ended or was lost sight of: it may be moved and stored as any return
- * address may, and no ret may go through it.
- */
-export const T_DEAD_ADDRESS = 9;
-
 const TAG_MASK = 0x70000000;
 const TAG_CLASS = 0x10000000;
 const TAG_UNINIT = 0x20000000;
 const TAG_RETURN = 0x30000000;
+const TAG_DEAD = 0x40000000;
 const PAYLOAD_MASK = 0x0fffffff;
 
 /** The word of an object made by the `new` at `pc` and not yet initialised. */
@@ -82,10 +77,15 @@ export const returnWord = (pc: number): number => TAG_RETURN | pc;
 export const isClassWord = (w: number): boolean => (w & TAG_MASK) === TAG_CLASS;
 /** Whether `w` is an object made by `new` and not yet initialised. */
 export const isUninitWord = (w: number): boolean => (w & TAG_MASK) === TAG_UNINIT;
-/** Whether `w` is a return address a ret may still go through (T_DEAD_ADDRESS is not one). */
+/**
+ * The word of a return address of the subroutine that starts at `pc` whose activation has ended or was lost sight
+ * of: it may be moved and stored as any return address may, and no ret may go through it.
+ */
+export const deadWord = (pc: number): number => TAG_DEAD | pc;
+/** Whether `w` is a return address a ret may still go through (a dead one is not). */
 export const isReturnWord = (w: number): boolean => (w & TAG_MASK) === TAG_RETURN;
 /** Whether `w` is a return address, usable or dead: what astore takes beside a reference. */
-export const isAddressWord = (w: number): boolean => (w & TAG_MASK) === TAG_RETURN || w === T_DEAD_ADDRESS;
+export const isAddressWord = (w: number): boolean => (w & TAG_MASK) === TAG_RETURN || (w & TAG_MASK) === TAG_DEAD;
 /** A tagged word's payload: the class index, the pc of the `new`, or the subroutine's pc. */
 export const wordPayload = (w: number): number => w & PAYLOAD_MASK;
 
@@ -475,9 +475,9 @@ function mergeClasses(a: number, b: number, classes: ClassTable): number {
 /**
  * The type of a slot where a path that has `a` in it meets one that has `b` (4.10.2.2): the same type stays; null
  * and a class give the class; two classes give their nearest common superclass (arrays by component; Object when
- * either is an interface; the other class when one is opaque); two different return addresses, or one and a dead
- * one, give T_DEAD_ADDRESS (an address still, of no subroutine); anything else, two different uninitialised objects
- * included, gives T_TOP. When the answer needs a class that is not loaded,
+ * either is an interface; the other class when one is opaque); a return address of a subroutine and a dead one of
+ * the same subroutine give the dead one; anything else, return addresses of two subroutines and two different
+ * uninitialised objects included, gives T_TOP. When the answer needs a class that is not loaded,
  * `classes.needed` names it and the result means nothing; so it is when the facts gave a class that has not the
  * shape of one, and `classes.refused` says why.
  */
@@ -488,7 +488,7 @@ export function mergeWord(a: number, b: number, classes: ClassTable): number {
   if (aClass && bClass) return mergeClasses(a, b, classes);
   if (a === T_NULL && bClass) return b;
   if (b === T_NULL && aClass) return a;
-  if (isAddressWord(a) && isAddressWord(b)) return T_DEAD_ADDRESS;
+  if (isAddressWord(a) && isAddressWord(b) && ((a ^ b) & PAYLOAD_MASK) === 0) return TAG_DEAD | (a & PAYLOAD_MASK);
   return T_TOP;
 }
 

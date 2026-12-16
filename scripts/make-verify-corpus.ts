@@ -662,6 +662,205 @@ function cases(): CaseSpec[] {
       ]),
     );
   }
+  // subroutines again, each shape wrapped so that it is verified and never run: a branch always taken skips it
+  {
+    const never = (body: readonly Item[]): Item[] => [ICONST_1, J(IFNE, 'never'), ...body, L('never'), RETURN];
+    const sub = (id: string, body: readonly Item[], more: Extras = {}): void => add(one(id, 'subroutine', [45, 47, 49][list.length % 3]!, '()V', never(body), more));
+    const A = (n: number): number => ASTORE_0 + n;
+    const AL = (n: number): number => ALOAD_0 + n;
+    const IS = (n: number): number => ISTORE_0 + n;
+    const IL = (n: number): number => ILOAD_0 + n;
+    const NOP = 0x00;
+    const str: Item[] = [LDC_W, C(['string', 's'])];
+    const len: Item[] = [INVOKEVIRTUAL, C(['method', STR, 'length', '()I']), POP];
+    const hash: Item[] = [INVOKEVIRTUAL, hashCode, POP];
+    const init: Item[] = [INVOKESPECIAL, objInit];
+    const NEWO: Item[] = [NEW, C(['class', OBJ])];
+
+    // two return addresses where paths meet: on the stack they must be of one subroutine
+    sub('address-two-subroutines-meet-on-stack', [ICONST_0, J(IFEQ, 'b'), J(JSR, 's1'), L('b'), J(JSR, 's2'), L('s1'), J(GOTO, 'x'), L('s2'), J(GOTO, 'x'), L('x'), POP, RETURN]);
+    sub('address-two-subroutines-meet-in-local', [ICONST_0, J(IFEQ, 'b'), J(JSR, 's1'), L('b'), J(JSR, 's2'), L('s1'), A(1), J(GOTO, 'x'), L('s2'), A(1), J(GOTO, 'x'), L('x'), RETURN]);
+    sub('address-two-meet-in-local-then-overwritten', [ICONST_0, J(IFEQ, 'b'), J(JSR, 's1'), L('b'), J(JSR, 's2'), L('s1'), A(1), J(GOTO, 'x'), L('s2'), A(1), J(GOTO, 'x'), L('x'), ACONST_NULL, A(1), RETURN]);
+    sub('address-two-activations-meet-on-stack', [ICONST_0, J(IFEQ, 'b'), J(JSR, 's'), L('b'), J(JSR, 's'), L('s'), POP, RETURN]);
+    sub('address-meets-inner-subroutines-on-stack', [J(JSR, 's'), RETURN, L('s'), DUP, A(1), ICONST_0, J(IFEQ, 'x'), POP, J(JSR, 't'), L('x'), POP, RET, 1, L('t'), J(GOTO, 'x')]);
+    sub('address-after-return-meets-another-on-stack', [ICONST_0, J(IFEQ, 'b'), J(JSR, 's'), J(GOTO, 'x'), L('b'), J(JSR, 't'), L('x'), POP, RETURN, L('s'), DUP, A(1), RET, 1, L('t'), J(GOTO, 'x')]);
+    sub('address-loop-to-entry-with-another', [J(JSR, 's'), RETURN, L('s'), A(0), J(JSR, 't'), RETURN, L('t'), J(GOTO, 's')]);
+    sub('address-after-return-meets-own-on-stack', [ICONST_0, J(IFEQ, 'b'), J(JSR, 's'), J(GOTO, 'x'), L('b'), J(JSR, 's'), L('x'), POP, RETURN, L('s'), DUP, A(1), ICONST_0, J(IFEQ, 'x'), RET, 1]);
+    sub('address-swapped-ret-outer-then-inner', [J(JSR, 's'), L('x'), RET, 2, L('s'), J(JSR, 't'), RETURN, L('t'), SWAP, A(1), A(2), RET, 1]);
+    sub('address-swapped-ret-outer', [J(JSR, 's'), RETURN, L('s'), J(JSR, 't'), RETURN, L('t'), SWAP, A(1), A(2), RET, 1]);
+    sub('address-in-two-locals-two-rets', [J(JSR, 's'), J(JSR, 's'), RETURN, L('s'), DUP, A(1), A(2), ICONST_0, J(IFEQ, 'k'), RET, 1, L('k'), RET, 2]);
+    sub('ret-shared-by-two-subroutines', [J(JSR, 's1'), J(JSR, 's2'), RETURN, L('s1'), A(1), J(GOTO, 'r'), L('s2'), A(1), J(GOTO, 'r'), L('r'), RET, 1]);
+    sub('subroutine-entered-by-branch-too', [ICONST_0, J(IFEQ, 'j'), ACONST_NULL, A(1), J(GOTO, 'mid'), L('j'), J(JSR, 's'), RETURN, L('s'), A(1), L('mid'), RET, 1]);
+    sub('subroutine-fallen-into-rets', [J(JSR, 's'), L('s'), A(1), RET, 1]);
+    sub('subroutine-fallen-into-pops', [J(JSR, 's'), L('s'), POP, RETURN]);
+    sub('address-returned', [J(JSR, 's'), RETURN, L('s'), A(1), ICONST_0, J(IFEQ, 'r'), RETURN, L('r'), RET, 1]);
+    sub('address-compared-with-null', [J(JSR, 's'), RETURN, L('s'), J(IFNULL, 'k'), L('k'), RETURN]);
+    sub('address-copy-kept-while-inner-returns', [J(JSR, 's'), RETURN, L('s'), DUP, A(1), A(2), J(JSR, 't'), RET, 1, L('t'), A(3), RET, 3]);
+    sub('address-copy-inner-may-leave', [J(JSR, 's'), RETURN, L('s'), DUP, A(1), A(2), J(JSR, 't'), L('after'), RET, 2, L('t'), A(3), ICONST_0, J(IFEQ, 'k'), RET, 3, L('k'), RETURN]);
+    sub('ret-two-levels-then-outer-address', [J(JSR, 's1'), L('x'), RET, 1, L('s1'), A(1), J(JSR, 's2'), RETURN, L('s2'), A(2), RET, 1]);
+    sub('ret-two-levels-then-inner-address', [J(JSR, 's1'), L('x'), RET, 2, L('s1'), A(1), J(JSR, 's2'), RETURN, L('s2'), A(2), RET, 1]);
+    sub('ret-two-levels-local-touched-by-inner', [...str, A(0), J(JSR, 's1'), AL(0), ...len, RETURN, L('s1'), A(1), J(JSR, 's2'), RETURN, L('s2'), A(2), ICONST_0, IS(0), RET, 1]);
+
+    // what counts as touched
+    sub('touched-on-one-path', [...str, A(0), J(JSR, 's'), AL(0), ...len, RETURN, L('s'), A(1), ICONST_0, J(IFEQ, 'k'), ICONST_0, IS(0), L('k'), RET, 1]);
+    sub('untouched-two-types-two-calls', [...str, A(0), J(JSR, 's'), AL(0), ...len, ICONST_0, IS(0), J(JSR, 's'), IL(0), POP, RETURN, L('s'), A(1), RET, 1]);
+    sub('touched-by-inner-subroutine', [...str, A(0), J(JSR, 's'), AL(0), ...len, RETURN, L('s'), A(1), J(JSR, 't'), RET, 1, L('t'), A(2), ICONST_0, IS(0), RET, 2]);
+    sub('touched-in-handler', [...str, A(0), J(JSR, 's'), AL(0), ...len, RETURN, L('s'), A(1), L('a'), ...throwing, L('e'), J(GOTO, 'r'), L('h'), POP, ICONST_0, IS(0), L('r'), RET, 1], { handlers: [['a', 'e', 'h', null]] });
+    sub('touched-in-range-ret-from-handler', [...str, A(0), J(JSR, 's'), AL(0), ...len, RETURN, L('s'), A(1), L('a'), ICONST_0, IS(0), ...throwing, L('e'), RETURN, L('h'), POP, RET, 1], { handlers: [['a', 'e', 'h', null]] });
+    sub('touched-last-in-range-ret-from-handler', [...str, A(0), J(JSR, 's'), AL(0), ...len, RETURN, L('s'), A(1), L('a'), ...throwing, ICONST_0, IS(0), L('e'), RETURN, L('h'), POP, RET, 1], { handlers: [['a', 'e', 'h', null]] });
+    sub('touched-by-inner-left-by-goto', [...str, A(0), J(JSR, 't'), AL(0), ...len, RETURN, L('t'), A(2), J(JSR, 's'), L('cont'), RET, 2, L('s'), A(1), ICONST_0, IS(0), J(GOTO, 'cont')]);
+    sub('untouched-inner-left-by-goto', [...str, A(0), J(JSR, 't'), AL(0), ...len, RETURN, L('t'), A(2), J(JSR, 's'), L('cont'), RET, 2, L('s'), A(1), J(GOTO, 'cont')]);
+    sub('touched-in-inner-handler-to-outer-ret', [...str, A(0), J(JSR, 't'), AL(0), ...len, RETURN, L('t'), A(2), J(JSR, 's'), L('r'), RET, 2, L('s'), A(1), L('a'), ICONST_0, IS(0), ...throwing, L('e'), RETURN, L('h'), POP, J(GOTO, 'r')], { handlers: [['a', 'e', 'h', null]] });
+    sub('untouched-inner-handler-to-outer-ret', [...str, A(0), J(JSR, 't'), AL(0), ...len, RETURN, L('t'), A(2), J(JSR, 's'), L('r'), RET, 2, L('s'), A(1), L('a'), ...throwing, L('e'), RETURN, L('h'), POP, J(GOTO, 'r')], { handlers: [['a', 'e', 'h', null]] });
+    sub('read-only-two-types', [...str, A(0), J(JSR, 's'), AL(0), ...len, ACONST_NULL, A(0), J(JSR, 's'), RETURN, L('s'), A(1), AL(0), POP, RET, 1]);
+    sub('touched-by-iinc-on-one-path', [ICONST_0, IS(0), J(JSR, 's'), ...str, A(0), J(JSR, 's'), RETURN, L('s'), A(1), ICONST_0, J(IFEQ, 'k'), IINC, 0, 1, L('k'), RET, 1]);
+    sub('long-second-half-under-address', [LCONST_1, LSTORE_0, J(JSR, 's'), LLOAD_0, POP2, RETURN, L('s'), A(1), RET, 1]);
+    sub('long-first-half-under-address', [LCONST_1, LSTORE_1, J(JSR, 's'), LLOAD_1, POP2, RETURN, L('s'), A(1), RET, 1]);
+    sub('long-untouched', [LCONST_1, LSTORE_0 + 2, J(JSR, 's'), LLOAD_0 + 2, POP2, RETURN, L('s'), A(1), RET, 1]);
+    sub('address-under-long', [J(JSR, 's'), RETURN, L('s'), A(1), LCONST_1, LSTORE_0, L('r'), RET, 1]);
+
+    // objects not yet initialised around a subroutine
+    sub('new-twice-through-untouched-copy', [...NEWO, DUP, A(2), A(3), J(JSR, 's'), AL(3), ...init, RETURN, L('s'), A(1), AL(2), ...init, RET, 1]);
+    sub('new-used-through-untouched-copy', [...NEWO, DUP, A(2), A(3), J(JSR, 's'), AL(3), ...hash, RETURN, L('s'), A(1), AL(2), ...init, RET, 1]);
+    sub('new-read-by-subroutine-leaving-path', [...NEWO, A(2), J(JSR, 's'), AL(2), ...init, RETURN, L('s'), A(1), ICONST_0, J(IFEQ, 'r'), AL(2), POP, RETURN, L('r'), RET, 1]);
+    sub('new-written-by-subroutine-leaving-path', [...NEWO, A(2), J(JSR, 's'), AL(2), ...init, RETURN, L('s'), A(1), ICONST_0, J(IFEQ, 'r'), ICONST_0, IS(2), RETURN, L('r'), RET, 1]);
+    sub('new-read-after-ret-branch', [...NEWO, A(2), J(JSR, 's'), AL(2), ...init, RETURN, L('s'), A(1), ICONST_0, J(IFEQ, 'r'), J(GOTO, 'q'), L('r'), RET, 1, L('q'), AL(2), POP, RETURN]);
+    {
+      const loop = (inSub: readonly Item[], make: readonly Item[] = NEWO, use: readonly Item[] = [AL(2), ...init]): Item[] => [
+        ICONST_0, IS(0), L('n'), ...make, A(2), IL(0), J(IFNE, 'fin'), J(JSR, 's'), L('fin'), ...use, RETURN,
+        L('s'), A(1), IINC, 0, 1, ICONST_0, J(IFEQ, 'r'), ...inSub, J(GOTO, 'n'), L('r'), RET, 1,
+      ];
+      sub('new-site-looped-from-subroutine-copied', loop([AL(2), A(3)]));
+      sub('new-site-looped-from-subroutine-read', loop([AL(2), POP]));
+      sub('new-site-looped-from-subroutine', loop([]));
+      sub('string-site-looped-from-subroutine-copied', loop([AL(2), A(3)], str, [AL(2), ...len]));
+    }
+    sub('new-on-stack-at-jsr-popped', [...NEWO, J(JSR, 's'), POP, RETURN, L('s'), A(1), RET, 1]);
+    // the slot such an object leaves is unusable: it covers whatever meets it later, and no stack that holds one
+    // may change, at any instruction
+    sub('unusable-slot-then-null', [...NEWO, J(JSR, 's'), POP, ACONST_NULL, J(JSR, 's'), POP, RETURN, L('s'), A(1), RET, 1]);
+    sub('unusable-slot-then-int', [...NEWO, J(JSR, 's'), POP, ICONST_0, J(JSR, 's'), POP, RETURN, L('s'), A(1), RET, 1]);
+    sub('unusable-slot-then-another', [...NEWO, J(JSR, 's'), POP, ...NEWO, J(JSR, 's'), POP, RETURN, L('s'), A(1), RET, 1]);
+    sub('null-then-unusable-slot', [ACONST_NULL, J(JSR, 's'), POP, ...NEWO, J(JSR, 's'), POP, RETURN, L('s'), A(1), RET, 1]);
+    sub('unusable-slot-over-one-that-widens', [ACONST_NULL, ...NEWO, J(JSR, 's'), POP, POP, ...str, ...NEWO, J(JSR, 's'), POP, POP, RETURN, L('s'), A(1), RET, 1]);
+    sub('unusable-slot-over-one-that-widens-no-ret', [ICONST_0, J(IFEQ, 'k'), ACONST_NULL, ...NEWO, J(JSR, 's'), L('k'), ...str, ...NEWO, J(JSR, 's'), L('s'), POP, POP, POP, RETURN]);
+    sub('unusable-slot-local-widens-no-ret', [ICONST_0, J(IFEQ, 'k'), ACONST_NULL, A(2), ...NEWO, J(JSR, 's'), L('k'), ...str, A(2), ...NEWO, J(JSR, 's'), L('s'), POP, POP, RETURN]);
+    sub('unusable-slot-under-load-that-widens', [ACONST_NULL, A(2), L('h'), ...NEWO, J(JSR, 's'), POP, ...str, A(2), J(GOTO, 'h'), L('s'), A(1), AL(2), POP, RET, 1]);
+    sub('unusable-slot-untouched-local-widens', [ACONST_NULL, A(2), L('h'), ...NEWO, J(JSR, 's'), POP, ...str, A(2), J(GOTO, 'h'), L('s'), A(1), RET, 1]);
+    sub('unusable-slot-made-after-load-that-widens', [ACONST_NULL, A(2), J(JSR, 's'), POP, ...str, A(2), J(JSR, 's'), POP, RETURN, L('s'), A(1), AL(2), POP, ...NEWO, RET, 1]);
+    // under an unusable slot a slot may still take what its first type covers: an interface type covers any object
+    {
+      const iface = (name: string): Item[] => [ACONST_NULL, CHECKCAST, C(['class', name])];
+      const again = (first: readonly Item[], next: readonly Item[]): Item[] => [...first, L('h'), ...NEWO, J(JSR, 's'), L('s'), POP, POP, POP, ...next, J(GOTO, 'h')];
+      sub('unusable-slot-over-interface-then-string', again(iface('java/lang/Runnable'), str));
+      sub('unusable-slot-over-interface-then-interface', again(iface('java/lang/Runnable'), iface('java/lang/CharSequence')));
+      sub('unusable-slot-over-string-then-interface', again(str, iface('java/lang/Runnable')));
+      sub('unusable-slot-over-object-then-string', again(iface(OBJ), str));
+      sub('unusable-slot-over-string-then-null', again(str, [ACONST_NULL]));
+    }
+    sub('unusable-slot-handler-widens-under', [ACONST_NULL, L('h'), ...NEWO, J(JSR, 's'), RETURN, L('s'), A(1), L('a'), NOP, L('b'), RET, 1], { handlers: [['a', 'b', 'h', null]] });
+    sub('unusable-slot-meets-null-after-return', [ICONST_0, J(IFEQ, 'k'), ...str, ...NEWO, J(JSR, 's'), L('c'), POP, POP, RETURN, L('k'), ...str, ACONST_NULL, J(GOTO, 'c'), L('s'), A(1), RET, 1]);
+    sub('unusable-slots-meet-after-returns', [ICONST_0, J(IFEQ, 'k'), J(JSR, 's'), L('c'), POP, RETURN, L('k'), J(JSR, 's'), J(GOTO, 'c'), L('s'), A(1), ...NEWO, RET, 1]);
+    sub('without-subroutine-two-objects-not-initialised-meet', [ICONST_0, J(IFEQ, 'k'), ...NEWO, J(GOTO, 'c'), L('k'), ...NEWO, L('c'), POP, RETURN]);
+    sub('new-on-stack-at-jsr-no-ret-popped', [...NEWO, J(JSR, 's'), L('s'), POP, POP, RETURN]);
+    sub('new-on-stack-at-jsr-no-ret-initialised', [...NEWO, J(JSR, 's'), L('s'), POP, ...init, RETURN]);
+    sub('new-on-stack-at-ret-popped', [J(JSR, 's'), POP, RETURN, L('s'), A(1), ...NEWO, RET, 1]);
+    sub('new-on-stack-at-ret-initialised', [J(JSR, 's'), ...init, RETURN, L('s'), A(1), ...NEWO, RET, 1]);
+    sub('new-in-local-by-subroutine-initialised-after', [J(JSR, 's'), AL(2), ...init, RETURN, L('s'), A(1), ...NEWO, A(2), RET, 1]);
+    sub('new-in-local-by-subroutine-unused', [J(JSR, 's'), RETURN, L('s'), A(1), ...NEWO, A(2), RET, 1]);
+    sub('new-untouched-at-one-call-initialised-at-next', [...NEWO, A(2), J(JSR, 's'), AL(2), ...init, J(JSR, 's'), RETURN, L('s'), A(1), RET, 1]);
+    sub('new-two-sites-through-one-subroutine', [...NEWO, A(2), J(JSR, 's'), AL(2), ...init, ...NEWO, A(2), J(JSR, 's'), AL(2), ...init, RETURN, L('s'), A(1), RET, 1]);
+    sub('new-untouched-at-one-call-null-at-next', [...NEWO, A(2), J(JSR, 's'), AL(2), ...init, ACONST_NULL, A(2), J(JSR, 's'), RETURN, L('s'), A(1), RET, 1]);
+    sub('new-in-subroutine-second-call-initialises-first', [J(JSR, 's'), J(JSR, 's'), RETURN, L('s'), A(1), ICONST_0, J(IFEQ, 'k'), ...NEWO, A(2), RET, 1, L('k'), AL(2), ...init, J(GOTO, 'k2'), L('k2'), RETURN]);
+    sub('new-in-subroutine-kept-over-loop', [J(JSR, 's'), RETURN, L('s'), A(1), ICONST_0, IS(0), ...NEWO, A(2), L('loop'), IINC, 0, 1, IL(0), J(IFEQ, 'loop'), AL(2), ...init, RET, 1]);
+    sub('new-untouched-over-two-calls', [...NEWO, A(2), J(JSR, 's'), J(JSR, 's'), AL(2), ...init, RETURN, L('s'), A(1), RET, 1]);
+    sub('new-untouched-over-call-in-loop', [ICONST_0, IS(0), ...NEWO, A(2), L('top'), J(JSR, 's'), IINC, 0, 1, IL(0), J(IFEQ, 'top'), AL(2), ...init, RETURN, L('s'), A(1), RET, 1]);
+    sub('new-before-call-in-loop', [ICONST_0, IS(0), L('top'), ...NEWO, A(2), J(JSR, 's'), IINC, 0, 1, IL(0), J(IFEQ, 'top'), AL(2), ...init, RETURN, L('s'), A(1), RET, 1]);
+    add(
+      // the subroutine leaves `this` alone, and one of its calls is made with `this` perhaps initialised already
+      initCase('constructor-subroutine-called-again-perhaps-after-super', 45, [J(JSR, 's'), ICONST_0, J(IFEQ, 'k'), AL(0), ...init, L('k'), J(JSR, 's'), ACONST_NULL, ATHROW, L('s'), A(1), RET, 1], {}, 2),
+      initCase('constructor-subroutine-before-and-after-super-then-use', 47, [J(JSR, 's'), AL(0), ...init, J(JSR, 's'), AL(0), POP, RETURN, L('s'), A(1), RET, 1], {}, 2),
+      initCase('constructor-super-through-copy-in-subroutine-on-one-path', 49, [AL(0), A(3), J(JSR, 's'), AL(0), ...init, RETURN, L('s'), A(1), ICONST_0, J(IFEQ, 'r'), AL(3), ...init, L('r'), RET, 1], {}, 4),
+      initCase('constructor-super-through-copy-in-subroutine', 45, [AL(0), A(3), J(JSR, 's'), RETURN, L('s'), A(1), AL(3), ...init, RET, 1], {}, 4),
+      initCase('constructor-super-through-copy-in-subroutine-then-again', 47, [AL(0), A(3), J(JSR, 's'), AL(0), ...init, RETURN, L('s'), A(1), AL(3), ...init, RET, 1], {}, 4),
+      initCase('constructor-super-in-inner-subroutine-on-one-path', 49, [AL(0), A(3), J(JSR, 't'), AL(0), ...init, RETURN, L('t'), A(2), J(JSR, 's'), RET, 2, L('s'), A(1), ICONST_0, J(IFEQ, 'r'), AL(3), ...init, L('r'), RET, 1], {}, 4),
+      initCase('constructor-this-on-stack-at-two-calls', 45, [AL(0), J(JSR, 's'), ...init, AL(0), J(JSR, 's'), POP, RETURN, L('s'), A(1), RET, 1], {}, 2),
+      initCase('constructor-super-in-subroutine-called-twice', 47, [J(JSR, 's'), J(JSR, 's'), RETURN, L('s'), A(1), AL(0), ...init, RET, 1], {}, 2),
+      initCase('constructor-super-in-subroutine-on-one-path', 49, [J(JSR, 's'), RETURN, L('s'), A(1), ICONST_0, J(IFEQ, 'k'), AL(0), ...init, L('k'), RET, 1], {}, 2),
+      initCase('constructor-super-in-subroutine-and-through-copy', 45, [AL(0), A(2), J(JSR, 's'), AL(2), ...init, RETURN, L('s'), A(1), AL(0), ...init, RET, 1], {}, 3),
+      initCase('constructor-super-in-subroutine-copy-used-after', 47, [AL(0), A(2), J(JSR, 's'), AL(2), ...hash, RETURN, L('s'), A(1), AL(0), ...init, RET, 1], {}, 3),
+      initCase('constructor-subroutine-before-and-after-super', 49, [J(JSR, 's'), AL(0), ...init, J(JSR, 's'), AL(0), ...hash, RETURN, L('s'), A(1), RET, 1], {}, 2),
+      initCase('constructor-this-read-by-subroutine-then-super', 45, [J(JSR, 's'), AL(0), ...init, RETURN, L('s'), A(1), AL(0), POP, RET, 1], {}, 2),
+      initCase('constructor-this-copied-by-subroutine-then-super', 47, [J(JSR, 's'), AL(2), ...init, RETURN, L('s'), A(1), AL(0), A(2), RET, 1], {}, 3),
+    );
+
+    // a jsr of a subroutine met while its own subroutine is still in the list
+    {
+      const S: Item[] = [L('s'), A(1), ICONST_0, J(IFEQ, 'b'), RET, 1];
+      sub('recursion-third-call-branched-to', [J(JSR, 's'), J(JSR, 's'), L('b'), J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-second-call-branched-to', [J(JSR, 's'), L('b'), J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-second-call-after-nop-branched-to', [J(JSR, 's'), L('b'), NOP, J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-middle-call-branched-to', [J(JSR, 's'), L('b'), J(JSR, 's'), J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-first-call-branched-to', [L('b'), J(JSR, 's'), J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-call-in-loop-then-branched-to', [L('top'), J(JSR, 's'), ICONST_0, J(IFEQ, 'top'), L('b'), J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-loop-two-calls-then-branched-to', [L('top'), J(JSR, 's'), ICONST_0, J(IFEQ, 'top'), J(JSR, 's'), L('b'), J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-loops-then-branched-to', [L('top'), J(JSR, 's'), ICONST_0, J(IFEQ, 'top'), L('m'), ICONST_0, J(IFEQ, 'top'), ICONST_0, J(IFEQ, 'm'), J(JSR, 's'), L('b'), J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-one-loop-then-branched-to', [L('top'), J(JSR, 's'), L('m'), ICONST_0, J(IFEQ, 'top'), ICONST_0, J(IFEQ, 'm'), J(JSR, 's'), L('b'), J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-two-branches-then-branched-to', [L('top'), J(JSR, 's'), ICONST_0, J(IFEQ, 'top'), ICONST_0, J(IFEQ, 'top'), J(JSR, 's'), L('b'), J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-subroutine-first-three-calls', [J(GOTO, 'main'), ...S, L('main'), J(JSR, 's'), J(JSR, 's'), L('b'), J(JSR, 's'), RETURN]);
+      sub('recursion-subroutine-first-two-calls', [J(GOTO, 'main'), ...S, L('main'), J(JSR, 's'), L('b'), J(JSR, 's'), RETURN]);
+      sub('recursion-target-low-reached-by-goto-after-call', [J(GOTO, 'main'), L('b'), J(JSR, 's'), RETURN, ...S, L('main'), J(JSR, 's'), J(GOTO, 'b')]);
+      sub('recursion-target-low-reached-after-two-calls', [J(GOTO, 'main'), L('b'), J(JSR, 's'), RETURN, ...S, L('main'), J(JSR, 's'), J(JSR, 's'), J(GOTO, 'b')]);
+      sub('recursion-subroutine-first-call-then-nop', [J(GOTO, 'main'), ...S, L('main'), J(JSR, 's'), NOP, L('b'), J(JSR, 's'), RETURN]);
+      sub('recursion-subroutine-first-call-goto-around', [J(GOTO, 'main'), ...S, L('main'), J(JSR, 's'), J(GOTO, 'c'), L('b'), J(JSR, 's'), RETURN, L('c'), J(GOTO, 'b')]);
+      sub('recursion-branch-back-to-only-call', [L('top'), J(JSR, 's'), RETURN, L('s'), A(1), ICONST_0, J(IFEQ, 'top'), RET, 1]);
+      sub('recursion-branch-to-other-call-only', [ICONST_0, J(IFEQ, 'b'), J(JSR, 's'), RETURN, L('b'), J(JSR, 's'), RETURN, ...S]);
+      sub('recursion-branch-to-call-inside-outer', [J(JSR, 't'), RETURN, L('t'), A(2), J(JSR, 's'), L('b'), J(JSR, 's'), RET, 2, ...S]);
+      sub('recursion-self-call', [J(JSR, 's'), RETURN, L('s'), POP, J(JSR, 's'), RETURN]);
+      sub('recursion-through-handler-inside', [J(JSR, 's'), RETURN, L('s'), A(1), L('a'), ...throwing, L('e'), RET, 1, L('h'), POP, J(JSR, 's'), RETURN], { handlers: [['a', 'e', 'h', null]] });
+      sub('recursion-through-handler-across', [L('a0'), J(JSR, 's'), RETURN, L('s'), A(1), ...throwing, L('e'), RET, 1, L('h'), POP, J(JSR, 's'), RETURN], { handlers: [['a0', 'e', 'h', null]] });
+      sub('handler-across-calls-another-then-old-address', [L('a0'), J(JSR, 's'), RETURN, L('s'), A(1), ...throwing, L('e'), RET, 1, L('h'), POP, J(JSR, 's2'), RETURN, L('s2'), A(2), L('r'), RET, 1], { handlers: [['a0', 'e', 'h', null]] });
+    }
+
+    // a subroutine called from inside different subroutines
+    sub('two-levels-outer-leaves-by-return', [J(JSR, 's'), J(JSR, 't'), RETURN, L('t'), A(2), J(JSR, 's'), RETURN, L('s'), A(1), RET, 1]);
+    sub('two-levels-outer-pops-its-address', [J(JSR, 's'), J(JSR, 't'), RETURN, L('t'), POP, J(JSR, 's'), RETURN, L('s'), A(1), RET, 1]);
+    sub('two-levels-outer-rets-on-another-path', [J(JSR, 's'), J(JSR, 't'), RETURN, L('t'), A(2), ICONST_0, J(IFEQ, 'k'), J(JSR, 's'), RETURN, L('k'), RET, 2, L('s'), A(1), RET, 1]);
+    sub('two-levels-same-local-for-both-addresses', [J(JSR, 's'), J(JSR, 't'), RETURN, L('t'), A(1), J(JSR, 's'), RETURN, L('s'), A(1), RET, 1]);
+    sub('two-levels-outer-address-on-stack', [J(JSR, 's'), J(JSR, 't'), RETURN, L('t'), J(JSR, 's'), A(2), RET, 2, L('s'), A(1), RET, 1]);
+    sub('two-levels-outer-called-first', [J(JSR, 't'), J(JSR, 's'), RETURN, L('t'), A(2), J(JSR, 's'), RET, 2, L('s'), A(1), RET, 1]);
+    {
+      const abc = (afterC: readonly Item[], afterB: readonly Item[], b: readonly Item[], c: readonly Item[]): Item[] => [
+        J(JSR, 'A'), RETURN, L('A'), A(1), ICONST_0, J(IFEQ, 'viaB'), J(JSR, 'C'), ...afterC, L('viaB'), J(JSR, 'B'), ...afterB,
+        L('B'), A(2), J(JSR, 'C'), ...b, L('C'), A(3), ...c,
+      ];
+      sub('three-levels-and-two-all-ret', abc([J(GOTO, 'ra')], [L('ra'), RET, 1], [RET, 2], [RET, 3]));
+      sub('three-levels-and-two-middle-rets', abc([RETURN], [RETURN], [RET, 2], [RET, 3]));
+      sub('three-levels-and-two-inner-rets-outer', abc([RETURN], [RETURN], [RETURN], [RET, 1]));
+      sub('three-levels-and-two-inner-rets-middle', abc([RETURN], [RETURN], [RETURN], [RET, 2]));
+      sub('three-levels-and-two-inner-rets', abc([RETURN], [RETURN], [RETURN], [RET, 3]));
+    }
+    sub('lists-in-opposite-orders', [ICONST_0, J(IFEQ, 'viaB'), J(JSR, 'A'), RETURN, L('viaB'), J(JSR, 'B'), RETURN,
+      L('A'), A(1), ICONST_0, J(IFEQ, 'X'), J(JSR, 'B'), RETURN,
+      L('B'), A(2), ICONST_0, J(IFEQ, 'X'), J(JSR, 'A'), RETURN, L('X'), RETURN]);
+    sub('lists-in-opposite-orders-other-first', [ICONST_0, J(IFEQ, 'viaB'), J(JSR, 'B'), RETURN, L('viaB'), J(JSR, 'A'), RETURN,
+      L('B'), A(2), ICONST_0, J(IFEQ, 'X'), J(JSR, 'A'), RETURN,
+      L('A'), A(1), ICONST_0, J(IFEQ, 'X'), J(JSR, 'B'), RETURN, L('X'), RETURN]);
+    sub('subroutine-entered-with-and-without-jsr-rets', [ICONST_0, J(IFEQ, 'd'), J(JSR, 'A'), RETURN, L('d'), ACONST_NULL, L('A'), A(1), L('r'), RET, 1]);
+    sub('ret-to-call-whose-subroutine-was-forgotten', [...str, A(0), J(JSR, 'A'), RETURN,
+      L('A'), A(1), ICONST_0, J(IFEQ, 'viaB'), J(JSR, 'C'), RET, 1, L('viaB'), J(JSR, 'B'), AL(0), ...len, J(GOTO, 'viaB2'), L('viaB2'), RETURN,
+      L('B'), A(2), J(JSR, 'C'), ICONST_0, IS(0), L('rb'), RET, 2, L('C'), A(3), RET, 3]);
+    // code nothing reaches in a method with a jsr: HotSpot's verifier passes each of these and a later pass of its own
+    // (LinkageError, "Illegal class file encountered") does not. A jsr that is the last instruction; a handler over
+    // code nothing reaches, which calls a subroutine and falls into it; what follows a jsr whose subroutine never returns
+    add(
+      one('jsr-unreached-major-49', 'subroutine', 49, '()V', [RETURN, L('x'), J(JSR, 'x')]),
+      one('unreached-handler-falls-into-subroutine', 'subroutine', 47, '()V', [J(JSR, 's'), RETURN, NOP, NOP, NOP, L('a'), NOP, NOP, L('b'), J(JSR, 's'), NOP, L('s'), A(3), RET, 3], { handlers: [['a', 'b', 'a', null]] }),
+      one('unreached-after-jsr-that-never-returns', 'subroutine', 45, '()V', [
+        NOP, J(JSR, 't'), J(JSR, 's'), NOP, NOP, NOP, NOP, NOP, NOP, NOP, L('t'), A(2), NOP, J(JSR, 's'), RETURN, L('s'), A(1), RET, 1,
+      ]),
+    );
+  }
   // the operand stack where two paths meet: the same depth, another type (the merge family's cases are about locals)
   add(
     one('merge-stack-int-and-reference-unused', 'merge', 49, '()I', fork([ICONST_1], [ACONST_NULL], [POP, ICONST_0, IRETURN])),

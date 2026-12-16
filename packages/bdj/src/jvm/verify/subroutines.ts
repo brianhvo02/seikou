@@ -26,10 +26,14 @@
 /** The list of an instruction that is inside no subroutine. */
 export const NO_SUBROUTINES = new Int32Array(0);
 
-/** What `mergeLists` reports beside its result: whether the kept list changed, and the work it did. */
+/**
+ * What `mergeLists` reports beside its result: whether the kept list changed, the work it did, and whether the two
+ * lists held two subroutines in opposite orders (which the flow never produces: the caller refuses the method).
+ */
 export interface ListMerge {
   changed: boolean;
   work: number;
+  inverted: boolean;
 }
 
 /** The words one level of a list takes in a method of `maxLocals` local variables. */
@@ -76,16 +80,30 @@ export function enterSubroutine(list: Int32Array, level: number, sub: number): I
 }
 
 /**
- * The list of the instruction after a jsr, reached by the ret that ends the activation the jsr began: the jsr's own
- * list `site`, each level with the locals the subroutine touched (level `index` of the ret's list `ret`) added to
- * its own, since whatever the subroutine touched was touched inside every subroutine the jsr was in. A new array.
+ * The list of the instruction after a jsr, reached by the ret that ends the activation the jsr began: the levels of
+ * the jsr's own list `site` whose subroutine the ret's list `ret` holds before level `index` (the subroutine
+ * returned from), each with the locals the subroutine touched (level `index` of `ret`) added to its own, since
+ * whatever the subroutine touched was touched inside every subroutine the jsr was in. A subroutine of the jsr's list
+ * that the ret's list has not before the one returned from was abandoned, or entered again, on some path through
+ * the subroutine: it is dropped. A new array; `work.work` is what it cost.
  */
-export function leaveByRet(ret: Int32Array, site: Int32Array, level: number, index: number): Int32Array {
+export function leaveByRet(ret: Int32Array, site: Int32Array, level: number, index: number, work: ListMerge): Int32Array {
+  work.changed = false;
+  work.work = 1;
   if (site.length === 0) return NO_SUBROUTINES;
-  const out = site.slice();
   const from = index * level;
-  for (let at = 0; at < out.length; at += level) for (let w = 1; w < level; w++) out[at + w]! |= ret[from + w]!;
-  return out;
+  const out = new Int32Array(site.length);
+  let at = 0;
+  for (let k = 0; k < site.length; k += level) {
+    let q = 0;
+    while (q < from && ret[q] !== site[k]) q += level;
+    work.work += q / level + level;
+    if (q >= from) continue;
+    out[at] = site[k]!;
+    for (let w = 1; w < level; w++) out[at + w] = site[k + w]! | ret[from + w]!;
+    at += level;
+  }
+  return at === 0 ? NO_SUBROUTINES : at === out.length ? out : out.slice(0, at);
 }
 
 /**
@@ -94,10 +112,13 @@ export function leaveByRet(ret: Int32Array, site: Int32Array, level: number, ind
  * each with the locals either list has touched. A subroutine only one path is inside is dropped: on the other path
  * there is no activation of it to return from. The result is `kept` itself, changed in place, when every one of its
  * levels stays; otherwise a new, shorter array. `out.changed` says whether the result differs from `kept` as it
- * was, and `out.work` what the merge cost in the verifier's unit of work.
+ * was, and `out.work` what the merge cost in the verifier's unit of work. `out.inverted` is set when a subroutine
+ * was dropped because the lists have it and another in opposite orders: the merge then depends on which list was
+ * kept, and the caller must not go on.
  */
 export function mergeLists(kept: Int32Array, incoming: Int32Array, level: number, out: ListMerge): Int32Array {
   out.changed = false;
+  out.inverted = false;
   out.work = kept.length + 1;
   if (kept.length === 0) return kept;
   const depth = kept.length / level;
@@ -117,6 +138,9 @@ export function mergeLists(kept: Int32Array, incoming: Int32Array, level: number
       stay++;
     } else {
       pair[k] = -1;
+      // dropped: is it because the other list has it in another place?
+      for (q = 0; q < from; q++) if (incoming[q * level] === sub) out.inverted = true;
+      out.work += from;
     }
   }
   if (stay === depth) {
@@ -146,11 +170,4 @@ export function mergeLists(kept: Int32Array, incoming: Int32Array, level: number
     at += level;
   }
   return merged;
-}
-
-/** Whether two lists hold the same subroutines in the same order, whatever each has touched. */
-export function sameSubroutines(a: Int32Array, b: Int32Array, level: number): boolean {
-  if (a.length !== b.length) return false;
-  for (let at = 0; at < a.length; at += level) if (a[at] !== b[at]) return false;
-  return true;
 }
