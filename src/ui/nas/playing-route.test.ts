@@ -103,7 +103,7 @@ describe('PlayingRoute', () => {
   it('leaves a screen Back went to alone', () => {
     const { h, route, at } = make();
     route.start(KEY);
-    h.current = { kind: 'library', shelf: null, q: '' };
+    h.current = { kind: 'library', shelf: null, q: '', filters: {} };
     at(6000);
     route.update(playing(6e6, 'paused'));
     expect(h.replaced).toEqual([]);

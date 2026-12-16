@@ -1,11 +1,15 @@
 import type { TitleKind } from '@seikou/nas/nas-api';
+import { readOfferFilters, writeOfferFilters, type OfferFilters } from '@seikou/nas/offers';
 
-/** Where the NAS screens are, as the address bar says it (`nasRoutePath` builds the path, `parseNasRoute` reads it). */
+/**
+ * Where the NAS screens are, as the address bar says it (`nasRoutePath` builds the path, `parseNasRoute` reads it).
+ * The library and a title's screens carry the library's filters (`?audio=&subs=&country=`), `{}` when none is set.
+ */
 export type NasRoute =
-  | { kind: 'library'; shelf: TitleKind | null; q: string }
-  | { kind: 'title'; titleId: string }
-  | { kind: 'season'; titleId: string; seasonKey: string }
-  | { kind: 'extras'; titleId: string }
+  | { kind: 'library'; shelf: TitleKind | null; q: string; filters: OfferFilters }
+  | { kind: 'title'; titleId: string; filters: OfferFilters }
+  | { kind: 'season'; titleId: string; seasonKey: string; filters: OfferFilters }
+  | { kind: 'extras'; titleId: string; filters: OfferFilters }
   | { kind: 'folders'; path: string }
   | { kind: 'unsorted' }
   | { kind: 'hidden' }
@@ -33,11 +37,19 @@ export function isEncodesRoute(route: NasRoute | null): route is EncodesRoute {
 }
 
 const SHELVES: readonly string[] = ['series', 'movie', 'music'];
-const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '' };
+const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '', filters: {} };
 const ENCODES: NasRoute = { kind: 'encodes', q: '' };
 
 function shelfOf(value: string | null): TitleKind | null {
   return value !== null && SHELVES.includes(value) ? (value as TitleKind) : null;
+}
+
+/** `path` with the filters' parameters, when any is set. */
+function withFilters(path: string, filters: OfferFilters): string {
+  const p = new URLSearchParams();
+  writeOfferFilters(p, filters);
+  const s = p.toString();
+  return s ? `${path}?${s}` : path;
 }
 
 function timeOf(value: string | null): number | null {
@@ -60,12 +72,12 @@ export function parseNasRoute(url: URL): NasRoute | null {
   const params = url.searchParams;
   const [head, a, b, c] = seg;
   if (seg.length === 0) {
-    return { kind: 'library', shelf: shelfOf(params.get('shelf')), q: params.get('q') ?? '' };
+    return { kind: 'library', shelf: shelfOf(params.get('shelf')), q: params.get('q') ?? '', filters: readOfferFilters(params) };
   }
   if (head === 'title' && a) {
-    if (seg.length === 2) return { kind: 'title', titleId: a };
-    if (seg.length === 3 && b === 'extras') return { kind: 'extras', titleId: a };
-    if (seg.length === 4 && b === 'season' && c) return { kind: 'season', titleId: a, seasonKey: c };
+    if (seg.length === 2) return { kind: 'title', titleId: a, filters: readOfferFilters(params) };
+    if (seg.length === 3 && b === 'extras') return { kind: 'extras', titleId: a, filters: readOfferFilters(params) };
+    if (seg.length === 4 && b === 'season' && c) return { kind: 'season', titleId: a, seasonKey: c, filters: readOfferFilters(params) };
   } else if (head === 'folders') {
     return { kind: 'folders', path: seg.slice(1).join('/') };
   } else if (seg.length === 1 && (head === 'unsorted' || head === 'hidden' || head === 'settings')) {
@@ -92,15 +104,16 @@ export function nasRoutePath(route: NasRoute): string {
       const p = new URLSearchParams();
       if (route.shelf) p.set('shelf', route.shelf);
       if (route.q) p.set('q', route.q);
+      writeOfferFilters(p, route.filters);
       const s = p.toString();
       return s ? `/nas?${s}` : '/nas';
     }
     case 'title':
-      return `/nas/title/${enc(route.titleId)}`;
+      return withFilters(`/nas/title/${enc(route.titleId)}`, route.filters);
     case 'season':
-      return `/nas/title/${enc(route.titleId)}/season/${enc(route.seasonKey)}`;
+      return withFilters(`/nas/title/${enc(route.titleId)}/season/${enc(route.seasonKey)}`, route.filters);
     case 'extras':
-      return `/nas/title/${enc(route.titleId)}/extras`;
+      return withFilters(`/nas/title/${enc(route.titleId)}/extras`, route.filters);
     case 'folders':
       return route.path === '' ? '/nas/folders' : `/nas/folders/${route.path.split('/').map(enc).join('/')}`;
     case 'unsorted':

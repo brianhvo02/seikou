@@ -1,4 +1,5 @@
 import { withFormats } from '@seikou/nas/disc-formats';
+import { writeOfferFilters, type OfferFilters } from '@seikou/nas/offers';
 import { isBuildInfo, type BuildInfo } from '@seikou/nas/build-info';
 import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscListing, DiscListings, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubBatch, FansubBatchRequest, FansubPick, FansubPickRequest, FansubPickStatus, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { continueItemFromWire, encodeShowFromWire, rereadingsFromWire, titleDetailFromWire } from './wire-compat';
@@ -676,9 +677,15 @@ export class NasClient {
     return ((await this.json('titles')) as { titles: TitleSummary[] }).titles;
   }
 
-  /** A title's seasons, movies and extras. */
-  async title(id: string): Promise<TitleDetail> {
-    return titleDetailFromWire((await this.json(`titles/${encodeURIComponent(id)}`)) as TitleDetail);
+  /**
+   * A title's seasons, movies and extras. With filters set, each season of several editions shows a matching one and
+   * every edition says whether it matches (`EditionSummary.matches`); nothing is saved.
+   */
+  async title(id: string, filters: OfferFilters = {}): Promise<TitleDetail> {
+    const query = new URLSearchParams();
+    writeOfferFilters(query, filters);
+    const search = query.toString();
+    return titleDetailFromWire((await this.json(`titles/${encodeURIComponent(id)}${search ? `?${search}` : ''}`)) as TitleDetail);
   }
 
   /**

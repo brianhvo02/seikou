@@ -65,7 +65,7 @@ function make(url = '/'): { win: FakeWindow; h: NasHistory } {
 describe('NasHistory', () => {
   it('parses the route and starts at depth 0 with a load move', () => {
     const { h } = make('/nas/title/anilist%3A21');
-    expect(h.route()).toEqual({ kind: 'title', titleId: 'anilist:21' });
+    expect(h.route()).toEqual({ kind: 'title', titleId: 'anilist:21', filters: {} });
     expect(h.depth()).toBe(0);
     expect(h.lastMove()).toBe('load');
   });
@@ -182,8 +182,8 @@ describe('NasHistory', () => {
     const l = vi.fn();
     hh.subscribe(l);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(() => hh.replace({ kind: 'library', shelf: null, q: 'a' })).not.toThrow();
-    expect(() => hh.push({ kind: 'library', shelf: null, q: 'b' })).not.toThrow();
+    expect(() => hh.replace({ kind: 'library', shelf: null, q: 'a', filters: {} })).not.toThrow();
+    expect(() => hh.push({ kind: 'library', shelf: null, q: 'b', filters: {} })).not.toThrow();
     expect(l).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();

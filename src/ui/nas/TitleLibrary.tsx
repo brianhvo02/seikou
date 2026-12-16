@@ -55,8 +55,8 @@ interface TitleLibraryProps {
 
 type Shelf = TitleKind | 'unsorted';
 
-const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '' };
-const MUSIC_SHELF: NasRoute = { kind: 'library', shelf: 'music', q: '' };
+const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '', filters: {} };
+const MUSIC_SHELF: NasRoute = { kind: 'library', shelf: 'music', q: '', filters: {} };
 const HEADING = '[data-focus-heading]';
 /** The search goes into the address bar this long after the last keystroke. */
 const SEARCH_WRITE_DELAY_MS = 300;
@@ -249,7 +249,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   /** Puts `q` in the address bar, if the library is still the screen shown. */
   const writeSearch = (q: string, shelf: TitleKind | null): void => {
     cancelSearchWrite();
-    if (history.route()?.kind === 'library') history.replace({ kind: 'library', shelf, q });
+    if (history.route()?.kind === 'library') history.replace({ kind: 'library', shelf, q, filters: {} });
   };
   const picked = route.kind === 'library' ? route.shelf : null;
   /** The open title, and its open season, or 'extras' for its own extras. */
@@ -454,14 +454,14 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     // not rendered yet (a title still loading)
   });
 
-  const openTitle = useCallback((id: string) => history.push({ kind: 'title', titleId: id }), [history]);
+  const openTitle = useCallback((id: string) => history.push({ kind: 'title', titleId: id, filters: {} }), [history]);
   const back = (): void => history.back(LIBRARY);
   const openSeason = (id: string): void => {
     if (openId === null) return;
-    history.push(id === 'extras' ? { kind: 'extras', titleId: openId } : { kind: 'season', titleId: openId, seasonKey: seasonKeyOf(openId, id) });
+    history.push(id === 'extras' ? { kind: 'extras', titleId: openId, filters: {} } : { kind: 'season', titleId: openId, seasonKey: seasonKeyOf(openId, id), filters: {} });
   };
   const closeSeason = (): void => {
-    if (openId !== null) history.back({ kind: 'title', titleId: openId });
+    if (openId !== null) history.back({ kind: 'title', titleId: openId, filters: {} });
   };
   const openDisc = (disc: PreflightDisc, playlistId?: string, part?: EpisodePart): void => {
     const title = loaded !== null && loaded.id === openId ? { id: loaded.id, name: displayName(loaded.detail.title) } : undefined;
@@ -709,7 +709,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
                 if (id === 'unsorted') history.push({ kind: 'unsorted' });
                 else {
                   cancelSearchWrite();
-                  history.push({ kind: 'library', shelf: picked === id ? null : id, q: draft });
+                  history.push({ kind: 'library', shelf: picked === id ? null : id, q: draft, filters: {} });
                 }
               }}
             >
