@@ -167,7 +167,12 @@ intrinsic asks for (an `Invoke`, whatever its target: reflection, method handles
 values may come from fields and arrays Java code wrote), a hooked method's reference parameters, a value a native's
 continuation takes, and an exception an unwind passes on. Reflection's own natives test each element of the argument
 array, and the receiver, before reading it, so that `Method.invoke` and `Constructor.newInstance` throw the
-`VerifyError` themselves rather than wrapped in `InvocationTargetException`: the target was never entered. Each must be null or a live object of a Java class
+`VerifyError` themselves rather than wrapped in `InvocationTargetException`: the target was never entered. A
+signature-polymorphic call is typed by its call site's descriptor, which its caller writes, so the values the
+method-handle natives take as references by position (`linkTo*`'s trailing `MemberName`, `invokeBasic`'s handle) are
+tested for an object of their class before anything reads through them; and `linkTo*` and `invokeBasic` resolve, as
+in the JDK where they are package-private, only from the class library's own `java.lang.invoke` classes (anonymous
+ones defined there included), any other caller getting `IllegalAccessError`. Each must be null or a live object of a Java class
 (inside the objects, 8-aligned, its start bit set, its class one with a class), or the thread gets
 `java.lang.VerifyError` from the instruction and the native, intrinsic, hook or continuation never runs. The
 references a method's slots give it per call are computed once per method. What this leaves: an object of another

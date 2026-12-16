@@ -13,7 +13,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import { Invoke, Suspend, ThrowResult, andThen } from '../interpreter';
+import { Invoke, PendingThrow, Suspend, ThrowResult, andThen } from '../interpreter';
 import type { NativeResult } from '../interpreter';
 import { ACC_PRIVATE, externalName, parseMethodDescriptor, retrying, selectMethod } from '../loader';
 import type { JClass, JField, JMethod } from '../loader';
@@ -104,9 +104,17 @@ function npe(jvm: Jvm): ThrowResult {
   return jvm.throwNew('java/lang/NullPointerException');
 }
 
-/** The VerifyError for a member's receiver `v` that is no object (a value Java code made up), before it is read. */
-function forged(jvm: Jvm, v: JValue): ThrowResult {
-  return jvm.throwNew('java/lang/VerifyError', `a method handle's receiver ${(v as number) | 0} is no object`);
+/**
+ * The VerifyError for `what` (a value a signature-polymorphic call or a member's call reads as an object, whatever
+ * the call site's descriptor said) given `v`, which is no object or not of the class it must be, before it is read.
+ */
+function forged(jvm: Jvm, v: JValue, what = "a method handle's receiver"): ThrowResult {
+  return jvm.throwNew('java/lang/VerifyError', `${what} ${(v as number) | 0} is no object of its class`);
+}
+
+/** Whether `v` is an object of class `name` or a subclass (isObject first: nothing reads through a made-up value). */
+function objectOf(jvm: Jvm, v: JValue, name: string): boolean {
+  return isObject(v) && classOf(v).isSubclassOf(jvm.bootClass(name));
 }
 
 function internalError(jvm: Jvm, message: string): ThrowResult {
@@ -391,6 +399,8 @@ function interpret(ctx: NativeContext, form: JObject, args: readonly JValue[]): 
 /** MethodHandle.invokeBasic: runs the handle's form, the handle first (Doppio src/opcodes.ts invokebasic). */
 function invokeBasic(ctx: NativeContext, handle: JObject | null, args: readonly JValue[]): NativeResult {
   if (handle === null) return npe(ctx.jvm);
+  // a LambdaForm's own argument may be any slot the call site typed as it chose: a MethodHandle, or VerifyError
+  if (!objectOf(ctx.jvm, handle, MH)) return forged(ctx.jvm, handle, 'invokeBasic given as its handle');
   return interpret(ctx, get(ctx.jvm, handle, MH, 'form', `L${LF};`) as JObject, [handle, ...args]);
 }
 
@@ -398,6 +408,8 @@ function invokeBasic(ctx: NativeContext, handle: JObject | null, args: readonly 
 function linkTo(ctx: NativeContext, refKind: number, args: readonly JValue[]): NativeResult {
   const mn = args[args.length - 1] as JObject | null;
   if (mn === null) return npe(ctx.jvm);
+  // the trailing argument is a reference by position, not by the call site's descriptor: a MemberName, or VerifyError
+  if (!objectOf(ctx.jvm, mn, MN)) return forged(ctx.jvm, mn, 'linkTo* given as its MemberName');
   const target = nativeData(mn);
   if (!(target instanceof MethodTarget)) return internalError(ctx.jvm, 'linkTo* with an unresolved MemberName');
   return callMember(ctx, refKind, target, args.slice(0, -1));
@@ -620,6 +632,10 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
   if (name !== 'invoke' && name !== 'invokeExact' && name !== 'invokeBasic' && LINKERS[name] === undefined) return null;
   const generic = polymorphicMethod(owner, name);
   if (!generic) return null;
+  if (name !== 'invoke' && name !== 'invokeExact' && !inInvokePackage(caller)) {
+    // package-private in java.lang.invoke, as the JDK declares them: a call from elsewhere fails resolution
+    throw new PendingThrow('java/lang/IllegalAccessError', `tried to access method ${externalName(generic.cls.name)}.${name}${desc} from class ${externalName(caller.name)}`);
+  }
   const { ret } = parseMethodDescriptor(desc);
   const cls = generic.cls;
   if (name === 'invokeBasic') {
@@ -658,6 +674,15 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
       ),
     );
   });
+}
+
+/**
+ * Whether `c` belongs to the class library's java.lang.invoke package: loaded by the boot loader and named
+ * java/lang/invoke/<class>, or an anonymous class defined there (Unsafe.defineAnonymousClass names it
+ * <name>/<number>, in its host's loader).
+ */
+function inInvokePackage(c: JClass): boolean {
+  return c.loader === null && /^java\/lang\/invoke\/[^/]+(\/\d+)?$/.test(c.name);
 }
 
 /** The basic-type descriptor of a LambdaForm: its parameter names' types and its result's. */

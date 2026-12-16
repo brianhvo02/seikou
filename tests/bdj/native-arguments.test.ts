@@ -21,7 +21,7 @@ import type { Jvm, JvmOptions } from '@seikou/bdj/jvm/jvm';
 import type { JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, PendingThrow } from '@seikou/bdj/jvm/interpreter';
 import { bytes, setRefAt } from '@seikou/bdj/jvm/object';
-import { STRESS, U32, U8, allocate } from '@seikou/bdj/jvm/store';
+import { DATA_VALUES, STRESS, U32, U8, allocate } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import type { JArray, JValue } from '@seikou/bdj/jvm/values';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
@@ -121,6 +121,8 @@ const startBit = (at: number): boolean => (U8[U32[HEAP_STARTS >>> 2]! + (at >>> 
 
 const POKE = 'z/Poke';
 const REFL = 'z/Refl';
+const LINKS = 'z/Links';
+const FORGE = 'java/lang/invoke/ZForge';
 const ARGS = 'z/Args';
 const ILOAD_0 = 0x1a, ILOAD_1 = 0x1b, ILOAD_2 = 0x1c, ALOAD_1 = 0x2b, ICONST_0 = 0x03, IRETURN = 0xac, ARETURN = 0xb0, RETURN = 0xb1, ATHROW = 0xbf;
 
@@ -241,6 +243,21 @@ beforeAll(async () => {
     { name: 'pass', desc: '(I)V', access: 0x0109 },
     { name: 'passTo', desc: '(I)I', access: 0x0109 },
   ] as never), null, null);
+  // signature-polymorphic calls whose descriptors the caller writes: linkToStatic and linkToVirtual handed an int as
+  // their trailing MemberName, invokeBasic an int as its argument; from a title's class (z/Links) and from a class of
+  // java.lang.invoke itself (only the class library has one: the harness defines it on the boot loader), which may
+  // also hand a live object of another class where a MemberName or a MethodHandle must be
+  const MHC = 'java/lang/invoke/MethodHandle';
+  const linkers = (): object[] => [
+    { name: 'st', desc: '(I)V', access: 0x0009, maxLocals: 1, maxStack: 1, code: [ILOAD_0, 0xb8, { c: ['method', MHC, 'linkToStatic', '(I)V'] }, RETURN] },
+    { name: 'vi', desc: '(I)V', access: 0x0009, maxLocals: 1, maxStack: 2, code: [ILOAD_0, ILOAD_0, 0xb8, { c: ['method', MHC, 'linkToVirtual', '(II)V'] }, RETURN] },
+    { name: 'ib', desc: '(I)V', access: 0x0009, maxLocals: 1, maxStack: 2, code: [0x01, ILOAD_0, 0xb6, { c: ['method', MHC, 'invokeBasic', '(I)V'] }, RETURN] },
+    { name: 'stObj', desc: '(Ljava/lang/Object;)V', access: 0x0009, maxLocals: 1, maxStack: 1, code: [0x2a, 0xb8, { c: ['method', MHC, 'linkToStatic', '(Ljava/lang/Object;)V'] }, RETURN] },
+    // the receiver is whatever object the caller has (the code check knows no types)
+    { name: 'ibObj', desc: '(Ljava/lang/Object;)V', access: 0x0009, maxLocals: 1, maxStack: 1, code: [0x2a, 0xb6, { c: ['method', MHC, 'invokeBasic', '()V'] }, RETURN] },
+  ];
+  jvm.loader.define(LINKS, assembleClass(LINKS, linkers() as never), null, null);
+  jvm.loader.define(FORGE, assembleClass(FORGE, linkers() as never), null, null);
   // poke(int at, byte[] src, int n): System.arraycopy(src, 0, (Object) at, 0, n)
   jvm.loader.define(POKE, assembleClass(POKE, [
     { name: 'poke', desc: '(I[BI)V', maxStack: 5, maxLocals: 3, code: [ALOAD_1, ICONST_0, ILOAD_0, ICONST_0, ILOAD_2, 0xb8, { c: ['method', 'java/lang/System', 'arraycopy', '(Ljava/lang/Object;ILjava/lang/Object;II)V'] }, RETURN] },
@@ -476,6 +493,46 @@ describe('an exception the unwind hands TypeScript', () => {
     // takes its place, thrown at the same pc, and the handler catches that
     const [, middle] = forgedValues().find(([label]) => label === 'the middle of a live object')!;
     expect(await run(ARGS, 'caught', '(I)I', [middle])).toBe('returned 1');
+  });
+});
+
+describe('a signature-polymorphic call, whose descriptor its caller writes', () => {
+  /** The three made-up MemberNames: past the heap, a header word, and an interior pointer dressed as a MemberName. */
+  function madeUp(): readonly (readonly [string, number])[] {
+    // a word of an int[] holding MemberName's class id, and at its native datum's place the index of a MethodTarget
+    // (any datum's index: they are small integers)
+    const live = kept.keep(allocate(jvm.loader.arrayOf(jvm.loader.primitive('I')).classId, 16, false));
+    const at = live + 16;
+    U32[at >>> 2] = jvm.loader.loadBoot('java/lang/invoke/MemberName')!.classId;
+    const target = DATA_VALUES.findIndex((d) => (d as { constructor?: { name?: string } } | undefined)?.constructor?.name === 'MethodTarget');
+    U32[(at + 12) >>> 2] = target > 0 ? target : 1;
+    return [['past the heap', 0x7ffffff8], ['a header word', 64], ['an interior pointer dressed as a MemberName', at]];
+  }
+
+  it('to linkTo* or invokeBasic from a class outside java.lang.invoke is IllegalAccessError, as the JDK resolves it', async () => {
+    for (const [label, v] of madeUp()) {
+      for (const [name, linker] of [['st', 'linkToStatic(I)V'], ['vi', 'linkToVirtual(II)V'], ['ib', 'invokeBasic(I)V']] as const) {
+        const before = hash(HEADER);
+        expect(await run(LINKS, name, '(I)V', [v]), `${name}, ${label}`).toBe(
+          `java.lang.IllegalAccessError: tried to access method java.lang.invoke.MethodHandle.${linker} from class z.Links`,
+        );
+        expect(hash(HEADER), `${name}, ${label}`).toBe(before);
+      }
+    }
+  });
+
+  it('inside java.lang.invoke, hands linkTo* a MemberName and invokeBasic a MethodHandle, or VerifyError before either is read', async () => {
+    for (const [label, v] of madeUp()) {
+      for (const name of ['st', 'vi']) {
+        const before = hash(HEADER);
+        expect(await run(FORGE, name, '(I)V', [v]), `${name}, ${label}`).toBe(`java.lang.VerifyError: linkTo* given as its MemberName ${v | 0} is no object of its class`);
+        expect(hash(HEADER), `${name}, ${label}`).toBe(before);
+      }
+    }
+    // a live object of another class where the MemberName or the MethodHandle must be
+    const s = kept.keep(jvm.heap.newString('not a member') as number);
+    expect(await run(FORGE, 'stObj', '(Ljava/lang/Object;)V', [s])).toBe(`java.lang.VerifyError: linkTo* given as its MemberName ${s} is no object of its class`);
+    expect(await run(FORGE, 'ibObj', '(Ljava/lang/Object;)V', [s])).toBe(`java.lang.VerifyError: invokeBasic given as its handle ${s} is no object of its class`);
   });
 });
 
