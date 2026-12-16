@@ -13,7 +13,7 @@ import { assembleClass, type AsmMethod, type Const } from '../../../../../tests/
 import { handFacts, type HandFacts } from '../../../../../tests/helpers/verify-facts';
 import { parseClassFile } from '../classfile';
 import { verifyInputOf } from './facts';
-import { verifyCode } from './flow';
+import { WORK_BUDGET, verifyCode, verifyCodeCounted } from './flow';
 import type { ClassFacts, VerifyInput, VerifyVerdict } from './types';
 
 const OBJ = 'java/lang/Object';
@@ -360,5 +360,96 @@ describe('verifyCode', () => {
     expect(reasons.get('accepted') ?? 0).toBeGreaterThan(0);
     expect(reasons.get('wrong-type') ?? 0).toBeGreaterThan(0);
     expect([...reasons.values()].reduce((a, b) => a + b, 0)).toBe(10000);
+  });
+});
+
+describe('verifyCode: the work one method may cost', () => {
+  const raw = (code: readonly number[], extra: Partial<VerifyInput>): VerifyInput => ({
+    code: new Uint8Array(code), maxStack: 2, maxLocals: 4, handlers: [], argSlots: 0, desc: '()V', cp: [null, { tag: 'utf8', value: 'x' }],
+    className: 'p/Me', superName: OBJ, methodName: 'run', access: 0x0009, major: 49, ...extra,
+  });
+  /** `stores` stores of an int to local 0, all under `handlers` handlers, in a method of `maxLocals` locals. */
+  const storesUnderHandlers = (stores: number, handlers: number, maxLocals: number): VerifyInput => {
+    const code: number[] = [];
+    for (let i = 0; i < stores; i++) code.push(ICONST_0, ISTORE_0);
+    const end = code.length;
+    code.push(RETURN, POP, RETURN);
+    return raw(code, { maxLocals, handlers: Array.from({ length: handlers }, () => ({ startPc: 0, endPc: end, handlerPc: end + 1, catchType: 0 })) });
+  };
+  /** A chain of `k` classes, one in each of `k` locals, and a loop that moves every local one place up each pass. */
+  const shiftedChain = (k: number): { input: VerifyInput; facts: HandFacts } => {
+    const hierarchy: Record<string, { superName?: string }> = {};
+    const cp: VerifyInput['cp'][number][] = [null];
+    const classAt: number[] = [0];
+    for (let i = 1; i <= k; i++) {
+      hierarchy[`p/A${i}`] = i === 1 ? {} : { superName: `p/A${i - 1}` };
+      cp.push({ tag: 'utf8', value: `p/A${i}` });
+      cp.push({ tag: 'class', name: cp.length - 1 });
+      classAt.push(cp.length - 1);
+    }
+    const code: number[] = [];
+    const wide = (op: number, i: number): void => void code.push(0xc4, op, i >> 8, i & 255);
+    for (let i = 1; i <= k; i++) {
+      code.push(ACONST_NULL, CHECKCAST, classAt[i]! >> 8, classAt[i]! & 255);
+      wide(0x3a, i); // astore
+    }
+    const loop = code.length;
+    for (let i = k; i >= 2; i--) {
+      wide(0x19, i - 1); // aload
+      wide(0x3a, i);
+    }
+    const back = loop - code.length;
+    code.push(0xc8, (back >>> 24) & 255, (back >> 16) & 255, (back >> 8) & 255, back & 255); // goto_w
+    return { input: raw(code, { cp, maxLocals: k + 1 }), facts: handFacts(hierarchy) };
+  };
+  const overBudget = { ok: false, reason: 'unsupported', detail: 'the method needs more work than the verifier does for one' };
+
+  it('counts stores under handlers as the stores times the handlers, whatever max_locals is', () => {
+    const small = verifyCodeCounted(storesUnderHandlers(200, 200, 8), FACTS);
+    const wide = verifyCodeCounted(storesUnderHandlers(200, 200, 2000), FACTS);
+    expect([small.verdict.ok, wide.verdict.ok]).toEqual([true, true]);
+    // each store looks at every handler once and gives it one local; the wider frame is paid once a handler, not once a store
+    expect(small.work).toBeLessThan(4 * 200 * 200);
+    expect(wide.work - small.work).toBeLessThan(2 * 200 * 2000);
+  });
+
+  it('refuses a method of stores under handlers at the format\'s limits, within the budget', () => {
+    const r = verifyCodeCounted(storesUnderHandlers(32000, 65535, 65535), FACTS);
+    expect(r.verdict).toMatchObject(overBudget);
+    expect(r.work).toBeGreaterThan(WORK_BUDGET);
+    expect(r.work).toBeLessThan(WORK_BUDGET * 1.05);
+    // one covered instruction under every handler, each entry taking a whole frame, is refused inside that instruction
+    const one = verifyCodeCounted(raw([NOP, RETURN, POP, RETURN], { maxLocals: 65535, handlers: Array.from({ length: 65535 }, () => ({ startPc: 0, endPc: 1, handlerPc: 2, catchType: 0 })) }), FACTS);
+    expect(one.verdict).toMatchObject({ ...overBudget, pc: 0 });
+    expect(one.work).toBeLessThan(WORK_BUDGET * 1.05);
+  });
+
+  it('refuses a chain of classes shifted through as many locals, within the budget, and accepts a short one', () => {
+    const short = shiftedChain(40);
+    const accepted = verifyCodeCounted(short.input, short.facts);
+    expect(accepted.verdict.ok).toBe(true);
+    // every local ends at the chain's root, a pass for each class: the work grows faster than the square of the chain
+    const longer = shiftedChain(80);
+    expect(verifyCodeCounted(longer.input, longer.facts).work).toBeGreaterThan(5 * accepted.work);
+    for (const k of [500, 2000]) {
+      const long = shiftedChain(k);
+      const r = verifyCodeCounted(long.input, long.facts);
+      expect(r.verdict, String(k)).toMatchObject(overBudget);
+      expect(r.work, String(k)).toBeGreaterThan(WORK_BUDGET);
+      expect(r.work, String(k)).toBeLessThan(WORK_BUDGET * 1.05);
+    }
+  });
+
+  it('gives a handler the locals stored since it last had them, and no more', () => {
+    // 0 iconst_0; 1 istore_1; 2 nop; 3 aconst_null; 4 astore_1; 5 nop; 6 return; 7 (handler) pop; 8 iload_1: the handler
+    // covers the nop before the second store and the nop after it, so local 1 is an int on one path and null on another
+    const code = [ICONST_0, ISTORE_1, NOP, ACONST_NULL, ASTORE_1, NOP, RETURN, POP, ILOAD_1, POP, RETURN];
+    expect(refused(verify(code, { handlers: [[2, 6, 7, null]] }))).toEqual({ reason: 'wrong-type', pc: 8 });
+    expect(accepted(verify(code, { handlers: [[2, 3, 7, null]] }))).toBe(true);
+    // a store to another local between leaves local 1 an int for the handler
+    expect(accepted(verify([ICONST_0, ISTORE_1, NOP, ACONST_NULL, ASTORE_0, NOP, RETURN, POP, ILOAD_1, POP, RETURN], { handlers: [[2, 6, 7, null]] }))).toBe(true);
+    // a long stored over the second half of another spoils the first for the handler: 0 lconst_0; 1 lstore_0; 2 nop;
+    // 3 lconst_0; 4 lstore_1; 5 nop; 6 return; 7 (handler) pop; 8 lload_0
+    expect(refused(verify([LCONST_0, LSTORE_0, NOP, LCONST_0, 0x40, NOP, RETURN, POP, LLOAD_0, POP2, RETURN], { handlers: [[2, 6, 7, null]], maxLocals: 3 }))).toEqual({ reason: 'wrong-type', pc: 8 });
   });
 });

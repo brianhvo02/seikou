@@ -442,7 +442,7 @@ exception table never holds an unresolved entry for a verified method.
   **What the rule rests on.** A slot of a missing class holds null because nothing in the boot jars' code can make
   an instance (`new`, a cast of a non-null value, `anewarray`'s element and a catch all resolve the class first and
   fail) and the verifier lets nothing else be assigned to one. That leaves the values that come from outside that
-  code. **No non-null value may ever enter a library slot whose type is a missing class**, and there are three ways
+  code. **No non-null value may ever enter a library slot whose type is a missing class**, and there are four ways
   in, each closed by later work:
 
   1. A disc's class of the same name, defined by a disc's loader, passed to a library method, stored to a library
@@ -456,6 +456,13 @@ exception table never holds an unresolved entry for a verified method.
      "the declared class cannot load" as "the value must be null".
   3. An exception matched to a catch type that is a missing class by its name. Closed when the match-by-name path
      of `handlerFor` goes (above).
+  4. A class defined at run time into the bootstrap loader under a missing name: `Unsafe.defineClass`,
+     `Proxy.defineClass0` and `defineAnonymousClass` with a null loader put a class among the boot loader's, and
+     `loadBoot` answers the classes it already holds before it looks in the jars, so the name then loads for the
+     boot loader and the type has instances. The same route would make one of the 90 library classes that cannot
+     link linkable, by defining its missing supertype. Closed by the work on the boot-jar flag and the loader
+     (7.1a): a class defined into the bootstrap loader at run time may not take a name the boot jars' classes name
+     and the jars do not hold, nor the name of any class the jars hold.
 
   The rule is for the build-time verification of the boot jars' classes only, and only the facts made from the jars
   (`jarFacts`) ever answer a class as one with no instances. For a disc's own methods at run time the first point
@@ -800,11 +807,34 @@ On 2026-12-16.
   interface, returned or passed as that interface); treating classes that cannot link the same way left none. A wildcard in both
   directions also left none and was rejected as unsound.
 - Time: the 31,693 library methods (1,596,782 bytes of code) verify in about 0.3 s on the Mac host under Node, the
-  slowest under 2 ms. Handlers that cover an instruction are found by walking the exception table, so the worst
-  case is instructions x table entries: a crafted method of 64,000 instructions under 1,000 handlers takes 99 ms,
-  under 16,000 handlers 1.5 s, under 65,535 handlers 6.3 s (linear in the product, about 1.5 ns each). The largest
-  product in the class library is 68,034. Left as it is; a disc that does this stalls only itself, but it does so
-  inside the verifier and not in a time slice, which the stage that puts the verifier in the player has to weigh.
+  slowest under 2 ms.
+- **The worst case, and the bound on it.** The first figure recorded here (instructions x exception table entries,
+  6.3 s at the format's limits) was measured on `nop`s, which change no local, and was wrong by orders of
+  magnitude. The review measured two routes on the verifier as first committed:
+  - stores x handlers x `max_locals`: every store under a handler merged the whole frame into every covering
+    handler's entry. 1,000 x 1,000 x 1,000 took 855 ms, linear in each factor: about 33 hours at the format's
+    limits, from a class file of 600 KB.
+  - with no handler at all, a chain of k classes held in k locals and shifted one place by each pass of a loop: k
+    passes of k merges of k superclass steps. 45 / 298 / 2,275 ms at k = 500 / 1,000 / 2,000.
+
+  `FRAME_BUDGET` bounds memory only. Both are now bounded:
+  - A handler's entry takes the whole frame once after the frame changes as a whole, and after that only the locals
+    stored to since. Stores under handlers cost stores x handlers: 1,000 x 1,000 x 1,000 takes 10 ms.
+  - **The work budget.** The flow counts its work: a word merged or copied, an exception table entry looked at and
+    a superclass stepped over count one each, an instruction eight. Past `WORK_BUDGET` = 16,777,216 the method is
+    refused as `unsupported` ("the method needs more work than the verifier does for one"), checked at every
+    instruction and inside any one instruction's merges. The largest count a class-library method needs is
+    **95,541** (a method of 17,954 bytes and 82 locals; the test pins it); the budget is **175 times** that. A
+    method that spends the whole budget takes 20 to 50 ms in Node on the Mac host, whichever route it takes:
+    stores under handlers at the format's limits (32,000 x 65,535 x 65,535) is refused after 36 ms; the shifted
+    chain is accepted at k = 250 in 8 ms and refused at k = 500, 1,000 and 2,000 after 17 ms each; 64,000 `nop`s
+    under 65,535 handlers is refused after 51 ms. The handlers covering an instruction are still found by walking
+    the table (counted); the superclass walk is not cached. Tests assert the count, not the clock.
+  - `FRAME_BUDGET` is 4,194,304 words (16 MB) for one method: the number of leaders reached times
+    (`max_locals` + `max_stack` + 2). It can refuse legitimate code with many branch targets and many slots (65,535
+    locals allow 63 leaders; 1,000 locals and 1,000 stack slots allow 2,095).
+  - **The run over the disc library must report** its largest work count, and every method refused for the work
+    budget or for `FRAME_BUDGET`, since either refuses code that is not wrong.
 - Owed by later work:
   - **Loading constraints (7.5)** owe way 1 of 7.4's condition: a descriptor of a boot-jar member, reached from a
     class outside the boot jars (a reference or an override), that names a class the boot loader cannot load is a
@@ -813,6 +843,10 @@ On 2026-12-16.
     TypeScript's store, "the declared class cannot load" means "the value must be null". A library native whose
     descriptor returns a missing class is this case.
   - **The end of `handlerFor`'s match by name** owes way 3.
+  - **The boot-jar flag and the loader (7.1a)** owe way 4: a class defined at run time into the bootstrap loader
+    (`Unsafe.defineClass`, `Proxy.defineClass0`, `defineAnonymousClass` with a null loader; `loadBoot` answers what
+    the boot loader already holds first) must not take a name the jars lack, or a missing class gains instances
+    and a library class that could not link becomes linkable.
   - **The run-time facts** must never answer a class as one with no instances; only `jarFacts` does.
   - **Subroutines (7.3)** owe the six `valid` cases the comparison names and requires to answer `unsupported`:
     `finally-jsr-valid`, `subroutine-nested`, `subroutine-shared`, `subroutine-jsr-w`,
@@ -821,7 +855,26 @@ On 2026-12-16.
     resolution and the verifier rightly accepts, beside the family `access` (`class-not-public-other-package`,
     `final-field-put-other-class`, `package-method-other-package`, `private-field-read`, `private-method-call`).
 - Calls made while building: a stack slot whose two paths disagree becomes unusable instead of failing the merge
-  (7.2); the protected rule tells a run-time package by the class's name, since the facts carry no loader, and
-  applies when the member's declaring class is in another package; `ldc` of a class, method type or method handle
-  is accepted at any version; a method whose kept frames would pass four million words is refused as `unsupported`.
+  (7.2; its corpus cases come with the subroutine work's); the protected rule tells a run-time package by the
+  class's name, since the facts carry no loader, and applies when the member's declaring class is in another
+  package.
+- Where the verifier accepts more than the specification's text, each on the safe side, and what it leans on:
+  - An uninitialised object in a local of code a handler covers may be initialised by the handler (4.10.2.4 forbids
+    the local). Nothing later is leaned on: the object has its class's layout from `new`, nothing but a constructor
+    call may use it, and no slot can hold the type when its `new` runs again (the argument at the top of
+    `flow.ts`). What can happen is a constructor run on an object another constructor call left half made.
+  - A handler around a constructor's call of `super(...)` or `this(...)` may call it again and then return. The
+    frame at the handler says no constructor was called, so the return still needs a call on that path; a
+    superclass's constructor may run twice on one object. Nothing later is leaned on.
+  - `putfield` on `this` before the constructor call checks that the reference names the method's own class, not
+    that the field is declared in it (4.10.2.4); a field of a superclass named through the class passes. It leans
+    on field resolution (5.4.3.2) finding the field in the class or above, so the object has it, and on the
+    value's type being checked against the descriptor here. Making it exact needs the class's field list, which
+    the verifier's input does not carry.
+  - `invokespecial` of a method (not a constructor) through a reference that names any interface passes, whether
+    or not the class implements it, because an interface is `Object` to the verifier. It leans on what every
+    interface-typed value leans on: the run-time checks of 7.7 and method resolution at the call.
+  - `VerifyInput.major` is not read yet: `invokedynamic`, and `ldc` of a class, method type or method handle, are
+    typed the same at every version. Whether the instruction or constant exists at the class file's version is
+    left to the class-level checks (7.6) and to resolution.
 

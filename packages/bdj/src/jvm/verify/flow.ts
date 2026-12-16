@@ -43,9 +43,15 @@
  * Subroutines (jsr, jsr_w, ret) are refused as unsupported where the flow reaches one.
  *
  * Cost. Each kept frame is max_locals + max_stack words; a method whose frames together would pass FRAME_BUDGET
- * words is refused as unsupported rather than run out of memory. An instruction a handler covers merges its locals
- * into that handler's entry only when a local changed since the last merge, but the handlers covering it are found
- * by walking the exception table: a method of many instructions under many handlers costs their product.
+ * words is refused as unsupported rather than run out of memory. That bounds memory only. Time is not bounded by the
+ * method's size: a leader is followed again each time a slot of its frame moves up, and a slot can move as many times
+ * as its class has superclasses, so a method of k locals holding a chain of k classes, shifted one place a pass,
+ * costs k passes of k merges of k superclass steps; and every instruction a handler covers looks at every entry of
+ * the exception table and merges into each covering handler what changed. So the flow counts its work (an
+ * instruction, a word merged or copied, an exception table entry looked at, a superclass stepped over, each one
+ * unit) and refuses the method as unsupported once the count passes WORK_BUDGET. An instruction a handler covers
+ * merges into that handler's entry only the locals stored to since it last did, so stores under handlers cost the
+ * stores times the handlers, not that times max_locals.
  */
 
 import type { CpEntry } from '../classfile';
@@ -58,6 +64,16 @@ import type { ClassFacts, ClassInfo, VerifyInput, VerifyReason, VerifyVerdict } 
 
 /** The most words the frames kept for one method may take together. */
 const FRAME_BUDGET = 1 << 22;
+
+/**
+ * The most work the flow does for one method before it refuses it as `unsupported`: a word merged or copied, an
+ * exception table entry looked at and a superclass stepped over each count one, an instruction INSTRUCTION_WORK. The
+ * largest count any method of the class library needs is 95,541 (tests/bdj/verify-library.test.ts holds it); this is
+ * 175 times that, and a method that spends all of it takes about 50 ms in Node on a desktop.
+ */
+export const WORK_BUDGET = 1 << 24;
+/** What one instruction counts for: it costs about as much as this many words merged. */
+const INSTRUCTION_WORK = 8;
 
 const THROWABLE = 'java/lang/Throwable';
 const ACC_STATIC = 0x0008;
@@ -129,27 +145,40 @@ const packageOf = (name: string): string => name.slice(0, Math.max(0, name.lastI
  * jsr_w and ret are refused as `unsupported` where the code can reach one.
  */
 export function verifyCode(input: VerifyInput, facts: ClassFacts): VerifyVerdict {
+  return verifyCodeCounted(input, facts).verdict;
+}
+
+/**
+ * `verifyCode`, with the work the flow did (WORK_BUDGET's unit; 0 for a method the structural check refused): what
+ * a measuring tool reads to find how near a method came to the budget.
+ */
+export function verifyCodeCounted(input: VerifyInput, facts: ClassFacts): { readonly verdict: VerifyVerdict; readonly work: number } {
   const structure = checkStructure(input);
   if (!structure.ok) {
     const at = /\bpc (\d+)/.exec(structure.reason);
-    return { ok: false, reason: 'structure', pc: at === null ? 0 : Number(at[1]), detail: structure.reason };
+    return { verdict: { ok: false, reason: 'structure', pc: at === null ? 0 : Number(at[1]), detail: structure.reason }, work: 0 };
   }
+  const classes = new ClassTable(facts);
+  const spent = { work: 0 };
+  let verdict: VerifyVerdict = { ok: true, retTargets: structure.retTargets };
   try {
-    flow(input, facts, structure.starts);
+    flow(input, facts, structure.starts, classes, spent);
   } catch (e) {
-    if (e instanceof Refuse) return { ok: false, reason: e.reason, pc: e.pc, detail: e.detail };
-    if (e instanceof Load) return { ok: 'load', className: e.className };
-    throw e;
+    if (e instanceof Refuse) verdict = { ok: false, reason: e.reason, pc: e.pc, detail: e.detail };
+    else if (e instanceof Load) verdict = { ok: 'load', className: e.className };
+    else throw e;
   }
-  return { ok: true, retTargets: structure.retTargets };
+  return { verdict, work: spent.work + classes.steps };
 }
 
-/** The data-flow over a method that passed the structural check; `starts` is that check's, and is written. */
-function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
+/**
+ * The data-flow over a method that passed the structural check; `starts` is that check's, and is written. The work
+ * done is left in `spent.work` and `classes.steps`, however the flow ends.
+ */
+function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes: ClassTable, spent: { work: number }): void {
   const { code, maxStack, maxLocals, handlers, cp, className, superName } = input;
   const n = code.length;
   const hooked = input.hookedGotos;
-  const classes = new ClassTable(facts);
   const own = classes.word(className);
   const isConstructor = input.methodName === '<init>';
 
@@ -160,6 +189,10 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
   };
   const load = (): never => {
     throw new Load(classes.needed!);
+  };
+  /** Refuses the method once its work passes the budget. */
+  const budget = (): void => {
+    if (spent.work + classes.steps > WORK_BUDGET) fail('unsupported', 'the method needs more work than the verifier does for one');
   };
 
   const u2 = (i: number): number => (code[i]! << 8) | code[i + 1]!;
@@ -268,8 +301,13 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
   let sp = 0;
   /** 1 once a constructor has called a constructor of its class or superclass; always 1 in any other method. */
   let thisInit = 1;
-  /** Changes whenever a local or thisInit does: a handler's entry already merged with this version is not merged again. */
-  let version = 1;
+  /**
+   * What a handler's entry has had of the carried frame. `epoch` changes whenever the frame changes as a whole (it is
+   * taken from a leader, or a constructor call initialises an object); within one epoch, `stored` lists the locals
+   * written, in order, so that an entry merged at one place of the list needs only what was written after it.
+   */
+  let epoch = 1;
+  const stored: number[] = [];
 
   const push = (w: number): void => {
     if (sp >= maxStack) fail('stack-overflow', `more than max_stack ${maxStack}`);
@@ -341,21 +379,24 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
   const spoilBefore = (i: number): void => {
     if (i > 0) {
       const before = locals[i - 1]!;
-      if (before === T_LONG || before === T_DOUBLE) locals[i - 1] = T_TOP;
+      if (before === T_LONG || before === T_DOUBLE) {
+        locals[i - 1] = T_TOP;
+        stored.push(i - 1);
+      }
     }
   };
   const setLocal = (i: number, w: number): void => {
     local(i, 1);
     spoilBefore(i);
     locals[i] = w;
-    version++;
+    stored.push(i);
   };
   const setLocal2 = (i: number, w: number, second: number): void => {
     local(i, 2);
     spoilBefore(i);
     locals[i] = w;
     locals[i + 1] = second;
-    version++;
+    stored.push(i, i + 1);
   };
   const loadLocal = (kind: number, i: number): void => {
     const t = LOCAL_KIND[kind]!;
@@ -397,7 +438,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
   const replaceAll = (from: number, to: number): void => {
     for (let i = 0; i < maxLocals; i++) if (locals[i] === from) locals[i] = to;
     for (let i = 0; i < sp; i++) if (stack[i] === from) stack[i] = to;
-    version++;
+    spent.work += maxLocals + sp;
+    epoch++;
+    stored.length = 0;
   };
   /** Whether stack slots `i` and `i + 1` are two single values or one long or double: what may be moved as two slots. */
   const whole2 = (i: number): boolean => {
@@ -484,6 +527,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
 
   /** Merges the carried locals and the stack `stk` of `depth` slots into the frame kept at leader `to`. */
   const mergeInto = (to: number, stk: Int32Array, depth: number): void => {
+    spent.work += maxLocals + depth + 1;
+    // one instruction may merge into many places (a switch's targets, the handlers over it)
+    if (spent.work > WORK_BUDGET) budget();
     let kept = frames.get(to);
     if (kept === undefined) {
       if (depth > maxStack) throw new Refuse('stack-overflow', to, `more than max_stack ${maxStack}`);
@@ -509,6 +555,8 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
           kept[i] = m;
           changed = true;
         }
+        // a merge of two classes walks their superclasses: many of them in one frame may pass the budget alone
+        if (classes.steps > WORK_BUDGET) budget();
       }
     }
     for (let i = 0; i < depth; i++) {
@@ -565,7 +613,9 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
   // ---- handlers: each catch type a Throwable, each entry a leader, and the pcs any range covers ----
 
   const catches = new Int32Array(handlers.length);
-  const mergedAt = new Int32Array(handlers.length);
+  /** The epoch each handler's entry last had the carried frame in, and how much of `stored` it has had since. */
+  const mergedEpoch = new Int32Array(handlers.length);
+  const mergedStored = new Int32Array(handlers.length);
   const covered = new Uint8Array(n);
   if (handlers.length > 0) {
     const edges = new Int32Array(n + 1);
@@ -578,6 +628,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
         const r = assignableName(name, THROWABLE, classes);
         if (r === 'unloaded') load();
         if (r === false) fail('handler-type', `the catch type ${name} is not a Throwable`);
+        budget();
       }
       catches[i] = classes.word(name);
       starts[h.handlerPc]! |= LEADER;
@@ -590,14 +641,47 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
     }
   }
   const caught = new Int32Array(1);
-  /** Merges the carried locals into the entry of every handler covering `at` that has not had them yet. */
+  /**
+   * Merges the carried locals into the entry of every handler covering `at` that has not had them yet: the whole
+   * frame the first time in an epoch, and after that only the locals stored to since.
+   */
   const enterHandlers = (at: number): void => {
+    spent.work += handlers.length;
+    const end = stored.length;
     for (let i = 0; i < handlers.length; i++) {
       const h = handlers[i]!;
-      if (h.startPc <= at && at < h.endPc && mergedAt[i] !== version) {
-        mergedAt[i] = version;
+      if (h.startPc > at || at >= h.endPc) continue;
+      if (mergedEpoch[i] !== epoch) {
+        mergedEpoch[i] = epoch;
+        mergedStored[i] = end;
         caught[0] = catches[i]!;
         mergeInto(h.handlerPc, caught, 1);
+        continue;
+      }
+      const from = mergedStored[i]!;
+      if (from === end) continue;
+      mergedStored[i] = end;
+      spent.work += end - from;
+      if (spent.work > WORK_BUDGET) budget();
+      // the entry exists, with a stack of one slot and this handler's flag already merged in this epoch
+      const kept = frames.get(h.handlerPc)!;
+      let changed = false;
+      for (let j = from; j < end; j++) {
+        const l = stored[j]!;
+        const a = kept[l]!;
+        const b = locals[l]!;
+        if (a !== b && a !== T_TOP) {
+          const m = mergeWord(a, b, classes);
+          if (m !== a) {
+            kept[l] = m;
+            changed = true;
+          }
+        }
+      }
+      if (classes.needed !== null) load();
+      if (changed && queued[h.handlerPc] === 0) {
+        queued[h.handlerPc] = 1;
+        work.push(h.handlerPc);
       }
     }
   };
@@ -994,6 +1078,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
     const init = ref.name === '<init>';
     // only invokespecial calls a constructor, and nothing calls a class initialiser (4.9.1)
     if (ref.name.charCodeAt(0) === 0x3c && !(op === 0xb7 && init)) fail('constructor', `${ref.name} is called by an instruction that may not`);
+    spent.work += sig.args.length;
     for (let i = sig.args.length - 1; i >= 0; i--) popTyped(sig.args[i]!);
     if (op === 0xb6) {
       const target = popRef();
@@ -1042,9 +1127,13 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array): void {
     sp = kept[SP]!;
     for (let i = 0; i < sp; i++) stack[i] = kept[maxLocals + i]!;
     thisInit = kept[FLAGS]!;
-    version++;
+    spent.work += maxLocals + sp;
+    epoch++;
+    stored.length = 0;
     for (;;) {
       pc = at;
+      spent.work += INSTRUCTION_WORK;
+      budget();
       if (covered[at] === 1) enterHandlers(at);
       const next = step(at);
       if (next < 0) break;

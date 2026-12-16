@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseClassFile } from '@seikou/bdj/jvm/classfile';
 import { jarFacts, verifyInputOf } from '@seikou/bdj/jvm/verify/facts';
-import { verifyCode } from '@seikou/bdj/jvm/verify/flow';
+import { WORK_BUDGET, verifyCodeCounted } from '@seikou/bdj/jvm/verify/flow';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 
 const lib = fileURLToPath(new URL('../../packages/bdj-classlib/', import.meta.url));
@@ -28,10 +28,20 @@ describe('the class library under the verifier', () => {
   const facts = jarFacts(jars);
   const hotspot: { accepted: number; refused: string[]; shadowed: string[] } = JSON.parse(readFileSync(fileURLToPath(new URL('./verify/hotspot-library.json', import.meta.url)), 'utf8'));
 
+  /** The bytes of the class file the jars hold under a name; null when none does. */
+  const held = (name: string): Uint8Array | null => {
+    for (const jar of jars) {
+      const zip = ZipArchive.open(jar);
+      if (zip.entries.has(`${name}.class`)) return zip.read(`${name}.class`);
+    }
+    return null;
+  };
+
   /** Every class file of every jar, verified method by method. */
   const run = (): {
-    classes: number; accepted: number; skipped: number; unlinkable: string[]; refused: string[]; acceptedClasses: Set<string>; perJar: number[]; reasons: Record<string, number>;
+    classes: number; accepted: number; skipped: number; unlinkable: string[]; refused: string[]; acceptedClasses: Set<string>; perJar: number[]; reasons: Record<string, number>; maxWork: number;
   } => {
+    let maxWork = 0;
     let classes = 0;
     let accepted = 0;
     let skipped = 0;
@@ -56,7 +66,9 @@ describe('the class library under the verifier', () => {
         }
         let whole = true;
         for (const input of inputs) {
-          const v = verifyCode(input, facts);
+          const counted = verifyCodeCounted(input, facts);
+          const v = counted.verdict;
+          maxWork = Math.max(maxWork, counted.work);
           if (v.ok === true) {
             accepted++;
             continue;
@@ -70,7 +82,7 @@ describe('the class library under the verifier', () => {
       }
       perJar.push(methods);
     });
-    return { classes, accepted, skipped, unlinkable, refused, acceptedClasses, perJar, reasons };
+    return { classes, accepted, skipped, unlinkable, refused, acceptedClasses, perJar, reasons, maxWork };
   };
 
   const result = run();
@@ -86,6 +98,11 @@ describe('the class library under the verifier', () => {
     expect(result.accepted + result.skipped).toBe(27604 + 3989 + 527);
   });
 
+  it('needs at most 95,541 units of work for a method, 175 times under the budget', () => {
+    expect(result.maxWork).toBe(95541);
+    expect(Math.floor(WORK_BUDGET / result.maxWork)).toBe(175);
+  });
+
   it('names 793 classes the jars do not hold', () => {
     expect(facts.missing.size).toBe(793);
   });
@@ -97,6 +114,15 @@ describe('the class library under the verifier', () => {
       const cf = parseClassFile(ZipArchive.open(jars[JARS.findIndex((j) => u.startsWith(j))]!).read(`${name}.class`)!);
       const lacking = [cf.superName, ...cf.interfaces].filter((s): s is string => s !== null && facts.unlinkable(s));
       expect(lacking.length, u).toBeGreaterThan(0);
+      // the chain of unlinkable supertypes ends at a name no jar holds: a circular chain would never reach one
+      let at = lacking[0]!;
+      for (let steps = 0; held(at); steps++) {
+        expect(steps, u).toBeLessThan(64);
+        const above = parseClassFile(held(at)!);
+        at = [above.superName, ...above.interfaces].find((s): s is string => s !== null && facts.unlinkable(s)) ?? '';
+        expect(at, u).not.toBe('');
+      }
+      expect(facts.missing.has(at) || !held(at), u).toBe(true);
     }
     expect(new Set(result.unlinkable).size).toBe(result.unlinkable.length);
     expect({ classes: result.unlinkable.length, methods: result.skipped }).toEqual({ classes: 90, methods: 427 });

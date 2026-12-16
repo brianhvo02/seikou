@@ -69,7 +69,7 @@ export type JarFacts = ClassFacts & {
  * the code can never load the name (creating an instance, a non-null cast and a catch all resolve the class first
  * and fail), and no non-null value enters a slot of such a type from outside that code: not a class of the same name
  * another loader defines, not a value a native method returns or stores, not an exception matched to a catch type
- * by its name. These are the only facts that answer an opaque class. The facts of a running machine must not: for a
+ * by its name; and no class is defined into that loader at run time under such a name. These are the only facts that answer an opaque class. The facts of a running machine must not: for a
  * method verified as its class links, a class that does not load is `unloaded`, and nothing is assumed about it.
  */
 export function jarFacts(jars: readonly Uint8Array[]): JarFacts {

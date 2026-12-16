@@ -97,6 +97,8 @@ export const arrayName = (name: string): string => (isArrayName(name) ? `[${name
 export class ClassTable {
   /** The class that must be loaded before the verification can go on; null while none is needed. */
   needed: string | null = null;
+  /** The work the merges and assignability checks over this table did: a superclass stepped over, or a pair of names merged, each one. */
+  steps = 0;
   private readonly facts: ClassFacts;
   private readonly names: string[] = [];
   private readonly indices = new Map<string, number>();
@@ -148,6 +150,7 @@ function commonSuperclass(a: ClassInfo, b: ClassInfo, classes: ClassTable): stri
   let db = 0;
   for (let c: ClassInfo | null = a; c !== null; c = c.superclass) da++;
   for (let c: ClassInfo | null = b; c !== null; c = c.superclass) db++;
+  classes.steps += da + db;
   let x: ClassInfo | null = a;
   let y: ClassInfo | null = b;
   for (; da > db; da--) x = x!.superclass;
@@ -169,6 +172,7 @@ function commonSuperclass(a: ClassInfo, b: ClassInfo, classes: ClassTable): stri
 
 /** The merge of two reference types by name; null, with `needed` set, when a class must be loaded first. */
 function mergeNames(a: string, b: string, classes: ClassTable): string | null {
+  classes.steps++;
   if (a === b) return a;
   if (a === OBJECT || b === OBJECT) return OBJECT;
   const aArray = isArrayName(a);
@@ -225,7 +229,10 @@ function assignableToInfo(from: string, to: ClassInfo, classes: ClassTable): boo
   // a value of an opaque class is null; nothing else may enter a slot of an opaque class
   if (fi.opaque) return true;
   if (to.opaque) return false;
-  for (let c: ClassInfo | null = fi; c !== null; c = c.superclass) if (c === to) return true;
+  for (let c: ClassInfo | null = fi; c !== null; c = c.superclass) {
+    classes.steps++;
+    if (c === to) return true;
+  }
   return false;
 }
 

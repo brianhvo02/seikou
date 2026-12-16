@@ -149,6 +149,18 @@ describe('the verifier corpus', () => {
       expect(cases.filter((c) => VALID_SUBROUTINES.includes(c.id)).every((c) => c.family === 'valid')).toBe(true);
     });
 
+    it('refuses each class file HotSpot calls malformed as structure', () => {
+      const cases: VerifyCase[] = JSON.parse(read('cases.json'));
+      const hotspot: Record<string, string> = JSON.parse(read('hotspot.json'));
+      const malformed = cases.filter((c) => !later(c) && hotspot[c.id] === 'java.lang.ClassFormatError');
+      expect(malformed.map((c) => c.id).sort()).toEqual(['code-length-zero', 'handler-empty-range', 'handler-entry-mid-instruction', 'max-locals-below-arguments']);
+      for (const c of malformed) {
+        const { verdict, why } = ours(c);
+        expect(verdict, c.id).toBe('refuse');
+        expect(why, c.id).toMatch(/^\S+ pc \d+: structure: /);
+      }
+    });
+
     it('refuses the cases the corpus is built around for the reason each was written for', () => {
       const cases: VerifyCase[] = JSON.parse(read('cases.json'));
       const why = (id: string): string => ours(cases.find((c) => c.id === id)!).why.replace(/^\S+ pc \d+: ([a-z-]+):.*$/, '$1');
