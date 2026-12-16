@@ -242,7 +242,7 @@ describe('a title asked for with filters', () => {
     expect(screen.getByTestId('filter-line').textContent).toContain('Showing editions with English subtitles.');
     cleanup();
     showWith(DETAIL, { country: 'US' });
-    expect(screen.getByTestId('filter-line').textContent).toContain('Showing editions from United States.');
+    expect(screen.getByTestId('filter-line').textContent).toContain('Showing editions from the United States.');
   });
 
   it('shows no line without filters', () => {

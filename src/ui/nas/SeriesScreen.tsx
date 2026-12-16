@@ -18,7 +18,7 @@ import { JoinTitlePanel } from './JoinTitlePanel';
 import { nameLang } from '../name-lang';
 import { anyFilter, type OfferFilters } from '@seikou/nas/offers';
 import { languageName } from './edition-model';
-import { countryName } from './filter-model';
+import { countryInText } from './filter-model';
 
 /** The later end of a join key (`<earlier id>~><later id>`): the later series' id. */
 const joinLaterId = (key: string): string => key.slice(key.indexOf('~>') + 2);
@@ -50,7 +50,7 @@ function filterLine(filters: OfferFilters): string {
     ...(filters.subtitles !== undefined ? [`${languageName(filters.subtitles)} subtitles`] : []),
   ];
   const withParts = parts.length > 0 ? ` with ${parts.join(', ')}` : '';
-  const from = filters.country !== undefined ? `${parts.length > 0 ? ',' : ''} from ${countryName(filters.country)}` : '';
+  const from = filters.country !== undefined ? `${parts.length > 0 ? ',' : ''} from ${countryInText(filters.country)}` : '';
   return `Showing editions${withParts}${from}.`;
 }
 

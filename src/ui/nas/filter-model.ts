@@ -74,3 +74,20 @@ export function countryName(code: string): string {
     return code;
   }
 }
+
+/**
+ * Countries whose English name takes "the" in running text, by code: names of a union, kingdom or republic in full
+ * (the United States, the Dominican Republic) and plurals (the Netherlands, the Philippines). A name ending in
+ * "Islands" takes it too, whatever its code.
+ */
+const WITH_ARTICLE = new Set(['AE', 'BS', 'CF', 'DO', 'GB', 'GM', 'KM', 'MV', 'NL', 'PH', 'SC', 'US']);
+
+/**
+ * A country's name as running text puts it, with "the" where English uses one ("from the United States", "from
+ * Japan"); the picker's entries keep the bare name from `countryName`.
+ */
+export function countryInText(code: string): string {
+  const name = countryName(code);
+  if (name === code) return name;
+  return WITH_ARTICLE.has(code) || / Islands$/.test(name) ? `the ${name}` : name;
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TitleSummary } from '@seikou/nas/nas-api';
 import type { TitleOffer } from '@seikou/nas/offers';
-import { countryName, filterOptions, filterTitles, filtersAvailable } from './filter-model';
+import { countryInText, countryName, filterOptions, filterTitles, filtersAvailable } from './filter-model';
 
 const title = (id: string, offers?: readonly TitleOffer[]): TitleSummary => ({
   id,
@@ -66,11 +66,23 @@ describe('filterOptions', () => {
       { value: 'jpn', label: 'Japanese', count: 2 },
     ]);
     expect(filterOptions(ALL, {}, 'subtitles')).toEqual([{ value: 'eng', label: 'English', count: 2 }]);
-    expect(filterOptions(ALL, {}, 'country').map((o) => [o.value, o.count])).toEqual([
-      ['JP', 1],
-      ['GB', 1],
-      ['US', 2],
-    ].sort((a, b) => countryName(a[0] as string).localeCompare(countryName(b[0] as string))));
+    // Japan, United Kingdom, United States: by name, where code order (GB, JP, US) would differ
+    expect(filterOptions(ALL, {}, 'country')).toEqual([
+      { value: 'JP', label: 'Japan', count: 1 },
+      { value: 'GB', label: 'United Kingdom', count: 1 },
+      { value: 'US', label: 'United States', count: 2 },
+    ]);
+  });
+
+  it('sorts by name, not by code', () => {
+    // German (deu) and Korean (kor) sort the same either way, so Dutch (nld) joins them: deu, kor, nld by code,
+    // Dutch, German, Korean by name
+    const korean = title('korean', [offer(['kor'], [], 'KR')]);
+    const german = title('german', [offer(['deu'], [], 'DE')]);
+    const dutch = title('dutch', [offer(['nld'], [], 'NL')]);
+    expect(filterOptions([korean, german, dutch], {}, 'audio').map((o) => o.label)).toEqual(['Dutch', 'German', 'Korean']);
+    // DE, KR, NL by code; Germany, Netherlands, South Korea by name
+    expect(filterOptions([korean, german, dutch], {}, 'country').map((o) => o.label)).toEqual(['Germany', 'Netherlands', 'South Korea']);
   });
 
   it('counts with the other filters as they are', () => {
@@ -125,5 +137,21 @@ describe('countryName', () => {
   it('names a country, the code where there is no name', () => {
     expect(countryName('JP')).toBe('Japan');
     expect(countryName('Q1')).toBe('Q1');
+  });
+});
+
+describe('countryInText', () => {
+  it('puts "the" before the names English gives one', () => {
+    expect(countryInText('US')).toBe('the United States');
+    expect(countryInText('GB')).toBe('the United Kingdom');
+    expect(countryInText('NL')).toBe('the Netherlands');
+    expect(countryInText('PH')).toBe('the Philippines');
+    expect(countryInText('KY')).toBe('the Cayman Islands');
+  });
+
+  it('leaves other names bare, and a code with no name as it is', () => {
+    expect(countryInText('JP')).toBe('Japan');
+    expect(countryInText('KR')).toBe('South Korea');
+    expect(countryInText('Q1')).toBe('Q1');
   });
 });
