@@ -203,9 +203,9 @@ about 130 to 145 ms of the 158 to 177 ms measured.
 The trust B needs: the jars a player loads are the jars the build verified. They ship inside the app, or come from
 the site's own origin beside the interpreter's JavaScript, and are trusted exactly as that code is. No hash is
 checked at run time (hashing 5.8 MB without a JIT costs more than it protects). What is trusted is the source of the
-bytes, never `loader === null`: a class defined by any other route (`ClassLoader.defineClass`, `Unsafe.defineClass`
-with any loader, `defineAnonymousClass`, proxies, reflection's generated accessors, lambda forms) is verified like a
-disc's.
+bytes, never `loader === null`. No such fact exists in the code today, and section 7.1a says what changes to make
+one: a class defined by any other route (`ClassLoader.defineClass`, `Unsafe.defineClass` with any loader,
+`defineAnonymousClass`, proxies, reflection's generated accessors, lambda forms) is verified like a disc's.
 
 **Recommendation: B.**
 
@@ -214,9 +214,9 @@ disc's.
 **A. At link, the whole class** (what the specification says: verified before initialised). A class with one bad
 method never runs at all, as on HotSpot. It verifies methods that never run: 2.6 to 3.3 times the bytes measured.
 
-**B. At a method's first execution** (lazy, per method). Both interpreters already have the place: the C loop's
-`codeFor`, and the TypeScript interpreter where it makes a method's quick code. It verifies only what runs. A method
-is still never entered unverified, so the safety claim is the same. It differs from the specification in what a
+**B. At a method's first execution** (lazy, per method). The C loop has one place for it, `codeFor`; the TypeScript
+interpreter has several, named in section 7.1a. It verifies only what runs. A method is still never entered
+unverified, so the safety claim is the same, on the four conditions of 7.1a. It differs from the specification in what a
 program can see: `VerifyError` comes from the first call of the bad method, not from the class's first use, and a
 class whose bad method is never called works. That is more lenient than HotSpot, never less safe. The class-level
 rules (a final class subclassed, a final method overridden) are cheap and stay at link.
@@ -258,11 +258,80 @@ or "this class must be loaded first", by name. It never throws for bad input and
 `code-check.ts`'s first two passes (instructions, targets) run first and unchanged. Its third pass, operand stack
 depths, is replaced by the typed data-flow, which computes the depths as it goes.
 
-Both interpreters call it at a method's first execution, through one function: from `codeFor` for the C loop and
-from the making of quick code for the TypeScript interpreter, before a method is classified as one run without a
-frame. The verdict is kept on the method. A "must be loaded" answer becomes the loader's pending load, as an
-unresolved constant does today, and the method is verified again from its start once the class is there (a disc
-method that runs is about 120 bytes on average).
+One function, `verified(m)`, stands between every caller and a method's code. It answers from the verdict kept on
+the method, or runs the verifier. A "must be loaded" answer becomes the loader's pending load, as an unresolved
+constant does today, and the method is verified again from its start once the class is there (a disc method that
+runs is about 120 bytes on average). It is called before anything of the call exists: no frame pushed, no monitor
+taken, the caller's instruction still to run, which is the state resolution already leaves when a load is pending.
+
+The verifier is switched per JVM: `JvmOptions.verify` is `off`, `count` (it reaches its verdict, counts and logs a
+rejection, and lets the method run as today) or `on`. Tests choose; the default moves from `off` to `count` in
+stage 3 and to `on` in stage 5.
+
+### 7.1a What makes lazy verification sound
+
+Goal 1 holds when four things hold. Each is a list the builder completes against the code and a test keeps.
+
+**(a) Every way into a method's bytecode calls `verified` first.** Read from the code today:
+
+- the TypeScript interpreter's `call()`, which runs `tinyOf` on the class file's raw bytes before anything else.
+  `tinyOf` verifies the method before it reads a byte, and the constructor it chains to (which it reads and never
+  enters) the same way;
+- `call()`'s own frame, `callFrame`, and the in-place calls of the quick invoke forms, which reach a method only
+  after `call()` has classified it (`plain`);
+- `complete()`'s `Invoke`, through which everything that is not an invoke instruction enters Java: a native's or an
+  intrinsic's upcall, reflection (`Method.invoke`, `Constructor.newInstance`), method handles and call sites, class
+  initialisers, a thread's `run`, the runtime's own calls into the stack. Finalizers never run in this JVM;
+- `quicken`, which every frame passes before its first instruction, asserts the verdict rather than making it, since
+  it runs where a pending load cannot be taken;
+- with the C module, `codeFor`: the loop enters a method only through a code address that `codeFor` alone writes,
+  and the driver's `callExit`, `callFromExit`, `callMethod` and `codeDuringRun` all go through it. The driver has no
+  frameless path.
+
+A test walks a class of methods that each fail verification through every entry above and requires `VerifyError`
+with none of their instructions carried out.
+
+**(b) Every reference that reaches verified code from somewhere other than verified bytecode is null or of its
+declared class.** Verified code trusts its inputs: parameters (proved by the caller), fields and array elements
+(proved by whoever stored), and what a call returns. The sources that are not verified bytecode:
+
+- what a native, an intrinsic, a loop hook or a native's continuation returns, the results of `invokeBasic` and
+  `linkTo*` included (lambda forms are evaluated in TypeScript). Enforced by a checked return path: where such a
+  result is put on a Java stack and the method's descriptor (for a signature-polymorphic call, the call site's)
+  returns a class or array type other than `Object`, the value must be null or an instance of it, else
+  `VerifyError` from the call. The return class is resolved once per method; a final class costs one comparison of
+  class ids, any other a walk of superclasses. Estimated at 0.1 to 0.3 µs a test without a JIT, on at most the
+  264,945 and 205,632 call exits a start-up makes (most return no such type): under 30 to 80 ms at the very worst,
+  counted inside the budget of 7.9 and measured in stage 4;
+- what TypeScript stores into a typed field, static or array (`object.ts`'s setters). Enforced by audit and by
+  stress mode: under `BDJ_GC_STRESS` every reference stored through `object.ts` is tested against the field's or
+  the array's declared class, and every BD-J suite runs in that mode. No cost outside it;
+- what reflection hands back is `Object`-typed and needs a `checkcast` to be used as more; what a native gets back
+  from Java it called (`callJava`, an `Invoke`'s continuation) reaches bytecode only as that native's own result,
+  through the checked return path;
+- parameters of a method entered through `Invoke`: reflection tests each argument and the receiver against the
+  method's types today; the driver's `checkReferences` and the TypeScript `complete()` gain the same test of class
+  for every `Invoke`, whoever made it;
+- `Unsafe` and method handles, section 7.7.
+
+The audit of each list is stage 4's, and its result is written into this document.
+
+**(c) A name means one class on both sides of every link**: loading constraints, section 7.5.
+
+**(d) Resolution keeps the rules the verifier leans on**, section 7.6: a Methodref never names an interface and an
+InterfaceMethodref never names a class, static and instance members are not confused, and access is checked.
+
+**The boot-jar flag.** `JClass` gains `fromBootJars`, set in one place: `loadBoot`'s definition of bytes that the
+boot class path's jars returned. Everything that today asks `loader === null` to mean "the class library's own
+code" asks the flag instead: the binding of intrinsics and loop hooks in `loader.ts`, the skipping of verification,
+the caller tests of 7.7. A definition into the bootstrap loader by another route (`Proxy.defineClass0` and
+`Unsafe.defineClass` with a null loader, `defineAnonymousClass` with a boot host) is allowed and left unflagged
+(the author's call): the class library does this itself (each start-up measured defines three classes of version
+50 with no loader, a version no jar holds), so refusing would break it, and unflagged costs such a class only its
+verification and any intrinsic of the same name. Two rules keep the two kinds apart: such a definition is refused
+with `LinkageError` when the boot jars hold a class of that name, loaded yet or not; and a constant of a flagged
+class never resolves to an unflagged class made from a class file (`NoClassDefFoundError`), so nothing defined at
+run time can stand in for a class the library names.
 
 ### 7.2 Types and the data-flow
 
@@ -285,14 +354,50 @@ of 4.10.1.8, which needs the receiver's type (part of 6); a `ret` only through a
 ### 7.3 Subroutines
 
 A third of the discs measured have `jsr`, so it is implemented, by the specification's own scheme (4.10.2.5): each
-instruction knows which subroutines it is inside, each subroutine which locals it has touched, and a `ret` gives its
-caller back the caller's own types for the locals the subroutine left alone. Inlining each subroutine at its call
-sites before verifying was considered and not chosen: it must refuse shapes that old compilers produced (the
-subroutines measured with no `ret`, or several), and what is verified would no longer be the code that runs.
+instruction has the list of subroutines it is inside (outermost first), each entry of the list the set of locals
+touched since that subroutine was entered, and a `ret` gives each continuation the caller's own types for the locals
+the subroutine left alone. Inlining each subroutine at its call sites before verifying was considered and not
+chosen: it must refuse shapes that old compilers produced (the subroutines measured with no `ret`, or several), and
+what is verified would no longer be the code that runs.
 
-This is the part most likely to refuse code HotSpot accepts. Stage 1 runs it over the 421 distinct methods and
-reports how many pass, and the broken-class corpus compares its edge cases with HotSpot one by one. The C loop keeps
-its ret targets test, and the TypeScript interpreter gains it.
+That merge at a `ret` is sound only if the `ret` goes to the instruction after the `jsr` that began the activation
+it is leaving. A return address typed only by its subroutine does not prove it (the address may be left over from an
+earlier call from another site), and the specification's text leaves several cases open. So the verifier proves
+this invariant, and the rules below are what make it provable:
+
+> At an instruction whose list holds subroutine S, a slot typed "return address of S" holds the address after the
+> `jsr` that began the current activation of S.
+
+- A return address is typed by its subroutine (the `jsr`'s target). Only `jsr` makes one. `astore` may put it in a
+  local, the stack instructions may copy it, nothing may load it back from a local, and two different ones merge
+  to unusable.
+- `jsr S` with S already in the list is refused (no recursion, as the specification says). On entry to S, every
+  slot already typed as a return address of S becomes unusable: an earlier activation's address cannot survive
+  into this one.
+- `ret` through a local needs a return address of some S in the current list. Its successors are the instructions
+  after every `jsr S`; each takes the list that `jsr` had, its untouched locals from that `jsr`, the touched ones
+  and the stack from the `ret`. Every slot typed as a return address of S, or of a subroutine inside S in the
+  list, becomes unusable there. So an address is usable until its activation ends and never after: it cannot be
+  returned through twice.
+- A `ret` that leaves several levels (through the address of an outer subroutine from inside an inner one) is
+  allowed by the same rule: the invariant holds for the outer subroutine, and the inner ones' addresses die with
+  it.
+- An instruction reached with two different lists (a subroutine left by `goto`, by falling into shared code, or
+  never left by `ret` at all, as in the methods measured with none) takes their longest common prefix. The
+  subroutines dropped are abandoned: their return addresses become unusable, and what they touched stays counted as
+  touched for the subroutines that remain. (The specification does not say; the author's call.)
+- A handler's entry is such a merge over every instruction its range covers. A handler wholly inside a subroutine
+  keeps the subroutine and may `ret`; one whose range also covers code outside drops it.
+
+By induction over a run: the latest `jsr S` killed every older address of S, nothing but that `jsr` made a new one,
+and S is in the list only while that activation has neither returned nor been abandoned on any path. With the
+invariant proved, the interpreters need no test at `ret` for the proof to hold. The C loop keeps its ret targets
+bitmap and the TypeScript interpreter gains it, as defence only (the author's call): the bitmap allows any address
+after any `jsr` and proves nothing itself.
+
+When HotSpot accepts a shape these rules cannot prove, the anti-goal wins: the method is refused, and stage 1
+counts such methods among the 421 distinct ones. A difference in that direction is listed case by case in the
+HotSpot corpus; one in the other direction (we accept, HotSpot refuses) is a bug.
 
 ### 7.4 Assignability, class loading and interfaces
 
@@ -300,9 +405,30 @@ Whether a value of class S may be used as class T follows 4.10.1.2: yes without 
 equal or T is `Object`; otherwise T is loaded, and if it is an interface the answer is yes; otherwise S is loaded
 and its superclasses are walked. Arrays compare by component. A merge of two different classes loads both.
 
-So verification loads classes that execution might load later or never, as HotSpot's does. Two consequences are
-accepted and measured in stage 1: a disc's class loader sees those requests earlier, and a method that names a class
-the disc does not have is refused when first called, even if the path that names it would never run.
+So verification loads classes that execution might load later or never, as HotSpot's does, and a disc's class
+loader sees those requests earlier.
+
+**Catch types are loaded first.** Every catch type of a method is resolved when the method is verified (it must be
+shown a `Throwable`), and the resolved class is kept in the constant's place. `handlerFor` in `interpreter.ts` today
+matches a catch type its loader has not loaded yet by name against the exception's superclasses; that would let a
+handler's stack slot hold a class other than the one the method's loader gives the name. That path goes: after
+verification the constant is always resolved, for the class library the boot path never suspends, and the C loop's
+exception table never holds an unresolved entry for a verified method.
+
+**A class that cannot be loaded.**
+
+- At run time, for the code verified there: the method is not entered, and the call throws what the load threw
+  (`NoClassDefFoundError` as a rule), which is also HotSpot's answer. No verdict is kept, so a later call tries
+  again; a loader's class path can grow. Nothing is assumed about a class that is not there. A method that names a
+  missing class is therefore refused even where the path that names it would never run; stage 1 counts them.
+- At build time, for the class library: `rt-bdj.jar` is trimmed, and its classes name 793 classes the jars do not
+  hold (830 library classes name at least one; 37 more names appear only in descriptors). A missing class is an
+  opaque type there: assignable to itself and to `Object`, anything assignable to it, a merge with another class
+  giving `Object`. That is sound because nothing can be done with such a value: every instruction that would use
+  the class resolves it first and gets `NoClassDefFoundError`, and by the flag's second rule (7.1a) the name can
+  never come to mean a class at run time. A library class whose superclass or interface is missing cannot link at
+  run time either; the test lists those and skips them. With this rule the build-time exit (every method of every
+  linkable library class accepted) can be reached. (The author's call.)
 
 Interfaces are `Object` to the verifier, as the specification has it, since inference cannot name the interfaces a
 merged value implements. So an interface-typed slot may hold any object, and the guarantee of goal 1 is for class
@@ -332,6 +458,16 @@ enforces.
 - `putfield` and `putstatic` on a final field from outside its class: `IllegalAccessError`.
 - `invokevirtual` on a static method, `invokestatic` on an instance one, `invokespecial` and `invokeinterface`
   misuse: `IncompatibleClassChangeError`.
+- A Methodref whose class is an interface, and an InterfaceMethodref whose class is not, are
+  `IncompatibleClassChangeError` (5.4.3.3, 5.4.3.4). `resolveMethod` checks neither today. The proof needs it:
+  `invokevirtual` on a method an interface declares now falls back to `selectMethod(rc, m) ?? m` with no test that
+  the receiver implements the interface, and the verifier, to which an interface is `Object`, would not object.
+  With the rule, `invokevirtual`'s Methodref names a class, the verifier proves the receiver is of that class, and
+  a method that class inherits from an interface is one the receiver implements.
+- `ClassLoader.checkPackageAccess`: the VM calls it, as the JDK expects of a VM, when a class defined by a loader
+  resolves another class, so that under libbluray's security manager the JDK's own rule for restricted packages
+  (`sun.*` among them) is applied by the same Java code as on HotSpot. Our VM never calls it today. (The author's
+  call: it is what the reference does, and it counts as one more thing stage 1 measures before it is on.)
 - At link: a final class subclassed or a final method overridden is `VerifyError`.
 - Exempt, as the class library itself arranges: classes generated by reflection (subclasses of
   `sun.reflect.MagicAccessorImpl`) and classes defined by `defineAnonymousClass`, which take their host's access.
@@ -349,7 +485,10 @@ The specification leaves these to run time, and both interpreters keep every one
 - array store (`aastore` against the array's real component type), and `bastore` and `baload` telling a `boolean[]`
   from a `byte[]`;
 - the receiver of `invokeinterface` implements the interface, else `IncompatibleClassChangeError`; an abstract
-  method selected, `AbstractMethodError`;
+  method selected, `AbstractMethodError`. The TypeScript interpreter tests this; the C loop selects nothing for such
+  a receiver and TypeScript throws. Since an interface is `Object` to the verifier this test carries the proof for
+  every interface call, so `invokevirtual` gets it too wherever the method resolved is declared by an interface
+  (implied by 7.6's rule, and kept as a test all the same: the author's call);
 - monitor state: structured locking is not verified (the specification makes it optional), so `monitorexit` by a
   thread that does not own the monitor, and a method that returns holding one, are run-time matters;
 - stack depth in frames, and memory.
@@ -360,10 +499,26 @@ driver's and `guardedHook`'s tests stay for those); the C loop's interface call 
 does not implement the interface (it does today); and a default method never reads a field of `this` except through
 the checks above (it cannot: an interface has no instance fields).
 
-What a bytecode verifier does not see is closed beside it (gap 10): `Unsafe`'s natives and the method-handle
-internals refuse a direct caller whose class did not come from the boot jars; `Unsafe.putObject` and
-`compareAndSwapObject` test the value against the field's or the array's type; reflection keeps its argument and
-receiver tests.
+What a bytecode verifier does not see is closed beside it (gap 10). `Unsafe.putObject` and `compareAndSwapObject`
+test the value against the field's or the array's type, and reflection keeps its argument and receiver tests.
+`Unsafe`'s natives, `linkTo*` and `invokeBasic` refuse a caller that is not the class library's, where the caller
+is:
+
+- for an invoke instruction, the class whose frame carried it out. It passes when flagged (7.1a), or when it is an
+  anonymous class whose host is flagged: lambda forms call `Unsafe` directly, and only the class library can make
+  one, since `defineAnonymousClass` is itself one of these natives;
+- through `Method.invoke` or `Constructor.newInstance`, the class `Reflection.getCallerClass` would answer: the
+  frames of reflection and its accessors are passed over, so a disc that calls `Unsafe` reflectively is the caller;
+- through a method handle the frame that reaches the native is a lambda form's, which passes, so the test is made
+  earlier, when the handle's member is resolved (`MethodHandleNatives.resolve`, which is given the lookup class): a
+  member of `Unsafe` resolves only for a flagged lookup class in `java.lang.invoke` or `sun.misc` (the author's
+  call; the builder confirms it against the class library's own use, with the conformance suite's method-handle
+  programs).
+
+These tests are one barrier of four between a disc and `Unsafe`. The others: the private field that holds the
+instance (7.6's access check), `checkPackageAccess` on `sun.misc` (7.6), and `Unsafe.getUnsafe`'s own test of its
+caller's loader, which is Java code and depends on `Reflection.getCallerClass` being right. Whether reflection's
+`setAccessible` gives a disc a fifth way round is not known (section 11).
 
 **Which of today's defensive checks can go: none in this stage.** They cost little (the whole C loop is about
 6% of a disc's Java start-up time, 150 of 2,523 ms and 110 of 1,926 ms, and the checks are a part of that) and they
@@ -376,7 +531,9 @@ is, and the hooks' guards.
 
 A method the verifier refuses throws `java.lang.VerifyError` in the calling thread, from the invoke that would have
 entered it, with the reason as its message, each time it is called. This is the path a rejected structural check
-takes today. A class-level rejection is thrown at link.
+takes today. A class-level rejection is thrown at link. A method that needs a class that cannot be loaded throws
+what the load threw, not `VerifyError` (7.4). The other rules throw what the specification names:
+`IllegalAccessError`, `IncompatibleClassChangeError`, `LinkageError`.
 
 The player shows what it shows today. A title whose start dies of it falls back to the title picker as any failed
 BD-J boot does (`VerifyError` is already error code `verify`). An application that catches it carries on. New: the
@@ -384,10 +541,9 @@ runtime counts rejections and keeps the first reason (a count on the `Jvm`, and 
 `bdj.verifyRejected`), so a disc that misbehaves because of the verifier can be told from one that misbehaves for
 another reason. No new notice is proposed (section 12).
 
-Until the owner switches it on, the verifier runs in a counting mode: it reaches its verdict, counts and logs a
-rejection by the class's hash, and lets the method run as today. The library check
-(`npm run bdj-library:check`, about 80 minutes) is run in that mode, in both interpreter modes, and its count is what
-the owner decides on.
+Until the owner switches it on, the default is `count` (7.1): the verdict is reached, a rejection is counted and
+logged by the class's hash, and the method runs as today. The library check (`npm run bdj-library:check`, about 80
+minutes) is run in that mode, in both interpreter modes, and its count is what the owner decides on.
 
 ### 7.9 Start-up budget and how it is measured
 
@@ -405,19 +561,30 @@ whether the class came from the boot jars.
 ## 8. Testing
 
 - **Against HotSpot.** A corpus of small class files, each broken in one way, with HotSpot 8's verdict under
-  `-Xverify:all` recorded by the class library's build beside the conformance outputs (accept, or the error's
-  class). It is generated by a script from `tests/helpers/jvm-asm.ts`, at versions 45 to 49 so that HotSpot uses
-  inference too. It covers every gap of section 3, every instruction's operand rules, merges, handlers,
-  initialisation (every way to misuse `new` and `this`), subroutines (nested, shared, left without `ret`, a local
-  touched and not touched), protected access, and each access rule of 7.6. Our verdict must equal HotSpot's on every
-  one. Where the two differ on purpose (lazy verification: a class HotSpot refuses whole, of which we refuse one
-  method) the test says so case by case.
-- **The class library.** Every method of the three jars is accepted, in a test, with no `jsr`, no wrong return and
-  no structural rejection among them.
-- **The reproductions.** Each forged-reference case the earlier reviews wrote down (an int passed as a reference to
-  a native, a forged value stored by `putfield`, `putstatic` and `aastore` and read by a native later, a forged
-  thread record, a wrong-class receiver) becomes a test that ends in `VerifyError` before the method runs, in both
-  modes.
+  `-Xverify:all` recorded by the class library's build beside the conformance outputs. The oracle exists: the
+  build's image has OpenJDK 8, which verifies versions 45 to 49 by inference. Two practical points: the image has
+  no Node and `tests/helpers/jvm-asm.ts` writes only version 52, so the assembler gains a version, the corpus is
+  generated on the host by a script and committed as bytes (a test keeps the bytes equal to what the script
+  makes), and the image only runs them. The corpus covers every gap of section 3, every instruction's operand
+  rules, merges, handlers, initialisation (every way to misuse `new` and `this`), subroutines (nested, shared, left
+  without `ret`, left by `goto`, a `ret` across two levels, a stale address, a handler inside and across one, a
+  local touched and not touched), protected access, each rule of 7.6, and a class that names a missing one.
+  "Equal to HotSpot" means: accepted by both, or refused by both with an error of the same class
+  (`VerifyError`, `NoClassDefFoundError`, `ClassFormatError`, `IllegalAccessError`, `IncompatibleClassChangeError`,
+  `LinkageError`). The class counts; the message does not; nor does when it is thrown, since HotSpot refuses the
+  class at link and we refuse the method at its first call. The cases where the verdicts differ on purpose (a
+  subroutine shape we cannot prove, 7.3) are listed in the test one by one.
+- **The class library.** Every method of every linkable class of the three jars is accepted, in a test, by the
+  rule of 7.4 for missing classes, with no `jsr`, no wrong return and no structural rejection among them. HotSpot
+  cannot boot on the trimmed jar, so its verdict on the same classes is recorded against the full JDK's `rt.jar`
+  with the libbluray jars on the class path; ours must accept whatever it accepts there.
+- **The reproductions.** Each forged-reference case the earlier reviews wrote down becomes a test with
+  `verify: 'on'`, in both modes, that ends in `VerifyError` with no instruction of the offending method carried
+  out and no native entered: an int passed as a reference to a native; a forged value stored by `putfield`,
+  `putstatic` and `aastore` and read by a native later; a long stored over a thread record; a wrong-class receiver
+  at a field access, an invoke and an array instruction; `athrow` of an object that is no `Throwable`; `ret`
+  through an int; an object used before its `<init>`.
+- **Every entry.** The test of 7.1a (a): each way into bytecode refuses an unverifiable method.
 - **Fuzz.** `tests/bdj/native-fuzz.test.ts` makes random methods today and requires that nothing outside the frame
   changes. It gains the stronger property: a method the verifier accepts never leaves a non-reference in a
   reference slot, a field or an array, in either interpreter, and never changes an object it was not given. A
@@ -436,17 +603,22 @@ Each ends with every BD-J suite passing in both modes and its figures written in
    the 59,516 distinct disc classes, each disc's classes resolved among its own jars and the class library. The
    HotSpot corpus and its recording. A timing of that verifier over the methods a start-up runs, on the Mac host
    with no JIT. A test of whether disc code under libbluray's sandbox can call `setAccessible` on a private member
-   of the class library. *Exit:* this document holds the number of methods and discs refused, by reason; the
-   subroutine methods that pass; what the access rules would refuse; the verifier's measured cost per byte; and the
-   owner has answered section 12.
+   of the class library. *Exit:* this document holds the number of methods and discs refused, by reason (a missing
+   class and each subroutine rule of 7.3 apart); the subroutine methods that pass; what the access rules and
+   `checkPackageAccess` would refuse; the verifier's measured cost per byte; and the owner has answered section 12.
 2. **Access and class-level checks** (7.6), behind a counting switch, then on. *Exit:* the HotSpot corpus's access
    cases agree; the library check shows no disc changed, or each change is understood and accepted by the owner.
-3. **The verifier in both interpreters, counting only** (7.1 to 7.4, 7.8's counting mode), the class library's
-   build-time test, and the structural check dropped for boot-jar classes. *Exit:* the HotSpot corpus agrees; the
-   library check in counting mode, both modes, reports its rejections; the budget of 7.9 is measured.
-4. **The rest of the proof**: loading constraints (7.5), the closures of 7.7 for `Unsafe`, method handles and
-   natives, the audit of interface- and `Object`-typed parameters, the thread record's validation, the fuzz
-   properties. *Exit:* every reproduction of section 8 fails as it should; the audit's list is in this document.
+3. **The verifier in both interpreters, counting by default** (7.1 to 7.4; `JvmOptions.verify`, 7.1a's entries
+   and flag), the class library's build-time test, and the structural check dropped for flagged classes. *Exit:* the
+   HotSpot corpus agrees; the library check in counting mode, both modes, reports its rejections; the budget of 7.9
+   is measured.
+4. **The rest of the proof**: loading constraints (7.5), the checked return path and the stress-mode store test
+   of 7.1a (b), the closures of 7.7 for `Unsafe`, method handles and natives, the audit of interface- and
+   `Object`-typed parameters, the thread record's validation, the fuzz properties. *Exit:* with `verify: 'on'`,
+   each reproduction and the every-entry test of section 8 passes in both modes; every BD-J suite passes with
+   `verify: 'on'` in both modes and under stress; with the default nothing a disc sees has changed (goldens and
+   plane hashes); the audit's lists (7.1a (b), 7.7) are in this document; the checked return path's cost is
+   measured against 7.9.
 5. **Switched on.** `VerifyError` is thrown. `docs/known-issues.md` loses its statement that both interpreters trust
    bytecode and gains what is left open. *Exit:* the library check's results equal the run before; goal 3 holds.
 6. **The C port**, only if stage 3 measured the budget missed and the owner chose it. *Exit:* identical verdicts and
@@ -455,8 +627,6 @@ Each ends with every BD-J suite passing in both modes and its figures written in
 ## 10. Left to the builder
 
 - The representation of a verifier state and how few are kept; the worklist's order.
-- Whether an unloadable class named by a method refuses the method outright or is treated as a type nothing else is
-  assignable to, after stage 1 shows how often it happens.
 - The exact reasons' wording (they are compared between the two implementations if stage 6 happens, so they are
   short and fixed).
 - Which run-time generated classes a start-up defines and by which route (measured: 3 of version 50 with no loader
@@ -476,8 +646,12 @@ Each ends with every BD-J suite passing in both modes and its figures written in
   order would behave differently; the library check is where that would show.
 - **The budget.** The estimates may be wrong in either direction. The decision between TypeScript and C waits for a
   measurement, which costs one stage's delay if it goes against TypeScript.
-- **The sandbox.** If disc code can make a private member accessible by reflection, access checks at resolution do
-  not keep it from `Unsafe`, and the caller tests of 7.7 are the only barrier. Stage 1 finds out.
+- **The sandbox.** Whether disc code under libbluray's security manager may call `setAccessible` on a private
+  member of the class library is not known (the manager names no reflection permission itself). If it may, the
+  access check on `Unsafe`'s private field is passed by reflection, and what stands between a disc and `Unsafe` is
+  `checkPackageAccess` and the caller tests of 7.7. Stage 1 finds out.
+- **Subroutines.** The rules of 7.3 are stricter than the specification's text where it is silent. Real methods
+  they refuse stop working once the verifier is on; stage 1 counts them before that.
 
 ## 12. Open questions for the owner
 
@@ -491,13 +665,14 @@ Each ends with every BD-J suite passing in both modes and its figures written in
    is recommended; it may cost one stage's delay before the Apple TV app.
 4. **Is 2% of Java's start-up the right budget** (7.9), given that the television's 5 s goal is not yet met by
    estimate?
-5. **Access checks and loading constraints inside this stage** (7.5, 7.6)? Recommended: without the first the proof
-   has a hole through `Unsafe`, without the second through a disc's own class loader. Both can refuse discs that
-   work today, which stage 1 counts.
+5. **Access checks (with `checkPackageAccess`) and loading constraints inside this stage** (7.5, 7.6)?
+   Recommended: without the first the proof has a hole through `Unsafe`, without the second through a disc's own
+   class loader. Both can refuse discs that work today, which stage 1 counts.
 6. **What a refused method does once switched on**: `VerifyError` as designed, with no new notice (7.8)? Or stay in
    counting mode on stable for a release first?
-7. **How many refused discs are acceptable?** If stage 1 finds classes that HotSpot accepts and we refuse, each is a
-   bug to fix. If it finds classes HotSpot refuses too but that work today because the bad method never runs or the
-   fault is harmless, lazy verification saves the first kind; the second kind would stop working.
+7. **How many refused discs are acceptable?** A method HotSpot accepts and we refuse is a bug to fix, except a
+   subroutine shape that cannot be proved safe (7.3), which stays refused. A class HotSpot refuses too but that
+   works today, because the bad method never runs or the fault is harmless, is saved by lazy verification in the
+   first case and stops working in the second.
 8. **No defensive check removed in this stage** (7.7)? Recommended.
 9. **Does the merge to main wait for stage 5, or for stage 4 with the verifier still counting?**
