@@ -825,3 +825,32 @@ On 2026-12-16.
   applies when the member's declaring class is in another package; `ldc` of a class, method type or method handle
   is accepted at any version; a method whose kept frames would pass four million words is refused as `unsupported`.
 
+
+**Access checks at resolution, and the class library known by where its bytes came from** (2026-12-16).
+
+- `JvmOptions.verify` (`off`, `count`, `on`; `BDJ_VERIFY` in tests and tools; `off` by default) and
+  `Jvm.verifyStats()`. A refusal is counted once per rule a class breaks (by kind, reason and class hash).
+- The corpus's families `access` and `class` with `protected-not-subclass`, 24 cases, run in a JVM with `verify: 'on'`
+  as the oracle runs them (a loader whose parent is the bootstrap loader, then `run`), with the bytecode verifier's
+  verdict first: all 24 agree with HotSpot by the class of the error, in the TypeScript interpreter and on the C loop
+  (6 `IllegalAccessError`, 9 `IncompatibleClassChangeError`, 3 `VerifyError`, 2 `ClassFormatError`, 4 accepted).
+- BDJ_DISC_A and BDJ_DISC_B started through `tests/bdj/replay-player.ts` to their second playlist selection, with
+  `BDJ_VERIFY=count` in both interpreters and with `BDJ_VERIFY=on`: **nothing refused** (no kind, no reason), and both
+  select the same two playlists as with the switch off.
+- What Java defines into the bootstrap loader while it runs, measured over the conformance programs and the BD-J
+  suites: only `java/lang/invoke/BoundMethodHandle$Species_*` (Unsafe.defineClass), `com/sun/proxy/$Proxy<n>`
+  (Proxy.defineClass0) and anonymous `<host>$$Lambda$<n>` classes of boot hosts. These three shapes are the only names
+  such a definition may take (`bootGeneratedName`); none of the names the boot jars' constant pools and descriptors
+  give and the jars lack matches them. Every other name, and any name the jars hold, is a refusal (LinkageError under
+  `on`).
+- A class loader other than the bootstrap loader is refused a `java` package by the class library's own
+  `ClassLoader.preDefineClass` (SecurityException) whatever the switch; Unsafe.defineClass into such a loader did not
+  ask it, and is now a refusal too. Defining in another boot package (not `java`) stays allowed; the run-time package
+  is told by name and loader at resolution, and the bytecode verifier's protected rule, which tells it by name alone,
+  is closed at resolution for a protected instance member of a boot-jar class reached from a package of the same name
+  in another loader.
+- With `BDJ_VERIFY=on`, four of the BD-J suites' tests throw `IllegalAccessError`: three in
+  `tests/bdj/native-differential.test.ts` (an `invokespecial` of another class's private method; reads of
+  `Unsafe.theUnsafe`, a private field, from a class of the test's) and one in `packages/bdj/src/session.test.ts` (a call
+  of `java.lang.Shutdown.halt`, a package-private class, from a class of the test's). Each is code Java forbids,
+  rightly refused; under `off` and `count` every test passes as before.

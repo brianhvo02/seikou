@@ -250,11 +250,11 @@ interface Pair {
 }
 
 let classCount = 0;
-/** Defines a class of `methods` (named uniquely) in both Jvms, on the boot loader, with `statics`, a superclass and `opts`. */
+/** Defines a class of `methods` (named uniquely) in both Jvms, as a class of the class library, with `statics`, a superclass and `opts`. */
 function defineBoth(methods: readonly AsmMethod[], name = `d/C${classCount++}`, statics: readonly [string, string][] = [], superName?: string, opts?: AsmClassOptions): Pair {
   const bytes = assembleClass(name, methods, statics, superName, opts);
-  tsJvm.loader.define(name, bytes, null, null);
-  nJvm.loader.define(name, bytes, null, null);
+  tsJvm.loader.defineLibraryClass(name, bytes);
+  nJvm.loader.defineLibraryClass(name, bytes);
   return { ts: tsJvm.loader.loadBoot(name)!, nat: nJvm.loader.loadBoot(name)! };
 }
 

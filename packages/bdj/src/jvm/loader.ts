@@ -156,6 +156,69 @@ export function parseMethodDescriptor(desc: string): { args: string[]; ret: stri
 /** 'java/lang/String' → 'java.lang.String', as Class.getName prints it. */
 export const externalName = (name: string): string => name.replace(/\//g, '.');
 
+/** The first 16 hex digits of the FNV-1a 64 hash of `bytes`: how a class file is named where its name may not be. */
+export function fnv64Hex(bytes: Uint8Array): string {
+  // four 16-bit limbs, low first; the prime is 2^40 + 0x1b3
+  let h0 = 0x2325, h1 = 0x8422, h2 = 0x9ce4, h3 = 0xcbf2;
+  for (let i = 0; i < bytes.length; i++) {
+    h0 ^= bytes[i]!;
+    // h * 0x1b3 + (h << 40), mod 2^64: h's bits 0 to 7 land in limb 2's high byte, bits 8 to 23 in limb 3
+    const a0 = h0 * 0x1b3;
+    const a1 = h1 * 0x1b3 + (a0 >>> 16);
+    const a2 = h2 * 0x1b3 + (a1 >>> 16) + ((h0 & 0xff) << 8);
+    const a3 = h3 * 0x1b3 + (a2 >>> 16) + (h0 >>> 8) + ((h1 & 0xff) << 8);
+    h0 = a0 & 0xffff;
+    h1 = a1 & 0xffff;
+    h2 = a2 & 0xffff;
+    h3 = a3 & 0xffff;
+  }
+  const hex = (n: number): string => n.toString(16).padStart(4, '0');
+  return hex(h3) + hex(h2) + hex(h1) + hex(h0);
+}
+
+/** The hash a class's refusals carry when its class file is not known (an array of one, a primitive class). */
+const NO_HASH = '0000000000000000';
+
+/**
+ * The hash of the class file `c` was made from (fnv64Hex), by which the JVM's reports name a class: an array class
+ * gives its element class's. A class made from bytes other than the boot jars' is hashed when it is defined, if the
+ * JVM verifies anything (Jvm.verify not `off`); with nothing to hash, sixteen zeros.
+ */
+export function classHash(c: JClass): string {
+  let e = c;
+  while (e.componentType !== null) e = e.componentType;
+  if (e.fileHash === undefined && e.hashBytes !== undefined) {
+    const bytes = e.hashBytes();
+    e.fileHash = bytes === null ? NO_HASH : fnv64Hex(bytes);
+  }
+  return e.fileHash ?? NO_HASH;
+}
+
+/**
+ * The names under which the class library defines classes into the bootstrap loader at run time, by Unsafe.defineClass
+ * or a proxy with no loader: BoundMethodHandle's species, which it spins when it first needs one the jar lacks, and
+ * proxies of public interfaces. A definition into the bootstrap loader under any other name is refused, so that no
+ * class made at run time can take a name the class library's code names.
+ */
+const BOOT_GENERATED: readonly RegExp[] = [/^java\/lang\/invoke\/BoundMethodHandle\$Species_[LIJFD][LIJFD0-9]*$/, /^com\/sun\/proxy\/\$Proxy[0-9]+$/];
+
+/** The names of the anonymous classes the class library defines with a host of its own: the lambda metafactory's. */
+const BOOT_ANONYMOUS: readonly RegExp[] = [/^[^[;.]+\$\$Lambda\$[0-9]+$/];
+
+/**
+ * Whether the class library itself defines classes of `name` into the bootstrap loader at run time: by
+ * Unsafe.defineClass or a proxy (`anonymous` false), or by Unsafe.defineAnonymousClass with a host of the bootstrap
+ * loader (`anonymous` true).
+ */
+export function bootGeneratedName(name: string, anonymous: boolean): boolean {
+  return (anonymous ? BOOT_ANONYMOUS : BOOT_GENERATED).some((r) => r.test(name));
+}
+
+/** A field descriptor (§4.3.2). */
+const FIELD_DESCRIPTOR = /^\[*(?:[BCDFIJSZ]|L[^;[.]+;)$/;
+/** A method descriptor (§4.3.3). */
+const METHOD_DESCRIPTOR = /^\((?:\[*(?:[BCDFIJSZ]|L[^;[.]+;))*\)(?:V|\[*(?:[BCDFIJSZ]|L[^;[.]+;))$/;
+
 /**
  * A copy of a method's code with each hooked goto rewritten to HOOKED_GOTO; the hooks were written for this exact
  * bytecode, so any other code is a build error.
@@ -202,6 +265,10 @@ interface JClassInit {
   readonly classById?: JClass[];
   /** The JVM's list of class ids, which the new class's ids join (Jvm.dispose releases them). */
   readonly ids?: number[];
+  /** Whether the bytes came from the boot class path's jars (JClass.fromBootJars). */
+  readonly fromBootJars?: boolean;
+  /** The host of a class Unsafe.defineAnonymousClass made (JClass.host). */
+  readonly host?: JClass | null;
 }
 
 /** A class's statics object found no room in the heap: the loader throws OutOfMemoryError for it. */
@@ -227,6 +294,19 @@ export class JClass {
   readonly interfaces: readonly JClass[];
   /** The defining Java class loader; null for the bootstrap loader. */
   readonly loader: JObject | null;
+  /**
+   * Whether the class was made from bytes the boot class path's jars returned, by the bootstrap loader's own loading
+   * (Loader.loadBoot): the class library, verified when it is built. A class the bootstrap loader is given by any
+   * other route (Unsafe.defineClass or a proxy with no loader, an anonymous class of a boot host) is not; nor is an
+   * array or primitive class. What is trusted as the class library's code asks this, never `loader === null`.
+   */
+  readonly fromBootJars: boolean;
+  /** The host class of a class made by Unsafe.defineAnonymousClass, whose access it shares; null for any other. */
+  readonly host: JClass | null;
+  /** The class file's hash once known (classHash); undefined until then. */
+  fileHash: string | undefined = undefined;
+  /** Reads the class file again from the boot jars, for the hash of a class made from them (classHash). */
+  hashBytes: (() => Uint8Array | null) | undefined = undefined;
   /** The ProtectionDomain the class was defined with, for AccessController; null for boot classes. */
   readonly protectionDomain: JObject | null;
   state: ClassState = 'linked';
@@ -292,6 +372,8 @@ export class JClass {
     this.superClass = init.superClass;
     this.interfaces = init.interfaces;
     this.loader = init.loader;
+    this.fromBootJars = init.fromBootJars === true;
+    this.host = init.host ?? null;
     this.protectionDomain = init.protectionDomain;
     this.componentType = init.componentType;
     this.isPrimitive = init.primitive;
@@ -339,8 +421,8 @@ export class JClass {
       for (const a of args) argSlots += isWide(a) ? 2 : 1;
       const key = `${init.name}.${m.name}${m.desc}`;
       // intrinsics and loop hooks are written for the class library's own classes, never for a disc's class that
-      // happens to have the same name
-      const boot = init.loader === null;
+      // happens to have the same name, nor for one defined at run time into the bootstrap loader
+      const boot = this.fromBootJars;
       const hooks = boot ? init.loopHooks?.get(key) : undefined;
       methods.set(m.name + m.desc, {
         cls: this,
@@ -379,7 +461,7 @@ export class JClass {
       const m = methods.get(key.slice(init.name.length + 1));
       if (!m?.code) throw new Error(`replaced native ${key} names no method with code in ${init.name}`);
     }
-    for (const key of init.loader === null ? (init.intrinsics?.keys() ?? []) : []) {
+    for (const key of this.fromBootJars ? (init.intrinsics?.keys() ?? []) : []) {
       if (!key.startsWith(`${init.name}.`)) continue;
       // An intrinsic whose key no longer names a Java method would silently stop applying; one on a synchronized
       // method would skip its monitor.
@@ -647,6 +729,8 @@ export class Loader {
   private definedClasses = 0;
   private classFileBytes = 0;
   private overBudget = false;
+  /** Per protection domain, the classes ClassLoader.checkPackageAccess has passed for it (packageAccessCheck). */
+  private readonly packageChecked = new Map<JObject, Set<JClass>>();
 
   constructor(
     private readonly jvm: Jvm,
@@ -687,7 +771,7 @@ export class Loader {
       return component ? this.arrayOf(component) : null;
     }
     const bytes = this.bootPath.find(`${name}.class`);
-    return bytes ? this.define(name, bytes, null, null) : null;
+    return bytes ? this.defineFrom(name, bytes, null, null, true) : null;
   }
 
   private bootComponent(desc: string): JClass | null {
@@ -778,10 +862,56 @@ export class Loader {
    * the class-file errors; the superclass and interfaces are resolved through `loader`, so this may throw LoadPending.
    */
   define(name: string, bytes: Uint8Array, loader: JObject | null, protectionDomain: JObject | null): JClass {
+    return this.defineFrom(name, bytes, loader, protectionDomain, false);
+  }
+
+  /**
+   * `define` for Java code defining a class while it runs (ClassLoader.defineClass, Unsafe.defineClass, a proxy's
+   * definition), with the rules that keep such a class apart from the class library's: into the bootstrap loader, only
+   * under a name the boot jars do not hold and of a shape the class library itself defines this way
+   * (bootGeneratedName), else LinkageError; into any other loader, never in a `java` package (SecurityException, as
+   * ClassLoader.preDefineClass answers for its own route). Each is a refusal (Jvm.refuse): counted, and thrown only
+   * when the JVM verifies (`on`).
+   */
+  defineAtRunTime(name: string, bytes: Uint8Array, loader: JObject | null, protectionDomain: JObject | null): JClass {
+    if (this.jvm.verify !== 'off') {
+      const hash = (): string => fnv64Hex(bytes);
+      if (loader === null) {
+        const held = this.bootPath.find(`${name}.class`) !== null;
+        if (held || !bootGeneratedName(name, false)) {
+          const reason = held ? 'boot-name-held' : 'boot-name-not-generated';
+          if (this.jvm.refuse({ kind: 'loading-constraint', reason, classHash: hash() })) {
+            throw this.error('java/lang/LinkageError', `a class cannot be defined into the bootstrap loader under the name ${externalName(name)}`);
+          }
+        }
+      } else if (name.startsWith('java/') && this.jvm.refuse({ kind: 'access', reason: 'prohibited-package', classHash: hash() })) {
+        throw this.error('java/lang/SecurityException', `Prohibited package name: ${externalName(packageOf(name))}`);
+      }
+    }
+    return this.define(name, bytes, loader, protectionDomain);
+  }
+
+  /**
+   * Defines `bytes` in the bootstrap loader as a class of the class library, as if read from the boot jars
+   * (fromBootJars: its intrinsics and loop hooks bind, and it is trusted as the library's code). For a host's or a
+   * test's stand-in for a library class only: no Java code reaches it (Java's definitions go through defineAtRunTime).
+   */
+  defineLibraryClass(name: string, bytes: Uint8Array): JClass {
+    const cls = this.defineFrom(name, bytes, null, null, true);
+    cls.hashBytes = undefined;
+    cls.fileHash = fnv64Hex(bytes);
+    return cls;
+  }
+
+  private defineFrom(name: string, bytes: Uint8Array, loader: JObject | null, protectionDomain: JObject | null, fromBootJars: boolean): JClass {
     const file = this.parse(name, bytes);
     if (file.name !== name) throw this.error('java/lang/NoClassDefFoundError', `${name} (wrong name: ${file.name})`);
     if (this.findDefined(loader, name)) throw this.error('java/lang/LinkageError', `duplicate class definition for name: "${name}"`);
-    const cls = this.link(file, loader, protectionDomain);
+    const hash = this.hashFor(bytes, fromBootJars);
+    if (!fromBootJars) this.checkFormat(file, hash);
+    const cls = this.link(file, loader, protectionDomain, file.name, fromBootJars, null, hash);
+    if (fromBootJars) cls.hashBytes = () => this.bootPath.find(`${name}.class`);
+    else cls.fileHash = hash;
     if (loader === null) this.boot.set(name, cls);
     else this.record(loader, name, cls);
     this.setConstants(cls);
@@ -789,13 +919,53 @@ export class Loader {
     return cls;
   }
 
+  /** The hash a class's refusals carry: computed now for bytes that came from anywhere but the boot jars, when the JVM verifies anything. */
+  private hashFor(bytes: Uint8Array, fromBootJars: boolean): string | undefined {
+    return fromBootJars || this.jvm.verify === 'off' ? undefined : fnv64Hex(bytes);
+  }
+
+  /**
+   * What the class-file parser leaves (§4.3, §4.5, §4.6), for a class from anywhere but the boot jars when the JVM
+   * verifies anything: two fields or two methods of one name and descriptor, and a malformed descriptor, are
+   * ClassFormatError (a refusal of kind `verify`).
+   */
+  private checkFormat(file: ClassFile, hash: string | undefined): void {
+    if (this.jvm.verify === 'off') return;
+    const seen = new Set<string>();
+    let bad = false;
+    for (const f of file.fields) { // not a Java object
+      bad ||= seen.has(`f ${f.name} ${f.desc}`) || !FIELD_DESCRIPTOR.test(f.desc);
+      seen.add(`f ${f.name} ${f.desc}`);
+    }
+    for (const m of file.methods) {
+      bad ||= seen.has(`m ${m.name} ${m.desc}`) || !METHOD_DESCRIPTOR.test(m.desc);
+      seen.add(`m ${m.name} ${m.desc}`);
+    }
+    if (bad && this.jvm.refuse({ kind: 'verify', reason: 'class-format', classHash: hash ?? NO_HASH })) {
+      throw this.error('java/lang/ClassFormatError', `a duplicate member or a malformed descriptor in class file ${file.name}`);
+    }
+  }
+
   /**
    * Unsafe.defineAnonymousClass: a class no loader finds by name, in the host's loader; `patches` replace
-   * constant-pool entries (for a String entry the object ldc pushes, for a Class entry a mirror).
+   * constant-pool entries (for a String entry the object ldc pushes, for a Class entry a mirror). With a host of the
+   * bootstrap loader, only a class of a name the class library gives its own (bootGeneratedName) is made; any other is
+   * a refusal (Jvm.refuse), LinkageError when the JVM verifies.
    */
   defineAnonymous(host: JClass, bytes: Uint8Array, patches: readonly (JObject | null)[] | null): JClass {
     const file = this.parse('anonymous class', bytes);
-    const cls = this.link(file, host.loader, host.protectionDomain, `${file.name}/${++this.anonymousCount}`);
+    const hash = this.hashFor(bytes, false);
+    if (
+      host.loader === null &&
+      this.jvm.verify !== 'off' &&
+      !bootGeneratedName(file.name, true) &&
+      this.jvm.refuse({ kind: 'loading-constraint', reason: 'boot-name-not-generated', classHash: hash ?? NO_HASH })
+    ) {
+      throw this.error('java/lang/LinkageError', `an anonymous class of a host of the bootstrap loader cannot be named ${externalName(file.name)}`);
+    }
+    this.checkFormat(file, hash);
+    const cls = this.link(file, host.loader, host.protectionDomain, `${file.name}/${++this.anonymousCount}`, false, host, hash);
+    cls.fileHash = hash;
     // No loader finds the class by name, so its own Class entries resolve to it directly.
     file.cp.forEach((e, i) => {
       if (e?.tag === 'class' && file.cp[e.name]?.tag === 'utf8' && (file.cp[e.name] as { value: string }).value === file.name) cls.resolved[i] = cls;
@@ -810,6 +980,33 @@ export class Loader {
     this.setConstants(cls);
     this.counted(file);
     return cls;
+  }
+
+  /**
+   * The call of `ClassLoader.checkPackageAccess(target, domain)` the JDK expects of the VM when a class a Java class
+   * loader defined, with protection domain `domain`, resolves `target` (an array's element class: pass that), on
+   * `from`'s defining loader: under a security manager it applies the JDK's rule for restricted packages (`sun.*`
+   * among them) with the same Java code as on HotSpot. Null when no call is due: `from` has no loader or no domain,
+   * `target` is primitive or of `from`'s own loader and domain, or the check has passed for that domain and class
+   * before. An exception it throws is a refusal (Jvm.refuse), thrown on when the JVM verifies; asked only when it
+   * verifies anything.
+   */
+  packageAccessCheck(from: JClass, target: JClass): NativeResult | null {
+    const loader = from.loader;
+    const domain = from.protectionDomain;
+    if (loader === null || domain === null || target.isPrimitive || (target.loader === loader && target.protectionDomain === domain)) return null;
+    if (this.packageChecked.get(domain)?.has(target) === true) return null;
+    const check = this.loadBoot('java/lang/ClassLoader')?.methods.get('checkPackageAccess(Ljava/lang/Class;Ljava/security/ProtectionDomain;)V');
+    if (check === undefined) return null;
+    const passed = (): undefined => {
+      let set = this.packageChecked.get(domain);
+      if (set === undefined) this.packageChecked.set(domain, (set = new Set()));
+      set.add(target);
+      return undefined;
+    };
+    return new Invoke(check, [loader, this.jvm.mirror(target), domain], passed, (e) =>
+      this.jvm.refuse({ kind: 'access', reason: 'package-access', classHash: classHash(from) }) ? new ThrowResult(e) : passed(),
+    );
   }
 
   /** Classes defined so far and the bytes of their class files they keep (Jvm.memoryStats). */
@@ -848,7 +1045,15 @@ export class Loader {
     }
   }
 
-  private link(file: ClassFile, loader: JObject | null, protectionDomain: JObject | null, key = file.name): JClass {
+  private link(
+    file: ClassFile,
+    loader: JObject | null,
+    protectionDomain: JObject | null,
+    key: string,
+    fromBootJars: boolean,
+    host: JClass | null,
+    hash: string | undefined,
+  ): JClass {
     const name = file.name;
     // Per thread, as HotSpot's placeholders are: another thread may be defining the same class at the same time.
     const thread = this.jvm.currentThread?.id ?? -1;
@@ -881,14 +1086,39 @@ export class Loader {
       throw e;
     }
     this.defining.delete(busy);
+    if (!fromBootJars && this.jvm.verify !== 'off') this.checkFinals(file, superClass, loader, hash);
     const isInterface = (file.access & ACC_INTERFACE) !== 0;
     const objectClass = name === 'java/lang/Object' ? null : this.objectClass();
     try {
-      return this.linked(this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass));
+      return this.linked(this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass, fromBootJars, host));
     } catch (e) {
       if (e instanceof NoRoomForStatics) this.forget(e.cls);
       if (e instanceof NoRoomForStatics || e instanceof NoRoomForTables) throw this.jvm.heap.outOfMemory();
       throw e;
+    }
+  }
+
+  /**
+   * The class-level rules (§4.10, §5.4.5), checked as a class links: its superclass is not final, and none of its
+   * methods overrides a final method of a superclass. Either is a refusal of kind `final` (Jvm.refuse), VerifyError when
+   * the JVM verifies.
+   */
+  private checkFinals(file: ClassFile, superClass: JClass | null, loader: JObject | null, hash: string | undefined): void {
+    if (superClass === null || (file.access & ACC_INTERFACE) !== 0) return;
+    const refuse = (reason: string, message: string): void => {
+      if (this.jvm.refuse({ kind: 'final', reason, classHash: hash ?? NO_HASH })) throw this.error('java/lang/VerifyError', message);
+    };
+    if ((superClass.access & ACC_FINAL) !== 0) refuse('final-class-subclassed', `Cannot inherit from final class ${externalName(superClass.name)}`);
+    for (const m of file.methods) {
+      if ((m.access & (ACC_STATIC | ACC_PRIVATE)) !== 0 || m.name === '<init>' || m.name === '<clinit>') continue;
+      for (let c: JClass | null = superClass; c !== null; c = c.superClass) {
+        const sm = c.methods.get(m.name + m.desc);
+        if (sm === undefined || (sm.access & (ACC_STATIC | ACC_PRIVATE)) !== 0) continue;
+        const visible = (sm.access & (ACC_PUBLIC | ACC_PROTECTED)) !== 0 || (c.loader === loader && packageOf(c.name) === packageOf(file.name));
+        if (visible && (sm.access & ACC_FINAL) !== 0) {
+          refuse('final-method-overridden', `class ${externalName(file.name)} overrides final method ${m.name}${m.desc}`);
+        }
+      }
     }
   }
 
@@ -939,6 +1169,8 @@ export class Loader {
     loader: JObject | null,
     protectionDomain: JObject | null,
     objectClass: JClass | null,
+    fromBootJars: boolean,
+    host: JClass | null,
   ): JClass {
     const name = file.name;
     return new JClass({
@@ -947,6 +1179,8 @@ export class Loader {
       superClass: isInterface ? null : superClass,
       interfaces,
       loader,
+      fromBootJars,
+      host,
       protectionDomain,
       componentType: null,
       primitive: false,

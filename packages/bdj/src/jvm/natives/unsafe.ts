@@ -359,7 +359,7 @@ export function registerUnsafeNatives(table: NativeTable): void {
       }
       const bytes = new Uint8Array(data.buffer, data.byteOffset + start, count).slice();
       const internal = name === null ? ctx.jvm.loader.className(bytes) : internalName(jsStr(ctx.jvm, name));
-      return retrying(() => ctx.jvm.mirror(ctx.jvm.loader.define(internal, bytes, loader as JObject | null, pd as JObject | null)));
+      return retrying(() => ctx.jvm.mirror(ctx.jvm.loader.defineAtRunTime(internal, bytes, loader as JObject | null, pd as JObject | null)));
     },
     'sun/misc/Unsafe.defineAnonymousClass(Ljava/lang/Class;[B[Ljava/lang/Object;)Ljava/lang/Class;': (ctx, _self, host, b, patches) => {
       if (host === null || b === null) return ctx.jvm.throwNew('java/lang/NullPointerException');

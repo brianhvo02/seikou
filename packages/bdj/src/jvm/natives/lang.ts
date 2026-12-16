@@ -185,7 +185,7 @@ function defineClass(jvm: Jvm, loader: JObject | null, name: JValue, b: JValue, 
       throw e;
     }
   }
-  return retrying(() => jvm.mirror(jvm.loader.define(internal, bytes, loader, pd as JObject | null)));
+  return retrying(() => jvm.mirror(jvm.loader.defineAtRunTime(internal, bytes, loader, pd as JObject | null)));
 }
 
 /**
