@@ -63,13 +63,43 @@ export function publisherOf(catalogueNumbers: readonly string[]): string | null 
   return null;
 }
 
+/** The country each tag of a folder name stands for. */
+const COUNTRY_TAGS: Readonly<Record<string, string>> = {
+  JP: 'JP', JPN: 'JP', US: 'US', USA: 'US', UK: 'GB', GER: 'DE', FRA: 'FR', ITA: 'IT', KOR: 'KR', CHN: 'CN', HK: 'HK', TW: 'TW',
+};
+/** A bracket or paren group of a folder name. */
+const GROUP = /[[(（【]([^\][)(）（【】]*)[\])）】]/g;
+/** A word set off by dots or underscores, as a scene name sets off its tags (`Name.1998.JPN.1080p`). */
+const DOTTED = /(?<=[._])[A-Z]{2,3}(?=[._]|$)/g;
+
 /**
- * The country a release is from: `JP` when a catalogue number has a known Japanese prefix or the discs' only title
- * language is `jpn`, `US` when their title languages are `eng` alone, else null.
+ * The countries the folder names of `segments` are tagged with: a bracket or paren group of country tags alone
+ * (`[JP]`, `(USA)`), or a tag set off by dots or underscores. A word among spaces is a word of the title and names none.
+ */
+function countryTags(segments: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const raw of segments) {
+    const seg = raw.normalize('NFKC');
+    for (const m of seg.matchAll(GROUP)) {
+      const tags = m[1]!.trim().split(/[+\s,/&]+/).filter((t) => t !== '');
+      if (tags.length > 0 && tags.every((t) => Object.hasOwn(COUNTRY_TAGS, t))) for (const t of tags) out.add(COUNTRY_TAGS[t]!);
+    }
+    for (const m of seg.matchAll(DOTTED)) if (Object.hasOwn(COUNTRY_TAGS, m[0])) out.add(COUNTRY_TAGS[m[0]]!);
+  }
+  return out;
+}
+
+/**
+ * The country a release is from: `JP` when a catalogue number has a known Japanese prefix; else the one country its
+ * folder names are tagged with (`[JP]`, `.USA.`); else `JP` when the discs' only title language is `jpn` and `US` when
+ * their title languages are `eng` alone (a guess: many discs made for other countries carry English titles only);
+ * else null.
  * @internal
  */
 export function regionOf(evidence: readonly DiscEvidence[]): string | null {
   if (evidence.some((e) => e.catalogueNumbers.some(knownPrefix))) return 'JP';
+  const tagged = countryTags(evidence.flatMap((e) => e.segments));
+  if (tagged.size === 1) return [...tagged][0]!;
   const langs = new Set(evidence.flatMap((e) => e.discTitles.map((t) => t.lang)));
   if (langs.size !== 1) return null;
   const only = [...langs][0];

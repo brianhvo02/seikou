@@ -66,6 +66,28 @@ describe('regionOf', () => {
   });
 });
 
+describe('regionOf with a country tag in a folder name', () => {
+  const eng = { discTitles: [{ lang: 'eng', name: 'x' }] };
+  it('reads a bracketed or dotted tag before the title languages', () => {
+    expect(regionOf([ev('m/[BDMV] Lantern Road [JP]', eng)])).toBe('JP');
+    expect(regionOf([ev('m/Lantern Road (JPN)/DISC1', eng)])).toBe('JP');
+    expect(regionOf([ev('m/Lantern.Road.1998.JPN.1080p.Blu-ray', eng)])).toBe('JP');
+    expect(regionOf([ev('m/Lantern.Road.1998.USA.Blu-ray', { discTitles: [{ lang: 'jpn', name: 'x' }] })])).toBe('US');
+    expect(regionOf([ev('m/Lantern Road [UK]')])).toBe('GB');
+    expect(regionOf([ev('m/Lantern_Road_GER_BD')])).toBe('DE');
+  });
+  it('reads no tag from a word of the title, a tag among others in a group, or lower case', () => {
+    expect(regionOf([ev('m/JUST THE TWO OF US', eng)])).toBe('US');
+    expect(regionOf([ev('m/Postcards from JP', { discTitles: [{ lang: 'fra', name: 'x' }] })])).toBeNull();
+    expect(regionOf([ev('m/Lantern Road [jp]', { discTitles: [{ lang: 'fra', name: 'x' }] })])).toBeNull();
+  });
+  it('gives way when the folders name two countries, and to a Japanese catalogue number', () => {
+    expect(regionOf([ev('m/Lantern Road [JP+US]', eng)])).toBe('US');
+    expect(regionOf([ev('m/Lantern Road [JP]/a', eng), ev('m/Lantern Road [US]/b', eng)])).toBe('US');
+    expect(regionOf([ev('m/Lantern Road [US]', { catalogueNumbers: ['TCBD-0567'] })])).toBe('JP');
+  });
+});
+
 describe('publisherOf', () => {
   it('names the publisher of the first known prefix', () => {
     expect(publisherOf(['ZZZZ-1', 'KAXA-1', 'PCXE-1234'])).toBe('Pony Canyon');

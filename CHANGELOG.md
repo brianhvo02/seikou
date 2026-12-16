@@ -6,6 +6,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Fixed
+
+- **An edition's country follows its folder's tag.** A release whose folder is tagged with a country (`[JP]`, `(USA)`, `.JPN.`) is labelled with it; a Japanese disc that carries only English titles was labelled US. Needs the NAS updated. An owner's own choice of country still wins.
+
 ## 1.3.0 — 2026-12-16
 
 ### Added
