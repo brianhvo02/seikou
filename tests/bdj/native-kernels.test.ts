@@ -19,10 +19,12 @@ import type { JClass } from '@seikou/bdj/jvm/loader';
 import { bytes } from '@seikou/bdj/jvm/object';
 import { I32, U32, U8, collectDue, resetHeap } from '@seikou/bdj/jvm/store';
 import type { JArray } from '@seikou/bdj/jvm/values';
-import { ZipArchive, adler32, crc32 } from '@seikou/bdj/jvm/zip';
+import { ZipArchive, adler32, crc32, inflateAll } from '@seikou/bdj/jvm/zip';
 import { DataFormat, ZInflater } from '@seikou/bdj/jvm/natives/zip';
 import { kernelAdler32, kernelCounts, kernelCrc32, resetKernelCounts, resultWord } from '@seikou/bdj/jvm/native/kernels';
-import { INFLATE_MESSAGES, closeStream, closeStreamsOf, openStream, openStreamCount, streamInflate, streamReset, type NativeStream } from '@seikou/bdj/jvm/native/streams';
+import {
+  INFLATE_MESSAGES, closeStream, closeStreamsOf, jarInflater, jarStream, openStream, openStreamCount, streamInflate, streamReset, type NativeStream,
+} from '@seikou/bdj/jvm/native/streams';
 import {
   HEAP_CLASS_DIRECTORY, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_RESULT, HEAP_STREAM_SLOTS, HEAP_TOP, INFLATE_WINDOW_BYTES, KERNEL_BAD_ARGUMENT,
   KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_SUM, STREAM_ARENA, STREAM_ARENA_BYTES, STREAM_SLOTS,
@@ -481,6 +483,29 @@ describe('streams on a native host', () => {
     jvm.collect();
     expect(openStreamCount()).toBe(0);
     expect(collectDue()).toBe(false);
+  });
+
+  it('the class path\'s stream is part of the count the opens are measured from: it never brings an ask forward', () => {
+    const ok = (): number => KERNEL_OK;
+    const host: NativeModule = { ...m, hostStreams: true, inflateOpen: ok, inflate: ok, inflateReset: ok, inflateClose: ok };
+    const owner = {};
+    const hostJvm = { module: host, owner, threads: jvm.threads, loader: jvm.loader, pinned: new Set() } as unknown as Jvm;
+    jvm.collect();
+    const base = openStreamCount();
+    // the first read sets the stream up (the fake host's answers are no inflate's: the read itself is refused)
+    const archive = ZipArchive.open(BOOT[0]!);
+    const e = archive.list.find((x) => x.method === 8)!;
+    jarInflater(hostJvm).inflate(archive.raw(e), e.size);
+    expect(jarStream(hostJvm)).not.toBeNull();
+    expect(openStreamCount()).toBe(base + 1);
+    for (let k = 0; k < STREAMS_COLLECT_AT; k++) openStream(hostJvm, false);
+    expect(collectDue()).toBe(false);
+    openStream(hostJvm, false);
+    expect(collectDue()).toBe(true);
+    closeStreamsOf(owner);
+    expect(jarStream(hostJvm)).toBeNull();
+    jvm.collect();
+    expect(openStreamCount()).toBe(base);
   });
 
   it('handles a host gave back past the arena\'s slots are never offered to a WebAssembly stream', () => {
@@ -943,5 +968,111 @@ describe('inflate streams', () => {
     for (const s of open) closeStream(s);
     closeStream(again);
     expect(openStreamCount()).toBe(0);
+  });
+});
+
+describe('the class library\'s jars through C', () => {
+  beforeEach(() => void jvm.collect());
+
+  it('every deflated entry of every jar inflates as inflateAll does, with the directory\'s CRC, each read counted', () => {
+    const before = openStreamCount();
+    const j = jarInflater(jvm);
+    resetKernelCounts();
+    let n = 0;
+    for (const bytes of BOOT) {
+      const archive = ZipArchive.open(bytes);
+      for (const e of archive.list) {
+        if (e.method !== 8) continue;
+        const raw = archive.raw(e);
+        const got = j.inflate(raw, e.size);
+        expect(got, e.name).not.toBeNull();
+        expect(got!.crc, e.name).toBe(e.crc);
+        expect(Buffer.from(got!.data).equals(Buffer.from(inflateAll(raw, e.size))), e.name).toBe(true);
+        n++;
+      }
+    }
+    expect(n).toBeGreaterThan(1000);
+    const counts = kernelCounts();
+    expect([counts.handled.jar, counts.refused.jar]).toEqual([n, 0]);
+    // the reads are not counted as an Inflater's (nor their CRCs as update_crc's)
+    expect([counts.handled.inflate, counts.handled.inflateOpen, counts.handled.crc32]).toEqual([0, 0, 0]);
+    // one stream, opened by the first read and kept
+    expect(openStreamCount()).toBe(before + 1);
+    expect(jarStream(jvm)).not.toBeNull();
+  }, 120_000);
+
+  it('a corrupt or cut entry, or a size that is not the entry\'s, answers null; the next entry inflates', () => {
+    const j = jarInflater(jvm);
+    const archive = ZipArchive.open(BOOT[2]!);
+    const entries = archive.list.filter((e) => e.method === 8 && e.size > 3 * 32768);
+    const e = entries[0]!;
+    const raw = archive.raw(e);
+    const want = inflateAll(raw, e.size);
+    const good = (): void => {
+      const got = j.inflate(raw, e.size)!;
+      expect(Buffer.from(got.data).equals(Buffer.from(want))).toBe(true);
+    };
+    resetKernelCounts();
+    // the first block's type made reserved (11): zlib's 'invalid block type'
+    // copies: the jar's bytes are a Buffer, whose slice() shares them
+    const bad = new Uint8Array(raw);
+    bad[0] = bad[0]! | 0x06;
+    expect(j.inflate(bad, e.size)).toBeNull();
+    good();
+    // cut short, cut to nothing, and past the first input piece
+    expect(j.inflate(raw.subarray(0, raw.length - 1), e.size)).toBeNull();
+    expect(j.inflate(raw.subarray(0, 0), e.size)).toBeNull();
+    expect(j.inflate(raw.subarray(0, 40_000), e.size)).toBeNull();
+    good();
+    // a size one short (the output would pass it) and one long (the stream ends first)
+    expect(j.inflate(raw, e.size - 1)).toBeNull();
+    expect(j.inflate(raw, e.size + 1)).toBeNull();
+    good();
+    // seeded damage anywhere: null, or (where zlib cannot see it) bytes the CRC check then refuses
+    const r = rng(0x1a5);
+    let nulls = 0;
+    for (let k = 0; k < 200; k++) {
+      const x = new Uint8Array(raw);
+      for (let i = 1 + r(4); i > 0; i--) x[r(x.length)] = r(256);
+      const got = j.inflate(x, e.size);
+      if (got === null) nulls++;
+      else expect(got.data.length).toBe(e.size);
+    }
+    expect(nulls).toBeGreaterThan(50);
+    good();
+    expect(kernelCounts().handled.jar).toBe(4 + 200 - nulls);
+    expect(kernelCounts().refused.jar).toBe(6 + nulls);
+  });
+
+  it('before byte[]\'s class is made answers null, makes nothing and counts nothing', () => {
+    const early = { module: m, owner: {}, loader: { madeByteArray: () => null }, pinned: new Set() } as unknown as Jvm;
+    const archive = ZipArchive.open(BOOT[1]!);
+    const e = archive.list.find((x) => x.method === 8)!;
+    const before = openStreamCount();
+    const top = U32[HEAP_TOP >>> 2];
+    resetKernelCounts();
+    expect(jarInflater(early).inflate(archive.raw(e), e.size)).toBeNull();
+    expect(kernelCounts().handled.jar + kernelCounts().refused.jar).toBe(0);
+    expect([openStreamCount(), U32[HEAP_TOP >>> 2], jarStream(early)]).toEqual([before, top, null]);
+  });
+
+  it('its stream and arrays outlive collections, which find it never dead, and its reads ask for none', () => {
+    const j = jarInflater(jvm);
+    const archive = ZipArchive.open(BOOT[0]!);
+    const list = archive.list.filter((e) => e.method === 8);
+    const read = (k: number): void => {
+      const e = list[k % list.length]!;
+      expect(j.inflate(archive.raw(e), e.size)?.crc).toBe(e.crc);
+    };
+    read(0);
+    const s = jarStream(jvm)!;
+    const open = openStreamCount();
+    for (let k = 0; k < 3; k++) {
+      jvm.collect();
+      expect(jarStream(jvm)).toBe(s);
+      for (let i = 0; i < 300; i++) read(k * 300 + i);
+      expect(collectDue()).toBe(false);
+    }
+    expect(openStreamCount()).toBe(open);
   });
 });

@@ -176,7 +176,16 @@ state stays on the TypeScript decoder for its life.
 
 `ZipArchive.read`, for whole entries of the class library's jars, uses the same inflate and zlib's `crc32`. Those
 bytes are JavaScript arrays outside the module's memory, so the loader is given an inflate function that streams an
-entry through a pair of fixed arrays in the heap; a loader given none inflates in TypeScript as now.
+entry through a pair of fixed arrays in the heap; a loader given none inflates in TypeScript as now. Each JVM on the
+module has one such raw stream, opened at the first entry read after `byte[]`'s class exists (reads before that, and
+every read when the stream or its arrays cannot be had, run in TypeScript), and kept for the JVM's life: in
+WebAssembly it holds one of the 64 slots, and three `byte[]` (the two of 32 KiB in `Jvm.pinned`, and its window,
+kept by the streams' root source while it is open) stay alive in both collectors. It belongs to no `Inflater`, so no
+collection closes it; its open is not one the streams count towards asking for a collection, and natively it is part
+of the count the next ask is measured from, so it never brings a collection forward. A read resets the stream,
+copies the entry in 32 KiB pieces, inflates each into the output array and takes its CRC there, and answers nothing
+(leaving the entry to TypeScript, whose checks then decide) unless zlib ends the stream with exactly the entry's size.
+A read allocates nothing, loads no class and runs no Java, so it is safe wherever a class is loaded.
 
 **The plane** (`Libbluray.updateGraphicN`). The plane is not in the module's memory: it is a buffer the engine
 worker shares with the BD-J worker. The copy, with its early stop per row and its count of opaque pixels, is written
@@ -259,4 +268,27 @@ are judged.
   with only the window a Java array, past 64 open streams an `Inflater` using the TypeScript decoder, a stream freed
   when a collection finds its `Inflater` dead; preset dictionaries stay refused; corrupt streams report zlib's own messages in both modes
   (the TypeScript decoder's are corrected where they differ); the module gains a function table for zlib; this work
-  comes before the Apple TV app.
+  comes before the Apple TV app; the class library's jars are read through one raw stream per JVM held for the JVM's
+  life (one of the 64 slots in WebAssembly), not a stream opened per entry.
+
+## 8. Measured as it landed
+
+Each item's figures, before and after it landed. Mac host, JavaScriptCore with the JIT off, the C loop (`ENGINE=c sh
+tools/bdj-bench/native-host/run.sh disc <alias>`); "before" is the same commands run on the commit before the item.
+Start-up figures are medians of three runs, before and after alternating; the own times come from one run with
+`PROFILE=natives`, the class path's reads from one with `PROFILE=link` (each wrapper adds its own cost).
+
+**The class library's jars through the C inflate.**
+
+| | BDJ_DISC_A before | after | BDJ_DISC_B before | after |
+|---|---|---|---|---|
+| open to the first playlist call, wall | 9,118 ms | 8,502 ms | 2,689 ms | 2,137 ms |
+| of it, Java time | 6,573 ms | 5,980 ms | 2,416 ms | 1,861 ms |
+| collections to the first playlist call | 6 | 6 | 4 | 4 |
+| the boot class path's reads (`ClassPath.findResource`, 1,952 and 1,892 calls) | 618 ms | 68 ms | 606 ms | 65 ms |
+| `Inflater.inflateBytes`, own time (26,803 and 1,050 calls) | 91 ms | 89 ms | 7.6 ms | 7.4 ms |
+| `PNGImageDecoder.update_crc`, own time (119 calls on A; none on B by then) | 12 ms | 12 ms | not called | not called |
+
+The default TypeScript mode, which never reads a jar through C (`sh tools/bdj-bench/run-jsc.sh`, three alternating
+runs): warm medians 1,316, 1,347 and 1,343 ms before, 1,330, 1,338 and 1,340 ms after; cold 404, 415 and 418 ms
+before, 410, 414 and 410 ms after.

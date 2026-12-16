@@ -67,7 +67,7 @@ import { adler32, crc32 } from '@seikou/bdj/jvm/zip';
 import { closeStream, openStream, type NativeStream } from '@seikou/bdj/jvm/native/streams';
 import { createNativeThread, growNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, slotAddress } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../helpers/jvm-asm';
-import { readNativeModule } from '../helpers/bdj-native';
+import { apartFromJarSlot, readNativeModule } from '../helpers/bdj-native';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const BOOT = [
@@ -1203,7 +1203,8 @@ describe('random call graphs and exception tables through the driver', () => {
     // the header past the allocator's words: the result area, the C module's static data, the stream arena
     const header = (): number => {
       let h = 0x811c9dc5;
-      for (const [from, to] of [[HEAP_STARTS, HEAP_MARKS_BYTES + 4], [NATIVE_AREA, NATIVE_AREA + 4096], [STREAM_ARENA, HEAP_HEADER_BYTES]] as const) {
+      // the class path's stream slot aside: every class the JVM loads changes it
+      for (const [from, to] of apartFromJarSlot(jvm, [[HEAP_STARTS, HEAP_MARKS_BYTES + 4], [NATIVE_AREA, NATIVE_AREA + 4096], [STREAM_ARENA, HEAP_HEADER_BYTES]])) {
         for (let i = from; i < to; i++) h = Math.imul(h ^ U8[i]!, 0x01000193);
       }
       return h >>> 0;

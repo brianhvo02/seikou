@@ -612,6 +612,18 @@ const SIG_CEN = 0x02014b50;
 const SIG_LOC = 0x04034b50;
 
 /**
+ * Another way to inflate a whole deflated entry, which ZipArchive.read takes (the C module's zlib, for the class
+ * library's jars: native/streams.ts's jarInflater).
+ */
+export interface EntryInflater {
+  /**
+   * The raw DEFLATE stream `raw` inflated, when it ends cleanly with exactly `size` bytes: the bytes and their CRC-32
+   * (unsigned). Null when it could not inflate them, for any reason: the caller inflates in TypeScript instead.
+   */
+  inflate(raw: Uint8Array, size: number): { readonly data: Uint8Array; readonly crc: number } | null;
+}
+
+/**
  * A zip or jar archive held whole in memory (PKWARE APPNOTE.TXT §4.3.6): the central directory is read when it is
  * opened, entries are read on demand. Zip64 (§4.3.14) and encryption are not supported.
  */
@@ -715,16 +727,19 @@ export class ZipArchive {
   }
 
   /**
-   * The entry's uncompressed bytes, a new copy; null when there is no such entry. Throws ZipError for a method other
-   * than stored or deflated, a corrupt stream, or a size or CRC-32 that does not match the directory.
+   * The entry's uncompressed bytes, a new copy; null when there is no such entry. A deflated entry goes through
+   * `inflater` when one is given, and through inflateAll when there is none or it answers null. Throws ZipError for a
+   * method other than stored or deflated, a corrupt stream, or a size or CRC-32 that does not match the directory.
    */
-  read(name: string): Uint8Array | null {
+  read(name: string, inflater?: EntryInflater): Uint8Array | null {
     const entry = this.entries.get(name);
     if (!entry) return null;
     if (entry.method !== 0 && entry.method !== 8) throw new ZipError(`zip: unsupported compression method ${entry.method}`);
     const raw = this.raw(entry);
-    const data = entry.method === 0 ? raw.slice() : inflateAll(raw, entry.size);
-    if (data.length !== entry.size || crc32(data) !== entry.crc) throw new ZipError(`zip: CRC mismatch in ${name}`);
+    const done = entry.method === 8 ? (inflater?.inflate(raw, entry.size) ?? null) : null;
+    const data = done !== null ? done.data : entry.method === 0 ? raw.slice() : inflateAll(raw, entry.size); // not a Java object
+    const crc = done !== null ? done.crc : crc32(data);
+    if (data.length !== entry.size || crc !== entry.crc) throw new ZipError(`zip: CRC mismatch in ${name}`);
     return data;
   }
 }

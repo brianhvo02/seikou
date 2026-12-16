@@ -21,6 +21,14 @@
  * STREAMS_COLLECT_AT more streams than were open just after the last collection are open. Asking ends the running
  * thread's slice at its next call or return, so the collection runs before the slots left are gone.
  *
+ * One more stream per JVM belongs to no Inflater: jarInflater's, through which the class loader reads the class
+ * library's jars. It is opened by the first read after byte[]'s class is made, with two byte[] of JAR_CHUNK_BYTES that
+ * the entries are copied through (they are JavaScript arrays outside the module's memory), and it stays open, with its
+ * window and the two arrays (in Jvm.pinned), for the JVM's life: on a WebAssembly module it holds one of the arena's
+ * slots. No collection finds it dead (it is on no Inflater's entry), and its open is no open asked for: it counts only
+ * as a stream open, and natively in the count just after the last collection as well, so it never sets off a
+ * collection.
+ *
  * Copyright (C) 2026 Seikou contributors
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
@@ -28,10 +36,12 @@
 
 import type { Jvm } from '../jvm';
 import type { JArray } from '../values';
-import { I32, U32, addHeapRoots, allocate, askForCollection, collectionCount, heapGeneration } from '../store';
+import type { EntryInflater } from '../zip';
+import { HEADER_BYTES } from '../block';
+import { I32, U32, U8, addHeapRoots, allocate, askForCollection, collectionCount, heapGeneration } from '../store';
 import {
-  HEAP_RESULT, HEAP_STREAM_SLOTS, INFLATE_MESSAGE_OTHER, INFLATE_WINDOW_BYTES, KERNEL_OK, RESULT_IN, RESULT_MESSAGE, RESULT_OUT, RESULT_SUM, RESULT_ZLIB,
-  STREAMS_COLLECT_AT, STREAMS_MAX,
+  HEAP_RESULT, HEAP_STREAM_SLOTS, INFLATE_MESSAGE_OTHER, INFLATE_WINDOW_BYTES, JAR_CHUNK_BYTES, KERNEL_OK, RESULT_IN, RESULT_MESSAGE, RESULT_OUT, RESULT_SUM,
+  RESULT_ZLIB, STREAMS_COLLECT_AT, STREAMS_MAX,
 } from './layout';
 import type { NativeModule } from './module';
 import { countKernel } from './kernels';
@@ -306,4 +316,113 @@ export function closeStreamsOf(owner: object): void {
 /** How many streams are open in the heap's block now. */
 export function openStreamCount(): number {
   return generation === heapGeneration() ? openCount : 0;
+}
+
+/** The stream each JVM's jarInflater opened, by JVM. */
+const jarStreams = new WeakMap<Jvm, Stream>();
+
+/**
+ * The stream jarInflater opened for `jvm`, while it is open; null before it is opened, after it closes, or when there
+ * is none (for tests that leave its arena slot, which every class read changes, out of what they compare).
+ */
+export function jarStream(jvm: Jvm): NativeStream | null {
+  const s = jarStreams.get(jvm);
+  return s !== undefined && s.open && generation === heapGeneration() && streams[s.handle] === s ? s : null;
+}
+
+/**
+ * The class loader's inflater for `jvm`'s boot jars (ClassPath, ZipArchive.read): zlib in the JVM's C module, through
+ * one raw stream and two byte[] of JAR_CHUNK_BYTES. They are made by the first read after byte[]'s class is made
+ * (before that every read answers null), and kept for the JVM's life (the file's head); the stream closes with the
+ * JVM's others. A read resets the stream and copies the entry through the input array a piece at a time, inflating
+ * into the output array, whose every piece's CRC-32 C takes before it is copied out. It answers null, leaving the
+ * read to TypeScript, unless the stream ends cleanly with exactly `size` bytes; when the stream or its arrays cannot
+ * be had, every read after answers null. Counted as kernel 'jar' (refused: a read C could not do, once set up or
+ * failing to be). A read allocates nothing in the heap but at that first set-up (never by running a collection),
+ * loads no class and runs no Java, so it can run wherever a class is loaded.
+ */
+export function jarInflater(jvm: Jvm): EntryInflater {
+  /** Not yet set up, set up, or never to be. */
+  let state: 'waiting' | 'ready' | 'off' = 'waiting';
+  let stream: Stream | null = null;
+  let input = 0;
+  let output = 0;
+  const setUp = (): boolean => {
+    const byteArray = jvm.loader.madeByteArray();
+    const m = jvm.module;
+    if (byteArray === null || m === undefined) return false;
+    state = 'off';
+    if (m.memory.buffer !== U32.buffer) return false;
+    sameBlock();
+    sinceCollection();
+    // nothing between these allocations and the pins can run a collection: allocate never does
+    const inArr = allocate(byteArray.classId, JAR_CHUNK_BYTES, false);
+    const outArr = inArr === 0 ? 0 : allocate(byteArray.classId, JAR_CHUNK_BYTES, false);
+    if (outArr === 0) return false;
+    const s = open(jvm, m, m.hostStreams ? STREAMS_MAX - 1 : U32[HEAP_STREAM_SLOTS >>> 2]!, true);
+    if (s === null) return false;
+    // a stream for the JVM's life: part of the count the streams measure their opens from
+    openAfter++;
+    jvm.pinned.add(inArr as JArray);
+    jvm.pinned.add(outArr as JArray);
+    stream = s;
+    jarStreams.set(jvm, s);
+    input = inArr;
+    output = outArr;
+    state = 'ready';
+    return true;
+  };
+  const refuse = (): null => {
+    countKernel('jar', false);
+    return null;
+  };
+  return {
+    inflate(raw: Uint8Array, size: number): { readonly data: Uint8Array; readonly crc: number } | null {
+      if (state === 'waiting' && !setUp() && state === 'waiting') return null;
+      if (state === 'off') return refuse();
+      const s = stream!;
+      if (!s.open || generation !== heapGeneration() || streams[s.handle] !== s) {
+        state = 'off';
+        return refuse();
+      }
+      const m = s.module;
+      if (m.inflateReset(s.handle) !== KERNEL_OK) return refuse();
+      const out = new Uint8Array(size);
+      let outPos = 0;
+      let crc = 0;
+      let inPos = 0;
+      let inOff = 0;
+      let inLen = 0;
+      for (;;) {
+        if (inLen === 0 && inPos < raw.length) {
+          const n = Math.min(JAR_CHUNK_BYTES, raw.length - inPos);
+          U8.set(raw.subarray(inPos, inPos + n), input + HEADER_BYTES);
+          inPos += n;
+          inOff = 0;
+          inLen = n;
+        }
+        if (m.inflate(s.handle, input, inOff, inLen, output, 0, JAR_CHUNK_BYTES) !== KERNEL_OK) return refuse();
+        const consumed = U32[(HEAP_RESULT + RESULT_IN) >>> 2]!;
+        const written = U32[(HEAP_RESULT + RESULT_OUT) >>> 2]!;
+        const z = I32[(HEAP_RESULT + RESULT_ZLIB) >>> 2]!;
+        if (consumed > inLen || written > JAR_CHUNK_BYTES) return refuse();
+        if (written > 0) {
+          if (written > size - outPos) return refuse();
+          if (m.crc32(crc, output, 0, written) !== KERNEL_OK) return refuse();
+          crc = U32[(HEAP_RESULT + RESULT_SUM) >>> 2]!;
+          const from = output + HEADER_BYTES;
+          out.set(U8.subarray(from, from + written), outPos);
+          outPos += written;
+        }
+        inOff += consumed;
+        inLen -= consumed;
+        // Z_STREAM_END; anything but Z_OK (a corrupt stream, or no progress: Z_BUF_ERROR) is the TypeScript's to report
+        if (z === 1) break;
+        if (z !== 0 || (consumed === 0 && written === 0)) return refuse();
+      }
+      if (outPos !== size) return refuse();
+      countKernel('jar', true);
+      return { data: out, crc };
+    },
+  };
 }

@@ -36,6 +36,7 @@ import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
 import { createNativeThread, nativeRecord, pushNativeFrame, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
 import { assembleClass, keepAlive } from '../helpers/jvm-asm';
 import { jvmInMode } from '../helpers/bdj-modes';
+import { apartFromJarSlot } from '../helpers/bdj-native';
 
 const file = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const RT = file('../../packages/bdj-classlib/rt-bdj.jar');
@@ -114,6 +115,9 @@ const HEADER: readonly (readonly [number, number])[] = [
   [NATIVE_AREA, NATIVE_AREA + 4096],
   [STREAM_ARENA, HEAP_HEADER_BYTES],
 ];
+
+/** HEADER without the class path's stream slot, which every class the JVM loads changes (apartFromJarSlot). */
+const header = (): (readonly [number, number])[] => apartFromJarSlot(jvm, HEADER);
 
 const first = (): number => U32[HEAP_MARKS >>> 2]! + U32[HEAP_MARKS_BYTES >>> 2]!;
 const top = (): number => U32[HEAP_TOP >>> 2]!;
@@ -301,9 +305,9 @@ describe('System.arraycopy handed an int as its destination, in the loop', () =>
     const n = 1400;
     const src = kept.keep(jvm.heap.newArray(B(), n));
     bytes(src).fill(0x41);
-    const before = hash(HEADER);
-    expect(await run(POKE, 'poke', '(I[BI)V', [d, src, n])).toMatch(/VerifyError: java\.lang\.System\.arraycopy.* given 65816 as a reference, which is no object/);
-    expect(hash(HEADER)).toBe(before);
+    const before = hash(header());
+    expect(await run(POKE, 'poke', '(I[BI)V', [d, src, n])).toMatch(new RegExp(`VerifyError: java\\.lang\\.System\\.arraycopy.* given ${d} as a reference, which is no object`));
+    expect(hash(header())).toBe(before);
     const a = streamInflate(s, inA, fed, 64, outA, 0, 1000);
     expect(a.code).toBe(0);
   });
@@ -327,9 +331,9 @@ describe('System.arraycopy handed an int as its destination, in the loop', () =>
     const n = 8 + 4096;
     const src = kept.keep(jvm.heap.newArray(B(), n));
     bytes(src).fill(0x41);
-    const before = hash(HEADER);
+    const before = hash(header());
     expect(await run(POKE, 'poke', '(I[BI)V', [HEAP_RESULT, src, n])).toMatch(/VerifyError: java\.lang\.System\.arraycopy.* given 232 as a reference, which is no object/);
-    expect(hash(HEADER)).toBe(before);
+    expect(hash(header())).toBe(before);
     const z2 = new Uint8Array(deflateRawSync(new Uint8Array(1000)));
     const i2 = kept.keep(jvm.heap.newArray(B(), z2.length) as JArray);
     bytes(i2).set(z2);
@@ -512,11 +516,11 @@ describe('a signature-polymorphic call, whose descriptor its caller writes', () 
   it('to linkTo* or invokeBasic from a class outside java.lang.invoke is IllegalAccessError, as the JDK resolves it', async () => {
     for (const [label, v] of madeUp()) {
       for (const [name, linker] of [['st', 'linkToStatic(I)V'], ['vi', 'linkToVirtual(II)V'], ['ib', 'invokeBasic(I)V']] as const) {
-        const before = hash(HEADER);
+        const before = hash(header());
         expect(await run(LINKS, name, '(I)V', [v]), `${name}, ${label}`).toBe(
           `java.lang.IllegalAccessError: tried to access method java.lang.invoke.MethodHandle.${linker} from class z.Links`,
         );
-        expect(hash(HEADER), `${name}, ${label}`).toBe(before);
+        expect(hash(header()), `${name}, ${label}`).toBe(before);
       }
     }
   });
@@ -524,9 +528,9 @@ describe('a signature-polymorphic call, whose descriptor its caller writes', () 
   it('inside java.lang.invoke, hands linkTo* a MemberName and invokeBasic a MethodHandle, or VerifyError before either is read', async () => {
     for (const [label, v] of madeUp()) {
       for (const name of ['st', 'vi']) {
-        const before = hash(HEADER);
+        const before = hash(header());
         expect(await run(FORGE, name, '(I)V', [v]), `${name}, ${label}`).toBe(`java.lang.VerifyError: linkTo* given as its MemberName ${v | 0} is no object of its class`);
-        expect(hash(HEADER), `${name}, ${label}`).toBe(before);
+        expect(hash(header()), `${name}, ${label}`).toBe(before);
       }
     }
     // a live object of another class where the MemberName or the MethodHandle must be
@@ -569,12 +573,12 @@ describe('arguments a native passes on (reflection, an Invoke it returns)', () =
     const interior = interiorPointer();
     for (const via of ['viaMethodWith', 'viaCtorWith']) {
       const n = counted();
-      const before = hash(HEADER);
+      const before = hash(header());
       const text = await run(REFL, via, '(I)Ljava/lang/Object;', [interior]);
       expect(text, via).toMatch(verifyError(interior));
       expect(text, via).not.toMatch(/InvocationTargetException/);
       expect(counted(), via).toBe(n);
-      expect(hash(HEADER), via).toBe(before);
+      expect(hash(header()), via).toBe(before);
     }
   });
 
@@ -619,12 +623,12 @@ describe('arguments a native passes on (reflection, an Invoke it returns)', () =
     for (const via of ['viaMethod', 'viaCtor']) {
       for (const [label, holder, v] of [['an interior pointer', stored, interior], ['a value past the heap', outside, past]] as const) {
         const n = counted();
-        const before = hash(HEADER);
+        const before = hash(header());
         const text = await run(REFL, via, '([Ljava/lang/Object;)Ljava/lang/Object;', [holder]);
         expect(text, `${via}, ${label}`).toMatch(verifyError(v));
         expect(text, `${via}, ${label}`).not.toMatch(/InvocationTargetException/);
         expect(counted(), `${via}, ${label}`).toBe(n);
-        expect(hash(HEADER), `${via}, ${label}`).toBe(before);
+        expect(hash(header()), `${via}, ${label}`).toBe(before);
       }
     }
   });

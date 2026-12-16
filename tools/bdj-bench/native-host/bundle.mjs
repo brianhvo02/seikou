@@ -2,8 +2,10 @@
 // Bundles a benchmark entry for the native host as run.sh needs it (ESM, no imports or exports left, import.meta.url
 // defined): node tools/bdj-bench/native-host/bundle.mjs <entry> <out file> [link]. With `link`, the functions that
 // build the C loop's tables and code when a class is linked or a method first runs (packages/bdj/src/jvm/native/
-// tables.ts, code-check.ts) are timed: each is renamed in the bundle and wrapped by one of the same name that adds its
-// time and calls to globalThis.__linkTimes (the wrapper's own cost included; a call inside another is counted in both).
+// tables.ts, code-check.ts), and the boot class path's reads of the class library's jars (loader.ts's
+// ClassPath.findResource, as `ClassPath.findResource`), are timed: each is renamed in the bundle and wrapped by one of
+// the same name that adds its time and calls to globalThis.__linkTimes (the wrapper's own cost included; a call inside
+// another is counted in both).
 import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 
@@ -14,13 +16,41 @@ const TIMED = {
   'code-check.ts': ['checkMethodCode'],
 };
 
+/** The methods timed with `link`, by the file that holds them: [the method's head as written, the name it is kept under]. */
+const TIMED_METHODS = {
+  'loader.ts': [['findResource(name: string): Uint8Array | null {', 'ClassPath.findResource']],
+};
+
+/** Adds `ms` and one call to globalThis.__linkTimes[key], as the source of a statement. */
+const record = (key) => `{
+    const all = ((globalThis as { __linkTimes?: Record<string, { calls: number; ms: number }> }).__linkTimes ??= {});
+    const e = (all['${key}'] ??= { calls: 0, ms: 0 });
+    e.calls++;
+    e.ms += performance.now() - t0;
+  }`;
+
 const linkTimes = {
   name: 'link-times',
   setup(b) {
-    b.onLoad({ filter: /packages\/bdj\/src\/jvm\/native\/(tables|code-check)\.ts$/ }, async (args) => {
+    b.onLoad({ filter: /packages\/bdj\/src\/jvm\/(native\/(tables|code-check)|loader)\.ts$/ }, async (args) => {
       let source = await readFile(args.path, 'utf8');
-      const names = TIMED[args.path.split('/').pop()];
-      for (const name of names) {
+      const file = args.path.split('/').pop();
+      for (const [head, key] of TIMED_METHODS[file] ?? []) {
+        if (!source.includes(head)) throw new Error(`${args.path} has no ${head}`);
+        const name = head.slice(0, head.indexOf('('));
+        const params = head.slice(head.indexOf('(') + 1, head.indexOf(')'));
+        const args_ = params.split(',').map((p) => p.split(':')[0].trim()).filter((p) => p !== '').join(', ');
+        const rest = head.slice(head.indexOf(')'));
+        source = source.replace(head, `${head}
+    const t0 = performance.now();
+    try {
+      return this.${name}__timed(${args_});
+    } finally ${record(key)}
+  }
+
+  ${name}__timed(${params}${rest}`);
+      }
+      for (const name of TIMED[file] ?? []) {
         const head = `export function ${name}(`;
         if (!source.includes(head)) throw new Error(`${args.path} has no ${head}`);
         source = source.replace(head, `function ${name}__timed(`);

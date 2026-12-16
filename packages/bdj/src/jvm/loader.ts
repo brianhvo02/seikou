@@ -9,7 +9,7 @@
 
 import { ClassFormatError, UnsupportedClassVersionError, parseClassFile } from './classfile';
 import type { ClassFile, CodeAttr } from './classfile';
-import type { ZipArchive } from './zip';
+import type { EntryInflater, ZipArchive } from './zip';
 import { JavaThrowable, isWide } from './values';
 import type { JObject, JValue } from './values';
 import type { JThread } from './threads';
@@ -578,9 +578,15 @@ export function selectMethod(receiver: JClass, resolved: JMethod): JMethod | nul
   return selected;
 }
 
-/** The boot class path: jars searched in order, the first holding an entry wins. */
+/**
+ * The boot class path: jars searched in order, the first holding an entry wins. Deflated entries go through
+ * `inflater` when one is given (ZipArchive.read).
+ */
 export class ClassPath {
-  constructor(private readonly jars: readonly ZipArchive[]) {}
+  constructor(
+    private readonly jars: readonly ZipArchive[],
+    private readonly inflater?: EntryInflater,
+  ) {}
 
   /** The bytes of a class file such as `java/lang/Object.class`; null when no jar has it. */
   find(classFileName: string): Uint8Array | null {
@@ -590,7 +596,7 @@ export class ClassPath {
   /** The bytes of a jar entry by its path in the jar; null when no jar has it. Throws ZipError on a corrupt entry. */
   findResource(name: string): Uint8Array | null {
     for (const jar of this.jars) {
-      const data = jar.read(name);
+      const data = jar.read(name, this.inflater);
       if (data) return data;
     }
     return null;
@@ -1007,6 +1013,11 @@ export class Loader {
     // cached only once its records are written: a class the loader returns always has them
     component.arrayType = this.linkedOrOutOfMemory(cls);
     return cls;
+  }
+
+  /** byte[]'s class if it has been made, else null; this makes nothing and loads nothing. */
+  madeByteArray(): JClass | null {
+    return this.primitives.get('B')?.arrayType ?? null;
   }
 
   /** The primitive class for a descriptor letter (`I` gives `int`), as `int.class` stands for it. */

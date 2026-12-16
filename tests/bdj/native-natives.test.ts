@@ -20,7 +20,7 @@ import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JArray, JObject } from '@seikou/bdj/jvm/values';
 import { kernelCounts, resetKernelCounts } from '@seikou/bdj/jvm/native/kernels';
-import { INFLATE_MESSAGES, openStreamCount } from '@seikou/bdj/jvm/native/streams';
+import { INFLATE_MESSAGES, jarStream, openStreamCount } from '@seikou/bdj/jvm/native/streams';
 import { STREAM_SLOTS } from '@seikou/bdj/jvm/native/layout';
 import { openZipStats } from '@seikou/bdj/jvm/natives/zip';
 import { STRESS, collectionCount } from '@seikou/bdj/jvm/store';
@@ -308,6 +308,10 @@ const resets = new Map<KernelMode, Read[]>();
 
 describe.each(MODES)('Inflater in %s mode', (mode) => {
   let java: Java;
+  /** The class path's stream (jarStream), open for the JVM's life on the C module: 1 there, 0 without the module. */
+  let jar = 0;
+  /** The arena's slots an Inflater can have. */
+  let free = STREAM_SLOTS;
 
   afterAll(() => {
     java?.release();
@@ -316,6 +320,15 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
 
   it('reads good streams as node:zlib does, and corrupt ones to an exception', async () => {
     java = await Java.boot(jvmInMode(mode, options()));
+    // the boot read the class library through C, and its stream stays open
+    jar = jarStream(java.jvm) !== null ? 1 : 0;
+    expect(jar).toBe(mode === 'typescript' ? 0 : 1);
+    // (the counts were set back to 0 by the mode before, or never counted)
+    const boot = kernelCounts();
+    if (mode === 'typescript') expect(boot.handled.jar).toBe(0);
+    else expect(boot.handled.jar).toBeGreaterThan(100);
+    expect(boot.refused.jar).toBe(0);
+    free = STREAM_SLOTS - jar;
     resetKernelCounts();
     const reads: Read[] = [];
     for (const c of CASES) {
@@ -338,7 +351,7 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     if (mode === 'typescript') expect(counts.handled.inflate).toBe(0);
     else expect(counts.handled.inflate).toBeGreaterThan(CASES.length);
     expect(counts.refused.inflate).toBe(0);
-    expect(openStreamCount()).toBe(0);
+    expect(openStreamCount()).toBe(jar);
   }, 600_000);
 
   it('a preset dictionary: needsDictionary, no bytes, Adler-32 1, and the same again on the next call', async () => {
@@ -357,8 +370,8 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     const z = u8(deflateSync(data, { level: 6 }));
     await java.call('keep', '(I)V', [STREAM_SLOTS + 2]);
     const counts = (): number => kernelCounts().handled.inflate ?? 0;
-    // STREAM_SLOTS Inflaters each with its stream open (a stream opens at the first inflate)
-    for (let i = 0; i < STREAM_SLOTS; i++) {
+    // an Inflater for every free slot, each with its stream open (a stream opens at the first inflate)
+    for (let i = 0; i < free; i++) {
       await java.open(i % 2 === 1);
       await java.read(i % 2 === 1 ? u8(deflateRawSync(data)) : z, 64, 64, 1);
       await java.call('stash', '(I)V', [i]);
@@ -384,12 +397,12 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     expect(Buffer.from(again.out).equals(Buffer.from(data))).toBe(true);
     expect(openStreamCount()).toBe(native ? STREAM_SLOTS : 0);
     await java.call('end', '()V');
-    for (let i = 0; i < STREAM_SLOTS; i++) {
+    for (let i = 0; i < free; i++) {
       if (i === 7) continue;
       await java.call('take', '(I)V', [i]);
       await java.call('end', '()V');
     }
-    expect(openStreamCount()).toBe(0);
+    expect(openStreamCount()).toBe(jar);
     java.release();
   }, 300_000);
 
@@ -408,7 +421,7 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     // on the C module the streams asked for a collection every STREAM_SLOTS - SLOTS_SPARE + 1 Inflaters or so
     if (native) expect(collectionCount() - c0).toBeGreaterThanOrEqual(3000 / STREAM_SLOTS);
     java.jvm.collect();
-    expect(openStreamCount()).toBeLessThanOrEqual(1);
+    expect(openStreamCount()).toBeLessThanOrEqual(1 + jar);
     expect(openZipStats(java.jvm).inflaters).toBeLessThanOrEqual(1);
     java.release();
   }, 300_000);
@@ -426,7 +439,7 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     const counts = kernelCounts();
     expect([counts.handled.inflateOpen, counts.refused.inflateOpen]).toEqual(mode !== 'typescript' ? [200, 0] : [0, 0]);
     java.jvm.collect();
-    expect(openStreamCount()).toBeLessThanOrEqual(1);
+    expect(openStreamCount()).toBeLessThanOrEqual(1 + jar);
     expect(openZipStats(java.jvm).inflaters).toBeLessThanOrEqual(1);
   }, 300_000);
 
@@ -436,7 +449,7 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     const zArr = java.byteArray(z);
     const out = java.byteArray(data.length + 16);
     await java.call('keep', '(I)V', [STREAM_SLOTS]);
-    for (let i = 0; i < STREAM_SLOTS; i++) {
+    for (let i = 0; i < free; i++) {
       await java.open(false);
       await java.read(z, 64, 64, 1);
       await java.call('stash', '(I)V', [i]);
@@ -455,7 +468,7 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     await java.call('keep', '(I)V', [1]);
     await java.call('end', '()V');
     java.jvm.collect();
-    expect(openStreamCount()).toBe(0);
+    expect(openStreamCount()).toBe(jar);
     resetKernelCounts();
     expect(await java.call('leak', '([BI[BI)I', [zArr, z.length, out, 200])).toBe(200 * data.length);
     const counts = kernelCounts();
@@ -463,7 +476,9 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     java.release();
   }, 300_000);
 
-  it.each([49, 63])('with %i Inflaters alive, 320 more each ended at once all run in C, and the asked-for collections stay few', async (hold) => {
+  it.each([49, 63])('with %i of the slots held, 320 more Inflaters each ended at once all run in C, and the asked-for collections stay few', async (taken) => {
+    // the class path's stream holds one of them
+    const hold = taken - jar;
     const data = sample(0, 2000, 0xc4);
     const z = u8(deflateSync(data, { level: 6 }));
     const zArr = java.byteArray(z);
@@ -476,7 +491,7 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     }
     java.jvm.collect();
     const native = mode !== 'typescript';
-    expect(openStreamCount()).toBe(native ? hold : 0);
+    expect(openStreamCount()).toBe(native ? taken : 0);
     resetKernelCounts();
     const c0 = collectionCount();
     expect(await java.call('churn', '([BI[BI)I', [zArr, z.length, out, 320])).toBe(320 * data.length);
@@ -489,7 +504,7 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     await java.call('keep', '(I)V', [1]);
     await java.call('end', '()V');
     java.jvm.collect();
-    expect(openStreamCount()).toBe(0);
+    expect(openStreamCount()).toBe(jar);
     java.release();
   }, 300_000);
 
@@ -550,7 +565,7 @@ describe('the three modes', () => {
 });
 
 describe('streams and their JVMs', () => {
-  it('disposing a JVM closes its streams and only its own; a JVM that cannot be built opens none', async () => {
+  it('disposing a JVM closes its streams (its class path\'s too) and only its own; a JVM that cannot be built opens none', async () => {
     const opts = options();
     const first = await Java.boot(jvmInMode('module', opts));
     const second = await Java.boot(new Jvm({ ...opts, native: first.jvm.module!, typescriptThreads: true }));
@@ -563,9 +578,14 @@ describe('streams and their JVMs', () => {
     const part = await second.read(z, 512, 1024, 4);
     expect(openStreamCount()).toBe(before + 2);
 
+    // the first JVM's class path stream is among `before`, and goes with it
+    expect(jarStream(first.jvm)).not.toBeNull();
+    expect(jarStream(second.jvm)).not.toBeNull();
     first.release();
     first.jvm.dispose();
-    expect(openStreamCount()).toBe(before + 1);
+    // its Inflater's stream and its class path's closed
+    expect(jarStream(first.jvm)).toBeNull();
+    expect(openStreamCount()).toBe(before);
     second.jvm.collect();
 
     const rest = await second.read(z, 512, 1024, Infinity, part.given);
@@ -574,10 +594,10 @@ describe('streams and their JVMs', () => {
     expect(Buffer.from([...part.out, ...rest.out]).equals(Buffer.from(data))).toBe(true);
 
     expect(() => new Jvm({ ...opts, bootJars: [Uint8Array.of(1, 2, 3)], native: second.jvm.module!, typescriptThreads: true })).toThrow();
-    expect(openStreamCount()).toBe(before + 1);
+    expect(openStreamCount()).toBe(before);
 
     await second.call('end', '()V');
-    expect(openStreamCount()).toBe(before);
+    expect(openStreamCount()).toBe(before - 1);
     second.release();
     second.jvm.dispose();
   }, 120_000);

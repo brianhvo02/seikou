@@ -30,7 +30,7 @@ import { environmentModule } from './native/environment';
 import { closeTables, openTables, tableMirrorMade, type JvmTables } from './native/tables';
 import { frameCount, frameMethod, framePc } from './native/frames';
 import { closeNativeThreads } from './native/threads-native';
-import { closeStreamsOf } from './native/streams';
+import { closeStreamsOf, jarInflater } from './native/streams';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 
 /** What a Jvm is built from and how it reaches the outside world. */
@@ -231,7 +231,7 @@ export class Jvm {
     // cannot be read
     try {
       this.heap = new Heap(this);
-      this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b))), this.disposal.ids);
+      this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b)), native !== undefined ? jarInflater(this) : undefined), this.disposal.ids);
       this.natives = new NativeTable();
       registerBootstrapNatives(this.natives);
       registerSchedulerNatives(this.natives);
