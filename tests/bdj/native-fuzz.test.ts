@@ -553,6 +553,13 @@ const ALLOCATOR_WORDS = new Set<number>([HEAP_TOP, HEAP_USED, HEAP_ROOM, HEAP_AL
 for (let at = HEAP_HEADS; at < 192; at += 4) ALLOCATOR_WORDS.add(at);
 
 describe('random methods of objects and arrays, references forged', () => {
+  // a heap of their own, made afresh: the part before may leave free spans (a collection among its methods, as some
+  // seeds make), and the sandbox below needs a heap with none
+  beforeAll(async () => {
+    dropHeap();
+    await freshHeap();
+  }, 120_000);
+
   it(`never reach outside the Java objects, the frame or the allocator's words (${OBJECT_METHODS} methods, seed ${SEED})`, () => {
     // the sandbox needs the heap with no free span, and no collection while it runs: none forced in the middle of work
     forceMidWorkCollections(false);
@@ -616,6 +623,19 @@ describe('random methods of objects and arrays, references forged', () => {
     // the sandbox: a padding object first, so that no reference 8 bytes before a sandbox object leaves the sandbox
     const loader = jvm.loader;
     const prim = (d: 'Z' | 'B' | 'C' | 'S' | 'I' | 'J' | 'F' | 'D'): number => loader.arrayOf(loader.primitive(d)).classId;
+    // no free span: making the methods and the classes above may have left some (a collection among them, or a span
+    // cut from a larger one), so each is taken by a byte[] of exactly its size (garbage, never collected while this
+    // part runs), the large list's head first-fit; an 8-byte span, which no object is small enough to take, is unlinked
+    for (let at = U32[HEAP_LARGE_HEAD >>> 2]!; at !== 0; at = U32[HEAP_LARGE_HEAD >>> 2]!) {
+      if (allocate(prim('B'), U32[(at >>> 2) + 1]! - 16, false) !== at) throw new Error('a large free span was not taken whole');
+    }
+    for (let k = 1; k < (192 - HEAP_HEADS) / 4; k++) {
+      const head = HEAP_HEADS + 4 * k;
+      if (k === 1) U32[head >>> 2] = 0;
+      for (let at = U32[head >>> 2]!; at !== 0; at = U32[head >>> 2]!) {
+        if (allocate(prim('B'), 8 * k - 16, false) !== at) throw new Error(`a free span of ${8 * k} bytes was not taken`);
+      }
+    }
     const objectArray = loader.arrayOf(loader.loadBoot('java/lang/Object')!).classId;
     const intArrays = loader.arrayOf(loader.loadBoot('[I')!).classId;
     const sandboxStart = I32[HEAP_TOP >>> 2]!;
@@ -1849,8 +1869,9 @@ describe('the plane copy handed forged arrays, rectangles and strides', () => {
         y1 = r(2) === 0 ? anyInt() : r(PH + 8) - 4;
         stride = r(2) === 0 ? anyInt() : r(400) - 200;
       }
-      // the plane's pixels may not run past the end of the 32-bit address space
-      const goodPlane = at !== 0 && at % 4 === 0 && pw > 0 && ph > 0 && pw * ph * 4 - 1 <= 0xffffffff - at;
+      // the plane's pixels may not run past the end of the 32-bit address space, and in WebAssembly the plane must be
+      // the elements of an int[] at least pw x ph long (checked before the source is)
+      const goodPlane = at !== 0 && at % 4 === 0 && pw > 0 && ph > 0 && pw * ph * 4 - 1 <= 0xffffffff - at && intArrayLength(at - 16) >= pw * ph;
       const inPlane = x0 >= 0 && y0 >= 0 && x1 >= x0 && y1 >= y0 && x1 < pw && y1 < ph;
       const want = !goodPlane || !inPlane ? KERNEL_BAD_ARGUMENT : sn < 0 ? KERNEL_BAD_ARRAY : KERNEL_OK;
       // the plane's rows past the array that stands in for it are past the test's own plane: only PW x PH ones are made

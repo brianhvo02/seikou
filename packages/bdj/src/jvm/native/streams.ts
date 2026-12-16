@@ -28,8 +28,9 @@
  * the entries are copied through (they are JavaScript arrays outside the module's memory), and it stays open, with its
  * window and the two arrays (in Jvm.pinned), for the JVM's life: on a WebAssembly module it holds one of the arena's
  * slots. No collection finds it dead (it is on no Inflater's entry), and its open is no open asked for: it counts only
- * as a stream open, and natively in the count just after the last collection as well, so it never sets off a
- * collection.
+ * as a stream open, and natively in the count just after the last collection as well, so its open never makes the
+ * streams ask for a collection. Its arrays (and on a WebAssembly module its window) are heap allocations like any
+ * other, made at that first read, and count towards the heap's own collections as any allocation does.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -354,8 +355,12 @@ export function jarStream(jvm: Jvm): NativeStream | null {
   return s !== undefined && s.open && generation === heapGeneration() && streams[s.handle] === s ? s : null;
 }
 
+/** The inflater jarInflater made for each JVM, so that asking again answers the same one and opens no other stream. */
+const jarInflaters = new WeakMap<Jvm, EntryInflater>();
+
 /**
- * The class loader's inflater for `jvm`'s boot jars (ClassPath, ZipArchive.read): zlib in the JVM's C module, through
+ * The class loader's inflater for `jvm`'s boot jars (ClassPath, ZipArchive.read), one for the JVM's life (asked for
+ * again, the same one): zlib in the JVM's C module, through
  * one raw stream and two byte[] of JAR_CHUNK_BYTES. They are made by the first read after byte[]'s class is made
  * (before that every read answers null), and kept for the JVM's life (the file's head); the stream closes with the
  * JVM's others. A read resets the stream and copies the entry through the input array a piece at a time, inflating
@@ -366,6 +371,15 @@ export function jarStream(jvm: Jvm): NativeStream | null {
  * loads no class and runs no Java, so it can run wherever a class is loaded.
  */
 export function jarInflater(jvm: Jvm): EntryInflater {
+  const made = jarInflaters.get(jvm);
+  if (made !== undefined) return made;
+  const inflater = newJarInflater(jvm);
+  jarInflaters.set(jvm, inflater);
+  return inflater;
+}
+
+/** A new jarInflater for `jvm`. */
+function newJarInflater(jvm: Jvm): EntryInflater {
   /** Not yet set up, set up, or never to be. */
   let state: 'waiting' | 'ready' | 'off' = 'waiting';
   let stream: Stream | null = null;

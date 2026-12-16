@@ -310,7 +310,28 @@ describe('drawing', () => {
     expect(wrong).toBe(0);
     // the table's hash, which tools/bdj-native/native-check.c expects of the native build
     expect(h >>> 0).toBe(ALPHA_TABLE_HASH);
-    expect(kernelCounts().handled.blend).toBe(EXTRA_ALPHA_BITS.length * 2);
+    // extra alphas that drive Java's float-to-int past an int either way, and to NaN (0 times an infinity), outside the
+    // hash: the conversion saturates, and the alpha is the low 8 bits of Integer.MAX_VALUE (255) or MIN_VALUE (0)
+    const LIMIT_BITS = [0x7f800000, 0xff800000, 0x7f7fffff, 0xff7fffff, 0x4b800000, 0xcb800000, 0x4b000000, 0x80000000, 0x00000001] as const;
+    for (const bits of LIMIT_BITS) {
+      for (const op of [BLEND_SRC_OVER, BLEND_SRC]) {
+        ints(dst).set(dstValues);
+        expect(kernelBlend(m, dst, 0, 256, src, 0, 256, 256, 256, op, floatOf(bits), 0)).toBe(true);
+        const want = dstValues.slice();
+        referenceBlend(want, 0, 256, srcValues, 0, 256, 256, 256, op, floatOf(bits), 0);
+        const got = ints(dst);
+        for (let i = 0; i < 65536; i++) if (got[i] !== want[i]) wrong++;
+        if (op !== BLEND_SRC) continue;
+        // SRC copies the composited source: pixel i has the source alpha i & 255, so pixel 1 is alpha 1 and pixel 0 alpha 0
+        const alphaOf = (i: number): number => got[i]! >>> 24;
+        if (bits === 0x7f800000) expect([alphaOf(1), alphaOf(200), alphaOf(0)], 'times +infinity: MAX_VALUE, and NaN for alpha 0').toEqual([255, 255, 0]);
+        if (bits === 0xff800000) expect([alphaOf(1), alphaOf(200)], 'times -infinity: MIN_VALUE').toEqual([0, 0]);
+        if (bits === 0x4b800000) expect([alphaOf(127), alphaOf(128), alphaOf(255)], 'times 2^24: in range below 128, MAX_VALUE from it').toEqual([0, 255, 255]);
+        if (bits === 0xcb800000) expect([alphaOf(127), alphaOf(128)], 'times -2^24: in range below 128, MIN_VALUE from it').toEqual([0, 0]);
+      }
+    }
+    expect(wrong).toBe(0);
+    expect(kernelCounts().handled.blend).toBe((EXTRA_ALPHA_BITS.length + LIMIT_BITS.length) * 2);
   });
 
   it('XOR, every flip, widths 1 to 70, rows forward and back, seeded extra alphas: TypeScript\'s pixels', () => {
@@ -1153,7 +1174,7 @@ describe('streams on a native host', () => {
     expect(collectDue()).toBe(false);
   });
 
-  it('the class path\'s stream is part of the count the opens are measured from: it never brings an ask forward', () => {
+  it('the class path\'s stream is part of the count the opens are measured from: its open never makes the streams ask for a collection', () => {
     const ok = (): number => KERNEL_OK;
     const host: NativeModule = { ...m, hostStreams: true, inflateOpen: ok, inflate: ok, inflateReset: ok, inflateClose: ok };
     const owner = {};
@@ -1621,17 +1642,20 @@ describe('inflate streams', () => {
   }, 300_000);
 
   it('the arena\'s slots are the handles: with every slot open no stream opens, and closing one frees its slot', () => {
-    // the class path's stream holds a slot once a test has loaded a class from the jars: every other slot is free
+    // the streams open now (the class path's, once a class was read from the jars, and any other test left open)
+    // hold their slots: the rest are free, and this test fills only those
     const base = openStreamCount();
     const taken = jarStream(jvm)?.handle;
-    expect(base).toBe(taken === undefined ? 0 : 1);
     const open: NativeStream[] = [];
     for (let k = 0; k < STREAM_SLOTS - base; k++) {
       const s = openStream(jvm, k % 2 === 0);
       expect(s, `stream ${k + 1}`).not.toBeNull();
       open.push(s!);
     }
-    expect(new Set(open.map((s) => s.handle))).toEqual(new Set(Array.from({ length: STREAM_SLOTS }, (_, k) => k + 1).filter((h) => h !== taken)));
+    // each a slot of its own, none the class path's
+    const handles = new Set(open.map((s) => s.handle));
+    expect(handles.size).toBe(STREAM_SLOTS - base);
+    expect([...handles].every((h) => h >= 1 && h <= STREAM_SLOTS && h !== taken)).toBe(true);
     expect(openStream(jvm, false)).toBeNull();
     const freed = open[17]!;
     closeStream(freed);
@@ -1651,7 +1675,10 @@ describe('the class library\'s jars through C', () => {
 
   it('every deflated entry of every jar inflates as inflateAll does, with the directory\'s CRC, each read counted', () => {
     const before = openStreamCount();
+    // the class loader's own inflater, asked for again: the same one, its stream already open once a class was read
     const j = jarInflater(jvm);
+    expect(jarInflater(jvm)).toBe(j);
+    const opened = jarStream(jvm) === null ? 1 : 0;
     resetKernelCounts();
     let n = 0;
     for (const bytes of BOOT) {
@@ -1672,7 +1699,7 @@ describe('the class library\'s jars through C', () => {
     // the reads are not counted as an Inflater's (nor their CRCs as update_crc's)
     expect([counts.handled.inflate, counts.handled.inflateOpen, counts.handled.crc32]).toEqual([0, 0, 0]);
     // one stream, opened by the first read and kept
-    expect(openStreamCount()).toBe(before + 1);
+    expect(openStreamCount()).toBe(before + opened);
     expect(jarStream(jvm)).not.toBeNull();
   }, 120_000);
 

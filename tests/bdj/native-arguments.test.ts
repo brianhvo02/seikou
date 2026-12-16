@@ -645,7 +645,10 @@ describe('arguments a native passes on (reflection, an Invoke it returns)', () =
     onTestFinished(() => setRefAt(outside, 0, null));
     if (STRESS) {
       // the collection at the end of the storing call's slice already meets the element: the array never comes back,
-      // and the heap is not to be trusted after (this test is the file's last)
+      // and the heap is not to be trusted after. Under stress this test depends on running last in the file: the
+      // collection stops part way, every test here shares this JVM's heap, and a heap whose collection stopped cannot
+      // be made whole again (only made afresh, which the JVM's other tests' set-up does not do), so a test run after
+      // it, as `--sequence.shuffle` may order them, can fail for that alone
       const n = counted();
       await expect(arrayHolding(interior)).rejects.toThrow(/is not a live object: the heap is corrupt/);
       expect(counted()).toBe(n);
