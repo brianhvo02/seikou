@@ -17,9 +17,9 @@ import { HEAP_RESULT, KERNEL_OK, RESULT_SUM } from './layout';
 import type { NativeModule } from './module';
 
 /** The kernels, by the name their counts are kept under. */
-export type KernelName = 'crc32' | 'adler32' | 'inflate' | 'jar' | 'blend' | 'fill' | 'pixels' | 'pngRow' | 'planeCopy';
+export type KernelName = 'crc32' | 'adler32' | 'inflateOpen' | 'inflate' | 'jar' | 'blend' | 'fill' | 'pixels' | 'pngRow' | 'planeCopy';
 
-const NAMES: readonly KernelName[] = ['crc32', 'adler32', 'inflate', 'jar', 'blend', 'fill', 'pixels', 'pngRow', 'planeCopy'];
+const NAMES: readonly KernelName[] = ['crc32', 'adler32', 'inflateOpen', 'inflate', 'jar', 'blend', 'fill', 'pixels', 'pngRow', 'planeCopy'];
 
 const zeroCounts = (): Record<KernelName, number> => Object.fromEntries(NAMES.map((n) => [n, 0])) as Record<KernelName, number>;
 

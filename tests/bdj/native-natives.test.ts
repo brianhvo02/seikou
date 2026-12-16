@@ -2,7 +2,8 @@
  * Original code for Seikou: java.util.zip.Inflater as Java sees it in each of the three ways natives run (no C module,
  * the C loop, the TypeScript interpreter on the C module): the same bytes as node:zlib for good streams, the same
  * exception and zlib's message for corrupt ones, the same Adler-32, needsDictionary and reset; and the C streams'
- * lives tied to their JVM's.
+ * lives tied to their JVM's and to their Inflaters': an Inflater never ended (as a PNG decode's) gives its stream back
+ * when a collection finds it dead, so that thousands of them all run in C.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -17,12 +18,16 @@ import { Jvm, type JvmOptions } from '@seikou/bdj/jvm/jvm';
 import { bytes } from '@seikou/bdj/jvm/object';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
-import type { JArray } from '@seikou/bdj/jvm/values';
+import type { JArray, JObject } from '@seikou/bdj/jvm/values';
 import { kernelCounts, resetKernelCounts } from '@seikou/bdj/jvm/native/kernels';
 import { INFLATE_MESSAGES, openStreamCount } from '@seikou/bdj/jvm/native/streams';
 import { STREAM_SLOTS } from '@seikou/bdj/jvm/native/layout';
+import { openZipStats } from '@seikou/bdj/jvm/natives/zip';
+import { STRESS, collectionCount } from '@seikou/bdj/jvm/store';
+import type { JValue } from '@seikou/bdj/jvm/values';
 import { assembleClass, keepAlive, type Const } from '../helpers/jvm-asm';
 import { jvmInMode, type KernelMode } from '../helpers/bdj-modes';
+import { decodePng, randomPng, runOnThread, type PngJava } from '../helpers/bdj-png';
 
 const file = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const RT = file('../../packages/bdj-classlib/rt-bdj.jar');
@@ -35,6 +40,7 @@ const INFLATER = 'java/util/zip/Inflater';
 const FIELD: { c: Const } = { c: ['field', 'Inf', 'inf', 'Ljava/util/zip/Inflater;'] };
 const KEPT: { c: Const } = { c: ['field', 'Inf', 'kept', '[Ljava/util/zip/Inflater;'] };
 const ANEWARRAY = 0xbd, AALOAD = 0x32, AASTORE = 0x53;
+const ICONST_0 = 0x03, ILOAD_3 = 0x1d, ALOAD_2 = 0x2c, ILOAD = 0x15, ISTORE = 0x36, IADD = 0x60, IINC = 0x84, IF_ICMPGE = 0xa2, GOTO = 0xa7;
 const call = (name: string, desc: string): { c: Const } => ({ c: ['method', INFLATER, name, desc] });
 
 /** A static Inflater and a method for each of its calls a stream's reader makes. */
@@ -51,6 +57,19 @@ const INF = assembleClass(
     { name: 'keep', desc: '(I)V', maxStack: 1, maxLocals: 1, code: [ILOAD_0, ANEWARRAY, { c: ['class', INFLATER] }, PUTSTATIC, KEPT, RETURN] },
     { name: 'stash', desc: '(I)V', maxStack: 3, maxLocals: 1, code: [GETSTATIC, KEPT, ILOAD_0, GETSTATIC, FIELD, AASTORE, RETURN] },
     { name: 'take', desc: '(I)V', maxStack: 2, maxLocals: 1, code: [GETSTATIC, KEPT, ILOAD_0, AALOAD, PUTSTATIC, FIELD, RETURN] },
+    // leak(z, zlen, out, n): n times, new Inflater(), setInput(z, 0, zlen), sum += inflate(out); never end(); the sum
+    {
+      name: 'leak', desc: '([BI[BI)I', maxStack: 5, maxLocals: 6,
+      code: [
+        ICONST_0, ISTORE, 4, ICONST_0, ISTORE, 5,
+        /* 6 */ ILOAD, 4, ILOAD_3, /* 9 */ IF_ICMPGE, 0, 32,
+        NEW, { c: ['class', INFLATER] }, DUP, INVOKESPECIAL, call('<init>', '()V'),
+        DUP, ALOAD_0, ICONST_0, ILOAD_1, INVOKEVIRTUAL, call('setInput', '([BII)V'),
+        ALOAD_2, INVOKEVIRTUAL, call('inflate', '([B)I'),
+        ILOAD, 5, IADD, ISTORE, 5, IINC, 4, 1, /* 38 */ GOTO, 0xff, 0xe0,
+        /* 41 */ ILOAD, 5, IRETURN,
+      ],
+    },
   ],
   [['inf', 'Ljava/util/zip/Inflater;'], ['kept', '[Ljava/util/zip/Inflater;']],
 );
@@ -66,8 +85,41 @@ function options(): Omit<JvmOptions, 'native' | 'typescriptThreads'> {
     stdout: () => {},
     stderr: () => {},
     vfs: new Vfs({ disc: null, jdkLib: ZipArchive.open(RT), nowMs: () => 0 }),
+    systemProperties: new Map([['awt.toolkit', 'java.awt.BDToolkit']]),
     heapBytes: { initial: 32 << 20, max: 96 << 20 },
   };
+}
+
+/** decodePng's calls into a JVM; what they make is kept until `release`. */
+class PngCaller implements PngJava {
+  private readonly kept: ReturnType<typeof keepAlive>;
+
+  constructor(readonly jvm: Jvm) {
+    this.kept = keepAlive(jvm);
+  }
+
+  keep<T>(v: T): T {
+    return this.kept.keep(v);
+  }
+
+  release(): void {
+    this.kept.release();
+  }
+
+  /** The uncaught exception, described, or null. */
+  async call(cls: string, key: string, args: readonly JValue[]): Promise<string | null> {
+    const c = this.jvm.bootClass(cls);
+    for (const a of args) this.keep(a);
+    const t = await runOnThread(this.jvm, c.methods.get(key)!, args, c);
+    return t.uncaught ? this.jvm.describe(t.uncaught) : null;
+  }
+
+  async construct(cls: string, desc: string, args: readonly JValue[]): Promise<JObject> {
+    const o = this.keep(this.jvm.heap.newObject(this.jvm.bootClass(cls)));
+    const thrown = await this.call(cls, `<init>${desc}`, [o, ...args]);
+    if (thrown !== null) throw new Error(thrown);
+    return o;
+  }
 }
 
 /** mulberry32: a number below `n`. */
@@ -325,6 +377,76 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
       await java.call('end', '()V');
     }
     expect(openStreamCount()).toBe(0);
+    java.release();
+  }, 300_000);
+
+  it('3,000 Inflaters never ended all run in C: a collection finds each dead and gives its stream back', async () => {
+    const data = sample(0, 2000, 0x1ea);
+    const z = u8(deflateSync(data, { level: 6 }));
+    const zArr = java.byteArray(z);
+    const out = java.byteArray(data.length + 16);
+    resetKernelCounts();
+    const c0 = collectionCount();
+    expect(await java.call('leak', '([BI[BI)I', [zArr, z.length, out, 3000])).toBe(3000 * data.length);
+    const counts = kernelCounts();
+    const native = mode !== 'typescript';
+    // every Inflater had its stream in C: none fell to the TypeScript inflater
+    expect([counts.handled.inflateOpen, counts.refused.inflateOpen]).toEqual(native ? [3000, 0] : [0, 0]);
+    // on the C module the streams asked for a collection every STREAM_SLOTS - SLOTS_SPARE + 1 Inflaters or so
+    if (native) expect(collectionCount() - c0).toBeGreaterThanOrEqual(3000 / STREAM_SLOTS);
+    java.jvm.collect();
+    expect(openStreamCount()).toBeLessThanOrEqual(1);
+    expect(openZipStats(java.jvm).inflaters).toBeLessThanOrEqual(1);
+    java.release();
+  }, 300_000);
+
+  it('200 PNG decodes (whose Inflaters the class library never ends) all run in C, and leave no stream open', async () => {
+    const png = new PngCaller(java.jvm);
+    resetKernelCounts();
+    for (let i = 0; i < 200; i++) {
+      const r = rng(0x9e0 + i);
+      const image = randomPng(() => r(1 << 30) / (1 << 30), { colorType: 6, depth: 8, interlace: i % 2 === 1, trns: false });
+      const got = (await decodePng(png, image, '/tmp/leak.png')) as { width: number; height: number; buf: number[] | null };
+      expect(got.buf?.length, `image ${i}`).toBe(got.width * got.height);
+      png.release();
+    }
+    const counts = kernelCounts();
+    expect([counts.handled.inflateOpen, counts.refused.inflateOpen]).toEqual(mode !== 'typescript' ? [200, 0] : [0, 0]);
+    java.jvm.collect();
+    expect(openStreamCount()).toBeLessThanOrEqual(1);
+    expect(openZipStats(java.jvm).inflaters).toBeLessThanOrEqual(1);
+  }, 300_000);
+
+  it('with every slot held by a live Inflater, more fall to the TypeScript inflater without a collection each; once those die, new ones are in C', async () => {
+    const data = sample(1, 3000, 0x5107);
+    const z = u8(deflateSync(data, { level: 6 }));
+    const zArr = java.byteArray(z);
+    const out = java.byteArray(data.length + 16);
+    await java.call('keep', '(I)V', [STREAM_SLOTS]);
+    for (let i = 0; i < STREAM_SLOTS; i++) {
+      await java.open(false);
+      await java.read(z, 64, 64, 1);
+      await java.call('stash', '(I)V', [i]);
+    }
+    const native = mode !== 'typescript';
+    expect(openStreamCount()).toBe(native ? STREAM_SLOTS : 0);
+    resetKernelCounts();
+    const c0 = collectionCount();
+    expect(await java.call('leak', '([BI[BI)I', [zArr, z.length, out, 200])).toBe(200 * data.length);
+    expect(kernelCounts().refused.inflateOpen).toBe(native ? 200 : 0);
+    // each collection asked for that gives no slot back doubles the opens before the next: 16, 32, 64, 128 at most (the
+    // collection stress mode collects at every slice boundary besides)
+    if (!STRESS) expect(collectionCount() - c0).toBeLessThanOrEqual(4);
+    if (native) expect(collectionCount() - c0).toBeGreaterThan(0);
+    // the 64 let go (the last one still in Inf.inf, ended); a collection gives their slots back
+    await java.call('keep', '(I)V', [1]);
+    await java.call('end', '()V');
+    java.jvm.collect();
+    expect(openStreamCount()).toBe(0);
+    resetKernelCounts();
+    expect(await java.call('leak', '([BI[BI)I', [zArr, z.length, out, 200])).toBe(200 * data.length);
+    const counts = kernelCounts();
+    expect([counts.handled.inflateOpen, counts.refused.inflateOpen]).toEqual(native ? [200, 0] : [0, 0]);
     java.release();
   }, 300_000);
 

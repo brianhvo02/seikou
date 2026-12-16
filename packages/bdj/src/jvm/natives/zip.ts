@@ -50,7 +50,8 @@ interface Handles {
 /**
  * An Inflater's native state. `init` makes it with nothing else; the first `inflateBytes` records the Inflater (`at`)
  * and opens its stream: one in the C module when the JVM has one and it can be opened, else a ZInflater (`ts`) for the
- * stream's life.
+ * stream's life. It goes at `end`, at the JVM's disposal, or at the first collection that finds the Inflater at `at`
+ * dead (the class library never ends the Inflater of a PNG decode, and finalizers do not run).
  */
 interface InflaterEntry {
   readonly nowrap: boolean;
@@ -84,22 +85,45 @@ const perVm = new WeakMap<Jvm, Handles>();
 
 function handles(jvm: Jvm): Handles {
   let h = perVm.get(jvm);
-  if (!h) perVm.set(jvm, (h = { next: 1n, zips: new Map(), open: new Map(), entries: new Map(), inflaters: new Map(), deflaters: new Map() }));
+  if (!h) {
+    perVm.set(jvm, (h = { next: 1n, zips: new Map(), open: new Map(), entries: new Map(), inflaters: new Map(), deflaters: new Map() }));
+    const inflaters = h.inflaters;
+    jvm.natives.afterSweep((live) => dropDeadInflaters(inflaters, live));
+  }
   return h;
 }
 
 /**
- * The zips Java has open (ZipFile objects sharing one count once) and the archive bytes they keep beyond the Vfs's own
- * (a memory or /jdk/ file's archive reads the Vfs's bytes), each buffer counted once (Jvm.memoryStats).
+ * After a collection's sweep: forgets every Inflater the sweep freed and closes its stream, which gives back its slot
+ * (or the host's memory) and stops keeping its window, so the next collection frees the window. Liveness is the
+ * Inflater's own: `at` is the object inflateBytes was called on, and a hook runs after every sweep, before anything is
+ * allocated, so the memory at a dead `at` cannot yet be another object's. A live Inflater's entry, stream and window
+ * are not touched. The window outlives its Inflater by one collection: the stream's root source kept it through the
+ * sweep that freed the Inflater, as C's slot still pointed at it, and only the close here lets it go. Allocates
+ * nothing in the heap (the C module's close allocates nothing either).
  */
-export function openZipStats(jvm: Jvm): { readonly handles: number; readonly bytes: number } {
-  const zips = perVm.get(jvm)?.zips;
+function dropDeadInflaters(inflaters: Map<bigint, InflaterEntry>, live: (at: number) => boolean): void {
+  for (const [id, e] of inflaters) {
+    if (e.at === 0 || live(e.at)) continue;
+    if (e.stream !== null) closeStream(e.stream);
+    inflaters.delete(id);
+  }
+}
+
+/**
+ * The zips Java has open (ZipFile objects sharing one count once) and the archive bytes they keep beyond the Vfs's own
+ * (a memory or /jdk/ file's archive reads the Vfs's bytes), each buffer counted once (Jvm.memoryStats); and the
+ * Inflaters with native state (not yet ended, nor found dead by a collection).
+ */
+export function openZipStats(jvm: Jvm): { readonly handles: number; readonly bytes: number; readonly inflaters: number } {
+  const h = perVm.get(jvm);
+  const zips = h?.zips;
   const vfsOwn = jvm.opts.vfs?.buffers() ?? new Set<ArrayBufferLike>();
   const buffers = new Set<ArrayBufferLike>();
   for (const z of zips?.values() ?? []) if (!vfsOwn.has(z.archive.bytes.buffer)) buffers.add(z.archive.bytes.buffer);
   let bytes = 0;
   for (const b of buffers) bytes += b.byteLength;
-  return { handles: zips?.size ?? 0, bytes };
+  return { handles: zips?.size ?? 0, bytes, inflaters: h?.inflaters.size ?? 0 };
 }
 
 const latin1 = (b: Uint8Array): string => String.fromCharCode(...b);

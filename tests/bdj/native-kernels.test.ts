@@ -17,16 +17,16 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass } from '@seikou/bdj/jvm/loader';
 import { bytes } from '@seikou/bdj/jvm/object';
-import { I32, U32, U8, resetHeap } from '@seikou/bdj/jvm/store';
+import { I32, U32, U8, collectDue, resetHeap } from '@seikou/bdj/jvm/store';
 import type { JArray } from '@seikou/bdj/jvm/values';
 import { ZipArchive, adler32, crc32 } from '@seikou/bdj/jvm/zip';
 import { DataFormat, ZInflater } from '@seikou/bdj/jvm/natives/zip';
 import { kernelAdler32, kernelCounts, kernelCrc32, resetKernelCounts, resultWord } from '@seikou/bdj/jvm/native/kernels';
-import { INFLATE_MESSAGES, closeStream, openStream, openStreamCount, streamInflate, streamReset, type NativeStream } from '@seikou/bdj/jvm/native/streams';
+import { INFLATE_MESSAGES, closeStream, closeStreamsOf, openStream, openStreamCount, streamInflate, streamReset, type NativeStream } from '@seikou/bdj/jvm/native/streams';
 import {
   HEAP_CLASS_DIRECTORY, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_RESULT, HEAP_STREAM_SLOTS, HEAP_TOP, INFLATE_WINDOW_BYTES, KERNEL_BAD_ARGUMENT,
   KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_SUM, STREAM_ARENA, STREAM_ARENA_BYTES, STREAM_SLOTS,
-  STREAM_SLOT_BYTES, STREAMS_MAX, TABLE_PAYLOAD,
+  STREAM_SLOT_BYTES, STREAMS_COLLECT_AT, STREAMS_MAX, TABLE_PAYLOAD,
 } from '@seikou/bdj/jvm/native/layout';
 import type { NativeModule } from '@seikou/bdj/jvm/native/module';
 import { VirtualClock, keepAlive } from '../helpers/jvm-asm';
@@ -879,5 +879,44 @@ describe('inflate streams', () => {
     for (const s of open) closeStream(s);
     closeStream(again);
     expect(openStreamCount()).toBe(0);
+  });
+});
+
+// Last in the file: the host's handles run past the arena's slots, and once given back they would be offered to a
+// WebAssembly stream of this heap (a heap is on one kind of module only, outside this test).
+describe('streams on a native host', () => {
+  it('ask for a collection when STREAMS_COLLECT_AT more are open than just after the last collection', () => {
+    const ok = (): number => KERNEL_OK;
+    const host: NativeModule = { ...m, hostStreams: true, inflateOpen: ok, inflate: ok, inflateReset: ok, inflateClose: ok };
+    const owner = {};
+    const hostJvm = { module: host, owner, threads: jvm.threads, loader: jvm.loader } as unknown as Jvm;
+    expect(openStreamCount()).toBe(0);
+    jvm.collect();
+    const open: NativeStream[] = [];
+    const more = (n: number): void => {
+      for (let k = 0; k < n; k++) open.push(openStream(hostJvm, false)!);
+    };
+    more(STREAMS_COLLECT_AT);
+    expect(collectDue()).toBe(false);
+    more(1);
+    expect(collectDue()).toBe(true);
+    // asked once: more opens before the collection ask nothing new, and the collection clears it
+    more(10);
+    jvm.collect();
+    expect(collectDue()).toBe(false);
+    // the count starts again from what is still open after the collection
+    for (const s of open.splice(0, 100)) closeStream(s);
+    jvm.collect();
+    const still = openStreamCount();
+    expect(still).toBe(STREAMS_COLLECT_AT + 11 - 100);
+    more(STREAMS_COLLECT_AT);
+    expect(collectDue()).toBe(false);
+    more(1);
+    expect(collectDue()).toBe(true);
+    expect(openStreamCount()).toBe(still + STREAMS_COLLECT_AT + 1);
+    closeStreamsOf(owner);
+    jvm.collect();
+    expect(openStreamCount()).toBe(0);
+    expect(collectDue()).toBe(false);
   });
 });

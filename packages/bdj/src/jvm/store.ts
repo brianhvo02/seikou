@@ -111,6 +111,8 @@ let sizes: HeapSizes | null = null;
 let emergency = 0;
 /** An allocation failed for room: the next safe point collects. */
 let starved = false;
+/** Something outside the heap asked for a collection (askForCollection): the next safe point collects. */
+let asked = false;
 /** Block.grows when the views were last made. */
 let viewsAt = 0;
 /** The allocations made before the last collection (the header counts those since). */
@@ -614,6 +616,7 @@ function discard(): void {
   sources.clear();
   viewsAt = 0;
   starved = false;
+  asked = false;
   allocationsBefore = 0;
   allocatedBefore = 0;
   collections = 0;
@@ -1044,18 +1047,27 @@ export function collectNow(): number {
   I32[ROOM] = I32[LIMIT]! - liveBytes;
   I32[ALLOCATIONS] = 0;
   starved = false;
+  asked = false;
   if (releasing.length > 0) releaseIds(block);
   return n;
 }
 
 /**
- * Whether a collection is due: an allocation failed for room, or the bytes allocated since the last one passed a
- * quarter of what was live after it (at least 8 MB), or the heap is three quarters full and a thirty-second of it has
- * been allocated since.
+ * Makes a collection due at the next safe point (collectDue), until one runs: for what holds memory the heap does not
+ * count but a collection frees (the C module's inflate streams, native/streams.ts).
+ */
+export function askForCollection(): void {
+  if (block !== null) asked = true;
+}
+
+/**
+ * Whether a collection is due: one was asked for (askForCollection), an allocation failed for room, or the bytes
+ * allocated since the last one passed a quarter of what was live after it (at least 8 MB), or the heap is three
+ * quarters full and a thirty-second of it has been allocated since.
  */
 export function collectDue(): boolean {
   if (block === null) return false;
-  if (starved) return true;
+  if (starved || asked) return true;
   const liveAfter = I32[LIVE_AFTER]!;
   const softMax = I32[LIMIT]!;
   const since = allocatedSince();

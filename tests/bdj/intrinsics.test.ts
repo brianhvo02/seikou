@@ -6,9 +6,8 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { deflateSync } from 'node:zlib';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { Invoke, setBytecodeProfile } from '@seikou/bdj/jvm/interpreter';
+import { setBytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import type { BytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { StackTrace } from '@seikou/bdj/jvm/jvm';
@@ -19,6 +18,7 @@ import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
 import { assembleClass, keepAlive } from '../helpers/jvm-asm';
+import { decodePng, randomPng, runOnThread } from '../helpers/bdj-png';
 import { MAX_FRAMES } from '@seikou/bdj/jvm/interpreter';
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
 import { kernelCounts, resetKernelCounts } from '@seikou/bdj/jvm/native/kernels';
@@ -124,23 +124,7 @@ class Side {
     if (!m) throw new Error(`${cls}.${key} is missing`);
     const jvm = this.jvm;
     for (const a of args) this.keep(a);
-    const t = jvm.threads.spawnWith(jvm.mainThread, (t) =>
-      jvm.withInit(t, c, () =>
-        new Invoke(m, args, (ret) => {
-          t.result = ret;
-          return undefined;
-        }),
-      ),
-    );
-    const ended = new AbortController();
-    t.onTerminate = () => ended.abort();
-    let outcome = t.state === 'terminated' ? 'idle' : await jvm.threads.run(ended.signal);
-    while (outcome === 'idle' && t.state !== 'terminated' && jvm.threads.timersPending) {
-      await jvm.threads.nextTimer();
-      outcome = await jvm.threads.run(ended.signal);
-    }
-    t.onTerminate = null;
-    if (t.state !== 'terminated') throw new Error(`${cls}.${key} did not finish (${outcome})`);
+    const t = await runOnThread(jvm, m, args, c);
     let out: Outcome;
     if (!t.uncaught) out = { ret: this.keep(t.result), thrown: null };
     else {
@@ -856,98 +840,11 @@ describe('String methods and the UTF-8 decoder', () => {
   });
 });
 
-/** A PNG of random filtered rows: crc and zlib from Node, the image data random bytes after each filter type byte. */
-function randomPng(r: () => number, opts: { colorType: number; depth: number; interlace: boolean; trns: boolean }): Uint8Array {
-  const width = int(r, 1, 64);
-  const height = int(r, 1, 9);
-  const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[opts.colorType]!;
-  const bpp = channels * opts.depth;
-  const passes = opts.interlace
-    ? [
-        [0, 0, 8, 8],
-        [4, 0, 8, 8],
-        [0, 4, 4, 8],
-        [2, 0, 4, 4],
-        [0, 2, 2, 4],
-        [1, 0, 2, 2],
-        [0, 1, 1, 2],
-      ]
-    : [[0, 0, 1, 1]];
-  const raw: number[] = [];
-  for (const [c0, r0, ci, ri] of passes) {
-    const cols = Math.ceil((width - c0!) / ci!);
-    if (cols <= 0) continue;
-    for (let y = r0!; y < height; y += ri!) {
-      raw.push(int(r, 0, 4));
-      for (let k = 0; k < Math.ceil((cols * bpp) / 8); k++) raw.push(int(r, 0, 255));
-    }
-  }
-  const chunks: Uint8Array[] = [];
-  const chunk = (type: string, data: ArrayLike<number>): void => {
-    const out = new Uint8Array(12 + data.length);
-    const view = new DataView(out.buffer);
-    view.setUint32(0, data.length);
-    for (let k = 0; k < 4; k++) out[4 + k] = type.charCodeAt(k);
-    out.set(data, 8);
-    view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
-    chunks.push(out);
-  };
-  chunk('IHDR', [...u32(width), ...u32(height), opts.depth, opts.colorType, 0, 0, opts.interlace ? 1 : 0]);
-  if (opts.colorType === 3) chunk('PLTE', Array.from({ length: 3 * (1 << opts.depth) }, () => int(r, 0, 255)));
-  if (opts.trns) {
-    if (opts.colorType === 3) chunk('tRNS', Array.from({ length: int(r, 1, 1 << opts.depth) }, () => int(r, 0, 255)));
-    else if (opts.colorType === 2) chunk('tRNS', Array.from({ length: 6 }, () => (opts.depth === 8 ? pick(r, [0, int(r, 0, 255)]) : int(r, 0, 255))));
-    else if (opts.colorType === 0) chunk('tRNS', [0, int(r, 0, (1 << Math.min(opts.depth, 8)) - 1)]);
-  }
-  chunk('IDAT', deflateSync(Uint8Array.from(raw)));
-  chunk('IEND', []);
-  const total = chunks.reduce((n, c) => n + c.length, 8);
-  const png = new Uint8Array(total);
-  png.set([137, 80, 78, 71, 13, 10, 26, 10]);
-  let at = 8;
-  for (const c of chunks) {
-    png.set(c, at);
-    at += c.length;
-  }
-  return png;
-}
-
-const u32 = (v: number): number[] => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
-
-function crc32(bytes: Uint8Array): number {
-  let c = ~0;
-  for (const b of bytes) {
-    c ^= b;
-    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-  }
-  return ~c >>> 0;
-}
-
 describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDImageConsumer.setPixels)', () => {
   let files = 0;
 
   /** Decodes `png` the way libbluray's toolkit images do (FileImageSource into a BDImageConsumer), on this thread. */
-  async function decode(s: Side, png: Uint8Array): Promise<unknown> {
-    const path = `/tmp/intrinsics-${files++}.png`;
-    const vfs = s.jvm.opts.vfs!;
-    const h = vfs.open(path, 'w')!;
-    vfs.write(h, png, 0, png.length);
-    vfs.close(h);
-    const src = await s.construct('sun/awt/image/FileImageSource', '(Ljava/lang/String;)V', [s.keep(s.jvm.heap.newString(path))]);
-    const image = await s.construct('java/awt/BDImageConsumer', '(Ljava/awt/image/ImageProducer;)V', [src]);
-    s.jvm.setField(src, 'awaitingFetch', 'Z', 1); // fetch here, not on an ImageFetcher thread
-    const added = await s.call('sun/awt/image/InputStreamImageSource', 'addConsumer(Ljava/awt/image/ImageConsumer;)V', [src, image]);
-    const fetched = await s.call('sun/awt/image/InputStreamImageSource', 'doFetch()V', [src]);
-    const buf = s.field(image, 'backBuffer', '[I') as JArray | null;
-    return {
-      added,
-      fetched,
-      width: s.field(image, 'width', 'I'),
-      height: s.field(image, 'height', 'I'),
-      status: s.field(image, 'status', 'I'),
-      buf: buf ? [...O.ints(buf)] : null,
-    };
-  }
+  const decode = (s: Side, png: Uint8Array): Promise<unknown> => decodePng(s, png, `/tmp/intrinsics-${files++}.png`);
 
   // grey and palette images need IndexColorModel, which the trimmed class library leaves out: they fail alike
   const TYPES: readonly [colorType: number, depth: number][] = [

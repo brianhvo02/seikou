@@ -164,9 +164,13 @@ output, and no check over those structures can be complete:
 
 The class library never ends the `Inflater` it makes for a PNG, and finalizers do not run, so a stream is freed when
 its `Inflater` is found dead by a collection (the sweep already tells TypeScript which objects with native data
-died), as well as by `Inflater.end` and by the JVM's disposal. Natively, where the heap does not feel these
-streams, more than a set number outstanding asks for a collection. A stream that cannot get its state stays on the
-TypeScript decoder for its life.
+died), as well as by `Inflater.end` and by the JVM's disposal. The heap does not feel these streams, so they ask for
+a collection themselves, ending the running thread's slice so that it runs before the room left is gone: natively
+when 256 more are open than just after the last collection; in WebAssembly when an open leaves fewer than 16 of the
+64 slots free (or finds none) and at least 16 streams have been asked for since the last collection, a number that
+doubles after each asked-for collection that gives no slot back, so that 64 `Inflater`s really alive at once cost a
+few collections and not one each. The two local BD-J discs never have more than 6 `Inflater`s alive at once. A
+stream that cannot get its state stays on the TypeScript decoder for its life.
 
 `ZipArchive.read`, for whole entries of the class library's jars, uses the same inflate and zlib's `crc32`. Those
 bytes are JavaScript arrays outside the module's memory, so the loader is given an inflate function that streams an

@@ -11,7 +11,15 @@
  * each block of the heap. On a native host's module (NativeModule.hostStreams) the handles run to STREAMS_MAX - 1, and
  * the state and window are the host's memory: nothing here is in the heap.
  *
- * Every stream belongs to an owner, a JVM's disposal token (Jvm.owner): disposing the JVM closes its streams.
+ * Every stream belongs to an owner, a JVM's disposal token (Jvm.owner): disposing the JVM closes its streams. The
+ * class library never ends the Inflater a PNG decode makes, so natives/zip.ts also closes the stream of every Inflater
+ * a collection finds dead; and since the heap does not see the slots or the host's memory a stream holds, the streams
+ * ask for a collection themselves (askForCollection) when they run short: on a WebAssembly module when an open leaves
+ * fewer than SLOTS_SPARE slots free, or finds none, and at least `step` streams have been asked for since the last
+ * collection (`step` doubling after each asked-for collection that gave back no slot, so that streams all alive at
+ * once cannot set off a collection per Inflater); natively when STREAMS_COLLECT_AT more streams than were open just
+ * after the last collection are open. Asking ends the running thread's slice at its next call or return, so the
+ * collection runs before the slots left are gone.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -20,10 +28,10 @@
 
 import type { Jvm } from '../jvm';
 import type { JArray } from '../values';
-import { I32, U32, addHeapRoots, allocate, heapGeneration } from '../store';
+import { I32, U32, addHeapRoots, allocate, askForCollection, collectionCount, heapGeneration } from '../store';
 import {
   HEAP_RESULT, HEAP_STREAM_SLOTS, INFLATE_MESSAGE_OTHER, INFLATE_WINDOW_BYTES, KERNEL_OK, RESULT_IN, RESULT_MESSAGE, RESULT_OUT, RESULT_SUM, RESULT_ZLIB,
-  STREAMS_MAX,
+  STREAMS_COLLECT_AT, STREAMS_MAX,
 } from './layout';
 import type { NativeModule } from './module';
 import { countKernel } from './kernels';
@@ -94,6 +102,16 @@ class Stream implements NativeStream {
   open = true;
 }
 
+/**
+ * On a WebAssembly module, an open that leaves fewer slots free than this asks for a collection (when `step` streams
+ * have been asked for since the last one). The two local BD-J discs never have more than a few Inflaters alive at
+ * once, so a quarter of the arena still free is room for the opens a slice makes before its collection runs.
+ */
+export const SLOTS_SPARE = 16;
+/** The least streams asked for since the last collection before the next is asked for, and its bound when doubled. */
+const STEP_LEAST = 16;
+const STEP_MOST = 1024;
+
 /** The streams of the heap's block now (`generation`), by handle. */
 let streams: (Stream | undefined)[] = [];
 let freeHandles: number[] = [];
@@ -101,6 +119,16 @@ let nextHandle = 1;
 let openCount = 0;
 /** The block these belong to: a heap made again starts with none (its JVMs were all disposed, closing them). */
 let generation = 0;
+/** The heap's collectionCount when the streams last looked. */
+let collectionsSeen = 0;
+/** The streams open just after the last collection, and the opens asked for since (those that found no slot too). */
+let openAfter = 0;
+let askedSince = 0;
+/** The streams open when an open last returned: fewer now means slots came back since. */
+let openBefore = 0;
+/** Whether the streams asked for a collection that has not run yet; how many asked-for opens make the next ask. */
+let asking = false;
+let step = STEP_LEAST;
 
 /** Starts afresh when the heap's block is another than the one the streams were made in. */
 function sameBlock(): void {
@@ -111,6 +139,12 @@ function sameBlock(): void {
   freeHandles = [];
   nextHandle = 1;
   openCount = 0;
+  collectionsSeen = collectionCount();
+  openAfter = 0;
+  askedSince = 0;
+  openBefore = 0;
+  asking = false;
+  step = STEP_LEAST;
   const mine = g;
   addHeapRoots({
     roots: (exact) => {
@@ -120,18 +154,50 @@ function sameBlock(): void {
   });
 }
 
+/** Takes in the collections run since the streams last looked: the count they start from again, and the next step. */
+function sinceCollection(): void {
+  const c = collectionCount();
+  if (c === collectionsSeen) return;
+  collectionsSeen = c;
+  if (openCount < openBefore) step = STEP_LEAST;
+  else if (asking) step = Math.min(step * 2, STEP_MOST);
+  asking = false;
+  openAfter = openCount;
+  askedSince = 0;
+}
+
+/** After an open of `jvm`'s (`opened` whether it opened), asks for a collection when the streams run short. */
+function mayAsk(jvm: Jvm, hostStreams: boolean, last: number, opened: boolean): void {
+  openBefore = openCount;
+  askedSince++;
+  if (asking) return;
+  const short = hostStreams ? openCount - openAfter > STREAMS_COLLECT_AT : (!opened || last - openCount < SLOTS_SPARE) && askedSince >= step;
+  if (!short) return;
+  asking = true;
+  askForCollection();
+  jvm.threads.preempt();
+}
+
 /**
  * Opens a stream in `jvm`'s C module, raw when `nowrap`, owned by the JVM: on a WebAssembly module in a free slot of
  * the arena, with a window allocated from the heap (never by running a collection), and zlib's inflate set up. Null,
  * with nothing kept, when the JVM has no module, every handle (every slot) is in use, the heap has no room, or C
- * refuses.
+ * refuses. Counted as kernel 'inflateOpen' (refused when no stream opens); may ask for a collection (the file's head).
  */
 export function openStream(jvm: Jvm, nowrap: boolean): NativeStream | null {
   const m = jvm.module;
   if (m === undefined) return null;
   if (m.memory.buffer !== U32.buffer) throw new Error('a stream was asked of a C module whose memory is not the heap\'s');
   sameBlock();
+  sinceCollection();
   const last = m.hostStreams ? STREAMS_MAX - 1 : U32[HEAP_STREAM_SLOTS >>> 2]!;
+  const s = open(jvm, m, last, nowrap);
+  countKernel('inflateOpen', s !== null);
+  mayAsk(jvm, m.hostStreams, last, s !== null);
+  return s;
+}
+
+function open(jvm: Jvm, m: NativeModule, last: number, nowrap: boolean): Stream | null {
   const handle = freeHandles.pop() ?? (nextHandle <= last ? nextHandle++ : 0);
   if (handle === 0) return null;
   let window = 0;
