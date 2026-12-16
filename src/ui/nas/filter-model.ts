@@ -5,7 +5,7 @@
  * when one of its editions' facts (`TitleSummary.offers`) has every set value. Original code.
  */
 import type { TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
-import { anyFilter, namesLanguage, offerMatches, regionName, type OfferFilters, type TitleOffer } from '@seikou/nas/offers';
+import { anyFilter, editionOffer, offerMatches, regionName, type OfferFilters, type TitleOffer } from '@seikou/nas/offers';
 import { languageName } from './edition-model';
 
 /** Whether any title carries offers: the pickers are shown only then. */
@@ -13,10 +13,18 @@ export function filtersAvailable(titles: readonly TitleSummary[]): boolean {
   return titles.some((t) => t.offers !== undefined && t.offers.length > 0);
 }
 
+/**
+ * A title's offers with their codes folded as the NAS folds them now (`editionOffer`): a NAS from before the fold
+ * sent each disc's own form, `fre` beside `fra`, which would split one language in the pickers and miss in a match.
+ */
+function offersOf(title: TitleSummary): readonly TitleOffer[] {
+  return (title.offers ?? []).map((o) => editionOffer({ region: o.country, languages: o }));
+}
+
 /** Whether one of the title's offers meets every set filter; true for every title with none set. */
 function titleMatches(title: TitleSummary, filters: OfferFilters): boolean {
   if (!anyFilter(filters)) return true;
-  return (title.offers ?? []).some((offer) => offerMatches(offer, filters));
+  return offersOf(title).some((offer) => offerMatches(offer, filters));
 }
 
 /**
@@ -43,16 +51,16 @@ export interface FilterOption {
   readonly count: number;
 }
 
-/** An offer's values for one filter, those that name no language left out. */
+/** A folded offer's values for one filter (codes that name no language are already left out). */
 function offerValues(offer: TitleOffer, which: 'audio' | 'subtitles' | 'country'): readonly string[] {
   if (which === 'country') return offer.country === null ? [] : [offer.country];
-  return offer[which].filter(namesLanguage);
+  return offer[which];
 }
 
 /** The entries of `which` over `titles` with the other two filters applied, by label; a value with no title is left out unless it is the one set. */
 export function filterOptions(titles: readonly TitleSummary[], filters: OfferFilters, which: 'audio' | 'subtitles' | 'country'): FilterOption[] {
   const values = new Set<string>();
-  for (const title of titles) for (const offer of title.offers ?? []) for (const value of offerValues(offer, which)) values.add(value);
+  for (const title of titles) for (const offer of offersOf(title)) for (const value of offerValues(offer, which)) values.add(value);
   const set = filters[which];
   if (set !== undefined) values.add(set);
   const name = which === 'country' ? countryName : filterLanguageName;

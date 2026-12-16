@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { languageCode } from '@seikou/nas/offers';
 import type { DiscEvidence } from './disc-evidence';
 import { CATALOGUE_PUBLISHERS } from './edition-prefixes';
 import { boxFamily } from './match';
@@ -130,15 +131,25 @@ export function regionOf(evidence: readonly DiscEvidence[]): string | null {
 }
 
 /**
- * The audio and subtitle language codes of `evidence`, each in the order first seen across the discs.
+ * A language code as the library lists it: in lower case and, for ISO 639-2's twenty bibliographic codes, in the
+ * terminology form (`languageCode`), so `fre` on a DVD and `fra` on a Blu-ray are one French.
+ * @internal
+ */
+export function libraryLanguage(code: string): string {
+  return languageCode(code.toLowerCase());
+}
+
+/**
+ * The audio and subtitle language codes of `evidence`, each folded by `libraryLanguage` and listed once, in the order
+ * first seen across the discs.
  * @internal
  */
 export function languagesOf(evidence: readonly DiscEvidence[]): { audio: string[]; subtitles: string[] } {
   const audio = new Set<string>();
   const subtitles = new Set<string>();
   for (const e of evidence) {
-    for (const l of e.languages?.audio ?? []) audio.add(l);
-    for (const l of e.languages?.subtitles ?? []) subtitles.add(l);
+    for (const l of e.languages?.audio ?? []) audio.add(libraryLanguage(l));
+    for (const l of e.languages?.subtitles ?? []) subtitles.add(libraryLanguage(l));
   }
   return { audio: [...audio], subtitles: [...subtitles] };
 }

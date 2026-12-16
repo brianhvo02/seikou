@@ -136,4 +136,9 @@ describe('languagesOf', () => {
     const b = ev('m/b', { languages: { audio: ['eng', 'fra'], subtitles: ['jpn', 'eng'] } });
     expect(languagesOf([a, ev('m/c'), b])).toEqual({ audio: ['jpn', 'eng', 'fra'], subtitles: ['eng', 'jpn'] });
   });
+  it('counts the two ISO 639-2 forms of a language as one, in the terminology form', () => {
+    const a = ev('m/a', { languages: { audio: ['jpn', 'fre'], subtitles: ['GER'] } });
+    const b = ev('m/b', { languages: { audio: ['fra'], subtitles: ['deu', 'tib'] } });
+    expect(languagesOf([a, b])).toEqual({ audio: ['jpn', 'fra'], subtitles: ['deu', 'bod'] });
+  });
 });

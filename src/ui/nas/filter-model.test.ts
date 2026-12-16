@@ -50,6 +50,21 @@ describe('filterTitles', () => {
   });
 });
 
+describe('offers from a NAS that sends both forms of a language', () => {
+  // an older NAS sent each disc's own codes: a DVD's French as fre, a Blu-ray's as fra
+  const DVD = title('dvd', [offer(['fre'], ['ger'], 'FR')]);
+  const BD = title('bd', [offer(['fra', 'fre'], ['deu'], 'FR')]);
+
+  it('lists each language once and counts both', () => {
+    expect(filterOptions([DVD, BD], {}, 'audio')).toEqual([{ value: 'fra', label: 'French', count: 2 }]);
+    expect(filterOptions([DVD, BD], {}, 'subtitles')).toEqual([{ value: 'deu', label: 'German', count: 2 }]);
+  });
+
+  it('matches either form', () => {
+    expect(ids(filterTitles([DVD, BD], { audio: 'fra', subtitles: 'deu' }))).toEqual(['dvd', 'bd']);
+  });
+});
+
 describe('filtersAvailable', () => {
   it('is true only when a title carries offers', () => {
     expect(filtersAvailable([STARFALL, PLAIN])).toBe(true);

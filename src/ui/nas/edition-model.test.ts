@@ -33,6 +33,17 @@ describe('editionLanguages', () => {
     expect(editionLanguages({ audio: ['jpn', 'xho'], subtitles: [] }, null)).toBe('xho dub');
   });
 
+  it('reads the two ISO 639-2 forms of a language as one', () => {
+    expect(editionLanguages({ audio: ['jpn', 'fre', 'fra'], subtitles: ['FRE', 'fra', 'ger', 'deu'] }, 'jpn')).toBe('French dub, French and German subs');
+    expect(editionLanguages({ audio: ['ger', 'deu'], subtitles: ['deu'] }, null)).toBe('German only');
+    // an original read from one edition's form matches another's
+    const ed = (audio: string[], preferred: boolean): EditionSummary => ({
+      key: audio.join(), label: '', region: null, publisher: null, catalogueNumbers: [], languages: { audio, subtitles: [] }, discCount: 1, preferred, shown: false,
+    });
+    const original = originalLanguage('tmdb-movie:7', [ed(['fre'], true)]);
+    expect(editionLanguages({ audio: ['fra', 'eng'], subtitles: ['eng'] }, original)).toBe('English dub, English subs');
+  });
+
   it('names common codes and keeps the rest', () => {
     expect(languageName('ger')).toBe('German');
     expect(languageName('qaa')).toBe('qaa');

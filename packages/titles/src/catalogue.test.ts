@@ -125,6 +125,20 @@ describe('buildCatalogue', () => {
       expect(cat.titles.find((t) => t.id === 'anilist:300')?.languages).toEqual({ audio: ['jpn', 'eng'], subtitles: ['jpn', 'eng'] });
     });
 
+    it("gives a title each language once, whichever ISO 639-2 form its discs use", () => {
+      const cat = build({
+        entries: [S3, FILM, S1, S2],
+        evidence: [
+          ev(`${v}/S1D1`, { languages: { audio: ['jpn', 'fre'], subtitles: ['ger', 'chi'] } }),
+          ev(`${v}/S1D2`, { languages: { audio: ['jpn', 'fra'], subtitles: ['deu', 'ZHO'] } }),
+        ],
+        matches: [filed(`${v}/S1D1`, 'anilist:300', 1, 1), filed(`${v}/S1D2`, 'anilist:300', 1, 2)],
+      });
+      expect(cat.titles.find((t) => t.id === 'anilist:300')?.languages).toEqual({ audio: ['jpn', 'fra'], subtitles: ['deu', 'zho'] });
+      // a disc keeps its own codes: the app folds what it shows of them
+      expect(cat.detail('anilist:300')!.seasons[0]!.discs[0]!.copies[0]!.languages).toEqual({ audio: ['jpn', 'fre'], subtitles: ['ger', 'chi'] });
+    });
+
     it("leaves extras out of a title's languages", () => {
       const cat = languagesCat({ languages: { audio: ['fra'], subtitles: ['fra'] } });
       expect(cat.titles.find((t) => t.id === 'anilist:300')?.languages).toEqual({ audio: ['jpn', 'eng'], subtitles: ['jpn', 'eng'] });

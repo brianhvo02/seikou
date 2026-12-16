@@ -14,7 +14,7 @@ import type { DiscDbHit } from './discdb';
 import { discEpisodeCount, foundEpisodeCount, guessEpisodes } from './episodes';
 import type { EpisodeShare } from './episodes';
 import type { DiscEvidence } from './disc-evidence';
-import { setOf } from './edition-facts';
+import { libraryLanguage, setOf } from './edition-facts';
 import { discVolume, releaseVolume, type DiscVolume } from './volume';
 import { bonusDiscIds, builtLabel, sortEditions } from './editions';
 import type { Edition, EditionDisc } from './editions';
@@ -679,11 +679,15 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     singleSeason(b, null).discs.push({ e, disc: null });
   };
 
-  /** A title's languages: the union over its season discs in first-seen order, or nothing when none is known. */
+  /**
+   * A title's languages: the union over its season discs in first-seen order, each code folded by `libraryLanguage`
+   * so a language a DVD and a Blu-ray spell two ways is listed once, or nothing when none is known.
+   */
   const titleLanguages = (all: readonly DiscEvidence['languages'][]): { languages?: DiscLanguages } => {
     const known = all.filter((l) => l !== null);
     if (known.length === 0) return {};
-    return { languages: { audio: [...new Set(known.flatMap((l) => l.audio))], subtitles: [...new Set(known.flatMap((l) => l.subtitles))] } };
+    const union = (of: (l: DiscLanguages) => readonly string[]): string[] => [...new Set(known.flatMap(of).map(libraryLanguage))];
+    return { languages: { audio: union((l) => l.audio), subtitles: union((l) => l.subtitles) } };
   };
 
   const discRef = (e: DiscEvidence): DiscRef => {
