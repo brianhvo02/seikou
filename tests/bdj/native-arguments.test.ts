@@ -16,11 +16,11 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import type { Jvm, JvmOptions } from '@seikou/bdj/jvm/jvm';
 import type { JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, PendingThrow } from '@seikou/bdj/jvm/interpreter';
-import { bytes } from '@seikou/bdj/jvm/object';
+import { bytes, setRefAt } from '@seikou/bdj/jvm/object';
 import { U32, U8, allocate } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import type { JArray, JValue } from '@seikou/bdj/jvm/values';
@@ -120,6 +120,7 @@ const top = (): number => U32[HEAP_TOP >>> 2]!;
 const startBit = (at: number): boolean => (U8[U32[HEAP_STARTS >>> 2]! + (at >>> 6)]! & (1 << ((at >>> 3) & 7))) !== 0;
 
 const POKE = 'z/Poke';
+const REFL = 'z/Refl';
 const ARGS = 'z/Args';
 const ILOAD_0 = 0x1a, ILOAD_1 = 0x1b, ILOAD_2 = 0x1c, ALOAD_1 = 0x2b, ICONST_0 = 0x03, IRETURN = 0xac, ARETURN = 0xb0, RETURN = 0xb1, ATHROW = 0xbf;
 
@@ -193,6 +194,37 @@ beforeAll(async () => {
   args = kept.keep(allocate(cls.classId, 0, false));
   objA = kept.keep(allocate(jvm.loader.arrayOf(jvm.loader.primitive('B')).classId, 32, false));
   ints = kept.keep(allocate(jvm.loader.arrayOf(jvm.loader.primitive('I')).classId, 16, false));
+  // reflection: a counting static native c(Object), a constructor that hands its argument to it, arr(int) making an
+  // Object[] whose element is the int (aastore of an int), and viaMethod and viaCtor calling c and the constructor
+  // reflectively with an Object[]; pass(int) and passTo(int), natives whose result is an Invoke of c or of the
+  // bytecode method b(Object) with the int as its argument, passTo with a continuation for a throw
+  const OBJ = 'java/lang/Object';
+  const CLASS = 'java/lang/Class';
+  const reflNatives: Record<string, (...a: never[]) => JValue | undefined> = {};
+  reflNatives[`${REFL}.c(Ljava/lang/Object;)V`] = record('c');
+  const reflMethod = (key: string): JMethod => jvm.loader.loadBoot(REFL)!.methods.get(key)!;
+  reflNatives[`${REFL}.pass(I)V`] = ((_ctx: unknown, n: number) => new Invoke(reflMethod('c(Ljava/lang/Object;)V'), [n], () => undefined)) as never;
+  reflNatives[`${REFL}.passTo(I)I`] = ((_ctx: unknown, n: number) =>
+    new Invoke(reflMethod('b(Ljava/lang/Object;)V'), [n], () => 1, () => 2)) as never;
+  jvm.natives.register(reflNatives as never);
+  jvm.loader.define(REFL, assembleClass(REFL, [
+    { name: 'c', desc: '(Ljava/lang/Object;)V', access: 0x0109 },
+    { name: '<init>', desc: '(Ljava/lang/Object;)V', access: 0x0001, maxLocals: 2, maxStack: 1, code: [0x2a, 0xb7, { c: ['method', OBJ, '<init>', '()V'] }, ALOAD_1, 0xb8, { c: ['method', REFL, 'c', '(Ljava/lang/Object;)V'] }, RETURN] },
+    { name: 'arr', desc: '(I)[Ljava/lang/Object;', access: 0x0009, maxLocals: 1, maxStack: 4, code: [0x04, 0xbd, { c: ['class', OBJ] }, 0x59, ICONST_0, ILOAD_0, 0x53, ARETURN] },
+    { name: 'viaMethod', desc: '([Ljava/lang/Object;)Ljava/lang/Object;', access: 0x0009, maxLocals: 1, maxStack: 6, code: [
+      0x13, { c: ['class', REFL] }, 0x13, { c: ['string', 'c'] }, 0x04, 0xbd, { c: ['class', CLASS] }, 0x59, ICONST_0, 0x13, { c: ['class', OBJ] }, 0x53,
+      0xb6, { c: ['method', CLASS, 'getMethod', '(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;'] },
+      0x01, 0x2a, 0xb6, { c: ['method', 'java/lang/reflect/Method', 'invoke', '(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;'] }, ARETURN,
+    ] },
+    { name: 'viaCtor', desc: '([Ljava/lang/Object;)Ljava/lang/Object;', access: 0x0009, maxLocals: 1, maxStack: 5, code: [
+      0x13, { c: ['class', REFL] }, 0x04, 0xbd, { c: ['class', CLASS] }, 0x59, ICONST_0, 0x13, { c: ['class', OBJ] }, 0x53,
+      0xb6, { c: ['method', CLASS, 'getConstructor', '([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;'] },
+      0x2a, 0xb6, { c: ['method', 'java/lang/reflect/Constructor', 'newInstance', '([Ljava/lang/Object;)Ljava/lang/Object;'] }, ARETURN,
+    ] },
+    { name: 'b', desc: '(Ljava/lang/Object;)V', access: 0x0009, maxLocals: 1, maxStack: 1, code: [0x2a, 0xb8, { c: ['method', REFL, 'c', '(Ljava/lang/Object;)V'] }, RETURN] },
+    { name: 'pass', desc: '(I)V', access: 0x0109 },
+    { name: 'passTo', desc: '(I)I', access: 0x0109 },
+  ] as never), null, null);
   // poke(int at, byte[] src, int n): System.arraycopy(src, 0, (Object) at, 0, n)
   jvm.loader.define(POKE, assembleClass(POKE, [
     { name: 'poke', desc: '(I[BI)V', maxStack: 5, maxLocals: 3, code: [ALOAD_1, ICONST_0, ILOAD_0, ICONST_0, ILOAD_2, 0xb8, { c: ['method', 'java/lang/System', 'arraycopy', '(Ljava/lang/Object;ILjava/lang/Object;II)V'] }, RETURN] },
@@ -428,5 +460,66 @@ describe('an exception the unwind hands TypeScript', () => {
     // takes its place, thrown at the same pc, and the handler catches that
     const [, middle] = forgedValues().find(([label]) => label === 'the middle of a live object')!;
     expect(await run(ARGS, 'caught', '(I)I', [middle])).toBe('returned 1');
+  });
+});
+
+describe('arguments a native passes on (reflection, an Invoke it returns)', () => {
+  /** An Object[] of one element made by Java code: aastore of `v`, an int, as C's aastore takes it. */
+  async function arrayHolding(v: number): Promise<number> {
+    const r = await jvm.callStatic(REFL, 'arr', '(I)[Ljava/lang/Object;', [v]);
+    return kept.keep(r as number);
+  }
+  const counted = (): number => calls['c']?.length ?? 0;
+
+  it('reach c through Method.invoke and Constructor.newInstance as null and as an object', async () => {
+    for (const via of ['viaMethod', 'viaCtor']) {
+      const n = counted();
+      const holder = await arrayHolding(0);
+      setRefAt(holder, 0, objA);
+      expect(await run(REFL, via, '([Ljava/lang/Object;)Ljava/lang/Object;', [holder]), via).toMatch(/^returned /);
+      expect(counted(), via).toBe(n + 1);
+      expect(calls['c']!.at(-1)![0], via).toBe(objA);
+    }
+  });
+
+  it('that are no object are VerifyError from Method.invoke and Constructor.newInstance, not wrapped, and c never runs', async () => {
+    // an interior pointer stored by aastore (C's reference check for a store has no start bit), and a value outside
+    // the heap put in the array's element as a forged store would
+    // (an int[] whose first element is Object's class id: C's aastore reads that word as the class and takes it)
+    const live = kept.keep(allocate(jvm.loader.arrayOf(jvm.loader.primitive('I')).classId, 16, false));
+    U32[(live + 16) >>> 2] = jvm.loader.loadBoot('java/lang/Object')!.classId;
+    const interior = live + 16;
+    const stored = await arrayHolding(interior);
+    expect(U32[(stored + 16) >>> 2]).toBe(interior);
+    const outside = await arrayHolding(0);
+    const past = top() + (1 << 20);
+    setRefAt(outside, 0, past as never);
+    // the arrays must not hold the forged values when a collection next runs (the collector would find the heap corrupt)
+    onTestFinished(() => {
+      setRefAt(stored, 0, null);
+      setRefAt(outside, 0, null);
+    });
+    for (const via of ['viaMethod', 'viaCtor']) {
+      for (const [label, holder, v] of [['an interior pointer', stored, interior], ['a value past the heap', outside, past]] as const) {
+        const n = counted();
+        const before = hash(HEADER);
+        const text = await run(REFL, via, '([Ljava/lang/Object;)Ljava/lang/Object;', [holder]);
+        expect(text, `${via}, ${label}`).toMatch(new RegExp(`^java\\.lang\\.VerifyError: argument 0 of z\\.Refl\\.(c|<init>)\\(Ljava/lang/Object;\\)V given ${v | 0}, which is no object`));
+        expect(text, `${via}, ${label}`).not.toMatch(/InvocationTargetException/);
+        expect(counted(), `${via}, ${label}`).toBe(n);
+        expect(hash(HEADER), `${via}, ${label}`).toBe(before);
+      }
+    }
+  });
+
+  it('that are no object in an Invoke a native returns are VerifyError, given to its continuation when it has one', async () => {
+    const [, middle] = forgedValues().find(([label]) => label === 'the middle of a live object')!;
+    const n = counted();
+    expect(await run(REFL, 'pass', '(I)V', [middle])).toMatch(new RegExp(`^java\\.lang\\.VerifyError: z\\.Refl\\.c\\(Ljava/lang/Object;\\)V given ${middle}`));
+    // to a bytecode method, with a continuation for a throw: the continuation takes the VerifyError
+    expect(await run(REFL, 'passTo', '(I)I', [middle])).toBe('returned 2');
+    expect(counted()).toBe(n);
+    expect(await run(REFL, 'passTo', '(I)I', [0])).toBe('returned 1');
+    expect(counted()).toBe(n + 1);
   });
 });

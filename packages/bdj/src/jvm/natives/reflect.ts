@@ -15,7 +15,7 @@ import type { MemberInfo } from '../classfile';
 import type { Jvm } from '../jvm';
 import type { JThread } from '../threads';
 import { frameCount, frameMethod } from '../native/frames';
-import { arrayLength, bytes as byteView, elements, ints, refAt, setRefAt, classOf } from '../object';
+import { arrayLength, bytes as byteView, elements, ints, isObject, refAt, setRefAt, classOf } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
 import { mirroredClass } from './lang';
@@ -124,9 +124,17 @@ function declaredMethods(jvm: Jvm, self: JValue, publicOnly: JValue, ctors: bool
   return retrying(() => jvm.newArray(type, list.map((m) => newExecutable(jvm, m))));
 }
 
-/** Unboxes and checks reflective arguments against the parameter types, as Reflection::invoke does. */
+/**
+ * Unboxes and checks reflective arguments against the parameter types, as Reflection::invoke does. An element that is
+ * neither null nor an object (a value a title made up and stored in the array) is VerifyError, before anything reads
+ * it as an object: the target is never entered, so it is not wrapped in InvocationTargetException.
+ */
 function convertArgs(jvm: Jvm, m: JMethod, args: JValue): JValue[] | ThrowResult {
   const given = args === null ? [] : Array.from({ length: arrayLength(args as JArray) }, (_, i) => refAt(args as JArray, i));
+  for (let i = 0; i < given.length; i++) {
+    const v = given[i]!;
+    if (v !== null && !isObject(v)) return forgedArgument(jvm, m, `argument ${i}`, v);
+  }
   if (given.length !== m.argTypes.length) return jvm.throwNew('java/lang/IllegalArgumentException', 'wrong number of arguments');
   const out: JValue[] = [];
   for (let i = 0; i < given.length; i++) {
@@ -146,6 +154,11 @@ function convertArgs(jvm: Jvm, m: JMethod, args: JValue): JValue[] | ThrowResult
   return out;
 }
 
+/** The VerifyError for `what` of a reflective call of `m` given `v`, which is no object. */
+function forgedArgument(jvm: Jvm, m: JMethod, what: string, v: JValue): ThrowResult {
+  return jvm.throwNew('java/lang/VerifyError', `${what} of ${externalName(m.cls.name)}.${m.name}${m.desc} given ${(v as number) | 0}, which is no object`);
+}
+
 const wrapTarget =
   (jvm: Jvm, t: JThread) =>
   (e: JObject): NativeResult =>
@@ -159,6 +172,7 @@ function invoke0(jvm: Jvm, t: JThread, mobj: JValue, obj: JValue, args: JValue):
     const done = (ret: JValue | undefined): JValue => box(jvm, m.returnType, ret);
     if (m.isStatic) return jvm.withInit(t, m.cls, () => new Invoke(m, converted, done, wrapTarget(jvm, t)));
     if (obj === null) return jvm.throwNew('java/lang/NullPointerException');
+    if (!isObject(obj)) return forgedArgument(jvm, m, 'the receiver', obj);
     const recv = obj as JObject;
     if (!classOf(recv).isSubclassOf(m.cls)) return jvm.throwNew('java/lang/IllegalArgumentException', 'object is not an instance of declaring class');
     let target = m;

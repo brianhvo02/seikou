@@ -45,8 +45,10 @@
  * slot a descriptor calls a reference may hold an int, the middle of an object or a freed one. Wherever the driver
  * hands such a value to TypeScript code that reads it as an object (a call's arguments, the receiver included, by the
  * descriptor of the method called: checkReferences, in callExit for every form of EXIT_CALL, in callFromExit and in
- * callMethod; a hooked method's reference parameters; a value a continuation takes; the exception an unwind passes
- * on), it must be null or an object (isObject), or the thread gets VerifyError from the instruction and the TypeScript
+ * callMethod; the arguments of every Invoke a native, an intrinsic, a continuation or a thread's start hands
+ * completeNative, which may come from fields and arrays Java code wrote; a hooked method's reference parameters; a
+ * value a continuation takes; the exception an unwind passes on), it must be null or an object (isObject), or the
+ * thread gets VerifyError (from the instruction, or given to the Invoke's continuation for a throw) and the TypeScript
  * code never runs.
  *
  * Roots. Between runs the thread's slots, its frames' monitors and its pending exception (THREAD_EXCEPTION) are roots
@@ -90,7 +92,7 @@ import {
 import type { Jvm } from '../jvm';
 import { ACC_ABSTRACT, JClass, LoadPending, externalName, selectMethod, type JMethod } from '../loader';
 import { classOf, getStatic, setStatic } from '../object';
-import { CLASSES, F32, F64, I32, I64, STRESS, U32, U8, allocate, allocateObject, atSafePoint, check, classForId, collectNow, hold, instanceBytes, setHolder } from '../store';
+import { CLASSES, F32, F64, I32, I64, STRESS, U32, allocate, isObject, allocateObject, atSafePoint, check, classForId, collectNow, hold, instanceBytes, setHolder } from '../store';
 import { JThread, prune } from '../threads';
 import { JavaThrowable, type JObject, type JValue, type Ref } from '../values';
 import { DECLINE } from '../natives/intrinsics/common';
@@ -122,10 +124,6 @@ import {
   FRAME_PC,
   FRAME_RECORD_BYTES,
   FRAME_SP,
-  HEAP_MARKS,
-  HEAP_MARKS_BYTES,
-  HEAP_STARTS,
-  HEAP_TOP,
   METHOD_CODE_LENGTH,
   METHOD_FLAGS,
   METHOD_IS_LIVE,
@@ -677,6 +675,14 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
     if (r instanceof Invoke) {
       const inv = r;
       const m = inv.method;
+      // what a native hands on may come from fields and arrays Java code wrote: null or objects only, whatever the
+      // target, before a lock is taken on its receiver or anything runs (VerifyError, as entering the method would)
+      const bad = forgedArgument(m, inv.args);
+      if (bad !== 0) {
+        const e = jvm.throwNew('java/lang/VerifyError', `${externalName(m.cls.name)}.${m.name}${m.desc} given ${bad | 0} as a reference, which is no object`).exception;
+        r = inv.onThrow ? inv.onThrow(e) : new ThrowResult(e);
+        continue;
+      }
       if (m.isNative) {
         if (jvm.threads.preempted) {
           jvm.threads.later(t, inv);
@@ -1040,17 +1046,20 @@ function topMethod(jvm: Jvm, t: JThread): JMethod {
 }
 
 /**
- * Whether `at` (a word read from the block) is a live object of a Java class: 8-aligned, between the first object and
- * HEAP_TOP (as the loop's BDJ_REF_OK bounds a reference), its start bit set (Block.isObject: an allocation's start,
- * never the middle of one or a freed one), and its class id one with a class (not the tables' own objects, which the
- * block holds as objects of a class no Java code has). What the driver requires of a value C hands it as a reference
- * that C has not itself used as one (checkReferences); also what EXIT_MONITOR and an exception's description require.
+ * The first of `args` (an Invoke's arguments for `m`, one a parameter, the receiver first) that `m`'s descriptor types
+ * as a reference and that is neither null nor an object (isObject), or 0 when there is none. Reads only.
  */
-function isObject(at: number): boolean {
-  const u32 = U32;
-  if ((at & 7) !== 0 || at >= u32[HEAP_TOP >>> 2]! || at < u32[HEAP_MARKS >>> 2]! + u32[HEAP_MARKS_BYTES >>> 2]!) return false;
-  if ((U8[u32[HEAP_STARTS >>> 2]! + (at >>> 6)]! & (1 << ((at >>> 3) & 7))) === 0) return false;
-  return CLASSES[u32[at >>> 2]!] !== undefined;
+function forgedArgument(m: JMethod, args: readonly JValue[]): number {
+  let k = 0;
+  if (!m.isStatic) {
+    const v = args[k++];
+    if (typeof v === 'number' && v !== 0 && !isObject(v)) return v;
+  }
+  for (const a of m.argTypes) {
+    const v = args[k++];
+    if (kindOf(a) === KIND_REF && typeof v === 'number' && v !== 0 && !isObject(v)) return v;
+  }
+  return 0;
 }
 
 /**

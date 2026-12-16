@@ -34,12 +34,15 @@ import {
   HEAP_HEADS,
   HEAP_LIMIT,
   HEAP_LIVE_AFTER,
+  HEAP_MARKS,
+  HEAP_MARKS_BYTES,
   HEAP_MONITORS,
   HEAP_MONITORS_CAPACITY,
   HEAP_RESERVE,
   HEAP_STREAM_SLOTS,
   HEAP_ROOM,
   HEAP_SIZE,
+  HEAP_STARTS,
   HEAP_TOP,
   HEAP_USED,
   MONITOR_COUNT,
@@ -675,6 +678,21 @@ export function setStress(on: boolean): void {
   STRESS = on;
   if (collector) collector.stress = on;
   if (block) block.detachOnGrow = on;
+}
+
+/**
+ * Whether `at` (a value Java code may have forged) is a live object of a Java class: 8-aligned, between the first
+ * object and HEAP_TOP (as the C loop's BDJ_REF_OK bounds a reference), its start bit set (Block.isObject: an
+ * allocation's start, never the middle of one or a freed one), and its class id one with a class (not the class and
+ * method tables' own objects, which the block holds as objects of a class no Java code has). Reads only; false while
+ * there is no heap.
+ */
+export function isObject(at: number): boolean {
+  if (block === null) return false;
+  const u32 = U32;
+  if ((at & 7) !== 0 || at >= u32[HEAP_TOP >>> 2]! || at < u32[HEAP_MARKS >>> 2]! + u32[HEAP_MARKS_BYTES >>> 2]!) return false;
+  if ((U8[u32[HEAP_STARTS >>> 2]! + (at >>> 6)]! & (1 << ((at >>> 3) & 7))) === 0) return false;
+  return CLASSES[u32[at >>> 2]!] !== undefined;
 }
 
 /** Throws unless `at` is a live object's offset (the stress mode's check). */

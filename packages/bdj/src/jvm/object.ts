@@ -10,13 +10,22 @@
 import type { JClass, JField } from './loader';
 import type { Monitor } from './threads';
 import type { ArrayData, JValue, Ref } from './values';
-import { ARRAY_DATA, CLASSES, DATA_VALUES, F32, F64, I16, I32, I64, I8, STRESS, U16, U32, bindData, bindMonitor, check, enterMonitor, exitMonitor, monitorAt, unbindMonitor, type BlockMonitor } from './store';
+import { ARRAY_DATA, CLASSES, DATA_VALUES, F32, F64, I16, I32, I64, I8, STRESS, U16, U32, bindData, bindMonitor, check, enterMonitor, isObject as liveObject, exitMonitor, monitorAt, unbindMonitor, type BlockMonitor } from './store';
 
 /*
  * The layout (collector.ts): a 16-byte header, then 8 bytes a field at `at + 16 + 8 * slot` (an int-like value, a
  * float or a reference in the first 4 bytes, a long or a double in all 8), or an array's elements packed from +16. A
  * reference is stored as its offset, 0 for null.
  */
+
+/**
+ * Whether `v`, a value Java code may have made up (read from a field or an array a title wrote), is a live object of
+ * a Java class (store.isObject); false for null and for anything that is not a number. A native that reads a value
+ * as an object tests it first when a title chose it.
+ */
+export function isObject(v: JValue | undefined): v is Ref {
+  return typeof v === 'number' && liveObject(v);
+}
 
 /** The class of an object (for an array, its array class). */
 export function classOf(o: Ref): JClass {

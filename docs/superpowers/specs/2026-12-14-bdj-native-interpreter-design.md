@@ -162,8 +162,12 @@ collector's stress mode the puts and compare-and-swaps go to TypeScript, so that
 
 What the loop hands TypeScript as a reference without having read through it itself is checked by the driver before
 any TypeScript code reads it: a call's arguments by the descriptor of the method called (the receiver included, in
-every form of the call exit, the marker the loop pushed included), a hooked method's reference parameters, a value a
-native's continuation takes, and an exception an unwind passes on. Each must be null or a live object of a Java class
+every form of the call exit, the marker the loop pushed included), the arguments of every call a native or an
+intrinsic asks for (an `Invoke`, whatever its target: reflection, method handles, upcalls, a thread's start; their
+values may come from fields and arrays Java code wrote), a hooked method's reference parameters, a value a native's
+continuation takes, and an exception an unwind passes on. Reflection's own natives test each element of the argument
+array, and the receiver, before reading it, so that `Method.invoke` and `Constructor.newInstance` throw the
+`VerifyError` themselves rather than wrapped in `InvocationTargetException`: the target was never entered. Each must be null or a live object of a Java class
 (inside the objects, 8-aligned, its start bit set, its class one with a class), or the thread gets
 `java.lang.VerifyError` from the instruction and the native, intrinsic, hook or continuation never runs. The
 references a method's slots give it per call are computed once per method. What this leaves: an object of another

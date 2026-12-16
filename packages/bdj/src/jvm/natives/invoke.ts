@@ -18,7 +18,7 @@ import type { NativeResult } from '../interpreter';
 import { ACC_PRIVATE, externalName, parseMethodDescriptor, retrying, selectMethod } from '../loader';
 import type { JClass, JField, JMethod } from '../loader';
 import type { Jvm } from '../jvm';
-import { arrayLength, getStatic, getValue, nativeData, refAt, setNativeData, setStatic, setValue, classOf } from '../object';
+import { arrayLength, getStatic, getValue, isObject, nativeData, refAt, setNativeData, setStatic, setValue, classOf } from '../object';
 import type { JThread } from '../threads';
 import { isWide } from '../values';
 import type { JArray, JObject, JValue } from '../values';
@@ -102,6 +102,11 @@ const mnFlags = (jvm: Jvm, mn: JObject): number => get(jvm, mn, MN, 'flags', 'I'
 
 function npe(jvm: Jvm): ThrowResult {
   return jvm.throwNew('java/lang/NullPointerException');
+}
+
+/** The VerifyError for a member's receiver `v` that is no object (a value Java code made up), before it is read. */
+function forged(jvm: Jvm, v: JValue): ThrowResult {
+  return jvm.throwNew('java/lang/VerifyError', `a method handle's receiver ${(v as number) | 0} is no object`);
 }
 
 function internalError(jvm: Jvm, message: string): ThrowResult {
@@ -234,6 +239,7 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
     }
     const o = args[0] as JObject | null;
     if (o === null) return npe(jvm);
+    if (!isObject(o)) return forged(jvm, o);
     if (refKind === REF_putField) {
       setValue(o, f, args[1]!);
       return undefined;
@@ -256,6 +262,7 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
       // As invokeinterface: the receiver must implement the interface, and selection must find a method.
       const recv = args[0] as JObject | null;
       if (recv === null) return npe(jvm);
+      if (!isObject(recv)) return forged(jvm, recv);
       if (!classOf(recv).isSubclassOf(m.cls)) {
         return jvm.throwNew('java/lang/IncompatibleClassChangeError', `Class ${externalName(classOf(recv).name)} does not implement the requested interface ${externalName(m.cls.name)}`);
       }
@@ -266,6 +273,7 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
     default: {
       const recv = args[0] as JObject | null;
       if (recv === null) return npe(jvm);
+      if (!isObject(recv)) return forged(jvm, recv);
       return new Invoke(select(recv, m), args, same);
     }
   }
