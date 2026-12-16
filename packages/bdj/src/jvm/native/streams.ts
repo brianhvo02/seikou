@@ -260,7 +260,8 @@ function open(jvm: Jvm, m: NativeModule, last: number, nowrap: boolean): Stream 
     }
   }
   if (m.inflateOpen(handle, window, nowrap ? 1 : 0) !== KERNEL_OK) {
-    // at the bottom of the free list, so that the next open tries every other handle before this one again
+    // at the bottom of the free list, so that the next open tries every other freed handle before this one again (a
+    // handle never used is taken only once the free list is empty)
     freeHandles.unshift(handle);
     return null;
   }

@@ -94,8 +94,8 @@ As built, the default mode changed in these ways. The TypeScript inflater follow
 over-subscribed Huffman codes, so a malformed jar or zip stream can be refused or accepted differently than before,
 and its error messages are zlib's. An `Inflater` gets its native state at its first `inflateBytes`, not at `init`. The
 `Inflater`s a collection's sweep finds dead are dropped from the natives' table after that sweep. Every loop hook is
-guarded on each call (`guardedHook`): it runs only while each reference local it names is null or a live array of
-exactly its kind, and declines otherwise.
+guarded on each call (`guardedHook`): it runs only while each reference local it names is null or a live object of
+its descriptor's class (for an array, exactly that kind), and declines otherwise.
 
 ### 4.2 What C is handed, and what it checks
 
@@ -170,7 +170,7 @@ null). The C loop's frames do not record which slots hold references, and the dr
 beyond the method's parameters as an int, so a null int array reached the hook as 0, which took the int path and
 declined: grey and palette rows ran as bytecode on the C loop only. A loop hook now names the locals it reads as
 references, with their descriptors (`LoopHook.refs`); the driver reads those as references (0 as null), and in every
-mode the hook runs only while each is null or a live array of exactly that kind, declining otherwise (`guardedHook`),
+mode the hook runs only while each is null or a live object of its descriptor's class (an array of exactly that kind), declining otherwise (`guardedHook`),
 so a value the class library's code could not have put there (an int, the middle of an object, an array of another
 kind) is never read through.
 

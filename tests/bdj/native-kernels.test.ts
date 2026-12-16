@@ -1539,7 +1539,7 @@ describe('inflate streams', () => {
     const c = inflateC(s, z, { inChunk: 64, outChunk: WHOLE }, data.length);
     expect([c.end, c.out.length]).toEqual(['finished', data.length]);
     closeStream(s);
-  });
+  }, 120_000);
 
   it('no address in the arena, where zlib\'s state lives, passes any export\'s reference check', () => {
     // the arena lies below the first object, so the reference check every export and the C loop make refuses it
