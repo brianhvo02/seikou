@@ -6,6 +6,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+## 1.3.0 — 2026-12-16
+
 ### Added
 
 - **Episode lists for discs that keep their episodes in one play-all.** A season of such discs (most Japanese volumes) now has its Episodes tab: each episode starts at its own place in the playlist, shows its own progress, and can carry subtitles and fansubs. Needs the NAS updated, and shows up after its next scan has read the discs again. Episodes of one disc share one saved place, so jumping ahead to a later episode drops the place in an earlier one.
