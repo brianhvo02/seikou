@@ -1329,6 +1329,51 @@ test('the library filters by country and opens the matching edition', async ({ p
   });
 });
 
+test('a marker in the pinned header says a filter is set once the filter row has scrolled off', async ({ page, browserName }) => {
+  // a short window, so the filtered list scrolls the filter row away under the pinned header
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await openTitles(page, browserName);
+  // English audio: the filter most of the stand-in's titles meet
+  const audio = page.getByTestId('filter-audio');
+  await expect(audio.locator('option', { hasText: /^English \(/ })).toHaveCount(1);
+  await audio.selectOption('eng');
+  await expect.poll(() => pathOf(page)).toBe('/nas?audio=eng');
+  const marker = page.getByTestId('filter-marker');
+  // the row is in view: no marker
+  await expect(marker).toHaveCount(0);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(marker).toBeVisible();
+  await expect(page.getByTestId('filter-marker-show')).toHaveText('1 filter');
+  await expect(page.getByTestId('filter-marker-status')).toHaveText('1 filter set.');
+  // it sits in the pinned header, on the heading's row
+  const head = (await page.locator('.titles-head').boundingBox())!;
+  const box = (await marker.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(head.y - 1);
+  expect(box.y + box.height).toBeLessThanOrEqual(head.y + head.height + 1);
+
+  // focused from the keyboard it stays (the page doesn't scroll the row back), and the arrow keys move within it
+  await page.getByTestId('filter-marker-show').focus();
+  await expect(marker).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByTestId('filter-marker-clear')).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByTestId('filter-marker-show')).toBeFocused();
+
+  // its count brings the row back and focuses the first picker; the marker goes
+  await page.keyboard.press('Enter');
+  await expect(audio).toBeFocused();
+  await expect(audio).toBeInViewport();
+  await expect(marker).toHaveCount(0);
+
+  // scrolled off again, the clear button clears the filter, and the marker goes
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(marker).toBeVisible();
+  await page.getByTestId('filter-marker-clear').click();
+  await expect.poll(() => pathOf(page)).toBe('/nas');
+  await expect(audio).toHaveValue('');
+  await expect(marker).toHaveCount(0);
+});
+
 test("tapping an episode plays the episode's playlist", async ({ page, browserName }) => {
   await openTitles(page, browserName);
   await skipWithoutH264(page, { realtime: false });

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { EditionSummary, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
 import type { OfferFilters, TitleOffer } from '@seikou/nas/offers';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
@@ -11,6 +11,7 @@ import { NasHistory } from './nas-history';
 import type { PlayingRoute } from './playing-route';
 import { displayName } from './title-model';
 import { TitleCard, TitleLibrary, TitleRow } from './TitleLibrary';
+import type { WatchScrolledPast } from './scrolled-past';
 
 afterEach(cleanup);
 
@@ -82,14 +83,14 @@ describe('the library\'s filters', () => {
       currentRoute: () => null,
     };
   }
-  function open(path: string, titles: TitleSummary[] = LIBRARY_TITLES) {
+  function open(path: string, titles: TitleSummary[] = LIBRARY_TITLES, watchFilterRow?: WatchScrolledPast) {
     window.history.replaceState(null, '', path);
     const history = new NasHistory(window);
     const fake = fakeNas(titles);
     const noop = (): void => {};
     render(
       <TitleLibrary nas={fake as unknown as NasClient} controller={{} as PlayerController} history={history} playingRoute={{} as PlayingRoute} places={{} as PlaceSaver}
-        onLaunch={noop} owner={false} onGateClosed={noop} onTitleMissing={noop} onClose={noop} />,
+        onLaunch={noop} owner={false} onGateClosed={noop} onTitleMissing={noop} onClose={noop} {...(watchFilterRow ? { watchFilterRow } : {})} />,
     );
     return Object.assign(fake, { history });
   }
@@ -137,6 +138,67 @@ describe('the library\'s filters', () => {
     fireEvent.change(screen.getByTestId('filter-country'), { target: { value: 'JP' } });
     expect(where()).toBe('/nas?shelf=series&q=star&country=JP');
     expect((window.history.state as { nasDepth: number }).nasDepth).toBe(1);
+  });
+
+  describe('the marker in the pinned header', () => {
+    /** A watcher of the filter row the test drives, and the row it was given. */
+    const rowWatch = () => {
+      const at: { el: Element | null; report: ((past: boolean) => void) | null } = { el: null, report: null };
+      const watch: WatchScrolledPast = (el, _inset, onChange) => {
+        at.el = el;
+        at.report = onChange;
+        return () => {
+          if (at.el === el) at.report = null;
+        };
+      };
+      return { watch, at, scrollOff: () => act(() => at.report?.(true)) };
+    };
+
+    it('shows in the pinned header once the filter row has scrolled off, with the count of filters', async () => {
+      const w = rowWatch();
+      open('/nas?audio=jpn&country=JP', LIBRARY_TITLES, w.watch);
+      await screen.findByTestId('filter-bar');
+      expect(w.at.el).toBe(screen.getByTestId('filter-bar'));
+      expect(screen.queryByTestId('filter-marker')).toBeNull();
+      w.scrollOff();
+      const marker = screen.getByTestId('filter-marker');
+      expect(screen.getByTestId('titles-sticky').contains(marker)).toBe(true);
+      expect(screen.getByTestId('filter-marker-show').textContent).toBe('2 filters');
+    });
+
+    it('shows nothing with no filter set', async () => {
+      const w = rowWatch();
+      open('/nas', LIBRARY_TITLES, w.watch);
+      await screen.findByTestId('filter-bar');
+      w.scrollOff();
+      expect(screen.queryByTestId('filter-marker')).toBeNull();
+    });
+
+    it('brings the filter row back and focuses its first picker', async () => {
+      const w = rowWatch();
+      const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        open('/nas?audio=jpn', LIBRARY_TITLES, w.watch);
+        await screen.findByTestId('filter-bar');
+        w.scrollOff();
+        fireEvent.click(screen.getByTestId('filter-marker-show'));
+        expect(scrollTo).toHaveBeenCalled();
+        expect(document.activeElement).toBe(screen.getByTestId('filter-audio'));
+      } finally {
+        scrollTo.mockRestore();
+      }
+    });
+
+    it('clears every filter, like Clear filters, and leaves the focus on the shelves', async () => {
+      const w = rowWatch();
+      open('/nas?shelf=series&audio=jpn&country=JP', LIBRARY_TITLES, w.watch);
+      await screen.findByTestId('filter-bar');
+      w.scrollOff();
+      fireEvent.click(screen.getByTestId('filter-marker-clear'));
+      expect(where()).toBe('/nas?shelf=series');
+      expect(screen.queryByTestId('filter-marker')).toBeNull();
+      expect(document.activeElement?.getAttribute('data-testid')).toBe('title-shelf');
+    });
   });
 
   it('lists the shelf\'s values only, and filters its grid', async () => {
@@ -246,9 +308,9 @@ describe('the library\'s filters', () => {
   it('says how many titles match, and when none does, in a live region', async () => {
     const fake = open('/nas?audio=jpn');
     await screen.findByTestId('filter-bar');
-    expect(screen.getByRole('status').textContent).toBe('2 titles match these filters.');
+    expect(screen.getByTestId('filter-status').textContent).toBe('2 titles match these filters.');
     fake.history.push({ kind: 'library', shelf: null, q: '', filters: { audio: 'jpn', country: 'US' } });
-    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('No titles match these filters.'));
+    await waitFor(() => expect(screen.getByTestId('filter-status').textContent).toBe('No titles match these filters.'));
   });
 
   it('puts the filters below the pinned header, above the list', async () => {

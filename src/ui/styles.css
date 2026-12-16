@@ -271,6 +271,15 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .title-filter:has(select:focus) { border-color: var(--laser); }
 .title-filter select option { color: var(--ice); background: var(--night-deep); }
 .title-filters .title-filters-clear { flex: none; align-self: center; padding: 9px 6px; border: 1px solid transparent; font-size: 0.92rem; line-height: 1.25; }
+/* the marker in the pinned header while the filter row is scrolled off: one pill, its count (which brings the row back)
+   and a clear button, ringed in the accent so a filtered list never reads as the whole library */
+/* as tall as the header's buttons beside it (stretched to their row), never taller: no touch minimum on the height */
+.filter-marker { box-sizing: border-box; display: inline-flex; align-self: stretch; align-items: stretch; flex: none; border: 1px solid var(--laser); border-radius: 999px; background: var(--night-deep); }
+.filter-marker button { display: inline-flex; align-items: center; min-height: 0; background: none; border: none; font-size: 0.88rem; line-height: 1.2; white-space: nowrap; }
+.filter-marker-show { gap: 7px; padding: 6px 6px 6px 12px; border-radius: 999px 0 0 999px; color: var(--ice); font-weight: 600; font-variant-numeric: tabular-nums; }
+.filter-marker-show::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--laser); }
+.filter-marker-clear { justify-content: center; padding: 6px 12px 6px 8px; border-radius: 0 999px 999px 0; color: var(--mist); font-size: 1.1rem; }
+.filter-marker button:hover:not(:disabled) { background: var(--hover); color: var(--ice); }
 .filter-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .filter-empty .status { margin: 0; }
 .title-shelves { display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
@@ -889,3 +898,6 @@ code { font-family: var(--mono); font-size: 0.9em; }
 
 /* a control the arrow keys move to stays clear of the library's pinned header */
 .title-library :is(a, button, input, select) { scroll-margin-top: calc(var(--titles-sticky-h, 170px) + 12px); scroll-margin-bottom: 12px; }
+/* the pinned header's own controls are always in view: focusing one must not scroll the list (which would bring the
+   filter row back and take away the filter marker that was just focused) */
+.title-library .titles-sticky :is(a, button, input, select) { scroll-margin: 0; }

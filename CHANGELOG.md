@@ -12,6 +12,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Changed
 
+- **The library says a filter is on after you scroll.** Once the filters have scrolled away, a small marker at the top of the library says how many are set; choose it to go back to them, or its **×** to clear them.
 - **The DVD label on a title follows its main discs:** a title whose seasons are Blu-rays no longer shows **DVD** because a bonus disc is one. Each disc still shows its own label. Needs the NAS updated.
 
 ### Fixed

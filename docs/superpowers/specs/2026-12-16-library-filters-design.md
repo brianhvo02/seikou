@@ -107,6 +107,12 @@ series on Series, the movies on Movies); the search text does not narrow them. (
   line that swipes sideways. Shown on the front page and on the Series and Movies shelves when the NAS sends `offers`.
   Each pill reads its name and value, "Audio Any" until set; choosing **Any** clears one filter, **Clear filters**
   every one. They work with the arrow keys and a remote like every other control.
+- Once the row has scrolled off under the pinned header with a filter set, a marker in the header's top row, beside
+  Close, says how many are set ("1 filter", "2 filters"; `FilterMarker`, the row watched through an injectable
+  `WatchScrolledPast` over an `IntersectionObserver`): the count scrolls the row back and focuses its first picker, and
+  an × clears them all. A polite live region says "2 filters set." once each time it appears. It is no taller than the
+  header's buttons, so the header keeps its height; the header's controls have no scroll margin, so focusing the marker
+  never scrolls the row back and takes it away. (Added 2026-12-16.)
 - With a filter set: the A to Z list, the shelves and the search results show only matching titles; Continue watching
   and Recently added are hidden, as they are while searching; the list's heading says how many titles match; the
   Series and Movies chip counts follow the filters; and a **Clear filters** control appears. No match shows one line

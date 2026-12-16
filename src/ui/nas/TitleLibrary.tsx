@@ -31,6 +31,8 @@ import { UnsortedScreen } from './UnsortedScreen';
 import { FoldSection } from './FoldSection';
 import { FilterBar } from './FilterBar';
 import { FilterLine } from './FilterLine';
+import { FilterMarker } from './FilterMarker';
+import type { WatchScrolledPast } from './scrolled-past';
 import { detailMatches, filterTitles, filtersAvailable } from './filter-model';
 import { anyFilter, writeOfferFilters, type OfferFilters } from '@seikou/nas/offers';
 import { nameLang } from '../name-lang';
@@ -55,6 +57,8 @@ interface TitleLibraryProps {
   /** The open title answered 404 on a link (no app entry behind it): the caller shows its not-found screen. */
   readonly onTitleMissing: (path: string) => void;
   readonly onClose: () => void;
+  /** How the filter row is watched for scrolling off under the pinned header; the browser's unless a test passes a fake. */
+  readonly watchFilterRow?: WatchScrolledPast;
 }
 
 type Shelf = TitleKind | 'unsorted';
@@ -252,7 +256,7 @@ export function TitleRow({ nas, title, onOpen, jump, kindTag }: TitleCardProps &
 }
 
 /** The NAS by title: search, shelves, recently added and A–Z, then a title's seasons and discs. */
-export function TitleLibrary({ nas, controller, history, playingRoute, places, onLaunch, owner, onOwnerLost, onGateClosed, onTitleMissing, onClose }: TitleLibraryProps): ReactElement {
+export function TitleLibrary({ nas, controller, history, playingRoute, places, onLaunch, owner, onOwnerLost, onGateClosed, onTitleMissing, onClose, watchFilterRow }: TitleLibraryProps): ReactElement {
   const routed = useNasRoute(history);
   // The play route a pre-flight here pushed keeps the screen it was opened on (and the pre-flight on it).
   const beforePlay = useRef<NasRoute>(LIBRARY);
@@ -335,17 +339,26 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     const header = document.querySelector<HTMLElement>('.titles-sticky')?.offsetHeight ?? 0;
     window.scrollTo({ top: target.getBoundingClientRect().top + window.scrollY - header - 8 });
   }, [jumps]);
-  /** Keeps `--titles-sticky-h` on the library at the sticky header's height, for the alphabet bars under it. */
+  /**
+   * Keeps `--titles-sticky-h` on the library at the sticky header's height, for the alphabet bars under it, and
+   * `stickyHeight` for the filter marker, which watches the filter row scroll under it.
+   */
   const stickyObserver = useRef<ResizeObserver | null>(null);
+  const [stickyHeight, setStickyHeight] = useState(0);
   const stickyHeader = useCallback((el: HTMLDivElement | null) => {
     stickyObserver.current?.disconnect();
     stickyObserver.current = null;
     const section = el?.parentElement;
     if (!el || !section || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => section.style.setProperty('--titles-sticky-h', `${el.offsetHeight}px`));
+    const observer = new ResizeObserver(() => {
+      section.style.setProperty('--titles-sticky-h', `${el.offsetHeight}px`);
+      setStickyHeight(el.offsetHeight);
+    });
     observer.observe(el);
     stickyObserver.current = observer;
   }, []);
+  /** The filter row while it is shown, for the marker in the pinned header. */
+  const [filterRow, setFilterRow] = useState<HTMLDivElement | null>(null);
 
   // The owner screens are an owner's: anyone else on their paths gets the library.
   useEffect(() => {
@@ -722,6 +735,19 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     cancelSearchWrite();
     history.push({ kind: 'library', shelf: picked, q: draft, filters: next });
   };
+  /** The filter row scrolled back under the pinned header, with a little room, and its first picker focused. */
+  const showFilterRow = (): void => {
+    if (filterRow === null) return;
+    const header = document.querySelector<HTMLElement>('.titles-sticky')?.offsetHeight ?? 0;
+    window.scrollTo({ top: Math.max(0, filterRow.getBoundingClientRect().top + window.scrollY - header - 8) });
+    filterRow.querySelector<HTMLSelectElement>('select')?.focus({ preventScroll: true });
+  };
+  /** Every filter cleared from the marker, which then goes: the focus moves to the shelves beside it, not to the page. */
+  const clearFromMarker = (): void => {
+    setFilters(NO_FILTERS);
+    document.querySelector<HTMLElement>('.titles-sticky .title-shelves button')?.focus();
+  };
+  const setCount = [filters.audio, filters.subtitles, filters.country].filter((v) => v !== undefined).length;
   /** On the Music shelf the search finds artists, by their names or a release's title. */
   const artistResults = onMusic && searching ? searchArtists(musicGroups, draft) : [];
   /**
@@ -771,6 +797,9 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
         <header className="titles-head">
           <h2>Library</h2>
           <div className="titles-actions">
+            {available && !onMusic && (
+              <FilterMarker count={setCount} row={filterRow} topInset={stickyHeight} onShow={showFilterRow} onClear={clearFromMarker} {...(watchFilterRow ? { watch: watchFilterRow } : {})} />
+            )}
             {owner && (
               <button type="button" className="title-icon-button" data-testid="nas-settings" aria-label="NAS settings" onClick={() => history.push({ kind: 'settings' })}>
                 <span aria-hidden="true">⚙</span>
@@ -825,7 +854,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
         </div>
       </div>
       {/* below the pinned header at every width, so it scrolls with the list it narrows */}
-      {available && !onMusic && <FilterBar titles={barTitles} filters={filters} onChange={setFilters} />}
+      {available && !onMusic && <FilterBar titles={barTitles} filters={filters} onChange={setFilters} barRef={setFilterRow} />}
       {available && !onMusic && (
         <p className="visually-hidden" role="status" data-testid="filter-status">
           {statusText}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { ReactElement } from 'react';
+import type { ReactElement, Ref } from 'react';
 import type { TitleSummary } from '@seikou/nas/nas-api';
 import { anyFilter, type OfferFilters } from '@seikou/nas/offers';
 import { filterOptions, filtersAvailable, type FilterOption } from './filter-model';
@@ -11,6 +11,8 @@ interface FilterBarProps {
   readonly filters: OfferFilters;
   /** The filters as the person changed them: the caller pushes a new entry, so Back undoes a change. */
   readonly onChange: (next: OfferFilters) => void;
+  /** The row's element, for the pinned header's marker to watch. */
+  readonly barRef?: Ref<HTMLDivElement>;
 }
 
 type Which = 'audio' | 'subtitles' | 'country';
@@ -61,10 +63,10 @@ function Picker({ titles, filters, which, label, onChange }: FilterBarProps & { 
  * The library's filters: Audio, Subtitles and Country as native selects (the arrow keys and a remote move over a closed
  * one and Enter opens it), and Clear filters while any is set. Nothing over titles with no offers and no filter set.
  */
-export function FilterBar({ titles, filters, onChange }: FilterBarProps): ReactElement | null {
+export function FilterBar({ titles, filters, onChange, barRef }: FilterBarProps): ReactElement | null {
   if (!filtersAvailable(titles) && !anyFilter(filters)) return null;
   return (
-    <div className="title-filters" role="group" aria-label="Filters" data-testid="filter-bar">
+    <div className="title-filters" role="group" aria-label="Filters" data-testid="filter-bar" ref={barRef}>
       {PICKERS.map((p) => (
         <Picker key={p.which} titles={titles} filters={filters} which={p.which} label={p.label} onChange={onChange} />
       ))}
