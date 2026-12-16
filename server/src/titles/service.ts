@@ -1512,21 +1512,21 @@ export class TitleService {
     if (!shared || !this.input) return shared;
     const id = shared.title.id;
     const built = this.built;
-    const detail = this.pickedDetail(shared, picks);
+    const detail = this.pickedDetail(shared, picks, this.input);
     return detail !== null && filters !== undefined ? withEditionFilters(detail, filters, (seasonId, key) => built.seasonEdition(id, seasonId, key)) : detail;
   }
 
   /** `shared`, or the detail built with the person's pick of an edition it doesn't already show (`titleDetail`). */
-  private pickedDetail(shared: TitleDetail, picks: Readonly<Record<string, string>>): TitleDetail | null {
+  private pickedDetail(shared: TitleDetail, picks: Readonly<Record<string, string>>, input: CatalogueInput): TitleDetail | null {
     const id = shared.title.id;
     // a pick by any key of an edition (an edition tag that joined it) names it, read in each season on its own: one
     // tag can join an edition in one season and be an edition of its own in another
     const pick = Object.hasOwn(picks, id) ? picks[id]! : null;
     const built = this.built;
-    if (pick === null || !this.input || !shared.seasons.some((s) => s.editions.some((e) => e.key === built.editionKey(id, s.id, pick) && !e.shown))) return shared;
+    if (pick === null || !shared.seasons.some((s) => s.editions.some((e) => e.key === built.editionKey(id, s.id, pick) && !e.shown))) return shared;
     const cacheKey = `${id}\n${pick}`;
     if (this.pickBuilds.has(cacheKey)) return this.pickBuilds.get(cacheKey)!;
-    const detail = buildCatalogue({ ...this.input, editionPick: (t) => (t === id ? pick : null) }).detail(id);
+    const detail = buildCatalogue({ ...input, editionPick: (t) => (t === id ? pick : null) }).detail(id);
     this.pickBuilds.set(cacheKey, detail);
     while (this.pickBuilds.size > MAX_PICK_BUILDS) this.pickBuilds.delete(this.pickBuilds.keys().next().value!);
     return detail;

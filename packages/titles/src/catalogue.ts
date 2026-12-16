@@ -1162,18 +1162,20 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   };
   /**
    * A season's editions in the order they formed, each read where it was sorted, so a key used in two seasons or two
-   * titles gives each its own facts. One key sorted in two places within a season (a re-read disc) keeps the edition
-   * seen first.
+   * titles gives each its own facts. One key sorted in two places within a season (a box re-read into a later part,
+   * beside a set filed there under the same tag) is one edition of both: `mergeEditions`.
    */
   const editionsIn = (s: SeasonBuild): Edition[] => {
-    const byKey = new Map<string, Edition>();
+    const byKey = new Map<string, Edition[]>();
     for (const p of [...s.discs, ...s.extras]) {
       if (p.edition === undefined || p.sortedAt === undefined) continue;
       const ed = editionsAt.get(`${p.sortedAt}\n${p.edition}`);
+      if (!ed) continue;
       const seen = byKey.get(p.edition);
-      if (ed && (!seen || ed.firstSeen < seen.firstSeen)) byKey.set(p.edition, ed);
+      if (!seen) byKey.set(p.edition, [ed]);
+      else if (!seen.includes(ed)) seen.push(ed);
     }
-    return [...byKey.values()].sort(byFirstSeen);
+    return [...byKey.values()].map(mergeEditions).sort(byFirstSeen);
   };
   /**
    * What a season shows: with two or more editions, the shown edition's discs and extras (the viewer's pick where the
@@ -1204,7 +1206,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       const discCount = slots(of(s.discs, ed.key)).length;
       slotCount += discCount + slots(of(s.extras, ed.key)).length;
       // a built label counts the discs of this season, as discCount does; a name the owner or a tag gave stays
-      const built = ed.label === builtLabel(ed.region, new Set(ed.discs.map((x) => x.e.fingerprint ?? `id:${x.e.discId}`)).size);
+      const built = ed.label === builtLabel(ed.region, new Set(ed.discs.map(discIdentity)).size);
       return {
         key: ed.key, label: built ? builtLabel(ed.region, discCount) : ed.label, region: ed.region, publisher: ed.publisher, catalogueNumbers: ed.catalogueNumbers, languages: ed.languages,
         discCount, preferred: ed.key === preferred, shown: ed.key === shown, ...(matching !== null ? { matches: matching.has(ed.key) } : {}),
@@ -1426,6 +1428,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const discs = slots(placed);
     const list = b.own ? null : episodes(s, discs);
     const part: SeasonEdition = { discs: withRanges(discs, list), episodes: list, extras: slots(extras) };
+    // kept and handed out by reference to every caller (and into filtered details): no caller changes it
     editionParts.set(memo, part);
     return part;
   };
@@ -1475,10 +1478,41 @@ export function withEditionFilters(
     const swapped = wanted !== current && wanted !== undefined ? part(s.id, wanted) : null;
     const shown = swapped !== null ? wanted : current;
     const editions = s.editions.map((ed): EditionSummary => ({ ...ed, shown: ed.key === shown, matches: matching.has(ed.key) }));
+    // the part's arrays are the catalogue's memo, shared by every detail made from it: never changed in place
     return swapped !== null ? { ...s, discs: swapped.discs, episodes: swapped.episodes, extras: swapped.extras, editions } : { ...s, editions };
   });
   return { ...detail, seasons };
 }
+
+/**
+ * One edition made of the editions one key formed in two places within a season, oldest first: their discs together,
+ * every language any of them has (the oldest's first), the country and publisher they share (else none), every
+ * catalogue number, and the earliest first sighting. A built label is built again from the whole; a name the owner
+ * gave is the oldest's. One edition comes back as it is.
+ */
+function mergeEditions(found: readonly Edition[]): Edition {
+  if (found.length === 1) return found[0]!;
+  const eds = [...found].sort(byFirstSeen);
+  const first = eds[0]!;
+  const common = <T,>(of: (ed: Edition) => T | null): T | null => {
+    const value = of(first);
+    return eds.every((ed) => of(ed) === value) ? value : null;
+  };
+  const union = (of: (ed: Edition) => readonly string[]): string[] => [...new Set(eds.flatMap(of))];
+  const discs = eds.flatMap((ed) => ed.discs);
+  const region = common((ed) => ed.region);
+  const builtBefore = eds.every((ed) => ed.label === builtLabel(ed.region, new Set(ed.discs.map(discIdentity)).size));
+  return {
+    key: first.key, keys: union((ed) => ed.keys), discs, region, publisher: common((ed) => ed.publisher),
+    catalogueNumbers: union((ed) => ed.catalogueNumbers),
+    languages: { audio: union((ed) => ed.languages.audio), subtitles: union((ed) => ed.languages.subtitles) },
+    label: builtBefore ? builtLabel(region, new Set(discs.map(discIdentity)).size) : first.label,
+    firstSeen: first.firstSeen,
+  };
+}
+
+/** A disc's identity for counting an edition's discs: its fingerprint, else its id, so copies count once. */
+const discIdentity = (x: Edition['discs'][number]): string => x.e.fingerprint ?? `id:${x.e.discId}`;
 
 /** Editions in the order they formed: first seen, then key. */
 const byFirstSeen = (a: Edition, b: Edition): number => a.firstSeen - b.firstSeen || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);

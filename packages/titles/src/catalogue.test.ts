@@ -1617,6 +1617,26 @@ describe('editions', () => {
       ]);
     });
 
+    it('prefers and orders a key used in two seasons by each season\'s own discs', () => {
+      // the box's Season 1 disc came first and its Season 2 disc last; neither season has a US set, so each season
+      // prefers its first-seen edition and lists the rest as they came
+      const show = entry('tmdb-tv:31', { english: 'Lantern Road' }, { seasons: [1, 2].map((n) => ({ number: n, episodes: 3, runtimeMin: 24 })) });
+      const box1 = ev('media3/Lantern Road Box/S1', { playlists: THREE_EPISODES, languages: { audio: ['spa'], subtitles: [] } });
+      const box2 = ev('media3/Lantern Road Box/S2', { playlists: THREE_EPISODES, languages: { audio: ['spa'], subtitles: [] } });
+      const other1 = ev('media4/Lantern Road/S1', { playlists: THREE_EPISODES, languages: { audio: ['ita'], subtitles: [] } });
+      const other2 = ev('media4/Lantern Road/S2', { playlists: THREE_EPISODES, languages: { audio: ['ita'], subtitles: [] } });
+      const at = (season: number, key?: string): OwnerChoice => ({ kind: 'title', titleId: 'tmdb-tv:31', season, disc: 1, ...(key !== undefined ? { edition: { key } } : {}) });
+      const cat = build({
+        entries: [show], evidence: [box1, box2, other1, other2], matches: [],
+        owner: owner({ [box1.discId]: at(1, 'BOX'), [box2.discId]: at(2, 'BOX'), [other1.discId]: at(1), [other2.discId]: at(2) }),
+        firstSeen: { [box1.discId]: 1, [other1.discId]: 5, [other2.discId]: 5, [box2.discId]: 9 },
+      });
+      expect(cat.detail('tmdb-tv:31')!.seasons.map((s) => s.editions.map((e) => [e.key, e.preferred, e.shown]))).toEqual([
+        [['BOX', true, true], [`set:${other1.discId}`, false, false]],
+        [[`set:${other2.discId}`, true, true], ['BOX', false, false]],
+      ]);
+    });
+
     it('reads a disc filed in two titles by each title\'s own edition', () => {
       // Lantern Road Vol.5 is listed in Season 2 and again in another title; Vol.6, in Season 2 only, is in English
       const vols = lrVols().map((d, i) => ({ ...d, languages: { audio: [i === 5 ? 'eng' : 'jpn'], subtitles: [] } }));
@@ -1735,6 +1755,56 @@ describe('editions', () => {
           }
         }
         same(input, 'anilist:990', { country: 'JP' }, `set:${us2[0]!.discId}`);
+      });
+
+      it('matches the whole build for a re-read box, an owner-preferred edition, a pick by an alias, an own title and a film', () => {
+        const filterSets: OfferFilters[] = [{ audio: 'eng' }, { audio: 'jpn' }, { country: 'JP' }, { country: 'US' }, { subtitles: 'fra' }];
+        // a box re-read across two parts beside a Japanese Part 1 set
+        const r1 = entry('anilist:900', { english: 'Kiln Road' }, { year: 2010, episodes: 6, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: 'anilist:901', format: 'TV', startDate: null }] });
+        const r2 = entry('anilist:901', { english: 'Kiln Road Part 2' }, { year: 2011, episodes: 8, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: 'anilist:900', format: 'TV', startDate: null }] });
+        const box = [1, 2, 3, 4, 5, 6, 7].map((n) => ev(`media5/Kiln/S1 Vol ${n}`, { playlists: eps(2), languages: { audio: ['eng'], subtitles: ['fra'] } }));
+        const part1 = [1, 2].map((n) => ev(`media6/Kiln Road JP/Vol.${n}`, { playlists: eps(3), discTitles: [{ lang: 'jpn', name: 'x' }], languages: { audio: ['jpn'], subtitles: ['jpn'] } }));
+        const reread: Input = {
+          entries: [r1, r2], evidence: [...box, ...part1], matches: part1.map((d, i) => filed(d.path, 'anilist:900', 1, i + 1)),
+          tmdbSeasons: { get: (x) => (x === 'anilist:900' || x === 'anilist:901' ? { tv: 50, season: 1 } : null) },
+          owner: owner(Object.fromEntries(box.map((d, i) => [d.discId, { kind: 'title', titleId: 'anilist:900', season: 1, disc: i + 1 } as OwnerChoice]))),
+          firstSeen: Object.fromEntries([...box.map((d) => [d.discId, 1]), ...part1.map((d) => [d.discId, 2])]),
+        };
+        expect(build(reread).rereadings).not.toEqual([]);
+        for (const filters of filterSets) same(reread, 'anilist:900', filters);
+        // the owner's preferred edition, the US set
+        const o = owner(usChoices);
+        const preferred: Input = { ...kiteInput(), owner: { ...o, editions: { ...o.editions, preferred: new Map([['anilist:990', usKey]]) } } };
+        for (const filters of filterSets) same(preferred, 'anilist:990', filters);
+        // the Japanese volumes each tagged with a key of their own, joined as one edition, picked by a later volume's key
+        const grabs = Object.fromEntries(jp.map((d, i) => [d.discId, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key: `g${i + 1}`, region: 'JP' } } as OwnerChoice]));
+        const aliased: Input = { ...kiteInput(), matches: [], owner: owner({ ...usChoices, ...grabs }) };
+        const prefersUs: Input = { ...aliased, owner: { ...aliased.owner!, editions: { ...aliased.owner!.editions, preferred: new Map([['anilist:990', usKey]]) } } };
+        for (const filters of filterSets) {
+          same(aliased, 'anilist:990', filters, 'g5');
+          same(prefersUs, 'anilist:990', filters, 'g5');
+        }
+        // an own series of two sets in one season
+        const saga: OwnTitle = { id: 'own:7a', kind: 'series', name: 'Home Saga', seasons: 1 };
+        const sagaUs = [1, 2].map((n) => ev(`media3/Home Saga US/Disc ${n}`, { playlists: eps(3), languages: { audio: ['eng'], subtitles: ['fra'] } }));
+        const sagaJp = [1, 2].map((n) => ev(`media3/Home Saga JP/Disc ${n}`, { playlists: eps(3), discTitles: [{ lang: 'jpn', name: 'x' }], languages: { audio: ['jpn'], subtitles: ['jpn'] } }));
+        const own: Input = {
+          entries: [], evidence: [...sagaUs, ...sagaJp], matches: [],
+          owner: owner(Object.fromEntries([...sagaUs, ...sagaJp].map((d, i) => [d.discId, { kind: 'title', titleId: saga.id, season: 1, disc: (i % 2) + 1 } as OwnerChoice])), [saga]),
+          firstSeen: Object.fromEntries([...sagaUs.map((d) => [d.discId, 1]), ...sagaJp.map((d) => [d.discId, 2])]),
+        };
+        expect(build(own).detail(saga.id)!.seasons[0]!.editions).toHaveLength(2);
+        for (const filters of filterSets) same(own, saga.id, filters);
+        // a film with a second release
+        const film = entry('tmdb-movie:77', { english: 'Lantern Night' });
+        const first = ev('media4/Lantern Night (2012)/BD', { fingerprint: 'FL1', languages: { audio: ['eng'], subtitles: ['fra'] } });
+        const remaster = ev('media4/Lantern Night Remaster/BD', { fingerprint: 'FL2', discTitles: [{ lang: 'jpn', name: 'x' }], languages: { audio: ['jpn'], subtitles: ['jpn'] } });
+        const films: Input = {
+          entries: [film], evidence: [first, remaster], matches: [first, remaster].map((d) => filed(d.path, 'tmdb-movie:77', null, null)),
+          firstSeen: { [first.discId]: 1, [remaster.discId]: 3 },
+        };
+        expect(build(films).detail('tmdb-movie:77')!.seasons[0]!.editions).toHaveLength(2);
+        for (const filters of filterSets) same(films, 'tmdb-movie:77', filters);
       });
 
       it('gives the detail back as it is with no filter set', () => {
@@ -1868,6 +1938,50 @@ describe('editions', () => {
     // Part 2 holds only the box's discs: one edition, so no switch
     expect(second!.editions).toEqual([]);
     expect(second!.discs.map((d) => d.copies[0]!.discId)).toEqual(box.slice(3).map((d) => d.discId));
+  });
+
+  describe('one key sorted in two places in a season', () => {
+    // the owner's Kiln Road box of seven volumes tagged BOX, filed under Part 1 and re-read across both parts, and a
+    // two-disc set filed under Part 2 with the same tag
+    const r1 = entry('anilist:900', { english: 'Kiln Road' }, { year: 2010, episodes: 6, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: 'anilist:901', format: 'TV', startDate: null }] });
+    const r2 = entry('anilist:901', { english: 'Kiln Road Part 2' }, { year: 2011, episodes: 8, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: 'anilist:900', format: 'TV', startDate: null }] });
+    const index: TmdbSeasonIndex = {
+      get: (x) => ({ 'anilist:900': { tv: 50, season: 1 }, 'anilist:901': { tv: 50, season: 1 } } as Record<string, { tv: number; season: number }>)[x] ?? null,
+    };
+    const box = [1, 2, 3, 4, 5, 6, 7].map((n) => ev(`media5/Kiln/S1 Vol ${n}`, {
+      playlists: eps(2), discTitles: [{ lang: 'jpn', name: 'x' }], languages: { audio: ['jpn'], subtitles: ['jpn'] },
+    }));
+    const kilnInput = (later: { region: 'JP' | 'US' }): Parameters<typeof build>[0] => {
+      const set = [1, 2].map((n) => ev(`media6/Kiln Road Part 2 Set/Disc ${n}`, {
+        playlists: eps(4), languages: { audio: ['eng'], subtitles: ['fra'] },
+      }));
+      const tagged = (titleId: string, season: number, disc: number, region?: string): OwnerChoice => ({
+        kind: 'title', titleId, season, disc, edition: { key: 'BOX', ...(region !== undefined ? { region } : {}) },
+      });
+      return {
+        entries: [r1, r2], evidence: [...box, ...set], tmdbSeasons: index, matches: [],
+        owner: owner(Object.fromEntries([
+          ...box.map((d, i) => [d.discId, tagged('anilist:900', 1, i + 1)]),
+          ...set.map((d, i) => [d.discId, tagged('anilist:900', 2, i + 1, later.region)]),
+        ])),
+        firstSeen: Object.fromEntries([...box.map((d) => [d.discId, 1]), ...set.map((d) => [d.discId, 2])]),
+      };
+    };
+
+    it('reads the edition with both sets\' languages, and their country only when they share one', () => {
+      const apart = build(kilnInput({ region: 'US' }));
+      const offersApart = apart.titles.find((t) => t.id === 'anilist:900')!.offers;
+      // Part 2 holds box volumes and the other set under one key: its edition has both sets' languages, no country
+      expect(offersApart).toEqual([
+        { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' },
+        { audio: ['jpn', 'eng'], subtitles: ['jpn', 'fra'], country: null },
+      ]);
+      const together = build(kilnInput({ region: 'JP' }));
+      expect(together.titles.find((t) => t.id === 'anilist:900')!.offers).toEqual([
+        { audio: ['jpn'], subtitles: ['jpn'], country: 'JP' },
+        { audio: ['jpn', 'eng'], subtitles: ['jpn', 'fra'], country: 'JP' },
+      ]);
+    });
   });
 
   it('extras follow their set', () => {
