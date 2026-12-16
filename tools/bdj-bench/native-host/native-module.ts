@@ -101,6 +101,18 @@ export function hostPlane(n: HostNative): ArrayBuffer {
 }
 
 /**
+ * The host's plane made new for a BD-J session, as createGraphicsPlane makes one for each session in a browser: the
+ * same mapping (there is one), its header and pixels zeroed and its header's defaults written again
+ * (initGraphicsPlane), so that no session starts from the plane or the dirty rectangle another left.
+ */
+export function sessionPlane(n: HostNative): ArrayBuffer {
+  const buffer = hostPlane(n);
+  new Uint8Array(buffer).fill(0);
+  initGraphicsPlane(buffer);
+  return buffer;
+}
+
+/**
  * The host's C module, with the process's heap made on its block at `sizes` (store.ts createHeapOn; the configured
  * sizes by default, which a Jvm must then ask for too, or it discards the heap). The module is registered before the
  * heap is made, so the heap has the C collector's reserve past its top and is collected in C, as in native mode:

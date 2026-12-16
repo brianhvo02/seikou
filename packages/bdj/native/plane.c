@@ -28,6 +28,10 @@
  *
  * The plane is the host's memory, not the block's: the one pointer the module takes from its host, which chooses it
  * (natively the plane it mapped, with its own size; Java names only `src`, reached through bdj_addr as every array is).
+ * In WebAssembly the module's memory is the block, and the export is there only for tests, whose plane is the elements
+ * of a Java int[]: there `plane` must be exactly that (the elements of an array arrays.h accepts as an int[], at least
+ * `plane_width` × `plane_height` long), or the call is KERNEL_BAD_ARGUMENT, so that no caller can aim the copy at the
+ * block's header, the module's own data and stack, or past the memory's end.
  */
 int32_t bdj_plane_copy(uint32_t *plane, int32_t plane_width, int32_t plane_height, uint32_t src, int32_t stride, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
   if (plane == 0 || ((uintptr_t)plane & 3u) != 0 || plane_width <= 0 || plane_height <= 0) return BDJ_KERNEL_BAD_ARGUMENT;
@@ -35,6 +39,16 @@ int32_t bdj_plane_copy(uint32_t *plane, int32_t plane_width, int32_t plane_heigh
   uint64_t plane_bytes = (uint64_t)plane_width * (uint64_t)plane_height * 4u;
   if (plane_bytes - 1u > (uint64_t)(UINTPTR_MAX - (uintptr_t)plane)) return BDJ_KERNEL_BAD_ARGUMENT;
   if (x0 < 0 || y0 < 0 || x1 < x0 || y1 < y0 || x1 >= plane_width || y1 >= plane_height) return BDJ_KERNEL_BAD_ARGUMENT;
+#ifdef __wasm__
+  {
+    /* the plane's address as a block offset, less the header: the int[] whose elements it must be (an address below
+     * the header wraps to a large offset, which arrays.h refuses as outside the objects) */
+    uint32_t plane_ref = (uint32_t)(uintptr_t)plane - BDJ_OBJECT_HEADER_BYTES;
+    uint32_t plane_length;
+    if (bdj_int_array_length(plane_ref, &plane_length) != BDJ_KERNEL_OK) return BDJ_KERNEL_BAD_ARGUMENT;
+    if ((uint64_t)plane_length < (uint64_t)plane_width * (uint64_t)plane_height) return BDJ_KERNEL_BAD_ARGUMENT;
+  }
+#endif
   uint32_t length;
   uint32_t code = bdj_int_array_length(src, &length);
   if (code != BDJ_KERNEL_OK) return (int32_t)code;

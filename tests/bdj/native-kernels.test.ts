@@ -36,7 +36,7 @@ import {
 import {
   BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, PIXELS_BYTES, PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, HEAP_CLASS_DIRECTORY, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_RESULT, HEAP_STREAM_SLOTS, HEAP_TOP, INFLATE_WINDOW_BYTES, KERNEL_BAD_ARGUMENT,
   KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_COUNT, RESULT_SUM, STREAM_ARENA, STREAM_ARENA_BYTES, STREAM_SLOTS,
-  STREAM_SLOT_BYTES, STREAMS_COLLECT_AT, STREAMS_MAX, TABLE_PAYLOAD,
+  STREAM_SLOT_BYTES, STREAMS_COLLECT_AT, STREAMS_MAX, TABLE_PAYLOAD, NATIVE_AREA,
 } from '@seikou/bdj/jvm/native/layout';
 import type { NativeModule, WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { VirtualClock, keepAlive } from '../helpers/jvm-asm';
@@ -1860,6 +1860,15 @@ describe('the plane copy', () => {
       ['a null plane', () => wasm.planeCopyAt(0, 64, 32, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
       ['a misaligned plane', () => wasm.planeCopyAt(p + 2, 64, 32, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
       ['a plane past the end of the address space', () => wasm.planeCopyAt(0xfffff000, 0x7fffffff, 2, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      // in WebAssembly the plane must be the elements of an int[] at least as long as the plane
+      ['the heap header as the plane', () => wasm.planeCopyAt(HEAP_TOP & ~3, 1, 1, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['the module\'s stack as the plane', () => wasm.planeCopyAt(NATIVE_AREA + 4096, 4, 1, target, 64, 0, 0, 3, 0), KERNEL_BAD_ARGUMENT],
+      ['the end of the memory as the plane', () => wasm.planeCopyAt(wasm.memory.buffer.byteLength - 64, 4, 8, target, 64, 0, 0, 3, 7), KERNEL_BAD_ARGUMENT],
+      ['an int[]\'s header as the plane', () => wasm.planeCopyAt(stand, 64, 32, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['the middle of an int[] as the plane', () => wasm.planeCopyAt(p + 64, 4, 4, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['an int[] shorter than the plane', () => wasm.planeCopyAt(p, 64, 33, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['a float[]\'s elements as the plane', () => wasm.planeCopyAt(floats + 16, 8, 8, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
+      ['a forged int[] as the plane', () => wasm.planeCopyAt(forged + 16, 2, 4, target, 64, 0, 0, 0, 0), KERNEL_BAD_ARGUMENT],
       ['a null source', () => wasm.planeCopyAt(p, 64, 32, 0, 64, 0, 0, 0, 0), KERNEL_BAD_ARRAY],
       ['a forged source', () => wasm.planeCopyAt(p, 64, 32, forged, 64, 0, 0, 0, 0), KERNEL_BAD_ARRAY],
       ['a float[] source', () => wasm.planeCopyAt(p, 64, 32, floats, 64, 0, 0, 0, 0), KERNEL_BAD_ARRAY],

@@ -235,8 +235,9 @@ stride and the rectangle `GraphicsPlaneWriter.draw` has already clipped; it refu
 plane, a plane pointer that is null, misaligned or would pass the end of the address space, and a source that is no
 `int[]`, before it writes anything. Row y's source is y × stride + x0 in 64 bits, and the copy stops at the first row
 that leaves the array, as the TypeScript loop does, the rows before it written and their opaque pixels counted in
-`RESULT_COUNT`. In WebAssembly it is exported only for the tests, which hand it a Java `int[]` standing in for the plane;
-the player's module has no `planeCopy`. A native host maps the plane itself (the Mac host's `plane_open`, once, at
+`RESULT_COUNT`. In WebAssembly it is exported only for the tests, which hand it a Java `int[]` standing in for the plane,
+and there it refuses any plane that is not the elements of an `int[]` at least the plane's size (so no caller can aim it
+at the block's header, the module's stack or past the memory); the player's module has no `planeCopy`. A native host maps the plane itself (the Mac host's `plane_open`, once, at
 `PLANE_LAYOUT`) and offers `plane_copy(src, stride, x0, y0, x1, y1)`, which calls C with the pointer and size it
 recorded: JavaScript never passes an address. `nativeModuleFrom` takes that as the module's `planeCopy`;
 `Libbluray.updateGraphicN` passes the back buffer's reference to `BdjHost.updateGraphic`, and the worker's host uses the

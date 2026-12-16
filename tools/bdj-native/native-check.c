@@ -176,7 +176,8 @@ static void check_loop(uint32_t first) {
   };
   const uint32_t n = 1000;
   uint32_t directory = first, chunk = first + 16, code = chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
-  uint32_t rec = code + 4 * sizeof SUM + 8, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  /* the thread's record and values 8-aligned, as the heap's table objects always are (the loop reads a slot as 64 bits) */
+  uint32_t rec = (code + 4 * sizeof SUM + 8 + 7) & ~7u, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
   uint32_t end = frames + 4 * BDJ_FRAME_RECORD_BYTES;
   set_word(directory, chunk);
   set_word(BDJ_HEAP_METHOD_DIRECTORY, directory);
@@ -247,7 +248,8 @@ static void check_objects(uint32_t first) {
   const uint32_t length = sizeof code_words / 4;
   uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
   uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
-  uint32_t rec = code + 4 * length + 8, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  /* 8-aligned, as in check_loop */
+  uint32_t rec = (code + 4 * length + 8 + 7) & ~7u, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
   uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
   uint8_t header[256];
   memcpy(header, block, sizeof header);

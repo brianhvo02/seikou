@@ -50,7 +50,7 @@ import { setBytecodeProfile, type BytecodeProfile } from '@seikou/bdj/jvm/interp
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass } from '@seikou/bdj/jvm/loader';
 import { fakeVideoCodecApi } from '../../../tests/helpers/fake-video-decoder';
-import { hostModule, hostNative, hostPlane } from './native-module';
+import { hostModule, hostNative, sessionPlane } from './native-module';
 
 declare const readFile: (path: string, mode: string) => ArrayBuffer;
 declare const listFiles: (dir: string) => string | null;
@@ -261,10 +261,11 @@ const player = new Player({
   createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined }),
   setTimer: () => () => undefined,
   textStAdditions: false,
-  // on the C loop the plane is the host's own mapping, which the module's plane copy writes (native-module.ts hostPlane)
+  // on the C loop the plane is the host's own mapping, which the module's plane copy writes, made new for each session
+  // as a browser's is (native-module.ts sessionPlane)
   bdj: {
     ...seikouBdjProvider({ missing: [], createWorker: () => inProcessWorker(onFromBdj, onBoot), loadClassLibrary: async () => classes }),
-    ...(engine === 'c' ? { createGraphicsPlane: () => new GraphicsPlaneReader(hostPlane(n)) } : {}),
+    ...(engine === 'c' ? { createGraphicsPlane: () => new GraphicsPlaneReader(sessionPlane(n)) } : {}),
   },
   playerSettings: { audioLanguage: 'eng', pgLanguage: 'eng', menuLanguage: 'eng', country: 'us' },
 });
