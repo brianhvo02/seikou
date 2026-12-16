@@ -17,7 +17,7 @@ import type { Vfs } from '../vfs';
 import { DeflateEncoder, ZipArchive, ZipError, adler32, crc32, inflateRaw } from '../zip';
 import type { InflateCoroutine, ZipEntry } from '../zip';
 import { arrayLength, bytes, classOf, getInt, getRef, setInt } from '../object';
-import { INFLATE_MESSAGES, closeStream, openStream, streamInflate, streamReset } from '../native/streams';
+import { INFLATE_MESSAGES, closeDeadStream, closeStream, openStream, streamInflate, streamReset } from '../native/streams';
 import type { NativeStream } from '../native/streams';
 import { perClass, slotOf } from './intrinsics/common';
 import type { JArray, JObject, JValue } from '../values';
@@ -48,15 +48,16 @@ interface Handles {
 }
 
 /**
- * An Inflater's native state. `init` makes it with nothing else; the first `inflateBytes` records the Inflater (`at`)
- * and opens its stream: one in the C module when the JVM has one and it can be opened, else a ZInflater (`ts`) for the
- * stream's life. It goes at `end`, at the JVM's disposal, or at the first collection that finds the Inflater at `at`
- * dead (the class library never ends the Inflater of a PNG decode, and finalizers do not run).
+ * An Inflater's native state, made by its first `inflateBytes` (the first of its natives handed the Inflater: `init`
+ * only gives out the handle, which carries nowrap, and an Inflater never inflated has no state at all). It records the
+ * Inflater (`at`) and opens its stream: one in the C module when the JVM has one and it can be opened, else a ZInflater
+ * (`ts`) for the stream's life. It goes at `end`, at the JVM's disposal, or at the first collection that finds the
+ * Inflater at `at` dead (the class library never ends the Inflater of a PNG decode, and finalizers do not run).
  */
 interface InflaterEntry {
   readonly nowrap: boolean;
-  /** The Inflater's reference, from its first inflateBytes; 0 before. */
-  at: number;
+  /** The Inflater's reference. */
+  readonly at: number;
   stream: NativeStream | null;
   ts: ZInflater | null;
   /** The C stream's Adler-32 after its last call. */
@@ -96,16 +97,16 @@ function handles(jvm: Jvm): Handles {
 /**
  * After a collection's sweep: forgets every Inflater the sweep freed and closes its stream, which gives back its slot
  * (or the host's memory) and stops keeping its window, so the next collection frees the window. Liveness is the
- * Inflater's own: `at` is the object inflateBytes was called on, and a hook runs after every sweep, before anything is
- * allocated, so the memory at a dead `at` cannot yet be another object's. A live Inflater's entry, stream and window
- * are not touched. The window outlives its Inflater by one collection: the stream's root source kept it through the
- * sweep that freed the Inflater, as C's slot still pointed at it, and only the close here lets it go. Allocates
- * nothing in the heap (the C module's close allocates nothing either).
+ * Inflater's own: `at` is the object inflateBytes was first called on, and a hook runs after every sweep, before
+ * anything is allocated, so the memory at a dead `at` cannot yet be another object's. A live Inflater's entry, stream
+ * and window are not touched. The window outlives its Inflater by one collection: the stream's root source kept it
+ * through the sweep that freed the Inflater, as C's slot still pointed at it, and only the close here lets it go.
+ * Allocates nothing in the heap (the C module's close allocates nothing either).
  */
 function dropDeadInflaters(inflaters: Map<bigint, InflaterEntry>, live: (at: number) => boolean): void {
   for (const [id, e] of inflaters) {
-    if (e.at === 0 || live(e.at)) continue;
-    if (e.stream !== null) closeStream(e.stream);
+    if (live(e.at)) continue;
+    if (e.stream !== null) closeDeadStream(e.stream);
     inflaters.delete(id);
   }
 }
@@ -470,22 +471,20 @@ export function registerZipNatives(natives: NativeTable): void {
     },
 
     'java/util/zip/Inflater.initIDs()V': none,
-    'java/util/zip/Inflater.init(Z)J': (ctx, nowrap) => {
-      const h = handles(ctx.jvm);
-      const id = h.next++;
-      h.inflaters.set(id, { nowrap: nowrap === 1, at: 0, stream: null, ts: null, adler: 1 });
-      return id;
-    },
+    // the handle only (nowrap in its low bit): the state is made by the first inflateBytes, which has the Inflater
+    'java/util/zip/Inflater.init(Z)J': (ctx, nowrap) => (handles(ctx.jvm).next++ << 1n) | (nowrap === 1 ? 1n : 0n),
     'java/util/zip/Inflater.setDictionary(J[BII)V': (ctx) => ctx.jvm.throwNew('java/lang/IllegalArgumentException', 'preset dictionaries are not supported'),
     'java/util/zip/Inflater.inflateBytes(J[BII)I': (ctx, self, addr, b, off, len) => {
       const jvm = ctx.jvm;
       const bad = checkRange(jvm, b, off as number, len as number);
       if (bad) return bad;
-      const e = handles(jvm).inflaters.get(addr as bigint);
-      if (!e) return jvm.throwNew('java/lang/NullPointerException');
+      const h = handles(jvm);
       const o = self as JObject;
-      if (e.at === 0) {
-        e.at = o;
+      let e = h.inflaters.get(addr as bigint);
+      if (!e) {
+        // an ended Inflater never gets here (Java's ensureOpen throws first): this is the Inflater's first inflate
+        e = { nowrap: ((addr as bigint) & 1n) === 1n, at: o, stream: null, ts: null, adler: 1 };
+        h.inflaters.set(addr as bigint, e);
         if (jvm.module !== undefined) e.stream = openStream(jvm, e.nowrap);
         if (e.stream === null) e.ts = new ZInflater(e.nowrap);
       }

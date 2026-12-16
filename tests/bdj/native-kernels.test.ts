@@ -446,6 +446,70 @@ const TARGETED: readonly (readonly [string, boolean, Uint8Array])[] = (() => {
   return list;
 })();
 
+// before the WebAssembly streams' tests, which must find every slot's handle still theirs
+describe('streams on a native host', () => {
+  it('ask for a collection when STREAMS_COLLECT_AT more are open than just after the last collection', () => {
+    const ok = (): number => KERNEL_OK;
+    const host: NativeModule = { ...m, hostStreams: true, inflateOpen: ok, inflate: ok, inflateReset: ok, inflateClose: ok };
+    const owner = {};
+    const hostJvm = { module: host, owner, threads: jvm.threads, loader: jvm.loader } as unknown as Jvm;
+    expect(openStreamCount()).toBe(0);
+    jvm.collect();
+    const open: NativeStream[] = [];
+    const more = (n: number): void => {
+      for (let k = 0; k < n; k++) open.push(openStream(hostJvm, false)!);
+    };
+    more(STREAMS_COLLECT_AT);
+    expect(collectDue()).toBe(false);
+    more(1);
+    expect(collectDue()).toBe(true);
+    // asked once: more opens before the collection ask nothing new, and the collection clears it
+    more(10);
+    jvm.collect();
+    expect(collectDue()).toBe(false);
+    // the count starts again from what is still open after the collection
+    for (const s of open.splice(0, 100)) closeStream(s);
+    jvm.collect();
+    const still = openStreamCount();
+    expect(still).toBe(STREAMS_COLLECT_AT + 11 - 100);
+    more(STREAMS_COLLECT_AT);
+    expect(collectDue()).toBe(false);
+    more(1);
+    expect(collectDue()).toBe(true);
+    expect(openStreamCount()).toBe(still + STREAMS_COLLECT_AT + 1);
+    closeStreamsOf(owner);
+    jvm.collect();
+    expect(openStreamCount()).toBe(0);
+    expect(collectDue()).toBe(false);
+  });
+
+  it('handles a host gave back past the arena\'s slots are never offered to a WebAssembly stream', () => {
+    const ok = (): number => KERNEL_OK;
+    const host: NativeModule = { ...m, hostStreams: true, inflateOpen: ok, inflate: ok, inflateReset: ok, inflateClose: ok };
+    const hostJvm = { module: host, owner: {}, threads: jvm.threads, loader: jvm.loader } as unknown as Jvm;
+    jvm.collect();
+    const hs: NativeStream[] = [];
+    for (let k = 0; k < 100; k++) hs.push(openStream(hostJvm, false)!);
+    for (const s of hs) closeStream(s);
+    resetKernelCounts();
+    const open: NativeStream[] = [];
+    for (let k = 0; k < STREAM_SLOTS; k++) {
+      const s = openStream(jvm, k % 2 === 0);
+      expect(s, `stream ${k + 1}`).not.toBeNull();
+      expect(s!.handle).toBeLessThanOrEqual(STREAM_SLOTS);
+      open.push(s!);
+    }
+    expect(kernelCounts()).toMatchObject({ handled: { inflateOpen: STREAM_SLOTS }, refused: { inflateOpen: 0 } });
+    for (const s of open) closeStream(s);
+    // and the host's handles are still there for a host
+    const back = openStream(hostJvm, false);
+    expect(back).not.toBeNull();
+    closeStream(back!);
+    jvm.collect();
+    expect(openStreamCount()).toBe(0);
+  });
+});
+
 describe('inflate streams', () => {
   beforeAll(() => {
     const kept = keepAlive(jvm);
@@ -879,44 +943,5 @@ describe('inflate streams', () => {
     for (const s of open) closeStream(s);
     closeStream(again);
     expect(openStreamCount()).toBe(0);
-  });
-});
-
-// Last in the file: the host's handles run past the arena's slots, and once given back they would be offered to a
-// WebAssembly stream of this heap (a heap is on one kind of module only, outside this test).
-describe('streams on a native host', () => {
-  it('ask for a collection when STREAMS_COLLECT_AT more are open than just after the last collection', () => {
-    const ok = (): number => KERNEL_OK;
-    const host: NativeModule = { ...m, hostStreams: true, inflateOpen: ok, inflate: ok, inflateReset: ok, inflateClose: ok };
-    const owner = {};
-    const hostJvm = { module: host, owner, threads: jvm.threads, loader: jvm.loader } as unknown as Jvm;
-    expect(openStreamCount()).toBe(0);
-    jvm.collect();
-    const open: NativeStream[] = [];
-    const more = (n: number): void => {
-      for (let k = 0; k < n; k++) open.push(openStream(hostJvm, false)!);
-    };
-    more(STREAMS_COLLECT_AT);
-    expect(collectDue()).toBe(false);
-    more(1);
-    expect(collectDue()).toBe(true);
-    // asked once: more opens before the collection ask nothing new, and the collection clears it
-    more(10);
-    jvm.collect();
-    expect(collectDue()).toBe(false);
-    // the count starts again from what is still open after the collection
-    for (const s of open.splice(0, 100)) closeStream(s);
-    jvm.collect();
-    const still = openStreamCount();
-    expect(still).toBe(STREAMS_COLLECT_AT + 11 - 100);
-    more(STREAMS_COLLECT_AT);
-    expect(collectDue()).toBe(false);
-    more(1);
-    expect(collectDue()).toBe(true);
-    expect(openStreamCount()).toBe(still + STREAMS_COLLECT_AT + 1);
-    closeStreamsOf(owner);
-    jvm.collect();
-    expect(openStreamCount()).toBe(0);
-    expect(collectDue()).toBe(false);
   });
 });

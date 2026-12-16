@@ -11,15 +11,15 @@
  * each block of the heap. On a native host's module (NativeModule.hostStreams) the handles run to STREAMS_MAX - 1, and
  * the state and window are the host's memory: nothing here is in the heap.
  *
- * Every stream belongs to an owner, a JVM's disposal token (Jvm.owner): disposing the JVM closes its streams. The
- * class library never ends the Inflater a PNG decode makes, so natives/zip.ts also closes the stream of every Inflater
- * a collection finds dead; and since the heap does not see the slots or the host's memory a stream holds, the streams
- * ask for a collection themselves (askForCollection) when they run short: on a WebAssembly module when an open leaves
- * fewer than SLOTS_SPARE slots free, or finds none, and at least `step` streams have been asked for since the last
- * collection (`step` doubling after each asked-for collection that gave back no slot, so that streams all alive at
- * once cannot set off a collection per Inflater); natively when STREAMS_COLLECT_AT more streams than were open just
- * after the last collection are open. Asking ends the running thread's slice at its next call or return, so the
- * collection runs before the slots left are gone.
+ * Every stream belongs to an owner, a JVM's disposal token (Jvm.owner): disposing the JVM closes its streams. The class
+ * library never ends the Inflater a PNG decode makes, so natives/zip.ts also closes the stream of every Inflater a
+ * collection finds dead; and since the heap does not see the slots or the host's memory a stream holds, the streams ask
+ * for a collection themselves (askForCollection) when they run short: on a WebAssembly module when an open leaves fewer
+ * than SLOTS_SPARE slots free, or finds none, and at least `step` streams have been asked for since the last collection
+ * (`step` doubling after each asked-for collection that found no stream's Inflater dead, so that streams all alive at
+ * once cannot set off a collection per Inflater; streams ended between opens do not count as found); natively when
+ * STREAMS_COLLECT_AT more streams than were open just after the last collection are open. Asking ends the running
+ * thread's slice at its next call or return, so the collection runs before the slots left are gone.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -124,8 +124,9 @@ let collectionsSeen = 0;
 /** The streams open just after the last collection, and the opens asked for since (those that found no slot too). */
 let openAfter = 0;
 let askedSince = 0;
-/** The streams open when an open last returned: fewer now means slots came back since. */
-let openBefore = 0;
+/** The streams closed because a collection found their Inflater dead (closeDeadStream), and that count last seen. */
+let foundDead = 0;
+let foundDeadSeen = 0;
 /** Whether the streams asked for a collection that has not run yet; how many asked-for opens make the next ask. */
 let asking = false;
 let step = STEP_LEAST;
@@ -142,7 +143,8 @@ function sameBlock(): void {
   collectionsSeen = collectionCount();
   openAfter = 0;
   askedSince = 0;
-  openBefore = 0;
+  foundDead = 0;
+  foundDeadSeen = 0;
   asking = false;
   step = STEP_LEAST;
   const mine = g;
@@ -159,8 +161,9 @@ function sinceCollection(): void {
   const c = collectionCount();
   if (c === collectionsSeen) return;
   collectionsSeen = c;
-  if (openCount < openBefore) step = STEP_LEAST;
+  if (foundDead > foundDeadSeen) step = STEP_LEAST;
   else if (asking) step = Math.min(step * 2, STEP_MOST);
+  foundDeadSeen = foundDead;
   asking = false;
   openAfter = openCount;
   askedSince = 0;
@@ -168,7 +171,6 @@ function sinceCollection(): void {
 
 /** After an open of `jvm`'s (`opened` whether it opened), asks for a collection when the streams run short. */
 function mayAsk(jvm: Jvm, hostStreams: boolean, last: number, opened: boolean): void {
-  openBefore = openCount;
   askedSince++;
   if (asking) return;
   const short = hostStreams ? openCount - openAfter > STREAMS_COLLECT_AT : (!opened || last - openCount < SLOTS_SPARE) && askedSince >= step;
@@ -197,8 +199,23 @@ export function openStream(jvm: Jvm, nowrap: boolean): NativeStream | null {
   return s;
 }
 
+/**
+ * A free handle no greater than `last`, taken from the free list, else the next never given out; 0 when there is none.
+ * A heap is on one kind of module, but a test may open a host's streams and a WebAssembly module's in one heap, and a
+ * host's handle past the arena's slots must never be offered to the arena (C refuses it, and it would go back on top).
+ */
+function takeHandle(last: number): number {
+  let k = freeHandles.length - 1;
+  while (k >= 0 && freeHandles[k]! > last) k--;
+  if (k < 0) return nextHandle <= last ? nextHandle++ : 0;
+  const handle = freeHandles[k]!;
+  freeHandles[k] = freeHandles[freeHandles.length - 1]!;
+  freeHandles.pop();
+  return handle;
+}
+
 function open(jvm: Jvm, m: NativeModule, last: number, nowrap: boolean): Stream | null {
-  const handle = freeHandles.pop() ?? (nextHandle <= last ? nextHandle++ : 0);
+  const handle = takeHandle(last);
   if (handle === 0) return null;
   let window = 0;
   if (!m.hostStreams) {
@@ -269,6 +286,15 @@ export function closeStream(s: NativeStream): void {
   streams[s.handle] = undefined;
   freeHandles.push(s.handle);
   openCount--;
+}
+
+/**
+ * Closes `s` because a collection found the Inflater it served dead (natives/zip.ts's sweep hook): as closeStream, and
+ * counted, since only such closes tell the streams that an asked-for collection gave slots back.
+ */
+export function closeDeadStream(s: NativeStream): void {
+  if (s instanceof Stream && s.open && generation === heapGeneration() && streams[s.handle] === s) foundDead++;
+  closeStream(s);
 }
 
 /** Closes every open stream that belongs to `owner` (a JVM's disposal token). */

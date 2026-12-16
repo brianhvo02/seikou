@@ -70,6 +70,19 @@ const INF = assembleClass(
         /* 41 */ ILOAD, 5, IRETURN,
       ],
     },
+    // churn(z, zlen, out, n): as leak, but each Inflater is ended as soon as it has inflated
+    {
+      name: 'churn', desc: '([BI[BI)I', maxStack: 5, maxLocals: 6,
+      code: [
+        ICONST_0, ISTORE, 4, ICONST_0, ISTORE, 5,
+        /* 6 */ ILOAD, 4, ILOAD_3, /* 9 */ IF_ICMPGE, 0, 36,
+        NEW, { c: ['class', INFLATER] }, DUP, INVOKESPECIAL, call('<init>', '()V'),
+        DUP, ALOAD_0, ICONST_0, ILOAD_1, INVOKEVIRTUAL, call('setInput', '([BII)V'),
+        /* 26 */ DUP, ALOAD_2, INVOKEVIRTUAL, call('inflate', '([B)I'),
+        ILOAD, 5, IADD, ISTORE, 5, /* 36 */ INVOKEVIRTUAL, call('end', '()V'), IINC, 4, 1, /* 42 */ GOTO, 0xff, 0xdc,
+        /* 45 */ ILOAD, 5, IRETURN,
+      ],
+    },
   ],
   [['inf', 'Ljava/util/zip/Inflater;'], ['kept', '[Ljava/util/zip/Inflater;']],
 );
@@ -449,6 +462,50 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     expect([counts.handled.inflateOpen, counts.refused.inflateOpen]).toEqual(native ? [200, 0] : [0, 0]);
     java.release();
   }, 300_000);
+
+  it.each([49, 63])('with %i Inflaters alive, 320 more each ended at once all run in C, and the asked-for collections stay few', async (hold) => {
+    const data = sample(0, 2000, 0xc4);
+    const z = u8(deflateSync(data, { level: 6 }));
+    const zArr = java.byteArray(z);
+    const out = java.byteArray(data.length + 16);
+    await java.call('keep', '(I)V', [hold]);
+    for (let i = 0; i < hold; i++) {
+      await java.open(false);
+      await java.read(z, 64, 64, 1);
+      await java.call('stash', '(I)V', [i]);
+    }
+    java.jvm.collect();
+    const native = mode !== 'typescript';
+    expect(openStreamCount()).toBe(native ? hold : 0);
+    resetKernelCounts();
+    const c0 = collectionCount();
+    expect(await java.call('churn', '([BI[BI)I', [zArr, z.length, out, 320])).toBe(320 * data.length);
+    const counts = kernelCounts();
+    expect([counts.handled.inflateOpen, counts.refused.inflateOpen]).toEqual(native ? [320, 0] : [0, 0]);
+    // Every open leaves fewer than SLOTS_SPARE slots free, and no collection finds a dead Inflater holding a stream (each
+    // was ended), so every asked-for collection doubles the step: asks after 16, 48, 112 and 240 opens, the next not before
+    // 496. 4 asked for, and at most 2 more for allocation (320 windows of 32 KiB, 10 MiB, past the 8 MiB that makes one due).
+    if (!STRESS) expect(collectionCount() - c0).toBeLessThanOrEqual(6);
+    await java.call('keep', '(I)V', [1]);
+    await java.call('end', '()V');
+    java.jvm.collect();
+    expect(openStreamCount()).toBe(0);
+    java.release();
+  }, 300_000);
+
+  it('an Inflater made and never inflated leaves no native state', async () => {
+    const before = openZipStats(java.jvm).inflaters;
+    for (let i = 0; i < 50; i++) await java.open(i % 2 === 0);
+    expect(openZipStats(java.jvm).inflaters).toBe(before);
+    // and the one left in Inf.inf still answers as a new Inflater does, and inflates
+    expect((await java.call('adler', '()I')) >>> 0).toBe(1);
+    await java.call('reset', '()V');
+    const data = sample(0, 3000, 0x1a2);
+    const got = await java.read(u8(deflateSync(data)), 512, 4096);
+    expect(Buffer.from(got.out).equals(Buffer.from(data))).toBe(true);
+    await java.call('end', '()V');
+    java.release();
+  }, 60_000);
 
   it('reset starts the Inflater again, mid-stream and after its end', async () => {
     const data = sample(0, 30_000, 0x5e7);
