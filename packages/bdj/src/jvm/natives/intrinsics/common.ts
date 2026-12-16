@@ -7,7 +7,7 @@
  */
 
 import type { JClass, JField, JMethod } from '../../loader';
-import { monitorOf } from '../../object';
+import { classOf, isObject, monitorOf } from '../../object';
 import type { JThread } from '../../threads';
 import type { Jvm } from '../../jvm';
 import type { JArray, JObject, JValue } from '../../values';
@@ -29,11 +29,45 @@ export type IntrinsicFn = (jvm: Jvm, t: JThread, m: JMethod, stack: readonly JVa
  */
 export type LoopHookFn = (jvm: Jvm, t: JThread, m: JMethod, locals: JValue[]) => number | typeof DECLINE;
 
-/** A loop hook on the goto at `pc` of a method whose bytecode has the given checksum (codeChecksum). */
+/**
+ * A loop hook on the goto at `pc` of a method whose bytecode has the given checksum (codeChecksum). `refs` names, by
+ * slot, each local the hook reads as a reference that is not one of the method's parameters, with its descriptor
+ * (`[B`, `[C`, `[I`, or `Lname;`): at the hook's pc the class library's code has put a reference of that type there.
+ * The C loop's frames do not say which slots hold references, so the driver reads these slots as references (0 as
+ * null) and every other local beyond the parameters as an int; and in every mode the hook runs only while each of them
+ * is null or a live object of that class (an array of exactly that kind; guardedHook), declining otherwise.
+ */
 export interface LoopHook {
   readonly pc: number;
   readonly checksum: number;
   readonly fn: LoopHookFn;
+  readonly refs?: Readonly<Record<number, string>>;
+}
+
+/**
+ * `hook` with its function made to decline unless each of its reference locals (`refs`) holds null or a live object
+ * of its descriptor's class (for an array descriptor, an array of exactly that class; for `Lname;`, any object):
+ * so that what a hook reads through as an array is one, whatever a slot holds. A hook with no `refs` as it is.
+ */
+export function guardedHook(hook: LoopHook): LoopHook {
+  const refs = hook.refs;
+  if (refs === undefined) return hook;
+  const slots = Object.keys(refs).map(Number);
+  const arrays = slots.map((i) => (refs[i]!.startsWith('[') ? refs[i]! : null));
+  const fn = hook.fn;
+  return {
+    ...hook,
+    fn: (jvm, t, m, locals) => {
+      for (let k = 0; k < slots.length; k++) {
+        const v = locals[slots[k]!];
+        if (v === null) continue;
+        if (!isObject(v)) return DECLINE;
+        const want = arrays[k];
+        if (want !== null && classOf(v).name !== want) return DECLINE;
+      }
+      return fn(jvm, t, m, locals);
+    },
+  };
 }
 
 /** The opcode a hooked goto is rewritten to in the interpreter's copy of the code (one the JVM leaves unused). */

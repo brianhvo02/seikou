@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { setBytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import type { BytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
@@ -21,7 +21,7 @@ import { assembleClass, keepAlive } from '../helpers/jvm-asm';
 import { decodePng, randomPng, runOnThread } from '../helpers/bdj-png';
 import { MAX_FRAMES } from '@seikou/bdj/jvm/interpreter';
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
-import { kernelCounts, resetKernelCounts } from '@seikou/bdj/jvm/native/kernels';
+import { PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, kernelCounts, resetKernelCounts } from '@seikou/bdj/jvm/native/kernels';
 
 const file = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const RT = file('../../packages/bdj-classlib/rt-bdj.jar');
@@ -965,7 +965,6 @@ describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDI
   /** Decodes `png` the way libbluray's toolkit images do (FileImageSource into a BDImageConsumer), on this thread. */
   const decode = (s: Side, png: Uint8Array): Promise<unknown> => decodePng(s, png, `/tmp/intrinsics-${files++}.png`);
 
-  // grey and palette images need IndexColorModel, which the trimmed class library leaves out: they fail alike
   const TYPES: readonly [colorType: number, depth: number][] = [
     [0, 1], [0, 2], [0, 4], [0, 8], [0, 16],
     [2, 8], [2, 16],
@@ -978,6 +977,12 @@ describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDI
     const key = 'sun/awt/image/PNGImageDecoder.produceImage()V';
     const before = [bytecodesIn(key), bytecodesIn(key, 'off')];
     resetKernelCounts();
+    // the kinds of row C was asked to pack
+    const helpers = sides.on.jvm.natives.helpers;
+    const pack = helpers.packPngRow;
+    const kinds = new Set<number>();
+    if (pack !== undefined) helpers.packPngRow = (kind, ...rest) => (kinds.add(kind), pack(kind, ...rest));
+    onTestFinished(() => void (helpers.packPngRow = pack));
     let pixels = 0;
     for (let i = 0; i < 6; i++) {
       const r = rng(20000 + colorType * 100 + depth * 10 + i);
@@ -987,16 +992,18 @@ describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDI
       const off = res.off as { buf: number[] | null; status: number };
       pixels += off.buf?.length ?? 0;
     }
-    // on the C module, 8-bit RGB and RGBA rows and 8-bit samples are packed there; 16-bit rows, fewer bits and grey
-    // with alpha stay in TypeScript
+    // on the C module, 8-bit RGB and RGBA rows and 8-bit grey and palette samples are packed there; 16-bit rows,
+    // fewer bits and grey with alpha stay in TypeScript
     const packed = process.env['BDJ_NATIVE'] === '1' && depth === 8 && colorType !== 4;
-    if (packed && colorType !== 0 && colorType !== 3) expect(kernelCounts().handled.pngRow).toBeGreaterThan(0);
-    else if (!packed) expect(kernelCounts().handled.pngRow).toBe(0);
+    if (packed) {
+      expect(kernelCounts().handled.pngRow).toBeGreaterThan(0);
+      expect([...kinds]).toEqual([colorType === 6 ? PNG_ROW_RGBA : colorType === 2 ? PNG_ROW_RGB : PNG_ROW_BYTES]);
+    } else expect(kernelCounts().handled.pngRow).toBe(0);
     expect(kernelCounts().refused.pngRow).toBe(0);
-    if (colorType === 0 || colorType === 3) return;
     expect(pixels).toBeGreaterThan(0);
-    // the row loop ran in the hook: a fraction of the bytecode the Java loop ran
-    expect(bytecodesIn(key) - before[0]!).toBeLessThan((bytecodesIn(key, 'off') - before[1]!) / 3);
+    // the row loop ran in the hook: the Java loop's ten and more bytecodes a pixel not run (the method's work outside
+    // it, a grey image's 256-entry palette among it, is the same on both sides)
+    expect((bytecodesIn(key, 'off') - before[1]!) - (bytecodesIn(key) - before[0]!)).toBeGreaterThan(10 * pixels);
   });
 
   it('a truncated PNG fails the same way', async () => {

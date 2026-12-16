@@ -155,10 +155,15 @@ whose components are each a mask of `0xff << offset` with a scale factor of exac
 the engine's own (`pixelKernel`). `setPixels` calls C once a row, with the loop's own stepping, after its bounds loop
 has checked every row: the arrays, model and ranges C checks are those it has checked, so only a first call can be
 refused (then the TypeScript converts every row), and a later refusal is an internal error. `produceImage`'s hook calls
-C once a row, through `ClassLibraryHelpers.packPngRow`, which the `Jvm` sets when it has a module. In the class
-library as it is, palette and grey rows at 8 bits reach that hook with both of the decoder's pixel arrays set, which
-the hook has always declined (the bytecode runs them); its byte path, and C's for it, serve a decoder with only the
-byte array.
+C once a row, through `ClassLibraryHelpers.packPngRow`, which the `Jvm` sets when it has a module: 8-bit RGBA and
+RGB rows into the int pixels, and 8-bit grey and palette rows into the byte pixels (the decoder's int array is then
+null). The C loop's frames do not record which slots hold references, and the driver handed a hook every local
+beyond the method's parameters as an int, so a null int array reached the hook as 0, which took the int path and
+declined: grey and palette rows ran as bytecode on the C loop only. A loop hook now names the locals it reads as
+references, with their descriptors (`LoopHook.refs`); the driver reads those as references (0 as null), and in every
+mode the hook runs only while each is null or a live array of exactly that kind, declining otherwise (`guardedHook`),
+so a value the class library's code could not have put there (an int, the middle of an object, an array of another
+kind) is never read through.
 
 **CRC and Adler** (`PNGImageDecoder.update_crc`, and inside the inflater). zlib's `crc32` and `adler32`.
 `update_crc` runs the class's own table with no inversion at either end, so it calls zlib's as `~crc32(~c, …)`, and
@@ -373,3 +378,11 @@ kernels brought, which remains unexplained.
 The default TypeScript mode, which never calls the pixel kernels (`sh tools/bdj-bench/run-jsc.sh`, three
 alternating runs): warm medians 1,390, 1,341 and 1,339 ms before, 1,354, 1,335 and 1,355 ms after; cold 429, 414 and
 416 ms before, 415, 411 and 417 ms after.
+
+With the hook's reference locals read as references on the C loop (8-bit grey and palette rows then packed in C
+there too), against the code before that change, medians of three alternating runs on the same host: BDJ_DISC_A
+2,791 ms before and 2,802 ms after to the first playlist; BDJ_DISC_B 1,796 and 1,802 ms; BDJ_DISC_B's `ok` change
+1,105 and 1,108 ms. The `produceImage` hook's own time is unchanged (7.7 ms on BDJ_DISC_A, 8.4 and 8.5 ms on
+BDJ_DISC_B's `ok` change): neither disc's images are grey or palette PNGs at 8 bits. These runs are some 7 to 15%
+faster than those above for the same code (the host's own state on the day), so they are compared only with each
+other.

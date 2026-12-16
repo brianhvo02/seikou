@@ -19,8 +19,8 @@ import type { NativeResult, Tiny } from './interpreter';
 import { classOf, declareStatic, nativeData, setStatic } from './object';
 import { STRESS, allocateStatics, registerClass } from './store';
 import type { NativeFn } from './natives/index';
-import type { IntrinsicFn, LoopHook, LoopHookFn } from './natives/intrinsics/index';
-import { HOOKED_GOTO, codeChecksum } from './natives/intrinsics/common';
+import type { IntrinsicFn, LoopHook } from './natives/intrinsics/index';
+import { HOOKED_GOTO, codeChecksum, guardedHook } from './natives/intrinsics/common';
 import { NoRoomForTables, tableClassInitialised, tableClassLinked, withTableRetry } from './native/tables';
 
 /** access_flags bit: declared public (JVM Specification, Java SE 8, §4.1, §4.5, §4.6). */
@@ -95,8 +95,8 @@ export interface JMethod {
   native: NativeFn | undefined;
   /** A JS fast path the interpreter tries before the bytecode (natives/intrinsics); it may decline. */
   readonly intrinsic?: IntrinsicFn | undefined;
-  /** Loop hooks (natives/intrinsics) by the pc of the goto they replace in `code`. */
-  readonly loopHooks?: ReadonlyMap<number, LoopHookFn> | undefined;
+  /** Loop hooks (natives/intrinsics) by the pc of the goto they replace in `code`, each guarded (guardedHook). */
+  readonly loopHooks?: ReadonlyMap<number, LoopHook> | undefined;
   /** The interpreter's frameless shape of a trivial method (null: none; undefined: not known yet). */
   tiny?: Tiny | null | undefined;
   /**
@@ -165,6 +165,9 @@ function hookedCode(key: string, code: CodeAttr, hooks: readonly LoopHook[]): Co
   for (const h of hooks) {
     if (codeChecksum(code.code) !== h.checksum || bytes[h.pc] !== 0xa7) {
       throw new Error(`loop hook ${key}@${h.pc} does not match the bytecode (checksum ${codeChecksum(code.code).toString(16)})`);
+    }
+    for (const slot of Object.keys(h.refs ?? {})) {
+      if (!(Number(slot) >= 0 && Number(slot) < code.maxLocals)) throw new Error(`loop hook ${key}@${h.pc} names local ${slot}, past the method's ${code.maxLocals}`);
     }
     bytes[h.pc] = HOOKED_GOTO;
   }
@@ -356,7 +359,7 @@ export class JClass {
         nativeKey: `${init.name}.${m.name}${m.desc}`,
         native: undefined,
         intrinsic: boot ? init.intrinsics?.get(key) : undefined,
-        loopHooks: hooks ? new Map(hooks.map((h) => [h.pc, h.fn])) : undefined,
+        loopHooks: hooks ? new Map(hooks.map((h) => [h.pc, guardedHook(h)])) : undefined,
         plain: undefined,
         frameLocals: undefined,
         frameSlots: undefined,

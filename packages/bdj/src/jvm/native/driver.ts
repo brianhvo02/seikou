@@ -95,7 +95,7 @@ import { classOf, getStatic, setStatic } from '../object';
 import { CLASSES, F32, F64, I32, I64, STRESS, U32, allocate, isObject, allocateObject, atSafePoint, check, classForId, collectNow, hold, instanceBytes, setHolder } from '../store';
 import { JThread, prune } from '../threads';
 import { JavaThrowable, type JObject, type JValue, type Ref } from '../values';
-import { DECLINE } from '../natives/intrinsics/common';
+import { DECLINE, type LoopHook } from '../natives/intrinsics/common';
 import { linkCallSite } from '../natives/invoke';
 import { OPCODE_LENGTH, RETURN_NAMES, returnOpcode } from './code-check';
 import type { NativeModule } from './module';
@@ -1157,10 +1157,12 @@ function throwNewException(jvm: Jvm, t: JThread, kind: number, detail: number): 
 /**
  * EXIT_HOOK at `pc` of the top frame: runs the loop hook there (natives/intrinsics) as the TypeScript interpreter
  * runs it, over the frame's locals as an array of their own: the method's parameters by their descriptors (the
- * receiver first; a long's or a double's second slot undefined), every other local as an int, which is what the class
- * library's hooks keep there. The locals the hook changed are written back, and the frame goes on at the pc it answers,
- * or at the goto's target when it declines. The parameters' references, which the method's caller chose, are checked
- * first (checkReferences); the other locals hold what the class library's own code put there.
+ * receiver first; a long's or a double's second slot null), the locals the hook names as references (LoopHook.refs)
+ * as references, 0 as null, and every other local as an int. The locals the hook changed are written back, and the
+ * frame goes on at the pc it answers, or at the goto's target when it declines. The parameters' references, which the
+ * method's caller chose, are checked first (checkReferences); the named locals are checked by the hook's guard
+ * (guardedHook), which declines unless each is null or a live object of its class, so that a value no Java code of the
+ * class library could have put there (an int, the middle of an object, an array of another kind) is never read through.
  */
 function runHook(jvm: Jvm, t: JThread, pc: number): void {
   const m = topMethod(jvm, t);
@@ -1170,7 +1172,7 @@ function runHook(jvm: Jvm, t: JThread, pc: number): void {
   // the receiver and the reference parameters, which the method's caller chose: each null or an object, or VerifyError
   // from the goto (the hook never runs)
   checkReferences(t, m, referenceSlotsOf(m), base);
-  const descs = hookLocalsOf(m);
+  const descs = hookLocalsOf(m, hook);
   const count = descs.length;
   const locals: JValue[] = [];
   for (let i = 0; i < count; i++) {
@@ -1181,7 +1183,7 @@ function runHook(jvm: Jvm, t: JThread, pc: number): void {
   t.quiet++;
   let next;
   try {
-    next = hook(jvm, t, m, locals);
+    next = hook.fn(jvm, t, m, locals);
   } finally {
     t.quiet--;
   }
@@ -1194,15 +1196,16 @@ function runHook(jvm: Jvm, t: JThread, pc: number): void {
   setNativeFramePc(t, to, to);
 }
 
-/** The methods' local variables' descriptors a hook reads (hookLocalsOf), made once per method. */
-const hookLocals = new WeakMap<JMethod, readonly (string | null)[]>();
+/** The local variables' descriptors each loop hook reads (hookLocalsOf), made once per hook. */
+const hookLocals = new WeakMap<LoopHook, readonly (string | null)[]>();
 
 /**
- * The descriptor of each of `m`'s local variables as a loop hook reads them: the receiver's, the arguments' (a long's
- * or a double's second slot null), then int for the rest of its max locals. Made once per method and kept.
+ * The descriptor of each of `m`'s local variables as its loop hook `hook` reads them: the receiver's, the arguments'
+ * (a long's or a double's second slot null), then for the rest of its max locals the descriptor `hook.refs` gives a
+ * reference, and int for any other. Made once per hook and kept.
  */
-function hookLocalsOf(m: JMethod): readonly (string | null)[] {
-  const known = hookLocals.get(m);
+function hookLocalsOf(m: JMethod, hook: LoopHook): readonly (string | null)[] {
+  const known = hookLocals.get(hook);
   if (known !== undefined) return known;
   const count = Math.max(m.code!.maxLocals, m.argSlots);
   const descs: (string | null)[] = [];
@@ -1211,8 +1214,8 @@ function hookLocalsOf(m: JMethod): readonly (string | null)[] {
     descs.push(a);
     if (slotsOf(a) === 2) descs.push(null);
   }
-  while (descs.length < count) descs.push('I');
-  hookLocals.set(m, descs);
+  while (descs.length < count) descs.push(hook.refs?.[descs.length] ?? 'I');
+  hookLocals.set(hook, descs);
   return descs;
 }
 

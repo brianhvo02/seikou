@@ -183,5 +183,5 @@ const produceRow: LoopHookFn = (jvm, _t, m, locals: JValue[]) => {
 };
 
 export const pngLoopHooks: Readonly<Record<string, readonly LoopHook[]>> = {
-  'sun/awt/image/PNGImageDecoder.produceImage()V': [{ pc: 1699, checksum: 0xde6a4fe3, fn: produceRow }],
+  'sun/awt/image/PNGImageDecoder.produceImage()V': [{ pc: 1699, checksum: 0xde6a4fe3, fn: produceRow, refs: { 2: '[B', 3: '[I', 26: '[B' } }],
 };

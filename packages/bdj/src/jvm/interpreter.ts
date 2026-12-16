@@ -2164,7 +2164,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const locals = stack.slice(lb, lb + n);
             // the locals written back are not checked as references: a hook only stores values it read from this frame
             t.quiet++;
-            const next = f.method.loopHooks!.get(pc)!(jvm, t, f.method, locals);
+            const next = f.method.loopHooks!.get(pc)!.fn(jvm, t, f.method, locals);
             t.quiet--;
             for (let i = 0; i < n; i++) stack[lb + i] = locals[i]!;
             pc = next === DECLINE ? pc + ((((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16) : next;

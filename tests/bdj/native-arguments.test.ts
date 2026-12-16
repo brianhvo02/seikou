@@ -4,7 +4,9 @@
  * continuation reads an object. In the loop's mode every such value must be null or a live object of a Java class by
  * the time TypeScript would use it, or the thread gets VerifyError and the TypeScript code never runs: a call's
  * arguments by its target's descriptor (the receiver included), a hooked method's reference parameters, a value a
- * continuation takes as a reference, and the exception an unwind hands TypeScript. Before the check, an int handed to
+ * continuation takes as a reference, and the exception an unwind hands TypeScript. A local beyond the parameters that
+ * a loop hook names as a reference reaches it as null for 0, and the hook declines unless it is null or an array of
+ * the kind it names. Before the check, an int handed to
  * System.arraycopy as its destination wrote the block's header: an inflate stream's state (after which inflating on
  * it never returned) and, through the result area, the C module's own static data.
  *
@@ -152,6 +154,14 @@ const TARGETS: readonly { readonly name: string; readonly desc: string; readonly
 /** The hooked loop: h(Object o, int n) counts i up to n by iinc and a backward goto at pc 10, which the hook ends at once. */
 const HOOKED_CODE = [ICONST_0, 0x3d, 0x84, 2, 1, ILOAD_2, ILOAD_1, 0xa2, 0, 6, 0xa7, 0xff, 0xf8, ILOAD_2, IRETURN];
 
+/**
+ * A hooked loop whose reference is a local, not a parameter: g(int x) stores x in local 1, then counts i (local 2) up
+ * to 3 by iinc and a backward goto at pc 12, which the hook, naming local 1 a byte[], ends at once.
+ */
+const LOCAL_HOOKED_CODE = [ILOAD_0, 0x3c, ICONST_0, 0x3d, 0x84, 2, 1, ILOAD_2, 0x06, 0xa2, 0, 6, 0xa7, 0xff, 0xf8, ILOAD_2, IRETURN];
+/** What the hook on g saw in local 1 at each run. */
+const localSeen: JValue[] = [];
+
 let objA: number;
 let ints: number;
 let args: number;
@@ -178,6 +188,13 @@ beforeAll(async () => {
       locals[2] = locals[1]!;
       return 13;
     } }],
+    [`${ARGS}.g(I)I`]: [{ pc: 12, checksum: codeChecksum(new Uint8Array(LOCAL_HOOKED_CODE)), refs: { 1: '[B' }, fn: (_j, _t, _m, locals) => {
+      const v = locals[1]!;
+      localSeen.push(v);
+      // read through it, as a hook reads an array it names: its length, plus 100
+      locals[2] = 100 + (v === null ? 0 : bytes(v as JArray).length);
+      return 15;
+    } }],
   });
   const methods: object[] = [];
   for (const t of TARGETS) {
@@ -187,6 +204,7 @@ beforeAll(async () => {
   methods.push(
     { name: 'h', desc: '(Ljava/lang/Object;I)I', maxLocals: 3, maxStack: 2, code: HOOKED_CODE },
     caller(ARGS, 'h', '(Ljava/lang/Object;I)I', 'static').method,
+    { name: 'g', desc: '(I)I', maxLocals: 3, maxStack: 2, code: LOCAL_HOOKED_CODE },
     // f(int): the int returned as a reference (areturn of an int: the code check passes it)
     { name: 'f', desc: '(I)Ljava/lang/Object;', maxLocals: 1, maxStack: 1, code: [ILOAD_0, ARETURN] },
     { name: 'via', desc: '(I)Ljava/lang/Object;', access: 0x0109 },
@@ -465,6 +483,23 @@ describe('a hooked loop of a method handed a forged reference', () => {
       expect(await run(ARGS, c.name, c.desc, [v, 50]), label).toMatch(new RegExp(`^java\\.lang\\.VerifyError: z\\.Args\\.h\\(.* given ${v | 0} as a reference, which is no object`));
     }
     expect(hooked).toBe(n);
+  });
+});
+
+describe('a hooked loop whose reference local holds what no class library code put there', () => {
+  it('reaches the hook as null for 0, and as the array for a byte[]', async () => {
+    localSeen.length = 0;
+    expect(await run(ARGS, 'g', '(I)I', [0])).toBe('returned 100');
+    expect(await run(ARGS, 'g', '(I)I', [objA])).toBe('returned 132');
+    expect(localSeen).toEqual([null, objA]);
+  });
+
+  it('declines for an int, the middle of an object or an array of another kind: the loop runs, the hook never', async () => {
+    localSeen.length = 0;
+    for (const [label, v] of [...forgedValues(), ['an int[]', ints] as const, ['a boolean[]', kept.keep(allocate(jvm.loader.arrayOf(jvm.loader.primitive('Z')).classId, 8, false))] as const]) {
+      expect(await run(ARGS, 'g', '(I)I', [v]), label).toBe('returned 3');
+    }
+    expect(localSeen).toEqual([]);
   });
 });
 

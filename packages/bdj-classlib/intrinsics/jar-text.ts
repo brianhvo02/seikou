@@ -553,10 +553,10 @@ export const jarTextIntrinsics: Readonly<Record<string, IntrinsicFn>> = {
 };
 
 export const jarTextLoopHooks: Readonly<Record<string, readonly LoopHook[]>> = {
-  'java/util/jar/Manifest$FastInputStream.readLine([BII)I': [{ pc: 103, checksum: 0xfe57840d, fn: fastReadLineScan }],
+  'java/util/jar/Manifest$FastInputStream.readLine([BII)I': [{ pc: 103, checksum: 0xfe57840d, fn: fastReadLineScan, refs: { 4: '[B' } }],
   'java/util/Properties$LineReader.readLine()I': [{ pc: 344, checksum: 0xe3e61dac, fn: lineReaderChars }],
   'sun/security/util/ManifestDigester.findSection(ILsun/security/util/ManifestDigester$Position;)Z': [{ pc: 172, checksum: 0x975d2329, fn: findSectionScan }],
-  'java/lang/String.<init>([BIII)V': [{ pc: 49, checksum: 0x3d821ff7, fn: asciiStringCopy }],
-  'java/io/DataInputStream.readUTF(Ljava/io/DataInput;)Ljava/lang/String;': [{ pc: 131, checksum: 0x1f86d47c, fn: utfAsciiRun }],
-  'sun/nio/cs/UTF_8$Decoder.decodeArrayLoop(Ljava/nio/ByteBuffer;Ljava/nio/CharBuffer;)Ljava/nio/charset/CoderResult;': [{ pc: 103, checksum: 0x27f11f71, fn: utf8AsciiRun }],
+  'java/lang/String.<init>([BIII)V': [{ pc: 49, checksum: 0x3d821ff7, fn: asciiStringCopy, refs: { 5: '[C' } }],
+  'java/io/DataInputStream.readUTF(Ljava/io/DataInput;)Ljava/lang/String;': [{ pc: 131, checksum: 0x1f86d47c, fn: utfAsciiRun, refs: { 2: '[B', 3: '[C' } }],
+  'sun/nio/cs/UTF_8$Decoder.decodeArrayLoop(Ljava/nio/ByteBuffer;Ljava/nio/CharBuffer;)Ljava/nio/charset/CoderResult;': [{ pc: 103, checksum: 0x27f11f71, fn: utf8AsciiRun, refs: { 3: '[B', 6: '[C' } }],
 };
