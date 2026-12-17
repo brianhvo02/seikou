@@ -18,7 +18,8 @@ import { describe, expect, it } from 'vitest';
 import { Invoke, andThen, type NativeResult } from '@seikou/bdj/jvm/interpreter';
 import type { Jvm, VerifyMode } from '@seikou/bdj/jvm/jvm';
 import type { JClass } from '@seikou/bdj/jvm/loader';
-import { classOf, getInt, getLong, getStatic, ints, isObject } from '@seikou/bdj/jvm/object';
+import { classOf, getInt, getLong, getStatic, ints, isObject, setInt } from '@seikou/bdj/jvm/object';
+import { OBJECT_HEADER_BYTES } from '@seikou/bdj/jvm/native/layout';
 import { STRESS } from '@seikou/bdj/jvm/store';
 import type { JThread } from '@seikou/bdj/jvm/threads';
 import type { JValue } from '@seikou/bdj/jvm/values';
@@ -43,6 +44,12 @@ const OBJ = 'java/lang/Object';
 /** The class library's side, as test stand-ins: a class with an invariant its constructor sets, and a native reading it. */
 const BOX = 'z/Box';
 const SINK = 'z/Sink';
+/** A class of the library's beside Box (both only Objects): two int fields where Box has i and ready. */
+const OTHER = 'z/Other';
+const otherClass = (): Uint8Array =>
+  assembleClass(OTHER, [{ name: '<init>', desc: '()V', access: 1, code: [ALOAD_0, INVOKESPECIAL, m(OBJ, '<init>', '()V'), RETURN] }], [], OBJ, {
+    instanceFields: [['secret', 'I'], ['other', 'I']],
+  });
 const READ = m(SINK, 'read', `(L${BOX};)I`);
 /** The disc's side: a class loader of its own, a counter, the probe whose methods each break a rule, and helpers. */
 const CNT = 'x/Cnt';
@@ -82,6 +89,18 @@ const probeClass = (): Uint8Array =>
     method('getfieldWrong', `(L${OBJ};)I`, [...BUMP, ALOAD_0, GETFIELD, f(BOX, 'i', 'I'), IRETURN]),
     method('invokevirtualWrong', `(L${OBJ};)I`, [...BUMP, ALOAD_0, INVOKEVIRTUAL, m(BOX, 'peek', '()I'), IRETURN]),
     method('aaloadWrong', `(L${OBJ};)I`, [...BUMP, ALOAD_0, ICONST_0, AALOAD, INVOKESTATIC, READ, IRETURN]),
+    // a live Other where a Box is declared (the static type is Other): handed to the native, stored by putfield and
+    // putstatic and read back, returned by areturn, used as getfield's and a final method's receiver
+    method('otherToNative', `(L${OTHER};)I`, [...BUMP, ALOAD_0, INVOKESTATIC, READ, IRETURN]),
+    method('otherPutfield', `(L${OTHER};)I`, [
+      ...BUMP, NEW, cls(PROBE), DUP, INVOKESPECIAL, m(PROBE, '<init>', '()V'), ASTORE_1,
+      ALOAD_1, ALOAD_0, PUTFIELD, f(PROBE, 'box', `L${BOX};`), ALOAD_1, GETFIELD, f(PROBE, 'box', `L${BOX};`), INVOKESTATIC, READ, IRETURN,
+    ]),
+    method('otherPutstatic', `(L${OTHER};)I`, [...BUMP, ALOAD_0, PUTSTATIC, f(PROBE, 'sbox', `L${BOX};`), GETSTATIC, f(PROBE, 'sbox', `L${BOX};`), INVOKESTATIC, READ, IRETURN]),
+    method('otherAsBox', `(L${OTHER};)L${BOX};`, [...BUMP, ALOAD_0, ARETURN]),
+    method('callsOtherAsBox', `(L${OTHER};)I`, [ALOAD_0, INVOKESTATIC, m(PROBE, 'otherAsBox', `(L${OTHER};)L${BOX};`), INVOKESTATIC, READ, IRETURN]),
+    method('otherGetfield', `(L${OTHER};)I`, [...BUMP, ALOAD_0, GETFIELD, f(BOX, 'i', 'I'), IRETURN]),
+    method('otherReceiver', `(L${OTHER};)I`, [...BUMP, ALOAD_0, INVOKEVIRTUAL, m(BOX, 'peek', '()I'), IRETURN]),
     // a String thrown
     method('athrowWrong', `(L${OBJ};)I`, [...BUMP, ALOAD_0, ATHROW]),
     // a Box handed to the native before its constructor ran
@@ -153,13 +172,15 @@ async function run(mode: KernelMode, verify: VerifyMode, owner: string, entry: s
     const kept = keepAlive(jvm);
     const box = jvm.loader.defineLibraryClass(BOX, boxClass());
     jvm.loader.defineLibraryClass(SINK, sinkClass());
+    const other = jvm.loader.defineLibraryClass(OTHER, otherClass());
     const ready = box.findField('ready', 'I')!.slot;
     const seen: Seen[] = [];
     jvm.natives.register({
       [`${SINK}.read(L${BOX};)I`]: (_ctx: unknown, v: JValue) => {
         const live = isObject(v);
         const k = live ? classOf(v) : null;
-        seen.push({ live, cls: k?.name ?? null, ready: k !== null && k.isSubclassOf(box) ? getInt(v as number, ready) : null });
+        // Box.ready read as the native reads it, from a Box or from an Other handed in its place (its second field)
+        seen.push({ live, cls: k?.name ?? null, ready: k !== null && (k.isSubclassOf(box) || k === other) ? getInt(v as number, ready) : null });
         return 0;
       },
     } as never);
@@ -196,6 +217,15 @@ async function run(mode: KernelMode, verify: VerifyMode, owner: string, entry: s
   }
 }
 
+/** A live Other whose fields are 4242 and 99. */
+const anOther = (jvm: Jvm): number => {
+  const o = jvm.heap.newObject(jvm.loader.findLoaded(null, OTHER)!) as number;
+  setInt(o, 0, 4242);
+  setInt(o, 1, 99);
+  return o;
+};
+/** The native was handed one live Other and read its second field as Box.ready. */
+const sawOther = (r: Run): void => expect(r.seen).toEqual([{ live: true, cls: OTHER, ready: 99 }]);
 /** A live String, the wrong class wherever a Box is declared. */
 const aString = (jvm: Jvm): number => jvm.heap.newString('Lantern Road') as number;
 /** An int[] whose first element is a live String's reference. */
@@ -267,7 +297,7 @@ const CASES: readonly Case[] = [
     setup: (_jvm, t) => {
       // on the C loop, the thread's record in the block (the long lands on its first two words, the flags and the
       // values area's place); in TypeScript, which keeps no record, the thread's java.lang.Thread
-      const target = t.native !== null ? t.native.at - 16 : (t.javaThread as number);
+      const target = t.native !== null ? t.native.at - OBJECT_HEADER_BYTES : (t.javaThread as number);
       return { args: [target], inspect: () => (t.native !== null ? null : getLong(t.javaThread as number, 0)) };
     },
     off: {
@@ -314,6 +344,68 @@ const CASES: readonly Case[] = [
       expect(r.outcome).toBe('ok 0');
       sawString(r);
     }),
+  },
+  {
+    name: 'a live object of a sibling class passed to a native',
+    owner: PROBE, entry: 'otherToNative', reason: 'verify:not-assignable',
+    setup: (jvm) => ({ args: [anOther(jvm)] }),
+    off: both((r) => {
+      expect(r.outcome).toBe('ok 0');
+      sawOther(r);
+    }),
+  },
+  {
+    name: 'a live object of a sibling class stored by putfield and read by a native later',
+    owner: PROBE, entry: 'otherPutfield', reason: 'verify:not-assignable',
+    setup: (jvm) => ({ args: [anOther(jvm)] }),
+    off: both((r) => {
+      expect(r.outcome).toBe('ok 0');
+      sawOther(r);
+    }),
+  },
+  {
+    name: 'a live object of a sibling class stored by putstatic and read by a native later',
+    owner: PROBE, entry: 'otherPutstatic', reason: 'verify:not-assignable',
+    setup: (jvm) => ({ args: [anOther(jvm)] }),
+    off: both((r) => {
+      expect(r.outcome).toBe('ok 0');
+      sawOther(r);
+    }),
+  },
+  {
+    name: 'a live object of a sibling class returned by areturn as a Box',
+    owner: PROBE, entry: 'callsOtherAsBox', reason: 'verify:return-type',
+    setup: (jvm) => ({ args: [anOther(jvm)] }),
+    off: both((r) => {
+      expect(r.outcome).toBe('ok 0');
+      expect(r.counter).toBe(1);
+      sawOther(r);
+    }),
+  },
+  {
+    name: 'a live object of a sibling class as getfield\'s receiver',
+    owner: PROBE, entry: 'otherGetfield', reason: 'verify:not-assignable',
+    setup: (jvm) => ({ args: [anOther(jvm)] }),
+    // Box.i read from an Other: its own first field
+    off: both((r) => expect(r.outcome).toBe('ok 4242')),
+  },
+  {
+    name: 'a live object of a sibling class as a final method\'s receiver',
+    owner: PROBE, entry: 'otherReceiver', reason: 'verify:not-assignable',
+    setup: (jvm) => ({ args: [anOther(jvm)] }),
+    off: {
+      // Other's table of virtual methods has no entry at Box.peek's place: the interpreter fails on the missing entry
+      typescript: (r) => {
+        expect(r.outcome).toBe("fatal: Cannot read properties of undefined (reading 'access')");
+        expect(r.counter).toBe(1);
+      },
+      // the C loop's test of the selected method stops it
+      loop: (r) => {
+        expect(r.outcome).toBe('java.lang.VerifyError');
+        expect(r.counter).toBe(1);
+      },
+      module: () => undefined,
+    },
   },
   {
     name: 'athrow of an object that is no Throwable',

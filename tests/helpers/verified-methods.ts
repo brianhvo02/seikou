@@ -1,6 +1,7 @@
 /*
- * Original code for Seikou: random methods for the bytecode verifier's fuzz property (tests/bdj/native-fuzz.test.ts),
- * mostly well typed so that the verifier accepts many of them, some with instructions chosen without regard to type.
+ * Original code for Seikou: random methods for the bytecode verifier's fuzz properties (tests/bdj/verify-fuzz.test.ts):
+ * well typed (the verifier must accept every one), with a share of instructions chosen without regard to type, or well
+ * typed but for one near miss, a step ill typed by exactly one rule (the verifier must refuse every one).
  * Each is a static method of a class of a disc's own loader over a small world of classes standing in for the class
  * library's: references of several classes and an interface, arrays of references and of ints, instance fields and
  * statics, invokes of each kind, natives that read through the reference they are handed, exceptions and handlers,
@@ -24,8 +25,8 @@ export const VN = 'z/VN';
 const OBJ = 'java/lang/Object';
 const L = (n: string): string => `L${n};`;
 
-/** Every fuzz method's descriptor: a VA, a VB, a VA[], an int[], an Object, a VI, an int, a long and a double. */
-export const VM_DESC = `(${L(VA)}${L(VB)}[${L(VA)}[I${L(OBJ)}${L(VI)}IJD)V`;
+/** Every fuzz method's arguments: a VA, a VB, a VA[], an int[], an Object, a VI, an int, a long and a double. */
+export const VM_ARGS = `${L(VA)}${L(VB)}[${L(VA)}[I${L(OBJ)}${L(VI)}IJD`;
 /** The locals the arguments take (the long and the double two each). */
 const ARG_LOCALS = 11;
 const ARG_TYPES: readonly T[] = [L(VA), L(VB), `[${L(VA)}`, '[I', L(OBJ), L(VI), 'I', 'J', 'T2', 'D', 'T2'];
@@ -72,10 +73,15 @@ type T = string;
 const isRef = (t: T): boolean => t === 'N' || t.startsWith('L') || t.startsWith('[');
 const wide2 = (t: T): boolean => t === 'J' || t === 'D';
 const SUPER: Readonly<Record<string, string>> = { [L(VB)]: L(VA), [L(VA)]: L(OBJ), [L(VC)]: L(OBJ), [L(VE)]: L('java/lang/RuntimeException'), [L('java/lang/RuntimeException')]: L('java/lang/Throwable'), [L('java/lang/Throwable')]: L(OBJ), [`[${L(VB)}`]: `[${L(VA)}`, [`[${L(VA)}`]: `[${L(OBJ)}`, [`[${L(OBJ)}`]: L(OBJ), ['[I']: L(OBJ), [L('java/lang/String')]: L(OBJ) };
-/** Whether a value of `from` may be used as `to`, as the generator knows the classes (an interface takes any reference). */
+/**
+ * Whether a value of `from` may be used as `to`, as the generator knows the classes: an interface takes any object of
+ * a class, and an array only where every array is one (never VI; the verifier takes an array of ints for any
+ * interface, which the generator does not rely on).
+ */
 function fits(from: T, to: T): boolean {
   if (!isRef(from) || !isRef(to)) return from === to;
-  if (from === 'N' || to === L(OBJ) || to === L(VI)) return true;
+  if (from === 'N' || to === L(OBJ)) return true;
+  if (to === L(VI)) return !from.startsWith('[');
   for (let t: string | undefined = from; t !== undefined; t = SUPER[t]) if (t === to) return true;
   return false;
 }
@@ -147,12 +153,61 @@ function layout(items: readonly Item[]): { code: (number | { c: Const } | { c1: 
 export type Feature =
   | 'ref-classes' | 'interface' | 'ref-array' | 'int-array' | 'field' | 'static' | 'invokevirtual' | 'invokespecial'
   | 'invokestatic' | 'invokeinterface' | 'native' | 'handler' | 'athrow' | 'jsr' | 'wide' | 'long-double' | 'loop'
-  | 'switch' | 'checkcast' | 'monitor' | 'wild';
+  | 'switch' | 'checkcast' | 'monitor' | 'wild' | 'returns-value' | 'merge-wide' | 'uninit-branch' | 'loop-retype'
+  | 'handler-retype';
 
-/** A made method: what assembleClass takes, and what it was made of. */
+/**
+ * A step ill typed by exactly one rule, planted once in an otherwise well-typed method: the verifier must refuse the
+ * method, with one of the reasons NEAR_MISSES gives for it.
+ */
+export type NearMiss =
+  | 'merged-at-arm-class' | 'handler-store-kind' | 'new-split' | 'uninit-to-native' | 'back-edge-retype' | 'areturn-sibling'
+  | 'putfield-sibling' | 'putstatic-sibling' | 'aastore-int-array' | 'invokestatic-arg-sibling' | 'invokevirtual-arg-sibling'
+  | 'receiver-sibling' | 'interface-as-class' | 'long-half' | 'native-sibling' | 'two-news-merged';
+
+/** Each near miss, with the refusal reasons that name the rule it breaks. */
+export const NEAR_MISSES: Readonly<Record<NearMiss, readonly string[]>> = {
+  // a local stored a VB on one arm and a VA on the other, used as a VB after they meet
+  'merged-at-arm-class': ['not-assignable'],
+  // an int local stored with a reference inside a try, read as an int in the handler
+  'handler-store-kind': ['wrong-type'],
+  // new before a branch, used as an object after it with no constructor called
+  'new-split': ['uninitialised'],
+  'uninit-to-native': ['uninitialised'],
+  // a new on each arm, the two met in one stack slot (which no type can hold) and a constructor called on what they made
+  'two-news-merged': ['stack-merge'],
+  // a loop whose back edge brings a VA where the loop's head uses a VB
+  'back-edge-retype': ['not-assignable'],
+  // a VA returned from a method that returns a VB
+  'areturn-sibling': ['return-type'],
+  // a VC where a VA or a VB is declared
+  'putfield-sibling': ['not-assignable'],
+  'putstatic-sibling': ['not-assignable'],
+  // aastore into an int[]
+  'aastore-int-array': ['not-assignable', 'wrong-type'],
+  'invokestatic-arg-sibling': ['not-assignable'],
+  'invokevirtual-arg-sibling': ['not-assignable'],
+  'receiver-sibling': ['not-assignable'],
+  // the VI argument used as a VA with no checkcast
+  'interface-as-class': ['not-assignable'],
+  // a long read from its second half, or after an int was stored over its second half
+  'long-half': ['wrong-type'],
+  'native-sibling': ['not-assignable'],
+};
+
+/**
+ * What a method is made as: well typed (the verifier must accept it), `wild` (one step in eight made with no regard
+ * to type), `wild-heavy` (one in three), or well typed but for one near miss (the verifier must refuse it).
+ */
+export type MethodKind = 'typed' | 'wild' | 'wild-heavy' | NearMiss;
+
+/** A made method: what assembleClass takes, what it was made of, and its return type's descriptor. */
 export interface MadeMethod {
   readonly method: AsmMethod;
   readonly features: ReadonlySet<Feature>;
+  readonly ret: string;
+  /** The near miss planted, null for none (it may differ from the one asked for when no free local was left for it). */
+  readonly miss: NearMiss | null;
 }
 
 const LOADS: Readonly<Record<string, number>> = { I: 0x15, J: 0x16, F: 0x17, D: 0x18, A: 0x19 };
@@ -172,12 +227,18 @@ interface State {
 const copy = (s: State): State => ({ stack: [...s.stack], locals: [...s.locals] });
 const slotsOf = (stack: readonly T[]): number => stack.reduce((n, t) => n + (wide2(t) ? 2 : 1), 0);
 
-/**
- * Makes one method named `name`: mostly well typed (the verifier accepts most such methods), with `wild` a share of
- * its instructions made without regard to type.
- */
-export function makeVerifiedMethod(r: (n: number) => number, name: string, wild: boolean): MadeMethod {
+/** The return instructions by the kind of the value returned. */
+const RETURNS: Readonly<Record<string, number>> = { I: 0xac, J: 0xad, F: 0xae, D: 0xaf, A: 0xb0, V: 0xb1 };
+
+/** Makes one method named `name` of the kind `kind`, static, taking VM_ARGS and returning a value of a kind it picks. */
+export function makeVerifiedMethod(r: (n: number) => number, name: string, kind: MethodKind): MadeMethod {
+  const wild = kind === 'wild' || kind === 'wild-heavy';
+  const wildEvery = kind === 'wild-heavy' ? 3 : 8;
+  const miss: NearMiss | null = kind in NEAR_MISSES ? (kind as NearMiss) : null;
+  let planted = miss;
+  const ret: string = miss === 'areturn-sibling' ? L(VB) : r(3) === 0 ? 'V' : ['I', 'J', 'F', 'D', L(VA), L(VB), '[I', L(OBJ)][r(8)]!;
   const features = new Set<Feature>();
+  if (ret !== 'V') features.add('returns-value');
   const items: Item[] = [];
   const handlers: [string, string, string, string | null][] = [];
   const subroutines: (() => void)[] = [];
@@ -189,6 +250,8 @@ export function makeVerifiedMethod(r: (n: number) => number, name: string, wild:
   let maxSlots = 0;
   const label = (): string => `L${labels++}`;
   const s: State = { stack: [], locals: [...ARG_TYPES, ...Array<T>(maxLocals - ARG_LOCALS).fill('T')] };
+  /** While the steps before a near miss are made: no construct, return or throw, so the near miss is reached. */
+  let planting = false;
   /** Stores are held to the local's own type (or one that was unusable) inside a loop or a try. */
   let restricted = 0;
   /** A subroutine's body stores nothing, so that what its callers hold in their locals is what they had. */
@@ -278,6 +341,15 @@ export function makeVerifiedMethod(r: (n: number) => number, name: string, wild:
     push(L(k));
     features.add('ref-classes');
     features.add('invokespecial');
+  };
+  /** Returns from the method: a value of its return type made now, and the return instruction of its kind. */
+  const emitReturn = (): void => {
+    drain();
+    if (ret !== 'V') {
+      pushValue(ret);
+      pop();
+    }
+    emit(RETURNS[ret === 'V' ? 'V' : kindOf(ret)]!);
   };
   /** Empties the stack, a word or two at a time. */
   const drain = (): void => {
@@ -416,7 +488,7 @@ export function makeVerifiedMethod(r: (n: number) => number, name: string, wild:
           emit(0xb6, mref(VA, 'vi', '(I)I'));
           pop(); pop(); push('I');
           features.add('invokevirtual');
-        } else if (k === 2 && t0 !== undefined && isRef(t0)) {
+        } else if (k === 2 && t0 !== undefined && fits(t0, L(VI))) {
           // an interface's receiver is any reference to the verifier; at run time, one that does not implement it
           // throws IncompatibleClassChangeError
           pushValue(L(VA));
@@ -539,21 +611,22 @@ export function makeVerifiedMethod(r: (n: number) => number, name: string, wild:
   /** A run of `n` steps; answers false when it ended in a throw or a return (the next place is reached only by a branch). */
   const block = (n: number, depth: number, inSub: boolean): boolean => {
     for (let k = 0; k < n; k++) {
-      if (wild && r(8) === 0) {
+      if (wild && r(wildEvery) === 0) {
         wildStep();
         continue;
       }
-      if (!inSub && depth < 2 && r(7) === 0) {
+      if (!inSub && depth < 2 && r(kind === 'wild-heavy' ? 14 : 7) === 0 && !planting) {
         if (!construct(depth)) return false;
         continue;
       }
-      if (r(40) === 0 && top() !== undefined && fits(top()!, L(VE))) {
+      if (r(60) === 0 && !planting && top() === undefined) newObject(VE);
+      if (r(40) === 0 && !planting && top() !== undefined && fits(top()!, L(VE))) {
         emit(0xbf);
         features.add('athrow');
         return false;
       }
-      if (!inSub && r(60) === 0) {
-        emit(RETURN);
+      if (!inSub && r(60) === 0 && !planting) {
+        emitReturn();
         return false;
       }
       for (let tries = 0; tries < 4 && !step(); tries++);
@@ -561,10 +634,246 @@ export function makeVerifiedMethod(r: (n: number) => number, name: string, wild:
     return true;
   };
 
-  /** A construct of several blocks: if-else, a switch, a bounded loop, a try with its handler, or a jsr. */
+  /** A local that holds nothing usable, not reserved and not a long's second half; -1 when there is none. */
+  const freeLocal = (but = -1): number => {
+    const found: number[] = [];
+    for (let i = ARG_LOCALS; i < maxLocals; i++) if (i !== but && !reserved.has(i) && s.locals[i] === 'T' && !wide2(s.locals[i - 1]!)) found.push(i);
+    return found.length === 0 ? -1 : pick(found);
+  };
+  /** Stores the top, a reference, into local `x`. */
+  const storeTo = (x: number): void => {
+    const t = pop();
+    emit(...localForm(0x3a, x, 0x4b));
+    s.locals[x] = t;
+  };
+  /** Uses local `x` as a `as` (VA, VB or Object), leaving nothing on the stack. */
+  const useAs = (x: number, as: T): void => {
+    load(x);
+    pop();
+    if (as === L(VB)) emit(0xb4, c(['field', VB, 'bb', L(VB)]));
+    else if (as === L(VA)) emit(0xb4, c(['field', VA, 'i', 'I']));
+    else emit(0xb6, mref(OBJ, 'hashCode', '()I'));
+    emit(0x57);
+    features.add('field');
+  };
+  /** A branch on an int pushed now to `to`, the stack left as it was. */
+  const branchOn = (to: string): void => {
+    pushValue('I');
+    pop();
+    emit({ br: pick([0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e]), to });
+  };
+  /**
+   * A local stored a VB on one path and a VA (or a VC) on the other; after they meet it is used as their merge (VA,
+   * or Object), or, for the near miss, as the VB of the first path.
+   */
+  const mergeWide = (asArm: boolean): boolean => {
+    const x = freeLocal();
+    if (x < 0) return false;
+    const other = asArm ? VA : pick([VA, VC]);
+    const otherwise = label(), end = label();
+    branchOn(otherwise);
+    newObject(VB);
+    storeTo(x);
+    emit({ br: 0xa7, to: end });
+    items.push({ at: otherwise });
+    newObject(other);
+    storeTo(x);
+    items.push({ at: end });
+    const merged = other === VA ? L(VA) : L(OBJ);
+    s.locals[x] = merged;
+    useAs(x, asArm ? L(VB) : merged);
+    return true;
+  };
+  /**
+   * A loop whose local starts as `before` and is stored an `after` in the body: well typed when the head uses it as
+   * their merge (VA before, VB after), the near miss when the head uses a VB that the back edge makes a VA.
+   */
+  const loopRetype = (near: boolean): boolean => {
+    const x = freeLocal();
+    const cnt = freeLocal(x);
+    if (x < 0 || cnt < 0) return false;
+    reserved.add(cnt);
+    const [before, after] = near ? [VB, VA] : [VA, VB];
+    newObject(before);
+    storeTo(x);
+    emit(0x03, ...localForm(0x36, cnt, 0x3b));
+    s.locals[cnt] = 'I';
+    const head = label();
+    items.push({ at: head });
+    useAs(x, L(before));
+    newObject(after);
+    storeTo(x);
+    useAs(x, L(after));
+    if (cnt > 255) emit(0xc4, 0x84, cnt >> 8, cnt & 0xff, 0, 1);
+    else emit(0x84, cnt, 1);
+    emit(...localForm(0x15, cnt, 0x1a), 0x10, 1 + r(3), { br: 0xa1, to: head });
+    return true;
+  };
+  /**
+   * A try that stores into a local the handler reads: well typed when a VA local is stored a VB and the handler uses
+   * it as a VA, the near miss when an int local is stored a reference and the handler reads an int.
+   */
+  const handlerRetype = (near: boolean): boolean => {
+    const x = freeLocal();
+    if (x < 0) return false;
+    if (near) {
+      emit(0x04, ...localForm(0x36, x, 0x3b));
+      s.locals[x] = 'I';
+    } else {
+      newObject(VA);
+      storeTo(x);
+    }
+    const start = label(), end = label(), handler = label(), after = label();
+    items.push({ at: start });
+    newObject(near ? VA : VB);
+    storeTo(x);
+    emit(0x00);
+    if (!near) useAs(x, L(VB));
+    items.push({ at: end });
+    emit({ br: 0xa7, to: after });
+    handlers.push([start, end, handler, null]);
+    features.add('handler');
+    items.push({ at: handler });
+    emit(0x57);
+    if (near) emit(...localForm(0x15, x, 0x1a), 0x57);
+    else useAs(x, L(VA));
+    items.push({ at: after });
+    s.locals[x] = near ? 'T' : L(VA);
+    return true;
+  };
+  /** new, then a branch, then the constructor (or, for the near miss, a use with none called). */
+  const uninitBranch = (near: boolean): void => {
+    const k = pick([VA, VB]);
+    emit(0xbb, cls(k));
+    push('U');
+    if (!near) (emit(0x59), push('U'));
+    const l = label();
+    branchOn(l);
+    emit(0x00);
+    items.push({ at: l });
+    if (near) {
+      emit(0xb4, c(['field', VA, 'i', 'I']));
+      pop();
+      push('I');
+    } else {
+      emit(0xb7, mref(k, '<init>', '()V'));
+      pop();
+      pop();
+      push(L(k));
+      features.add('invokespecial');
+    }
+  };
+
+  /** The near miss of this method, planted once at the top level; false when it could not be made here. */
+  const plant = (m: NearMiss): boolean => {
+    drain();
+    switch (m) {
+      case 'merged-at-arm-class': return mergeWide(true);
+      case 'handler-store-kind': return handlerRetype(true);
+      case 'back-edge-retype': return loopRetype(true);
+      case 'new-split': uninitBranch(true); return true;
+      case 'two-news-merged': {
+        const otherwise = label(), end = label();
+        branchOn(otherwise);
+        emit(0xbb, cls(VA), { br: 0xa7, to: end });
+        items.push({ at: otherwise });
+        emit(0xbb, cls(VA));
+        items.push({ at: end });
+        emit(0x59, 0xb7, mref(VA, '<init>', '()V'));
+        push(L(VA));
+        return true;
+      }
+      case 'uninit-to-native':
+        emit(0xbb, cls(VA), 0xb8, mref(VN, 'readA', `(${L(VA)})I`));
+        push('I');
+        return true;
+      case 'areturn-sibling': {
+        const l = label();
+        branchOn(l);
+        newObject(VA);
+        emit(0xb0);
+        pop();
+        items.push({ at: l });
+        return true;
+      }
+      case 'putfield-sibling': {
+        pushValue(L(VA));
+        newObject(VC);
+        emit(0xb5, c(['field', VA, ...pick([['a', L(VA)], ['b', L(VB)]] as const)]));
+        pop();
+        pop();
+        return true;
+      }
+      case 'putstatic-sibling':
+        newObject(VC);
+        emit(0xb3, c(['field', VA, 'sa', L(VA)]));
+        pop();
+        return true;
+      case 'aastore-int-array':
+        pushValue('[I');
+        emit(0x03);
+        newObject(VA);
+        emit(0x53);
+        pop();
+        pop();
+        return true;
+      case 'invokestatic-arg-sibling':
+        newObject(VC);
+        emit(0xb8, mref(VA, 'sa', `(${L(VA)})${L(VA)}`));
+        pop();
+        push(L(VA));
+        return true;
+      case 'invokevirtual-arg-sibling':
+        pushValue(L(VA));
+        newObject(VC);
+        emit(0xb6, mref(VA, 'va', `(${L(VA)})${L(VA)}`));
+        pop();
+        pop();
+        push(L(VA));
+        return true;
+      case 'receiver-sibling':
+        newObject(VC);
+        emit(0x04, 0xb6, mref(VA, 'vi', '(I)I'));
+        pop();
+        push('I');
+        return true;
+      case 'interface-as-class':
+        emit(0x19, 5, 0xb4, c(['field', VA, 'i', 'I']));
+        push('I');
+        return true;
+      case 'long-half': {
+        const x = freeLocal();
+        if (x < 0 || x + 1 >= maxLocals || s.locals[x + 1] !== 'T' || reserved.has(x + 1)) return false;
+        emit(0x09, ...localForm(0x37, x, 0x3f));
+        // the long read from its second half (where a third local is there to read), or over an int stored there
+        if (x + 2 < maxLocals && r(2) === 0) emit(...localForm(0x16, x + 1, 0x1e));
+        else emit(0x03, ...localForm(0x36, x + 1, 0x3b), ...localForm(0x16, x, 0x1e));
+        s.locals[x] = 'T';
+        push('J');
+        return true;
+      }
+      case 'native-sibling':
+        newObject(VC);
+        emit(0xb8, mref(VN, 'readA', `(${L(VA)})I`));
+        pop();
+        push('I');
+        return true;
+    }
+  };
+
+  /** A construct of several blocks: if-else, a switch, a bounded loop, a try with its handler, a jsr, or a shape of the typed rules. */
   const construct = (depth: number): boolean => {
     drain();
-    const kind = r(5);
+    const kind = r(9);
+    if (kind >= 5) {
+      // shapes the rules type by merging: a merge used at the wider type, an object not yet initialised across a
+      // branch, a store that changes a local's class in a loop and under a handler
+      if (kind === 5 && mergeWide(false)) features.add('merge-wide');
+      else if (kind === 6) (uninitBranch(false), features.add('uninit-branch'));
+      else if (kind === 7 && loopRetype(false)) features.add('loop-retype');
+      else if (kind === 8 && handlerRetype(false)) features.add('handler-retype');
+      return true;
+    }
     if (kind === 0 || kind === 1) {
       // if-else, or a switch
       const sw = kind === 1;
@@ -701,17 +1010,29 @@ export function makeVerifiedMethod(r: (n: number) => number, name: string, wild:
     return true;
   };
 
-  block(6 + r(30), 0, false);
-  emit(RETURN);
+  if (miss !== null) {
+    // plain steps first (no construct, return or throw, so the near miss is reached), then the near miss, then the rest
+    planting = true;
+    block(r(8), 0, false);
+    planting = false;
+    if (!plant(miss)) {
+      // no free local for it here: one that needs none
+      planted = 'interface-as-class';
+      plant(planted);
+    }
+  }
+  if (block(6 + r(30), 0, false)) emitReturn();
   noStores = true;
   for (const sub of subroutines) sub();
   const { code, at } = layout(items);
   const maxStack = wild && r(10) === 0 ? Math.max(0, maxSlots - 1) : maxSlots + 2;
   return {
     method: {
-      name, desc: VM_DESC, access: 0x0009, code, maxStack, maxLocals,
+      name, desc: `(${VM_ARGS})${ret}`, access: 0x0009, code, maxStack, maxLocals,
       handlers: handlers.map(([a, b, h, t]) => [at.get(a)!, at.get(b)!, at.get(h)!, t] as const),
     },
     features,
+    ret,
+    miss: planted,
   };
 }

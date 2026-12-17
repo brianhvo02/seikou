@@ -218,6 +218,8 @@ const newObject: Item[] = [NEW, C(['class', OBJ]), DUP, INVOKESPECIAL, objInit];
 const hashCode = C(['method', OBJ, 'hashCode', '()I']);
 const length = C(['method', STR, 'length', '()I']);
 const str = (s: string): Item[] => [LDC_W, C(['string', s])];
+/** An Integer: a live object of a class that is not a String. */
+const boxed: Item[] = [ICONST_1, INVOKESTATIC, C(['method', 'java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;'])];
 /** A constructor that only calls Object's. */
 const plainInit: Method = { name: '<init>', desc: '()V', access: ACC_PUBLIC, code: [ALOAD_0, INVOKESPECIAL, objInit, RETURN] };
 const initOf = (superName: string): Method => ({ name: '<init>', desc: '()V', access: ACC_PUBLIC, code: [ALOAD_0, INVOKESPECIAL, C(['method', superName, '<init>', '()V']), RETURN] });
@@ -313,6 +315,11 @@ function cases(): CaseSpec[] {
     add(one(id, 'types', 47, '()V', [...str('s'), ICONST_1, PUTFIELD, C(['field', self(id), 'v', 'I']), RETURN], { opts: { instanceFields: [['v', 'I']] } }));
   }
   {
+    const id = 'wrong-class-putfield-value';
+    add(one(id, 'types', 45, '()V', [NEW, C(['class', self(id)]), DUP, INVOKESPECIAL, C(['method', self(id), '<init>', '()V']), ...str('s'), PUTFIELD, C(['field', self(id), 'n', 'Ljava/lang/Integer;']), RETURN],
+      { methods: [plainInit], opts: { instanceFields: [['n', 'Ljava/lang/Integer;']] } }));
+  }
+  {
     const id = 'wrong-class-putstatic';
     add(one(id, 'types', 49, '()V', [...str('s'), PUTSTATIC, C(['field', self(id), 'n', 'Ljava/lang/Integer;']), RETURN], { staticFields: [['n', 'Ljava/lang/Integer;']] }));
   }
@@ -383,6 +390,12 @@ function cases(): CaseSpec[] {
     one('invokeinterface-int-receiver', 'types', 47, '()V', [ICONST_1, INVOKEINTERFACE, C(['imethod', 'java/lang/Runnable', 'run', '()V']), 1, 0, RETURN]),
     one('invokeinterface-int-argument', 'types', 49, '()I', [ACONST_NULL, ICONST_1, INVOKEINTERFACE, C(['imethod', 'java/lang/Comparable', 'compareTo', '(Ljava/lang/Object;)I']), 2, 0, IRETURN]),
     one('invokespecial-int-receiver', 'types', 45, '()V', [ICONST_1, INVOKESPECIAL, objInit, RETURN]),
+    // a live object of another class where a class is declared, at each place a value's class is checked
+    one('invokevirtual-wrong-class-argument', 'types', 47, '()Ljava/lang/String;', [...str('s'), ...boxed, INVOKEVIRTUAL, C(['method', STR, 'concat', '(Ljava/lang/String;)Ljava/lang/String;']), ARETURN]),
+    one('invokestatic-wrong-class-argument', 'types', 49, '()I', [...boxed, INVOKESTATIC, C(['method', 'java/lang/Integer', 'parseInt', '(Ljava/lang/String;)I']), IRETURN]),
+    one('invokespecial-wrong-class-argument', 'types', 45, '()Ljava/lang/Object;', [NEW, C(['class', 'java/lang/StringBuilder']), DUP, ...boxed, INVOKESPECIAL, C(['method', 'java/lang/StringBuilder', '<init>', '(Ljava/lang/String;)V']), ARETURN]),
+    one('invokeinterface-wrong-class-argument', 'types', 47, '()Ljava/lang/Object;', [ACONST_NULL, ...boxed, INVOKEINTERFACE, C(['imethod', 'java/util/List', 'toArray', '([Ljava/lang/Object;)[Ljava/lang/Object;']), 2, 0, ARETURN]),
+    one('interface-used-as-class', 'types', 49, '()I', [INVOKESTATIC, C(['method', 'java/util/Collections', 'emptyList', '()Ljava/util/List;']), INVOKEVIRTUAL, C(['method', 'java/util/ArrayList', 'size', '()I']), IRETURN]),
     // new and arrays
     one('newarray-float-count', 'types', 47, '()Ljava/lang/Object;', [FCONST_1, NEWARRAY, T_INT, ARETURN]),
     one('anewarray-reference-count', 'types', 49, '()Ljava/lang/Object;', [ACONST_NULL, ANEWARRAY, C(['class', OBJ]), ARETURN]),

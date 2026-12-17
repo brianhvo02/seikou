@@ -178,7 +178,7 @@ describe('the verifier corpus', () => {
       console.log(`verify-corpus: ${compared.length} cases compared (HotSpot / ours): ${JSON.stringify(counts)}`);
       expect(disagreements).toEqual([]);
       expect(compared.length).toBe(cases.length - cases.filter((c) => LATER.includes(c.family)).length + CLASS_NAMES.length);
-      expect(compared.length).toBe(467);
+      expect(compared.length).toBe(473);
       expect(compared.filter((c) => hotspot[c.id] === 'java.lang.LinkageError').map((c) => c.id).sort()).toEqual(Object.keys(LATER_PASS).sort());
     });
 

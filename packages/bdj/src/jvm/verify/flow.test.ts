@@ -78,7 +78,7 @@ const ILOAD_0 = 0x1a, ILOAD_1 = 0x1b, LLOAD_0 = 0x1e, ALOAD_0 = 0x2a, ALOAD_1 = 
 const ISTORE_0 = 0x3b, ISTORE_1 = 0x3c, LSTORE_0 = 0x3f, ASTORE_0 = 0x4b, ASTORE_1 = 0x4c, AASTORE = 0x53;
 const POP = 0x57, POP2 = 0x58, DUP = 0x59, DUP_X1 = 0x5a, DUP2 = 0x5c, SWAP = 0x5f, IADD = 0x60;
 const IFEQ = 0x99, GOTO = 0xa7, JSR = 0xa8, RET = 0xa9, IRETURN = 0xac, ARETURN = 0xb0, RETURN = 0xb1;
-const GETFIELD = 0xb4, PUTFIELD = 0xb5, INVOKEVIRTUAL = 0xb6, INVOKESPECIAL = 0xb7, INVOKESTATIC = 0xb8, INVOKEINTERFACE = 0xb9;
+const PUTSTATIC = 0xb3, GETFIELD = 0xb4, PUTFIELD = 0xb5, INVOKEVIRTUAL = 0xb6, INVOKESPECIAL = 0xb7, INVOKESTATIC = 0xb8, INVOKEINTERFACE = 0xb9;
 const NEW = 0xbb, NEWARRAY = 0xbc, ANEWARRAY = 0xbd, ARRAYLENGTH = 0xbe, ATHROW = 0xbf, CHECKCAST = 0xc0, MONITORENTER = 0xc2;
 const str: Code = [LDC_W, C(['string', 's'])];
 const nullOf = (n: string): Code => [ACONST_NULL, CHECKCAST, cls(n)];
@@ -139,6 +139,32 @@ describe('verifyCode: one accepted and one refused method for each reason', () =
     expect(accepted(verify([...str, INVOKEINTERFACE, C(['imethod', 'p/Runnable', 'run', '()V']), 1, 0, RETURN]))).toBe(true);
     expect(accepted(verify([...str, INVOKESTATIC, C(['method', 'p/Me', 'take', '(Lp/Runnable;)V']), RETURN]))).toBe(true);
     expect(refused(verify([...nullOf('p/Runnable'), INVOKEVIRTUAL, intValue, POP, RETURN]))).toEqual({ reason: 'not-assignable', pc: 4 });
+  });
+
+  it('not-assignable: a value of a sibling class where a class is declared, at each place a value is stored, passed or returned', () => {
+    // p/Long and p/Integer are both Numbers; p/Small is an Integer
+    const wrong = nullOf('p/Long');
+    const right = nullOf('p/Small');
+    const putfield = (v: Code): Code => [...nullOf('p/Me'), ...v, PUTFIELD, C(['field', 'p/Me', 'n', 'Lp/Integer;']), RETURN];
+    const putstatic = (v: Code): Code => [...v, PUTSTATIC, C(['field', 'p/Me', 's', 'Lp/Integer;']), RETURN];
+    const virtualArg = (v: Code): Code => [...nullOf('p/Me'), ...v, INVOKEVIRTUAL, C(['method', 'p/Me', 'give', '(Lp/Integer;)V']), RETURN];
+    const specialArg = (v: Code): Code => [NEW, cls('p/Me'), DUP, ...v, INVOKESPECIAL, C(['method', 'p/Me', '<init>', '(Lp/Integer;)V']), POP, RETURN];
+    const staticArg = (v: Code): Code => [...v, INVOKESTATIC, C(['method', 'p/Me', 'take', '(Lp/Integer;)V']), RETURN];
+    const interfaceArg = (v: Code): Code => [...nullOf('p/Runnable'), ...v, INVOKEINTERFACE, C(['imethod', 'p/Runnable', 'take', '(Lp/Integer;)V']), 2, 0, RETURN];
+    const receiver = (v: Code): Code => [...v, INVOKEVIRTUAL, C(['method', 'p/Integer', 'peek', '()V']), RETURN];
+    const getfield = (v: Code): Code => [...v, GETFIELD, C(['field', 'p/Integer', 'v', 'I']), POP, RETURN];
+    for (const [name, make, pc] of [
+      ['putfield', putfield, 8], ['putstatic', putstatic, 4], ['invokevirtual', virtualArg, 8], ['invokespecial', specialArg, 8],
+      ['invokestatic', staticArg, 4], ['invokeinterface', interfaceArg, 8], ['a receiver', receiver, 4], ['getfield', getfield, 4],
+    ] as const) {
+      expect(refused(verify(make(wrong))), name).toEqual({ reason: 'not-assignable', pc });
+      expect(accepted(verify(make(right))), name).toBe(true);
+    }
+    expect(refused(verify([...wrong, ARETURN], { desc: '()Lp/Integer;' }))).toEqual({ reason: 'return-type', pc: 4 });
+    expect(accepted(verify([...right, ARETURN], { desc: '()Lp/Integer;' }))).toBe(true);
+    // an interface-typed value used as a class needs a checkcast first
+    expect(refused(verify(receiver(nullOf('p/Runnable'))))).toEqual({ reason: 'not-assignable', pc: 4 });
+    expect(accepted(verify([...nullOf('p/Runnable'), CHECKCAST, cls('p/Integer'), INVOKEVIRTUAL, C(['method', 'p/Integer', 'peek', '()V']), RETURN]))).toBe(true);
   });
 
   it('uninitialised: an object used before its constructor ran, or initialised twice', () => {

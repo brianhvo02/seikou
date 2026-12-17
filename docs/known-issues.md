@@ -1200,6 +1200,10 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
       it is logged, and the next open meets the same condition again if it persists.
   - **A disc without a disc ID** keys its BUDA scope by a fingerprint of its BDMV file list (ruling R15), so a
     re-ripped copy with other files starts with an empty BUDA scope.
+- **A resolution failure in an `invokedynamic` bootstrap's arguments is thrown as it is**, not wrapped in
+  BootstrapMethodError as JVMS 6.5 says, in every verify mode (it was so before the bytecode verifier too). No disc in
+  the library has `invokedynamic`; only the class library's own code reaches it. Left open: no case needs the
+  wrapping yet.
 
 ## Audio
 

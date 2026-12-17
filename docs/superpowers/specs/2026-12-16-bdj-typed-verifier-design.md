@@ -1649,7 +1649,7 @@ On 2026-12-16.
 
 **Reproductions and fuzz properties** (2026-12-17).
 
-- `tests/bdj/verify-reproductions.test.ts`: thirteen faults, each the method of a class from a disc-like class loader
+- `tests/bdj/verify-reproductions.test.ts`: nineteen faults, each the method of a class from a disc-like class loader
   (the class library's side, a class with an invariant its constructor sets and a native reading it, as test
   stand-ins), run under `off` and `on` in the TypeScript interpreter and on the C loop. Under `on` every one ends in
   VerifyError with the offending method's first-instruction counter at 0 and the native never called, each counted
@@ -1661,32 +1661,66 @@ On 2026-12-16.
   | The same stored by putfield, putstatic | the same, read back from the field | `wrong-type` |
   | The same stored by aastore | ArrayStoreException (the run-time store check) | `wrong-type` |
   | A long stored through an int over a thread record | TypeScript: the long lands in the Thread's slot; under stress the heap check ends the JVM; C loop: the return value is read from the moved values area and lost | `wrong-type` |
-  | A String as getfield's receiver | the char[] reference read as the int | `not-assignable` |
-  | A String as a final method's receiver | `String.length()` runs from the same vtable slot | `not-assignable` |
-  | An int[] as aaload's array | the native is handed the String whose address the element holds | `not-assignable` |
-  | athrow of a String | the String is thrown | `not-assignable` |
+  | A parameter of static type Object (a live String) as getfield's receiver | the char[] reference read as the int | `not-assignable` |
+  | The same as a final method's receiver | `String.length()` runs from the same vtable slot | `not-assignable` |
+  | A parameter of static type Object (a live int[]) as aaload's array | the native is handed the String whose address the element holds | `not-assignable` |
+  | A parameter of static type Object (a live String) thrown by athrow | the String is thrown | `not-assignable` |
+  | A parameter of static type z/Other, a sibling of Box, handed to the native | the native is handed the Other and reads its second field as Box's invariant | `not-assignable` |
+  | The same stored by putfield, putstatic | the same, read back from the field | `not-assignable` |
+  | The same returned by areturn from a method that returns a Box | the same, in the caller | `return-type` |
+  | The same as getfield's receiver | Other's first field read as Box's | `not-assignable` |
+  | The same as a final method of Box's receiver | TypeScript: a JS error out of the interpreter, counter 1; C loop: VerifyError from its receiver check, counter 1 | `not-assignable` |
   | ret through an int | VerifyError from the run-time ret check, counter 1, in both interpreters | `return-address` |
   | An object before its constructor | the native is handed a Box whose invariant is unset | `uninitialised` |
   | A constructor with no super() | the same, the subclass's constructor having run | `constructor` |
   | ireturn from a method returning a Box | TypeScript: the native is handed a String; C loop: VerifyError from its return check, counter 1 | `return-kind` |
 
-  Nothing else differs between `off` and the commits before the verifier: no case showed otherwise.
+  The `off` halves were run at the commit before the verifier's first task (the test's stand-ins defined through
+  that commit's `define` into the boot loader, as `defineLibraryClass` now does): every case but one ends there as
+  it does now, in both interpreters. The one is `ret` through an int in the TypeScript interpreter, a JS error
+  (`Invalid array length`) there and VerifyError now: the `ret` change recorded above. The handler search's
+  by-name match, the other, changes nothing under `off`.
 - `tests/bdj/verify-fuzz.test.ts`, with the generator in `tests/helpers/verified-methods.ts`: 20,000 seeded methods
-  over a world of stand-in classes (two classes, a subclass, an interface and an exception; reference and int
-  arrays; instance and static fields of each kind; every invoke kind; natives that read through the reference they
-  are handed; handlers; bounded loops; switches; `jsr`/`ret` in version 49 classes; wide forms; longs and doubles),
-  one in five with instructions chosen with no regard to type. 13,732 accepted (68.7%; 495 of the 4,000 wild ones),
-  every accepted one run in both interpreters: no reference reachable from the arguments or the world's statics was
-  other than null or a live object of its declared class, every native was handed only such references, and no
-  bystander changed. Every refused method ended in VerifyError without running. 1.7 s in TypeScript, 1.8 s on the C
-  loop; under `BDJ_GC_STRESS=1` 3.2 s and 24.5 s, so the full count runs by default. With the verifier off, the
-  same check over 2,000 methods finds forged references at natives and in arguments, and JS errors out of the
-  interpreter, so it does see what it is there to see.
+  over a world of stand-in classes (two classes, a subclass, a sibling, an interface and an exception; reference and
+  int arrays; instance and static fields of each kind; every invoke kind; natives that read through the reference
+  they are handed; handlers; bounded loops; switches; `jsr`/`ret` in version 49 classes; wide forms; longs and
+  doubles; returns of every kind). Seven in ten are well typed, built to use what a weak verifier would get wrong:
+  a local stored different classes on two arms and used at their merge, an uninitialised object alive across a
+  branch, a local stored another type in a loop's body and under a handler. Two in ten are near misses, ill typed
+  by exactly one rule, the sixteen kinds taken in turn (`NEAR_MISSES`, each with the reasons that name its rule):
+  the merge used as one arm's class, a handler reading a local stored another kind inside its range, an
+  uninitialised object used across a branch or handed to a native, two `new`s met in one stack slot, a back edge
+  bringing another class to a loop's head, `areturn`, `putfield`, `putstatic`, `invokestatic` and `invokevirtual`
+  arguments, a receiver and a native's argument of a sibling class, `aastore` into an `int[]`, the interface used as
+  a class, a long read from its second half. One in ten has instructions chosen with no regard to type (one step in
+  eight), and a second run of 12,000 more of those (one step in three) looks for accepted methods that hold one.
+- Figures (seed 385472): 14,311 accepted of 20,000 (71.6%): every one of the 14,000 well-typed methods, 311 of the
+  2,000 wild ones (70 holding a wild step), none of the 4,000 near misses (each kind 219 to 281, all refused for
+  their rule). Each refused method ended in VerifyError with no native called. Every accepted method ran twice in
+  both interpreters. The first run checks that no reference reachable from the arguments, the world's statics or
+  the value returned is anything but null or a live object of its declared class (an interface's slot: any live
+  object of a class), and that every native was handed only such references. The second run hashes every object of
+  the heap with a class (and every class's statics) not reachable from the arguments, before the call and after it,
+  after a collection, holding them across it: 46.3 million compared, none changed; and each slot of the 69,560
+  objects the calls made holds null or a live object of its declared class. The wild-heavy run: 621 accepted of
+  12,000, 233 holding a wild step. Times: TypeScript 57 s and 2.6 s, C loop 119 s and 3.8 s; under
+  `BDJ_GC_STRESS=1` 60 s and 2.8 s, 146 s and 4.7 s. Asserted: every well-typed method accepted, every near miss
+  refused (at least 100 of each kind), at least 50 accepted methods with each feature, more than a hundred objects
+  compared per method, at least 100 accepted wild-heavy methods holding a wild step. Internal tables (objects with
+  no class) are not hashed: they are the JVM's own, changed by any call.
+- Each check was shown to catch what it is for: with the verifier weakened in one place at a time (the merge of two
+  classes taken as the first; two uninitialised objects merged as the first; no class check on `putfield`'s value,
+  on `areturn`'s, or on any typed pop; a handler that misses the stores after its first merge), the fuzz goes red
+  under each, and the unit, corpus and reproduction tests under the ones they cover.
+- With the verifier off, the same check over wild methods finds forged references at natives and in slots, and JS
+  errors out of the interpreter, until the heap itself is broken (about 60 methods in): it does see what it is
+  there to see.
 - Byte flips: 2,000 seeded flips of one byte in the classes of `tests/bdj/conformance.jar`, half of them inside a
-  method's code. 1,470 classes parsed, 526 ended in ClassFormatError and 4 in UnsupportedClassVersionError; verifyCode
-  gave a verdict for each of the 3,894 methods of the parsed classes (2,783 accepted, 1,111 refused), the slowest in
-  2.3 ms; each parsed class defined by a class loader of its own ended in a class (913), NoClassDefFoundError (546)
-  or ClassFormatError (11), never a JS error.
+  method's code. 1,526 classes parsed, 471 ended in ClassFormatError and 3 in UnsupportedClassVersionError; verifyCode
+  gave a verdict for each of the 3,981 methods of the parsed classes (2,859 accepted, 1,122 refused), the slowest in
+  4 ms. In each interpreter, each parsed class defined by a class loader of its own ended in a class (958),
+  NoClassDefFoundError (554) or ClassFormatError (14); a static method of each class that defined was called with
+  default arguments, in 200 ms at most: 85 returned, 407 threw, 466 classes had none; never a JS error.
 - Every committed fixture disc the BD-J replays open (`disc-bdj`, `disc-bdj-mixed`, `disc-bdj-menu`, `disc-bdj-store` and
   `disc-bdj-background`) has `verifyStats().refused` 0 and at least one method verified, under the default `count` and
   under `on` (`expectNothingRefused` in `tests/bdj/replay-player.ts`).
@@ -1697,5 +1731,5 @@ On 2026-12-16.
   states `off`; the halt test's class is a `java/lang` stand-in, as the class library's own path to halt is.
 - Loading constraints recorded for a method handle constant, a field handle constant and a bootstrap method's
   static argument are tested (`constraints.test.ts`) against JVMS 5.3.4: the corpus cannot express them, its cases
-  running in one loader. A resolution failure in an `invokedynamic` bootstrap's arguments is thrown as it is, not
-  wrapped in BootstrapMethodError as JVMS 6.5 says, in every mode, as before the verifier.
+  running in one loader. (A resolution failure in an `invokedynamic` bootstrap's arguments, met on the way, is in
+  `docs/known-issues.md`.)
