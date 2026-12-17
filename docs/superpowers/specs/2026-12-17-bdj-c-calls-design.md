@@ -1,6 +1,6 @@
 # BD-J: calls the C loop serves itself
 
-Status: design, awaiting the owner's approval.
+Status: design approved by the owner on 2026-12-17; plan in `docs/superpowers/plans/2026-12-17-bdj-c-calls.md`.
 
 ## 1. Why
 
