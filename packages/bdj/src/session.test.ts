@@ -13,6 +13,7 @@ import { createGraphicsPlane } from './graphics-plane';
 import { createRegisterBuffer } from './shared-registers';
 import { StatusBlockReader, StatusBlockWriter, createStatusBlock } from './status-block';
 import type { StorageLoss } from './store/bdj-store';
+import type { BdjRefusalKind } from '@seikou/engine/bdj-types';
 import type { BdjCallName, BdjWireValue, FromBdj, ToBdj } from './worker-protocol';
 
 const file = (rel: string): Uint8Array => new Uint8Array(readFileSync(fileURLToPath(new URL(rel, import.meta.url))));
@@ -83,7 +84,7 @@ afterEach(() => {
   for (const s of sessions.splice(0)) s.stop();
 });
 
-function session(worker: WorkerLike, answer: (c: Call) => number | string = (c) => GOLDEN_RETURNS[c.name] ?? 0, time45 = 0n, extra: { readonly hidden?: boolean; readonly onStorageLost?: (reason: StorageLoss) => void } = {}): Harness {
+function session(worker: WorkerLike, answer: (c: Call) => number | string = (c) => GOLDEN_RETURNS[c.name] ?? 0, time45 = 0n, extra: { readonly hidden?: boolean; readonly onStorageLost?: (reason: StorageLoss) => void; readonly onVerifyRefused?: (kind: BdjRefusalKind, reason: string) => void } = {}): Harness {
   const calls: Call[] = [];
   const failures: [BdjFailureCode, string][] = [];
   const logs: string[] = [];
@@ -471,6 +472,22 @@ describe('BdjSession rules', () => {
     h.session.setHidden(false);
     h.session.setHidden(false); // no change: nothing more
     expect(f.sent.map((m) => m.type)).toEqual(['boot', 'flush']);
+  });
+
+  it("passes the worker's verifyRefused on (the bdj-verify notice), and nothing of it once stopped", async () => {
+    const f = fakeWorker();
+    const refused: [string, string][] = [];
+    const h = session(f.worker, undefined, 0n, { onVerifyRefused: (kind, reason) => void refused.push([kind, reason]) });
+    void h.session.boot(DISC, 0, null, CLASSES);
+    f.emit({ type: 'booted', bootMs: 1 });
+    f.emit({ type: 'verifyRefused', kind: 'access', reason: 'package-access' });
+    expect(refused).toEqual([['access', 'package-access']]);
+    const stopped = h.session.stop();
+    f.emit({ type: 'verifyRefused', kind: 'final', reason: 'final-method' });
+    f.emit({ type: 'stopped' });
+    await stopped;
+    f.emit({ type: 'verifyRefused', kind: 'final', reason: 'final-method' });
+    expect(refused).toEqual([['access', 'package-access']]);
   });
 
   it("passes the worker's storageLost on (the bdj-storage notice, ruling R32), and nothing of it once stopped", async () => {

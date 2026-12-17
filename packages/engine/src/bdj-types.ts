@@ -179,6 +179,9 @@ export interface JvmMemoryStats {
 /** What went wrong when BD-J failed: a class the library lacks, a native method missing, a class that failed verification, or an error in the JVM itself. */
 export type BdjErrorCode = 'class-not-found' | 'unsatisfied-link' | 'verify' | 'internal';
 
+/** The kind of rule a BD-J disc's Java code broke and was refused for (the JVM's `Refusal.kind`). */
+export type BdjRefusalKind = 'verify' | 'access' | 'class-change' | 'loading-constraint' | 'final';
+
 /**
  * Why a BD-J session's saved data won't last (the viewer gets the `bdj-storage` notice, once per disc open): a scope kept in memory
  * only, with no copy anywhere (`memory-only`); a write refused for room, by a scope's 16 MB, the NAS's 507 or the VFS's
@@ -299,6 +302,12 @@ export type FromBdj =
    * engine shows the viewer its `bdj-storage` notice.
    */
   | { readonly type: 'storageLost'; readonly reason: StorageLoss }
+  /**
+   * The disc's Java code broke a safety rule and was refused (the JVM under `verify: 'on'`): sent once per session, at the
+   * first refusal, and never after a stop or a failure. `reason` is a fixed code, never a name from the disc. The engine
+   * shows the viewer its `bdj-verify` notice.
+   */
+  | { readonly type: 'verifyRefused'; readonly kind: BdjRefusalKind; readonly reason: string }
   /** The answer to `stop`: the worker can be terminated. */
   | { readonly type: 'stopped' };
 
@@ -456,6 +465,11 @@ export interface BdjSessionDeps {
    * called once the session has stopped.
    */
   readonly onStorageLost?: (reason: StorageLoss) => void;
+  /**
+   * The disc's Java code was refused for breaking a safety rule (the worker's `verifyRefused`): the player shows the
+   * `bdj-verify` notice. Never called once the session has stopped.
+   */
+  readonly onVerifyRefused?: (kind: BdjRefusalKind, reason: string) => void;
   /** The worker's NAS reads got a 401: a fresh token is wanted (setToken delivers it). */
   readonly onTokenNeeded?: () => void;
   /** A monotonic clock in milliseconds (performance.now), for durations. */

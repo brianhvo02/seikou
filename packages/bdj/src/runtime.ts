@@ -39,7 +39,7 @@ import type { JObject, JValue } from './jvm/values';
 import { Vfs, type VfsChange } from './jvm/vfs';
 import { DESKTOP_HEAP, type HeapSizes } from './jvm/store';
 import { ZipArchive } from './jvm/zip';
-import type { ClassLibrarySource, BdjMemoryBudgets } from '@seikou/engine/bdj-types';
+import type { ClassLibrarySource, BdjMemoryBudgets, BdjRefusalKind } from '@seikou/engine/bdj-types';
 export type { ClassLibrarySource, BdjMemoryBudgets } from '@seikou/engine/bdj-types';
 
 /** What a BdjRuntime runs on; in production the BD-J worker gives it (bdj-worker.ts). */
@@ -77,12 +77,17 @@ export interface BdjRuntimeDeps {
    * Tests only: the JVM's heap sizes and collection rate (JvmOptions.heapBytes, collectEvery), over what `memory`
    * gives; the collector's stress runs set them.
    */
-  readonly jvm?: Pick<JvmOptions, 'heapBytes' | 'collectEvery'>;
+  readonly jvm?: Pick<JvmOptions, 'heapBytes' | 'collectEvery' | 'verify'>;
   /**
    * JvmOptions.native: the C module whose memory the heap is on (made for runtimeHeapSizes(memory)), whose instruction
    * loop then runs every Java thread. Without it the TypeScript interpreter runs them.
    */
   readonly native?: NonNullable<JvmOptions['native']>;
+  /**
+   * Told when the JVM refused the disc's code for breaking a safety rule, with the rule's kind and its fixed reason code
+   * (never a name from the disc). Called only when the JVM's `verify` is `'on'`.
+   */
+  readonly onRefused?: (r: { readonly kind: BdjRefusalKind; readonly reason: string }) => void;
 }
 
 /** The heap sizes a runtime with memory budgets `memory` asks its JVM for (JvmOptions.heapBytes). */
@@ -153,6 +158,15 @@ const JVM_PROPERTIES: ReadonlyMap<string, string> = new Map([
   ['javax.accessibility.assistive_technologies', ' '],
 ]);
 
+/**
+ * A refusal's reason as the viewer may see it: the code before any colon (a structure reason carries the checker's text
+ * after one), and nothing that could hold a class, method or file name.
+ */
+function refusalReason(reason: string): string {
+  const code = reason.split(':')[0]!;
+  return /^[a-z0-9-]+$/.test(code) ? code : 'unknown';
+}
+
 const ERROR_CODES: readonly (readonly [string, BdjErrorCode])[] = [
   ['java/lang/NoClassDefFoundError', 'class-not-found'],
   ['java/lang/ClassNotFoundException', 'class-not-found'],
@@ -207,6 +221,9 @@ export class BdjRuntime {
       ...(deps.native ? { native: deps.native } : {}),
       ...deps.jvm,
       warn: (line) => deps.log(line),
+      onRefused: (r) => {
+        if (this.jvm.verify === 'on') deps.onRefused?.({ kind: r.kind, reason: refusalReason(r.reason) });
+      },
       vfs: new Vfs({
         disc: deps.disc,
         discPaths: deps.disc.paths(),

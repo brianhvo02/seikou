@@ -125,7 +125,7 @@ import type { ColourDescription } from '@seikou/bdmv/codecs/param-sets';
 import { ElementCodecQueries, ElementSession } from './element/element-session';
 import type { Mat3 } from '@seikou/ass/transform';
 import type { AssTrack } from '@seikou/ass/types';
-import { BDJ_STORAGE_MESSAGE, ENCODE_FILE, ENCODE_PLAYLIST_ID, HDDVD_MENU_MESSAGE, NO_PICTURE_MESSAGE, VCD_MENU_MESSAGE, type AudioTrack, type EncodeSpec, type BufferRequest, type BdjMemoryTelemetry, type DeinterlaceTelemetry, type ElementPreferenceReason, type EngineCommand, type EngineEvent, type FileData, type MenuKey, type NoticeCode, type PlaceState, type PgTrack, type PlaybackState, type ElementQuery, type ElementQueryTelemetry, type HdrOverlayTelemetry, type ShaderSetData, type StartPoint, type SubtitleChoice, type Telemetry, type VideoDecoderSpeed, type VideoPath } from './protocol';
+import { BDJ_STORAGE_MESSAGE, bdjVerifyMessage, ENCODE_FILE, ENCODE_PLAYLIST_ID, HDDVD_MENU_MESSAGE, NO_PICTURE_MESSAGE, VCD_MENU_MESSAGE, type AudioTrack, type EncodeSpec, type BufferRequest, type BdjMemoryTelemetry, type DeinterlaceTelemetry, type ElementPreferenceReason, type EngineCommand, type EngineEvent, type FileData, type MenuKey, type NoticeCode, type PlaceState, type PgTrack, type PlaybackState, type ElementQuery, type ElementQueryTelemetry, type HdrOverlayTelemetry, type ShaderSetData, type StartPoint, type SubtitleChoice, type Telemetry, type VideoDecoderSpeed, type VideoPath } from './protocol';
 import type { CompositorLike, DrawnPicture, HdrPresenterOptions, TextRendererLike } from './render/compositor';
 import type { HdrOverlayPresenter, HdrPresenterResult } from './render/hdr-presenter';
 import { clampGain } from './render/hdr-overlay';
@@ -917,6 +917,10 @@ export class Player {
   private nasWaiting = false;
   /** The open disc's bdj-storage notice has been sent: once per disc open, whatever BD-J sessions the disc runs. */
   private bdjStorageNotice = false;
+  /** The open disc's bdj-verify notice has been sent: once per disc open, whatever BD-J sessions the disc runs. */
+  private bdjVerifyNotice = false;
+  /** Refusals the BD-J worker has reported since the disc opened (telemetry `bdj.verifyRejected`). */
+  private bdjVerifyRejected = 0;
   /** The open disc's subtitle-memory notice has been sent: once per disc open. */
   private subtitleMemoryNotice = false;
   /** telemetry bdjPlane.hash: the plane and its version at the last telemetry, and the hash of a settled version. */
@@ -1917,6 +1921,8 @@ export class Player {
     this.missingAudioLogged = new Set();
     this.levelAudioAsked = null;
     this.bdjStorageNotice = false;
+    this.bdjVerifyNotice = false;
+    this.bdjVerifyRejected = 0;
     this.subtitleMemoryNotice = false;
     this.stopBdj();
     this.dropEarlyBdj();
@@ -2013,6 +2019,8 @@ export class Player {
       this.missingAudioLogged = new Set();
       this.levelAudioAsked = null;
       this.bdjStorageNotice = false;
+      this.bdjVerifyNotice = false;
+      this.bdjVerifyRejected = 0;
       this.subtitleMemoryNotice = false;
       this.stopBdj();
       this.dropEarlyBdj();
@@ -2971,6 +2979,13 @@ export class Player {
         if (!live() || this.bdjStorageNotice) return;
         this.bdjStorageNotice = true;
         this.notice('bdj-storage', BDJ_STORAGE_MESSAGE);
+      },
+      onVerifyRefused: (_kind, reason) => {
+        if (!live()) return;
+        this.bdjVerifyRejected++;
+        if (this.bdjVerifyNotice) return;
+        this.bdjVerifyNotice = true;
+        this.notice('bdj-verify', bdjVerifyMessage(reason));
       },
       nowMs: () => this.deps.nowMs(),
       setTimer: this.deps.setTimer ?? defaultSetTimer,
@@ -6426,7 +6441,7 @@ export class Player {
         deinterlace: this.deinterlaceTelemetry(s),
         videoDecoder: videoDecoderTelemetry(s?.decoder ?? null),
         videoDecoderFailure: this.videoWasmFailure,
-        bdj: this.bdjStartup ? { ...this.bdjStartup, inputLatencyMs: this.bdjLatency?.stats ?? null } : null,
+        bdj: this.bdjStartup ? { ...this.bdjStartup, inputLatencyMs: this.bdjLatency?.stats ?? null, verifyRejected: this.bdjVerifyRejected } : null,
         ...(this.deps.memoryTelemetry ? { bdjMemory: this.bdjMemory() } : {}),
         bdjPlane: this.bdj ? { flushes: this.bdj.plane.flushCount(), tapsIgnored: this.bdjTapsIgnored, ...(this.deps.planeHashTelemetry ? { hash: this.settledPlaneHash(this.bdj.plane) } : {}) } : null,
       },
