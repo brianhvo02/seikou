@@ -28,10 +28,10 @@ built as below. The self-built ffmpeg (approach C, sections 7 to 10) is recorded
   layer. `provenance: false` keeps the published image a plain manifest, as before. The jobs' existing `packages: write`
   covers the cache; no new secret.
 - The deliberate refresh: `ARG PACKAGES_REFRESHED=2026-12-16` above the `apt-get` line, echoed by it. The layer is
-  rebuilt (with Debian's current packages, security updates included) only when that date is bumped by hand, when the
-  base digest changes, or when the line itself changes. CI never passes the argument. So Debian's ffmpeg updates now
-  arrive when someone bumps the date (a one-line commit, then a release for stable), where before they arrived with
-  every publish. A weekly no-cache build was the alternative; it would hand self-hosters a new 122 MB layer every week
+  rebuilt (with Debian's current packages, security updates included) only when that date is bumped (by a release, which sets it to its
+  day, or by hand), when the base digest changes, or when the line itself changes. CI never passes the argument. So
+  Debian's ffmpeg updates now arrive with each release, or sooner when someone bumps the date, where before they
+  arrived with every publish. A weekly no-cache build was the alternative; it would hand self-hosters a new 122 MB layer every week
   whether anything changed or not.
 - `server/deploy/IMAGE-NOTICE` names the new base, Node's binary and the three removed packages.
 
@@ -114,7 +114,9 @@ minutes on a slow link). `server/deploy/ship-image.sh` now does it:
 - The first real deploy with `ship-image.sh`: only it can confirm the NAS's own Docker, shell and tools (it falls back
   to the whole image if they don't fit, and says so), the speed over the real link, and that the second deploy sends
   about 1 MB.
-- When to bump `PACKAGES_REFRESHED`: on a Debian security update to ffmpeg or the driver that matters to the server.
+- When `PACKAGES_REFRESHED` is bumped (the owner, 2026-12-16): by `npm run release` on every release, to the release's
+  day (`refreshPackages` in `scripts/release-lib.ts`), so nobody has to remember; by hand between releases for a
+  Debian security update to ffmpeg or the driver that cannot wait.
 
 ## 1. Intent
 

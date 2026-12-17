@@ -12,8 +12,9 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 # Nothing that changes per commit (build arguments, labels, copied files) may come before it.
 #
 # PACKAGES_REFRESHED is the deliberate refresh of that layer: the date its Debian packages were last installed fresh.
-# Bump it (and nothing else) to take Debian's security updates to ffmpeg, the driver and their libraries; CI never
-# passes it. A new base digest above refreshes the layer too.
+# A release sets it to its day (scripts/release.ts), so each release takes Debian's security updates to ffmpeg, the
+# driver and their libraries; bump it by hand for an update that cannot wait. CI never passes it. A new base digest
+# above refreshes the layer too.
 ARG PACKAGES_REFRESHED=2026-12-16
 
 # The quality levels' encoder (server/src/levels/), from Debian 13's own packages (see deploy/IMAGE-NOTICE): ffmpeg

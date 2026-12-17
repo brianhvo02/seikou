@@ -203,7 +203,7 @@ docker compose pull && docker compose up -d      # add -f compose.gpu.yaml where
 
 If you run your own rendezvous Worker, update it first (`npx wrangler@4.148.0 deploy` from `rendezvous/` of an up-to-date clone), then the server. A newer server answers WebRTC only to devices that prove they are paired or hold a live code, and a newer Worker understands the proofs and tickets that go with that; an older Worker still works with a newer server, but gives paired devices no allowance of their own.
 
-The images are linux/amd64. CI publishes the beta tags (`beta`, and `beta-<short commit>`) on every passing push to main, and the stable ones (`latest`, `stable`, `<x.y.z>`, `<x.y>`, `<x>`) when a version is released. A pull downloads only the layers that changed: usually the server itself, about 1 MB. Node, ffmpeg and Debian's packages (about 200 MB of the download) come again only when they are refreshed on purpose, for Debian's security updates or a new Node; the changelog says when. To build it yourself: `npm ci && npm run server:build && docker build -f server/Dockerfile server`.
+The images are linux/amd64. CI publishes the beta tags (`beta`, and `beta-<short commit>`) on every passing push to main, and the stable ones (`latest`, `stable`, `<x.y.z>`, `<x.y>`, `<x>`) when a version is released. A pull downloads only the layers that changed: usually the server itself, about 1 MB. Node, ffmpeg and Debian's packages (about 200 MB of the download) come again with each released version, which takes Debian's security updates, and otherwise only for an urgent update or a new Node; the changelog says when. To build it yourself: `npm ci && npm run server:build && docker build -f server/Dockerfile server`.
 
 ## Licences
 

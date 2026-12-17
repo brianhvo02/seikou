@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { backMergeChangelog, checkFinishable, compareVersions, cutChangelog, newestVersion, ReleaseError, sectionOf, setVersion, unreleasedNotes } from '../scripts/release-lib';
+import { backMergeChangelog, checkFinishable, compareVersions, cutChangelog, newestVersion, refreshPackages, ReleaseError, sectionOf, setVersion, unreleasedNotes } from '../scripts/release-lib';
 
 const HEAD = '# Changelog\n\nIntro.\n\n';
 const OLD = '## 1.0.0 — 2026-12-02\n\n### Added\n\n- Everything.\n';
@@ -85,5 +85,16 @@ describe('checkFinishable', () => {
 
   it('refuses when package.json carries another version', () => {
     expect(() => checkFinishable(released, '0.1.0', '1.0.0')).toThrow("package.json's version is 0.1.0, not 1.0.0");
+  });
+});
+
+describe('refreshPackages', () => {
+  const file = '# why\nARG PACKAGES_REFRESHED=2026-12-16\nFROM debian\nRUN echo "$PACKAGES_REFRESHED"\n';
+  it("sets the server image's refresh date to the release's day and leaves the rest alone", () => {
+    expect(refreshPackages(file, '2027-01-05')).toBe('# why\nARG PACKAGES_REFRESHED=2027-01-05\nFROM debian\nRUN echo "$PACKAGES_REFRESHED"\n');
+  });
+  it('refuses a Dockerfile with no refresh date, or with two', () => {
+    expect(() => refreshPackages('FROM debian\n', '2027-01-05')).toThrow(ReleaseError);
+    expect(() => refreshPackages(file + file, '2027-01-05')).toThrow(ReleaseError);
   });
 });
