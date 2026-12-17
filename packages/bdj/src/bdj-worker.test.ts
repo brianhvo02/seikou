@@ -18,6 +18,7 @@ import { ScopeQuotaError, type BdjStore, type LoadedSnapshot, type SaveResult, t
 import { discScopes } from './store/scopes';
 import { IoWatch, StartupWatch, runBdjWorker, type BdjPort } from './bdj-worker';
 import { createGraphicsPlane } from './graphics-plane';
+import type { Refusal } from './jvm/jvm';
 import { createRegisterBuffer } from './shared-registers';
 import { createStatusBlock } from './status-block';
 import type { FromBdj, ToBdj } from './worker-protocol';
@@ -597,7 +598,7 @@ describe('runBdjWorker and the storage scopes', () => {
           classLibrary: { rt: jar('rt-bdj.jar'), libbluray: jar('libbluray-j2se.jar'), libblurayAwt: jar('libbluray-awt-j2se.jar') },
         },
       });
-    const refusal = (kind: 'access' | 'final', reason: string, classHash: string): { kind: 'access' | 'final'; reason: string; classHash: string } => ({ kind, reason, classHash });
+    const refusal = (kind: 'access' | 'final', reason: Refusal['reason'], classHash: string): Refusal => ({ kind, reason, classHash });
 
     it('sends verifyRefused once for two refusals, with the first one kind and reason, and nothing of a class name', async () => {
       const received: FromBdj[] = [];
@@ -609,7 +610,7 @@ describe('runBdjWorker and the storage scopes', () => {
       expect(sent()).toEqual([]);
       const jvm = handle.runtime!.jvm;
       jvm.refuse({ ...refusal('access', 'package-access', 'aaaa'), ...{ detail: 'com/example/Secret.method' } } as never);
-      jvm.refuse(refusal('final', 'final-method', 'bbbb'));
+      jvm.refuse(refusal('final', 'final-method-overridden', 'bbbb'));
       expect(sent()).toEqual([{ type: 'verifyRefused', kind: 'access', reason: 'package-access' }]);
       port.onmessage!({ data: { type: 'stop' } });
       await vi.waitFor(() => expect(received.at(-1)).toEqual({ type: 'stopped' }));

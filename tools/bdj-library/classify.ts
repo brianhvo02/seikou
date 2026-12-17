@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { TraceEntry } from '@seikou/bdj/host';
+import { REFUSAL_REASONS } from '@seikou/bdj/jvm/refusal';
 import { CONTROL_CALLS } from '../../tests/bdj/format';
 
 export type DiscVerdict = 'works' | 'unconfirmed' | 'libbluray-fails-too' | 'missing-class' | 'unsupported-video' | 'stall' | 'diverges' | 'error';
@@ -64,6 +65,10 @@ export interface RunRecord {
 
 /** A run's verification record (RunRecord.verify): counts, class hashes and reason codes, never a name. */
 export interface RunVerify {
+  /** The verification mode the run's JVMs ran with, as the JVM reports it (Jvm.verify); absent in older records. */
+  readonly mode?: string;
+  /** What ran the JVMs' threads, as the JVM reports it (Jvm.onLoop): `mixed` when its workers differed; absent in older records. */
+  readonly interpreter?: Interpreter;
   readonly verified: number;
   readonly refused: readonly { readonly classHash: string; readonly kind: string; readonly reason: string }[];
 }
@@ -444,15 +449,26 @@ export function classify(ours: RunRecord, lib: RunRecord | null): { verdict: Dis
   return { verdict: 'diverges', detail: cmp?.first ?? `no libbluray run; ours: ${shortfall(ours)}` };
 }
 
+/** What ran a JVM's threads: the TypeScript interpreter or the C loop. */
+export type Interpreter = 'typescript' | 'c-loop' | 'mixed';
+
+/** What a summary's records must have run with: its label, the mode asked for (null: any, the JVM's default) and the interpreter. */
+export interface VerifierVariant {
+  readonly label: string;
+  readonly mode: string | null;
+  readonly interpreter: Interpreter;
+}
+
 const REFUSAL_KINDS: ReadonlySet<string> = new Set(['verify', 'access', 'class-change', 'loading-constraint', 'final']);
 
 /**
- * A refusal's reason as a report may print it: the code before any detail (the part before a colon), when it is a
- * fixed code of lowercase letters, digits and dashes; otherwise `unknown`. A detail can name a class or member.
+ * A refusal's reason as a report may print it: the code before any detail (the part before a colon), when it is one of
+ * the JVM's fixed codes (REFUSAL_REASONS, the closed set RefusalReason types every refusal with); otherwise `unknown`.
+ * A detail, or a word shaped like a code, can name a class or member.
  */
 export function reasonCode(reason: string): string {
   const code = reason.split(':')[0]!.trim();
-  return /^[a-z0-9-]{1,40}$/.test(code) ? code : 'unknown';
+  return REFUSAL_REASONS.has(code) ? code : 'unknown';
 }
 
 /** A refusal's kind, a class hash and a disc id as a report may print them; anything else becomes `unknown` or `?`. */
@@ -461,13 +477,18 @@ const hashCode = (h: string): string => (/^[0-9a-f]{16}$/.test(h) ? h : '?');
 const idCode = (id: string): string => (/^[0-9a-f]{10}$/.test(id) ? id : '?');
 
 /**
- * The summary's verifier section, from ours' records (RunRecord.verify) under the given mode: discs run with the
- * verifier, those with a refusal, methods verified, refusals by kind and reason (distinct classes and discs), each
+ * The summary's verifier section, from ours' records (RunRecord.verify) made in the given variant: records whose
+ * recorded mode or interpreter is not the variant's are left out and listed by id; then discs run with the verifier, those with a refusal, methods verified, refusals by kind and reason (distinct classes and discs), each
  * disc with a refusal, and each refused class by hash. It prints only disc ids, class hashes, kinds, reason codes
  * (reasonCode) and counts: nothing a record holds besides those reaches it.
  */
-export function verifierSection(results: readonly { readonly id: string; readonly ours: RunRecord }[], mode: string): string[] {
-  const runs = results.filter((r) => r.ours.verify !== undefined).map((r) => ({ id: idCode(r.id), refused: r.ours.verify!.refused.map((x) => ({ hash: hashCode(x.classHash), key: `${kindCode(x.kind)}:${reasonCode(x.reason)}` })), verified: r.ours.verify!.verified }));
+export function verifierSection(results: readonly { readonly id: string; readonly ours: RunRecord }[], variant: VerifierVariant): string[] {
+  const recorded = results.filter((r) => r.ours.verify !== undefined);
+  const fits = (v: RunVerify): boolean => v.interpreter === variant.interpreter && v.mode !== undefined && (variant.mode === null || v.mode === variant.mode);
+  const word = (w: string | undefined): string => (w !== undefined && /^[a-z-]{1,20}$/.test(w) ? w : '?');
+  const mismatched = recorded.filter((r) => !fits(r.ours.verify!)).map((r) => `${idCode(r.id)} (${word(r.ours.verify!.mode)}, ${word(r.ours.verify!.interpreter)})`).sort();
+  const runs = recorded.filter((r) => fits(r.ours.verify!)).map((r) => ({
+    mode: word(r.ours.verify!.mode), id: idCode(r.id), refused: r.ours.verify!.refused.map((x) => ({ hash: hashCode(x.classHash), key: `${kindCode(x.kind)}:${reasonCode(x.reason)}` })), verified: r.ours.verify!.verified }));
   const withRefusal = runs.filter((r) => r.refused.length > 0);
   const byReason = new Map<string, { classes: Set<string>; discs: Set<string> }>();
   const byClass = new Map<string, { keys: Set<string>; discs: Set<string> }>();
@@ -483,12 +504,13 @@ export function verifierSection(results: readonly { readonly id: string; readonl
       byClass.set(x.hash, c);
     }
   }
-  const mode0 = /^[a-z-]{1,20}$/.test(mode) ? mode : '?';
+  const modes = [...new Set(runs.map((r) => r.mode))].sort().join('/') || (variant.mode !== null ? word(variant.mode) : 'none');
   return [
-    `## Verifier (${mode0})`,
+    `## Verifier (${word(variant.label)}): mode ${modes}, interpreter ${word(variant.interpreter)}`,
     ``,
     `Discs run with the verifier: ${runs.length}; with a refusal: ${withRefusal.length}; methods verified: ${runs.reduce((n, r) => n + r.verified, 0)}`,
     ``,
+    ...(mismatched.length ? [`Mismatched (mode or interpreter not the variant's, left out): ${mismatched.length}: ${mismatched.join(', ')}`, ``] : []),
     `| kind | reason | classes | discs |`,
     `|---|---|---|---|`,
     ...[...byReason]

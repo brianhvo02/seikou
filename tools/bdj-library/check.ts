@@ -12,7 +12,8 @@
  * results and summary (raw/<id>.ours.<variant>.*, results-<variant>/, summary-<variant>.md), so the plain run's stay
  * as they were. See tools/bdj-library/README.md.
  *
- * Child mode (used by the above): check.ts --run-ours <disc dir> <out.json>
+ * Child mode (used by the above): check.ts --run-ours <disc dir> <out.json> [<step timeout s>] (the last for tests only:
+ * a step's wait in seconds, default 60)
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -25,7 +26,7 @@ import { codingName } from '@seikou/bdmv/stream-types';
 import { CONTROL_CALLS } from '../../tests/bdj/format';
 import { parseKeyScript } from '../../tests/bdj/key-script';
 import { replayPlayerBdj, type PlayerBdjReplay } from '../../tests/bdj/replay-player';
-import { classify, countedGaps, gapOf, libraryDir, missingClassesFromLog, parseLibblurayRun, platformClass, reasonCode, VERDICTS, verifierSection, type DiscVerdict, type RunEnd, type RunRecord } from './classify';
+import { classify, countedGaps, gapOf, libraryDir, missingClassesFromLog, parseLibblurayRun, platformClass, reasonCode, VERDICTS, verifierSection, type DiscVerdict, type VerifierVariant, type RunEnd, type RunRecord } from './classify';
 import { trackGaps } from './gaps';
 import { libRunArgs } from './lib-run';
 
@@ -78,7 +79,7 @@ const scrub = (s: string): string => s.replace(/(^|\s)\/\S+/g, '$1<path>').slice
 
 // ---------------------------------------------------------------------------------------------------- child: ours
 
-async function runOurs(dir: string, out: string): Promise<void> {
+async function runOurs(dir: string, out: string, stepTimeoutS = STEP_TIMEOUT_S): Promise<void> {
   const t0 = performance.now();
   const tracker = trackGaps();
   const logs: string[] = [];
@@ -92,7 +93,7 @@ async function runOurs(dir: string, out: string): Promise<void> {
       script: parseKeyScript(readFileSync(SCRIPT, 'utf8')),
       tailMs: TAIL_S * 1000,
       timeoutMs: RUN_LIMIT_S * 1000,
-      stepTimeoutMs: STEP_TIMEOUT_S * 1000,
+      stepTimeoutMs: stepTimeoutS * 1000,
       log: (line) => logs.push(line),
     });
   } catch (err) {
@@ -134,7 +135,7 @@ async function runOurs(dir: string, out: string): Promise<void> {
     rejectedPlaylists: rejectedPlaylists(dir, calls),
     wallMs: Math.round(performance.now() - t0),
     ...(run.verify && run.verify.mode !== null
-      ? { verify: { verified: run.verify.verified, refused: run.verify.all.map((r) => ({ classHash: r.classHash, kind: r.kind, reason: reasonCode(r.reason) })) } }
+      ? { verify: { mode: run.verify.mode, ...(run.verify.interpreter !== null ? { interpreter: run.verify.interpreter } : {}), verified: run.verify.verified, refused: run.verify.all.map((r) => ({ classHash: r.classHash, kind: r.kind, reason: reasonCode(r.reason) })) } }
       : {}),
   };
   writeFileSync(out, JSON.stringify(record));
@@ -255,7 +256,7 @@ const readJson = <T>(p: string): T | null => {
   }
 };
 
-function writeSummary(lib: string, results: readonly DiscResult[], runtime: string, variant: string): Record<DiscVerdict, number> {
+function writeSummary(lib: string, results: readonly DiscResult[], runtime: string, variant: string, wants: VerifierVariant): Record<DiscVerdict, number> {
   const counts = Object.fromEntries(VERDICTS.map((v) => [v, 0])) as Record<DiscVerdict, number>;
   for (const r of results) counts[r.verdict]++;
   const tally = (xs: readonly string[]): string[] => {
@@ -273,7 +274,7 @@ function writeSummary(lib: string, results: readonly DiscResult[], runtime: stri
     `|---|---|`,
     ...VERDICTS.map((v) => `| ${v} | ${counts[v]} |`),
     ``,
-    ...verifierSection(results, variant || 'default'),
+    ...verifierSection(results, wants),
     `## Unconfirmed: for a check by hand (Ruling R6)`,
     ``,
     `The menu was reached and ours agrees with libbluray on every step both ran, but a key was never compared and ours showed no reaction there, or a key was never tried.`,
@@ -328,12 +329,12 @@ function writeSummary(lib: string, results: readonly DiscResult[], runtime: stri
 }
 
 async function main(argv: readonly string[]): Promise<void> {
-  if (argv[0] === '--run-ours') return runOurs(argv[1]!, argv[2]!);
   const count = (name: string, v: string | undefined): number => {
     const n = Number(v);
     if (!Number.isInteger(n) || n < 1 || n > 64) throw new Error(`${name} wants a whole number from 1 to 64, got ${v ?? 'nothing'}`);
     return n;
   };
+  if (argv[0] === '--run-ours') return runOurs(argv[1]!, argv[2]!, argv[3] !== undefined ? count('step timeout', argv[3]) : STEP_TIMEOUT_S);
   const only: string[] = [];
   let oursOnly = false;
   let force = false;
@@ -456,7 +457,7 @@ async function main(argv: readonly string[]): Promise<void> {
     .filter((f) => f.endsWith('.json') && ids.has(f.slice(0, -5)))
     .map((f) => readJson<DiscResult>(join(resultsDir, f))!)
     .filter(Boolean);
-  const counts = writeSummary(lib, results, runtime, variant);
+  const counts = writeSummary(lib, results, runtime, variant, { label: variant || 'default', mode: verify, interpreter: native ? 'c-loop' : 'typescript' });
   console.log(`${runtime} Verdicts over ${results.length} discs: ${VERDICTS.map((v) => `${v} ${counts[v]}`).join(', ')}`);
   console.log(`summary: ${join(lib, variant ? `summary-${variant}.md` : 'summary.md')}`);
 }

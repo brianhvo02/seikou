@@ -26,6 +26,7 @@ import type { HeapSizes } from './store';
 import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 import type { NativeModule } from './native/module';
+import type { RefusalReason } from './refusal';
 import { environmentModule } from './native/environment';
 import { closeTables, openTables, tableMirrorMade, type JvmTables } from './native/tables';
 import { frameCount, frameMethod, framePc } from './native/frames';
@@ -111,7 +112,7 @@ export type VerifyMode = 'off' | 'count' | 'on';
  */
 export interface Refusal {
   readonly kind: 'verify' | 'access' | 'class-change' | 'loading-constraint' | 'final';
-  readonly reason: string;
+  readonly reason: RefusalReason;
   readonly classHash: string;
 }
 

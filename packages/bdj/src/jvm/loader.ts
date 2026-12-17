@@ -13,7 +13,7 @@ import type { EntryInflater, ZipArchive } from './zip';
 import { JavaThrowable, isWide } from './values';
 import type { JObject, JValue } from './values';
 import type { JThread } from './threads';
-import type { Jvm } from './jvm';
+import type { Jvm, Refusal } from './jvm';
 import { Invoke, ThrowResult, andThen } from './interpreter';
 import type { NativeResult, Tiny } from './interpreter';
 import { classOf, declareStatic, nativeData, setStatic } from './object';
@@ -1398,7 +1398,7 @@ export class Loader {
       for (let h = host; h !== null; h = h.host) if (s.loader === h.loader && packageOf(s.name) === packageOf(h.name)) return true;
       return false;
     };
-    const supertypes: [JClass, string][] = interfaces.map((i) => [i, 'superinterface']);
+    const supertypes: [JClass, 'superclass' | 'superinterface'][] = interfaces.map((i) => [i, 'superinterface']);
     if (superClass !== null) supertypes.unshift([superClass, 'superclass']);
     for (const [s, what] of supertypes) {
       if (!accessible(s) && this.jvm.refuse({ kind: 'access', reason: `${what}-not-accessible`, classHash: hash ?? NO_HASH })) {
@@ -1418,7 +1418,7 @@ export class Loader {
    */
   private checkFinals(file: ClassFile, superClass: JClass | null, loader: JObject | null, hash: string | undefined): void {
     if (superClass === null || (file.access & ACC_INTERFACE) !== 0) return;
-    const refuse = (reason: string, message: string): void => {
+    const refuse = (reason: Refusal['reason'], message: string): void => {
       if (this.jvm.refuse({ kind: 'final', reason, classHash: hash ?? NO_HASH })) throw this.error('java/lang/VerifyError', message);
     };
     if ((superClass.access & ACC_FINAL) !== 0) refuse('final-class-subclassed', `Cannot inherit from final class ${externalName(superClass.name)}`);
@@ -1444,7 +1444,7 @@ export class Loader {
    * none; a refusal is LinkageError when the JVM verifies. Answers what undoes the record, for a link that fails after.
    */
   private checkConstraints(cls: JClass, named: boolean, hash: string | undefined): () => void {
-    const refuse = (reason: string, violation: string): void => {
+    const refuse = (reason: Refusal['reason'], violation: string): void => {
       if (this.jvm.refuse({ kind: 'loading-constraint', reason, classHash: hash ?? NO_HASH })) throw this.error('java/lang/LinkageError', violation);
     };
     // asked first, and alone: `defined` with no class records nothing

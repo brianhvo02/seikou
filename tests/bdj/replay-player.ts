@@ -92,6 +92,8 @@ export interface PlayerBdjReplay {
 export interface ReplayVerify {
   /** The verification switch of the JVMs (the environment's BDJ_VERIFY, else the default). */
   readonly mode: VerifyMode | null;
+  /** What ran the JVMs' threads (Jvm.onLoop): the C loop, the TypeScript interpreter, `mixed` if workers differed, null with none. */
+  readonly interpreter: 'typescript' | 'c-loop' | 'mixed' | null;
   readonly verified: number;
   readonly refused: number;
   /** Refusals by `kind:reason`. */
@@ -113,6 +115,7 @@ export function expectNothingRefused(run: PlayerBdjReplay, disc: string): void {
 /** Sums verifyStats over the workers' JVMs. */
 function verifyOf(workers: readonly BdjWorkerHandle[]): ReplayVerify {
   let mode: VerifyMode | null = null;
+  let interpreter: ReplayVerify['interpreter'] = null;
   let verified = 0;
   let refused = 0;
   const byReason: Record<string, number> = {};
@@ -121,13 +124,15 @@ function verifyOf(workers: readonly BdjWorkerHandle[]): ReplayVerify {
     const jvm = w.runtime?.jvm;
     if (jvm === undefined) continue;
     mode = jvm.verify;
+    const ran = jvm.onLoop ? 'c-loop' : 'typescript';
+    interpreter = interpreter === null || interpreter === ran ? ran : 'mixed';
     const s = jvm.verifyStats();
     verified += s.verified;
     refused += s.refused;
     for (const [k, n] of s.byReason) byReason[k] = (byReason[k] ?? 0) + n;
     for (const r of s.all) all.set(`${r.kind}:${r.reason}:${r.classHash}`, r);
   }
-  return { mode, verified, refused, byReason, all: [...all.values()] };
+  return { mode, interpreter, verified, refused, byReason, all: [...all.values()] };
 }
 
 /** Records the plane's hash at every flush of every GraphicsPlaneWriter (the BD-J worker runs in process) until undone. */

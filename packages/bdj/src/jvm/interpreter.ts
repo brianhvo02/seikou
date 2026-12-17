@@ -639,7 +639,7 @@ function utf8(cls: JClass, index: number): string {
  * A rule broken by code of `cls` (Jvm.refuse): whether the caller must throw, which it must only when the JVM verifies
  * (`on`); under `off` nothing is counted.
  */
-export function refused(jvm: Jvm, kind: Refusal['kind'], reason: string, cls: JClass): boolean {
+export function refused(jvm: Jvm, kind: Refusal['kind'], reason: Refusal['reason'], cls: JClass): boolean {
   return jvm.verify !== 'off' && jvm.refuse({ kind, reason, classHash: classHash(cls) });
 }
 
@@ -712,7 +712,7 @@ export function checkFinalPut(jvm: Jvm, cls: JClass, fld: JField): void {
  * instruction or the other way round), with `message`; counted as a refusal of `cls`'s (`reason`) when the JVM
  * verifies anything. Thrown whatever the switch: the interpreters always threw it.
  */
-export function classChange(jvm: Jvm, cls: JClass, reason: string, message: string): PendingThrow {
+export function classChange(jvm: Jvm, cls: JClass, reason: Refusal['reason'], message: string): PendingThrow {
   refused(jvm, 'class-change', reason, cls);
   return new PendingThrow('java/lang/IncompatibleClassChangeError', message);
 }
@@ -723,7 +723,7 @@ export function classChange(jvm: Jvm, cls: JClass, reason: string, message: stri
  * loaders differ: each class name of the descriptor must be one class to both. A violation is a refusal of kind
  * `loading-constraint` (`reason`), LinkageError when the JVM verifies; nothing is recorded then.
  */
-function checkConstraints(jvm: Jvm, cls: JClass, declaring: JObject | null, desc: string, reason: string): void {
+function checkConstraints(jvm: Jvm, cls: JClass, declaring: JObject | null, desc: string, reason: Refusal['reason']): void {
   if (cls.loader === declaring) return;
   const violation = jvm.loader.constraints.recordAll(descriptorNames(desc).map((n) => [n, cls.loader, declaring] as const));
   if (violation !== null && refused(jvm, 'loading-constraint', reason, cls)) throw new PendingThrow('java/lang/LinkageError', violation);
