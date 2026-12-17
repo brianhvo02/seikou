@@ -96,7 +96,7 @@ export interface JvmOptions {
    * What the JVM does with code and class files that break a rule its proof of safety rests on (bytecode
    * verification, access at resolution, class-level rules): `off` checks nothing beyond what it always checked,
    * `count` checks, counts and reports each refusal and lets the program go on as under `off`, `on` throws the error
-   * Java names for it. Unset, the environment's `BDJ_VERIFY` decides (verifyRequested), else `count`.
+   * Java names for it. Unset, the environment's `BDJ_VERIFY` decides (verifyRequested), else `on`.
    */
   readonly verify?: VerifyMode;
   /** Told of each refusal under `count` and `on`, once per rule broken by a class (verifyStats keeps the counts). */
@@ -276,7 +276,7 @@ export class Jvm {
   private readonly reported = new Set<string>();
 
   constructor(readonly opts: JvmOptions) {
-    this.verify = opts.verify ?? verifyRequested() ?? 'count';
+    this.verify = opts.verify ?? verifyRequested() ?? 'on';
     configureHeap(opts.heapBytes);
     const native = opts.native === undefined ? (nativeFromEnvironment() ? environmentModule() : undefined) : opts.native ?? undefined;
     // before anything else is registered: it throws when the heap is not on the module's memory

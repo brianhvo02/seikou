@@ -739,13 +739,54 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   `docs/superpowers/specs/2026-12-15-bdj-natives-in-c-design.md`) run only where the module is switched on: tests
   (`BDJ_NATIVE=1`) and the native host the Apple TV app will be built on. Browsers run the TypeScript interpreter and
   the TypeScript natives, which with a JIT are not the bottleneck; in Node the C loop's cold round is still about 14 ms
-  slower than the TypeScript interpreter's (56 against 42 ms). The C loop also trusts bytecode it has checked only for
-  its structure: reference values that bytecode stores into fields, statics and arrays are not type-checked, a
-  title's code can name members its access rules should hide, and a collection that meets a value made up as a
-  reference stops the runtime as a corrupt heap or writes over the runtime's own records in the block. The TypeScript
-  interpreter reads the same block and trusts the same bytecode, so this holds with the module off too. A typed
-  bytecode verifier, a later stage the owner chose to land before the branch merges, closes these for both. *Revisit when* that verifier has landed and the C module is weighed for
-  browsers.
+  slower than the TypeScript interpreter's (56 against 42 ms). Both interpreters run only bytecode the typed
+  verifier has passed (below), so the C module's safety no longer rests on the bytecode being well formed. *Revisit
+  when* the C module is weighed for browsers.
+- **A disc's Java bytecode is verified, and what that leaves open** (spec
+  `docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md`). Every method of a class that is not the class
+  library's is verified by type, as HotSpot's `-Xverify:all` does, at its first call rather than when its class
+  links; access, class-change, loading-constraint and final-method rules are checked at resolution and link. A
+  method that breaks a rule throws the error Java names for it (`VerifyError`, `IllegalAccessError` and so on) and
+  the player shows the `bdj-verify` notice once per disc. `BDJ_VERIFY=off|count|on` (tests and tools only) changes
+  the mode; `on` is the default. Over the library copies (176 BD-J discs) the start-up and the generic key script of
+  the library check refuse nothing, in either interpreter, and give every disc the verdict it had before the
+  verifier. What stays open:
+  - **Structured locking is not verified** (the JVM specification makes it optional): a `monitorexit` by a thread
+    that does not hold the monitor, and a method that returns holding one, are matters for the run time.
+  - **An interface type is `Object` to the verifier**, as in HotSpot: the run-time tests at `invokeinterface`, at a
+    member reached through an interface-typed name, and at `checkcast`, `instanceof` and `aastore` stay, and carry
+    the proof there.
+  - **Subroutine shapes HotSpot refuses are refused here too** (a subroutine with two `ret`s, return addresses of
+    two subroutines meeting on the stack, a `ret` through a dead return address, and the others the corpus
+    records), and a nest of subroutines deep enough to pass the verifier's work or frame budget is refused as
+    `unsupported`. No disc in the library has one: all 421 distinct methods with a `jsr` are accepted.
+  - **There is no cache of verdicts**: each start of a disc verifies the methods it runs again.
+  - **It costs start-up time.** Measured on the Mac host with JavaScriptCore's JIT off and the C loop (Java's time to
+    the first playlist, medians of three alternating runs, 2026-12-17), switching the verifier and the checks around
+    it from `off` to `on` adds about 140 to 220 ms to a disc's Java start-up of 1.8 to 2.7 s, several times the 2%
+    the design allowed; the owner set that budget aside on 2026-12-16, to be measured
+    again after the Apple TV app's call work, with a C port of the verifier or a verdict cache on the device as the
+    ways to bring it down. The figures are in the spec's last section.
+  - **A method that names a class nobody holds throws `NoClassDefFoundError` when it is reached**, as on HotSpot,
+    since its verification needs the class. The static count over the library copies found 402 such methods on 68
+    discs; none was reached by the library check.
+  - **Reading a public static constant of `sun.misc.Unsafe` through a method handle is refused** (`unsafe-member`)
+    though `getstatic` of the same field works: a handle to any member of `Unsafe` is refused to a disc, on purpose,
+    rather than telling its fields apart.
+  - **Three behaviours hold in every mode, `off` included**: a class loader (or `Class.forName` through one) that
+    answers a class of another name gives `ClassNotFoundException` for `Class.forName` and `NoClassDefFoundError`
+    when a constant is resolved; a `sun.reflect.ConstantPool` made with a null pool throws `NullPointerException` and
+    one with a pool that is not a `Class` throws (`VerifyError` under `on`, else `IllegalArgumentException`), where
+    the JVM used to stop with a fatal error; and `ret` through a value that is not a return address is a
+    `VerifyError`.
+  - **The library check covers start-up and one generic key script** on stub streams. Code past that (a feature's
+    own menus, real video) is covered only by the static run over every method (`bdj-library:verify`).
+  - **CI runs the BD-J suites in the default mode only**: every suite now runs with the verifier on, in the
+    TypeScript interpreter. No job runs them with `BDJ_VERIFY=off` or `count`, on the C loop (`BDJ_NATIVE=1`) or
+    under `BDJ_GC_STRESS=1`; those are run by hand.
+  - **The C module is still off in browsers** (above), so a browser runs the verified bytecode in the TypeScript
+    interpreter.
+  *Revisit if* a disc shows the `bdj-verify` notice, or start-up time is weighed again.
 - **Some of BD-J's drawing and image work stays in TypeScript with the C module on.** Only the common cases moved
   into C: the `DirectColorModel` with eight contiguous bits a component (and no premultiplied alpha) and the
   `IndexColorModel`; 8-bit PNG rows (RGBA, RGB, palette and grey); and the SRC, SRC_OVER and XOR rules. Other colour
@@ -821,9 +862,8 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   itself enforces no BD-J authentication: the signer is never checked against the disc's root certificate
   (`BDMV/CERTIFICATE/app.discroot.crt` is not read), the permission request files (`bluray.*.perm`) are mounted but
   not used to grant anything (`BDJSecurityManager` applies one fixed sandbox to every xlet), and
-  `DSMCCObject.getSigners` is unimplemented. We run the same code, so the same holds here. There is no bytecode
-  verifier and there are no access checks: no `IllegalAccessError`, no `IncompatibleClassChangeError` for
-  `invokevirtual` on a static method, no check that a final method is not overridden.
+  `DSMCCObject.getSigners` is unimplemented. We run the same code, so the same holds here. The JVM verifies every
+  disc class's bytecode and checks access, class changes and final methods as HotSpot does (below).
 - **Disc preferences are per person, and Auto leaves audio and subtitles to the disc.** Each person sets audio,
   subtitle and menu language, country and region (Disc preferences, spec
   `docs/superpowers/specs/2026-11-16-disc-preferences-design.md`), kept on the NAS with their player settings and in a

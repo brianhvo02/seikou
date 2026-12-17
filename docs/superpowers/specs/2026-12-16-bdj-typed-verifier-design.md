@@ -1,6 +1,7 @@
 # A typed bytecode verifier for BD-J — Design Spec
 
-Status: approved by the owner on 2026-12-16; the plan is docs/superpowers/plans/2026-12-16-bdj-typed-verifier.md.
+Status: built. Approved by the owner on 2026-12-16; the verifier is on by default since 2026-12-17 (section 13,
+the last entry). The plan is docs/superpowers/plans/2026-12-16-bdj-typed-verifier.md.
 
 It follows `2026-12-14-bdj-native-interpreter-design.md` (the block and the C loop) and
 `2026-12-15-bdj-natives-in-c-design.md` (whose section 4.3a says what containment rests on until this lands).
@@ -1757,3 +1758,42 @@ On 2026-12-16.
   interpreter, 184,898 methods verified; `count-native` 176 on the C loop, 182,225; no refusal, no verdict or ending
   changed. A preview with `--verify on` (the default unchanged): 176 discs in each interpreter (184,925 and 182,249
   methods verified), no refusal, every verdict and every run's ending the same as under `count`.
+
+**Switched on** (2026-12-17).
+
+- `JvmOptions.verify` defaults to `on` (`BDJ_VERIFY` still chooses in tests and tools): a refusal throws the error
+  Java names and the player shows the `bdj-verify` notice. The items owed before this are settled: `invokevirtual` of
+  a static method is IncompatibleClassChangeError under `on` on the C loop too; the tests that ran code Java forbids
+  state their mode or were rewritten (above); method handle constants and a bootstrap method's arguments resolve
+  with access checks (*What the verifier cannot see*).
+- One more test assumed `count`: `tools/bdj-library/gaps.test.ts` defined its stand-in for platform code into the
+  boot loader with `define`, and that class's `Unsafe.defineClass` call is a refusal (`unsafe-caller`) once it
+  throws. The stand-in is now defined through `Loader.defineLibraryClass`, as other tests' stand-ins for the class
+  library are. Nothing else in the BD-J suites changed: 2,195 passed and 9 skipped, in the TypeScript interpreter
+  and with `BDJ_NATIVE=1`.
+- The library check under the new default, `--ours-only --force --verify on` and the same with `--native`, over the
+  176 BD-J discs of the library copies (the Mac host, Node, 6 jobs; 24 minutes each): every record states mode `on`
+  and its interpreter (176 TypeScript, 176 C loop); **no refusal of any kind on any disc**; methods verified 184,769
+  and 182,211. **Every disc's verdict and every run's ending equal the counting runs'** in each interpreter (works
+  56, unconfirmed 14, libbluray-fails-too 18, stall 45, diverges 43; no `missing-class`), so no disc was accepted as
+  an exception. A first `--native` run, made while another program held the host's cores (load average above 50),
+  changed 8 verdicts in both directions (works to stall, stall to diverges) with no refusal and 1,168 fewer methods
+  verified: runs that ended at a 60 s wait instead of finishing. It was run again in full on a quiet host (load
+  average at most 14, the check's own jobs), with the result above.
+- **Timed on the Mac host** (`BDJ_VERIFY=off|on ENGINE=c sh tools/bdj-bench/native-host/run.sh disc <alias>`,
+  JavaScriptCore with the JIT off, the C loop; `startup.javaMs`, Java's time to the first `selectPlaylist`; three
+  rounds alternating `off` and `on`, medians, range in brackets). The host was quiet for the first two rounds (load
+  average 2 to 5) and busier in the third (7 to 12), which widens the ranges:
+
+  | | BDJ_DISC_A | BDJ_DISC_B |
+  |---|---|---|
+  | `off` | 2,500 ms (2,418–2,689) | 1,843 ms (1,816–1,878) |
+  | `on` (the default) | 2,715 ms (2,600–2,847) | 2,030 ms (2,027–2,042) |
+  | `on` over `off` | +216 ms | +188 ms |
+  | Budget, 2% of start-up | 48 ms | 37 ms |
+
+  An earlier measurement at the commit before, on a quiet host, had `off` 2,352 and `on` 2,496 ms on BDJ_DISC_A
+  (+144) and 1,767 and 1,943 ms on BDJ_DISC_B (+176), with `count` at 2,516 and 1,944 ms: `on` costs what `count`
+  does. **The start-up budget of 7.9 is exceeded on both discs**, by three to five times. The owner set the budget
+  aside on 2026-12-16: the higher cost is accepted for now and measured again after the Apple TV app's call work,
+  with a C port of the verifier (stage 6) or a cache of verdicts on the device as the ways to bring it down.

@@ -103,7 +103,7 @@ export interface ReplayVerify {
 }
 
 /**
- * Throws unless the replay's JVMs refused nothing; where they verify at all (`count`, the default, and `on`), also
+ * Throws unless the replay's JVMs refused nothing; where they verify at all (`on`, the default, and `count`), also
  * unless they verified some of the disc's methods. A committed fixture disc's code is code the verifier must accept.
  */
 export function expectNothingRefused(run: PlayerBdjReplay, disc: string): void {

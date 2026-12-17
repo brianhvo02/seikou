@@ -8,7 +8,7 @@
 # Java on the C loop (the TypeScript interpreter by default), KEY=<menu key> also times one menu change and
 # KEY=<key>,<key>,... a sequence of them, each once the plane has been still for 1.5 s (STILL=<ms> changes that wait),
 # and PROFILE=natives, count, link or verify (the bytecode verifier over the methods a start-up runs) measures what
-# disc-bench.ts says; BDJ_VERIFY=off|count|on chooses the JVM's verification. Without the disc it says so and stops
+# disc-bench.ts says; BDJ_VERIFY=off|count|on chooses the JVM's verification (on when unset). Without the disc it says so and stops
 # (exit 0).
 set -e
 cd "$(dirname "$0")/../../.."
