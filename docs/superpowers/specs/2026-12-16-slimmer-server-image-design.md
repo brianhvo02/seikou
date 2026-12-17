@@ -1,6 +1,87 @@
 # A slimmer server image
 
-Status: draft for the owner's approval.
+Status: the owner chose the two cheap changes on 2026-12-16 (question 1's option (c), approach A with CI's layer cache);
+built as below. The self-built ffmpeg (approach C, sections 7 to 10) is recorded as an option not taken.
+
+## As built
+
+**What changed.**
+
+- `server/Dockerfile`: the final image starts from `debian:trixie-slim` (pinned by digest) and copies only Node's
+  binary out of the pinned `node:24-trixie-slim`, so npm, corepack, yarn and Node's headers are gone; the `node` user
+  and group are made with uid and gid 1000 as the Node image makes them. The ffmpeg `apt-get install` line is the same,
+  and in the same `RUN` it purges `mesa-libgallium`, `libllvm19` and `libz3-4` with `dpkg --purge --force-depends`
+  (they are hard dependencies of ffmpeg's SDL2 and libGL, so `--no-install-recommends` can't leave them out).
+  `libgbm1` stays: ffmpeg links `libgbm.so.1` through SDL2, and that library needs only libdrm and expat; Gallium is
+  loaded only by Mesa's GBM and GL backends (`gbm/dri_gbm.so`, `dri/*_dri.so`, `libGLX_mesa`) when a program opens a GBM
+  device or a GL context, which no server command does. The `RUN` fails the build if the three packages aren't there to
+  remove (a renamed package would otherwise save nothing silently) and if `ldd` finds anything missing for ffmpeg,
+  ffprobe, the iHD driver, the oneVPL runtime and dispatcher, `enctools.so` or `libva-drm`; the next `RUN` does the same
+  for Node.
+- Layer order: the `apt-get` layer comes straight after `FROM`, then Node, the user, the small files, and the server
+  bundle last. The `SEIKOU_VERSION` and `SEIKOU_COMMIT` build arguments are declared after the last `RUN`, because a
+  build argument in scope is part of every later `RUN`'s cache key (measured: declared earlier, the `mkdir /data` layer
+  got a new digest every build). A commit that changes only the server changes one layer of about 0.7 MB compressed.
+- CI (`ci.yml`'s beta publish and `release.yml`'s stable publish): `docker/setup-buildx-action` (the default docker
+  driver can't export a cache) and one registry cache, `ghcr.io/brianhvo02/bluray-server:buildcache` (`mode=max`,
+  `ignore-error=true`), read and written by both, so `beta` and `latest` built from the same Dockerfile share the ffmpeg
+  layer. `provenance: false` keeps the published image a plain manifest, as before. The jobs' existing `packages: write`
+  covers the cache; no new secret.
+- The deliberate refresh: `ARG PACKAGES_REFRESHED=2026-12-16` above the `apt-get` line, echoed by it. The layer is
+  rebuilt (with Debian's current packages, security updates included) only when that date is bumped by hand, when the
+  base digest changes, or when the line itself changes. CI never passes the argument. So Debian's ffmpeg updates now
+  arrive when someone bumps the date (a one-line commit, then a release for stable), where before they arrived with
+  every publish. A weekly no-cache build was the alternative; it would hand self-hosters a new 122 MB layer every week
+  whether anything changed or not.
+- `server/deploy/IMAGE-NOTICE` names the new base, Node's binary and the three removed packages.
+
+**Sizes** (measured on the Mac, linux/amd64, ffmpeg 7.1.6-0+deb13u1, which Debian shipped by the time of the build):
+
+| | Before (`bluray-server:14f8d2ee`) | After |
+|---|---|---|
+| Unpacked (`du -sxk /` in the container) | 746,000 KiB (764 MB) | 517,928 KiB (530 MB) |
+| Compressed layers (what a first pull downloads) | 274.1 MB | 200.0 MB: base 29.8, apt 122.4, Node 46.1, the rest 1.7 |
+| `docker save \| gzip` (the old deploy's stream) | 268.5 MB | 198.2 MB |
+| An update that changes only the server | about 192 MB | about 0.7 MB |
+
+Less than the draft's 545 MB estimate because npm and the headers went too. `xkb-data`, `shared-mime-info` and the
+fonts (about 16 MB) stay: they are ordinary dependencies, and deleting their files would make `dpkg` lie for little.
+
+**Verified here.**
+
+- The cache keeps the digest: three builds in a fresh `docker-container` builder each time (cache pruned between),
+  the first writing a local cache and the next two reading it, each with a different server bundle and build
+  arguments. Every layer but the bundle's had the same digest in all three (the ffmpeg layer 122,350,347 bytes); only
+  the bundle's layer differed. Builds without the cache gave the ffmpeg layer a new digest each time (three different
+  digests that day), which is why it must come from the cache and not be rebuilt.
+- In the image: `ffmpeg -version`, `ffprobe -version` (7.1.6), `h264_qsv`, `hevc_qsv` and `libx264` listed. `ldd -r`
+  (missing libraries and undefined symbols) clean for ffmpeg, ffprobe, Node, `iHD_drv_video.so`, `libmfx-gen.so.1.2`,
+  `enctools.so`, `libvpl`, `libva`, `libva-drm`, `libdrm`, `libigdgmm` and `libgbm`. Of every shared object in the
+  image, three now miss a library: `gbm/dri_gbm.so` and `libGLX_mesa.so.0` (Gallium) and libcaca's GL plugin (GLU and
+  GLUT, missing in the old image too); `LD_DEBUG=files` shows ffmpeg loads none of them. The QSV self-test's command
+  line, with no GPU, fails exactly as in the old image (`Device creation failed: -22`), and so does `-init_hw_device
+  qsv=hw`.
+- The server's own tests that spawn ffmpeg and ffprobe, run on the Mac with `ffmpeg` and `ffprobe` on the path being
+  the image's (a wrapper running them in the container, the worktree mounted at its own path) and `CI=1` so none skip:
+  the fansub decoder, disc audio and alignment, the fansub service and routes, the level service, encoder and
+  self-test with libx264, and the disc routes' levels: 9 files, 225 tests passed.
+- The container started with `LEVELS_BACKEND=x264` over `fixtures/synthetic`: `quality levels: x264, H.264 only
+  (libx264 self-test passed …)`, health answers. With the default backend and no GPU: `quality levels: off; no
+  /dev/dri/renderD128 …`, as before. `node` runs with no entrypoint script, as `deploy.sh --owner-code` needs.
+
+**Left to the owner.**
+
+- Quick Sync on the NAS's GPU, after the next deploy: the start line must read `quality levels: qsv (h264_qsv and
+  hevc_qsv Main10 self-tests passed …)`, then `npx tsx scripts/verify-level.ts` with `--pick h264`, `--pick mpeg2`,
+  `--pick vc1` and `--pick uhd` (section 7.3's last item). Nothing here could load the iHD driver or the oneVPL runtime
+  against a GPU; `ldd` says they have every library they link, but what they `dlopen` on a real device is seen only
+  there. The ffmpeg is also a point release newer (7.1.6 against 7.1.5), the same 7.1 whose QSV PTS behaviour the
+  levels correct for. Roll-back is section 8's.
+- The first CI publishes: the first one after this lands rebuilds everything once (the cache is empty), and from the
+  second on `docker buildx imagetools inspect` of `beta` and of the next `latest` should show the same ffmpeg layer
+  digest. If GHCR ever refuses the cache, the publish still succeeds (`ignore-error`) and the layer is rebuilt as
+  before.
+- When to bump `PACKAGES_REFRESHED`: on a Debian security update to ffmpeg or the driver that matters to the server.
 
 ## 1. Intent
 
