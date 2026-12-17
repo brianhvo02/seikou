@@ -17,12 +17,19 @@
 #                       A control rides along: the corpus's int-as-reference class, in a jar of its own on the boot
 #                       class path, must come back refused with VerifyError (so the run did verify boot classes and
 #                       did link them), or the script fails; it is left out of what is written.
+#   oracle.sh discs     the classes the verifier refused in the library copies: each line of
+#                       $BDJ_LIBRARY_DIR/verify-refused.tsv (written by npm run bdj-library:verify: disc id, class hash,
+#                       reasons) judged under java -Xverify:all with that disc's jars on its loader's path (Oracle.java
+#                       --disc), the class library's java.* from the JDK and libbluray's jars on the boot class path as
+#                       for `library`. The copies are mounted read-only; it prints only `hash<TAB>verdict<TAB>our
+#                       reasons` lines and counts, never a name, and writes nothing. A control rides along: the corpus's
+#                       int-as-reference class in a jar of its own must come back VerifyError through the same path.
 # Run from the host (npm run bdj-verify:oracle) it builds the class library's image and runs itself there with no
 # network; pack.sh, already inside the image, runs it with ORACLE_IN_IMAGE=1.
 set -euo pipefail
 
 MODE="${1:-corpus}"
-case "$MODE" in corpus|library) ;; *) echo "usage: oracle.sh [library]" >&2; exit 2 ;; esac
+case "$MODE" in corpus|library|discs) ;; *) echo "usage: oracle.sh [library|discs]" >&2; exit 2 ;; esac
 
 if [ -z "${ORACLE_IN_IMAGE:-}" ]; then
   HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -30,6 +37,12 @@ if [ -z "${ORACLE_IN_IMAGE:-}" ]; then
   IMAGE=bluray-web-bdj-classlib
   PLATFORM="${BDJ_TRACE_PLATFORM:-linux/amd64}"
   docker build -q --platform "$PLATFORM" -t "$IMAGE" "$HERE" > /dev/null
+  if [ "$MODE" = discs ]; then
+    LIBRARY_DIR="${BDJ_LIBRARY_DIR:-$HOME/.cache/bluray-web/bdj-library}"
+    if [ ! -f "$LIBRARY_DIR/verify-refused.tsv" ]; then echo "oracle: no verify-refused.tsv: run npm run bdj-library:verify first" >&2; exit 2; fi
+    exec docker run --rm --network none --platform "$PLATFORM" --user "$(id -u):$(id -g)" -e ORACLE_IN_IMAGE=1 \
+      -v "$ROOT:/work:ro" -v "$LIBRARY_DIR:/library:ro" -w /work "$IMAGE" bash tools/bdj-classlib/oracle.sh discs
+  fi
   exec docker run --rm --network none --platform "$PLATFORM" --user "$(id -u):$(id -g)" -e ORACLE_IN_IMAGE=1 \
     -v "$ROOT:/work" -w /work "$IMAGE" bash tools/bdj-classlib/oracle.sh "$MODE"
 fi
@@ -62,6 +75,47 @@ def fnv(b):
 print(json.dumps({f: fnv(open(os.path.join(d, f), 'rb').read()) for f in sorted(os.listdir(d)) if f.endswith('.class')}, indent=2))
 PY
 }
+
+if [ "$MODE" = discs ]; then
+  # the control: int-as-reference alone in a jar, judged as a disc's class is
+  mkdir -p "$T/control/corpus"
+  cp "$V/corpus/int-as-reference.class" "$T/control/corpus/IntAsReference.class"
+  (cd "$T/control" && zip -q -X ../control.jar corpus/IntAsReference.class)
+  python3 -I -c 'import sys
+h = 0xcbf29ce484222325
+for x in open(sys.argv[1], "rb").read(): h = ((h ^ x) * 0x100000001b3) & 0xffffffffffffffff
+print(f"{h:016x}")' "$V/corpus/int-as-reference.class" > "$T/control.hash"
+  BOOT="-Xbootclasspath/p:$LIB/libbluray-awt-j2se.jar -Xbootclasspath/a:$LIB/libbluray-j2se.jar"
+  timeout 300 java $JOPTS $BOOT -cp "$T/classes" Oracle --disc "$T/control.hash" "$T/control.jar" > "$T/control.out"
+  grep -q "	java.lang.VerifyError$" "$T/control.out" || { echo "oracle: the control class was not refused with VerifyError" >&2; exit 1; }
+  : > "$T/verdicts"
+  for disc in $(cut -f1 /library/verify-refused.tsv | sort -u); do
+    case "$disc" in *[!0-9a-f]*|'') echo "oracle: a disc id that is not hex" >&2; exit 1 ;; esac
+    awk -F'\t' -v d="$disc" '$1 == d { print $2 }' /library/verify-refused.tsv > "$T/hashes"
+    # the disc's jars in path order (as the verifier's run takes them), BACKUP included
+    find "/library/discs/$disc" -type f -iname '*.jar' -print0 | sort -z > "$T/jars"
+    xargs -0 timeout 900 java $JOPTS $BOOT -cp "$T/classes" Oracle --disc "$T/hashes" < "$T/jars" >> "$T/verdicts" 2> /dev/null || true
+  done
+  python3 -I - /library/verify-refused.tsv "$T/verdicts" <<'PY'
+import sys, collections
+ours = {}
+for line in open(sys.argv[1]):
+    disc, h, reasons = line.rstrip('\n').split('\t')
+    ours[h] = reasons
+got = {}
+for line in open(sys.argv[2]):
+    h, v = line.rstrip('\n').split('\t')
+    if all(c in '0123456789abcdef' for c in h) and len(h) == 16: got.setdefault(h, v)
+pairs = collections.Counter()
+for h, reasons in sorted(ours.items()):
+    v = got.get(h, 'no-answer')
+    print(f'{h}\t{v}\t{reasons}')
+    pairs[(reasons, v)] += 1
+for (reasons, v), n in sorted(pairs.items()):
+    print(f'oracle: ours {reasons}, HotSpot {v}: {n} classes', file=sys.stderr)
+PY
+  exit 0
+fi
 
 if [ "$MODE" = corpus ]; then
   corpus_hashes > "$T/hashes-before"

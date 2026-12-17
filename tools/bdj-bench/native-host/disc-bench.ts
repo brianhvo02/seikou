@@ -28,8 +28,13 @@
  *
  * Arguments (run.sh passes them): <disc folder> <ts|c> [keys] [profile] [still ms], keys comma-separated, profile `natives` (each native's, intrinsic's
  * and loop hook's own time, by a wrapper that adds its own cost), `count` (the TypeScript interpreter's instruction
- * count, which slows it) or `link` (the time the C loop's tables and code take to build, from the functions bundle.mjs
- * wraps). The results are one JSON line after `RESULT `.
+ * count, which slows it), `link` (the time the C loop's tables and code take to build, from the functions bundle.mjs
+ * wraps) or `verify` (the bytecode verifier's cost over what a start-up runs: the methods that have run by Java's first
+ * selectPlaylist, kept then and verified once each after the run, with facts answered from the classes their loaders
+ * have, never loading one: `verify.boot` and `verify.disc` (the class library's methods, from the boot jars, and the
+ * rest) with their methods, bytes of code, milliseconds and verdicts by kind, and `verify.structuralBootMs`, the
+ * structural check over the same class-library methods: what trusting the class library saves). The results are one
+ * JSON line after `RESULT `.
  */
 import { createRing, renderQuantum, ringViews } from '@seikou/engine/audio/ring';
 import { createAudioDecoderFactory } from '@seikou/engine/decode/audio-decoder';
@@ -51,7 +56,13 @@ import { heapStats } from '@seikou/bdj/jvm/store';
 import { kernelCounts } from '@seikou/bdj/jvm/native/kernels';
 import { setBytecodeProfile, type BytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
-import type { JClass } from '@seikou/bdj/jvm/loader';
+import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
+import type { JObject } from '@seikou/bdj/jvm/values';
+import { checkMethodCode } from '@seikou/bdj/jvm/native/code-check';
+import { parseClassFile } from '@seikou/bdj/jvm/classfile';
+import { ZipArchive } from '@seikou/bdj/jvm/zip';
+import { verifyCode } from '@seikou/bdj/jvm/verify/flow';
+import type { ClassFacts, ClassInfo, VerifyInput, VerifyVerdict } from '@seikou/bdj/jvm/verify/types';
 import { fakeVideoCodecApi } from '../../../tests/helpers/fake-video-decoder';
 import { hostModule, hostNative, sessionPlane } from './native-module';
 
@@ -134,6 +145,9 @@ let nativesAtPlaylist: Array<{ key: string; calls: number; ms: number }> | null 
 const linkTimes = (): unknown => JSON.parse(JSON.stringify((globalThis as { __linkTimes?: unknown }).__linkTimes ?? null));
 let linkAtPlaylist: unknown = null;
 let bytecodesAtPlaylist: number | null = null;
+/** With `verify`: the methods with bytecode that had run by the first selectPlaylist (the C loop wrote their code or the
+ * TypeScript interpreter made their quick copy). */
+let runAtPlaylist: JMethod[] | null = null;
 
 /** A Blob over a file the host reads in ranges, as FileSource uses one: size, slice, arrayBuffer and stream. */
 function fileBlob(path: string, start: number, end: number): Blob {
@@ -165,6 +179,175 @@ const fonts = {
   loadFreeType: () => (freeType ??= loadFreeType(bin('packages/engine/wasm/freetype/freetype.wasm'))),
   loadDefaultFont: () => Promise.resolve(bin('packages/ass/src/default-font.ttf')),
 };
+
+// ---- the verifier's cost (PROFILE=verify) ----
+
+/** Every method with bytecode that has run: its code written for the C loop, or its quick copy made. */
+function methodsRun(): JMethod[] {
+  const out: JMethod[] = [];
+  for (const c of jvmOf()?.loader.classById ?? []) {
+    if (c.file === null) continue;
+    for (const m of c.methods.values()) if (m.code !== null && (m.loopCode !== undefined || m.quick !== undefined)) out.push(m);
+  }
+  return out;
+}
+
+/** A method of a linked class as the verifier reads it: its code as the loader keeps it, with its hooked gotos. */
+function verifyInput(m: JMethod): VerifyInput {
+  const code = m.code!;
+  const file = m.cls.file!;
+  return {
+    code: code.code,
+    maxStack: code.maxStack,
+    maxLocals: code.maxLocals,
+    handlers: code.handlers,
+    argSlots: m.argSlots,
+    desc: m.desc,
+    cp: file.cp,
+    hookedGotos: m.loopHooks,
+    className: m.cls.name,
+    superName: file.superName,
+    methodName: m.name,
+    access: m.access,
+    major: file.major,
+  };
+}
+
+/** The disc's jars (BDMV/JAR/**.jar), opened on first use, in path order: where a disc class not yet loaded is read from. */
+let discJars: ZipArchive[] | null = null;
+const discJarsOpened = (): ZipArchive[] =>
+  (discJars ??= entries
+    .filter(([p]) => /^BDMV\/JAR\/.*\.jar$/i.test(p))
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([p, blob]) => ZipArchive.open(new Uint8Array(readRange(`${discDir}/${p}`, 0, blob.size)))));
+
+/**
+ * The facts of a running machine for code of `loader`, answered from the classes it has defined or loaded (else the
+ * bootstrap loader's), never loading one. A name neither has is read from a class file instead (the boot jars, then,
+ * for a disc's loader, the disc's jars) and given with its superclasses, as the loader would make it once loaded; the
+ * time that reading takes is kept apart (`readMs`), since it is the load's and not the verifier's. For the bootstrap
+ * loader a name its jars cannot give is opaque, as `jarFacts` answers it when the class library is verified at build
+ * time; for any other loader it is `unloaded`, and that method's verdict is `load`.
+ */
+function liveFacts(jvm: Jvm, loader: JObject | null): ClassFacts & { readMs: number; read: number } {
+  const infos = new Map<JClass, ClassInfo>();
+  const classes = new Map<ClassInfo, JClass>();
+  const fromFiles = new Map<string, ClassInfo | null>();
+  const object = jvm.loader.findLoaded(null, 'java/lang/Object')!;
+  const info = (c: JClass): ClassInfo => {
+    let i = infos.get(c);
+    if (i === undefined) {
+      const superclass = c.isInterface ? info(object) : c.superClass === null ? null : info(c.superClass);
+      i = { name: c.name, isInterface: c.isInterface, superclass, component: null, opaque: false };
+      infos.set(c, i);
+      classes.set(i, c);
+    }
+    return i;
+  };
+  let depth = 0;
+  const live = (name: string): JClass | null => jvm.loader.findLoaded(loader, name) ?? jvm.loader.findLoaded(null, name);
+  const facts = {
+    readMs: 0,
+    read: 0,
+    lookup(name: string): ClassInfo | 'unloaded' {
+      const c = live(name);
+      if (c !== null) return info(c);
+      const had = fromFiles.get(name);
+      if (had !== undefined) return had ?? 'unloaded';
+      const t0 = performance.now();
+      depth++;
+      fromFiles.set(name, null); // a chain that comes back to itself ends here
+      let answer: ClassInfo | null = null;
+      try {
+        const bytes = jvm.loader.bootPath.find(`${name}.class`) ?? (loader === null ? null : discJarsOpened().map((z) => z.read(`${name}.class`)).find((b) => b !== null) ?? null);
+        const file = bytes === null ? null : parseClassFile(bytes);
+        if (file !== null && file.name === name) {
+          const isInterface = (file.access & 0x0200) !== 0;
+          const superclass = isInterface || file.superName === null ? (isInterface ? facts.lookup('java/lang/Object') : null) : facts.lookup(file.superName);
+          if (superclass !== 'unloaded') answer = { name, isInterface, superclass, component: null, opaque: false };
+        }
+      } catch {
+        // a file that cannot be read or parsed answers nothing
+      }
+      // the class library's code is judged as at build time (jarFacts): a class its jars cannot give has no instances
+      if (answer === null && loader === null) answer = { name, isInterface: false, superclass: null, component: null, opaque: true };
+      fromFiles.set(name, answer);
+      facts.read++;
+      // a superclass read inside is in this reading's time already
+      if (--depth === 0) facts.readMs += performance.now() - t0;
+      return answer ?? 'unloaded';
+    },
+    protectedIn(owner: ClassInfo, name: string, desc: string, field: boolean): ClassInfo | null {
+      const c = classes.get(owner);
+      if (c === undefined) return null;
+      let found: { c: JClass; access: number } | null = null;
+      if (field) found = fieldIn(c, name, desc);
+      else {
+        for (let at: JClass | null = c; at !== null && found === null; at = at.superClass) {
+          const m = at.methods.get(name + desc);
+          if (m !== undefined) found = { c: at, access: m.access };
+        }
+      }
+      return found !== null && (found.access & 0x0004) !== 0 ? info(found.c) : null;
+    },
+  };
+  const fieldIn = (c: JClass, name: string, desc: string): { c: JClass; access: number } | null => {
+    const f = c.file?.fields.find((x) => x.name === name && x.desc === desc);
+    if (f !== undefined) return { c, access: f.access };
+    for (const i of c.interfaces) {
+      const found = fieldIn(i, name, desc);
+      if (found !== null) return found;
+    }
+    return c.superClass === null ? null : fieldIn(c.superClass, name, desc);
+  };
+  return facts;
+}
+
+/**
+ * The verifier once over each method of `methods`, timed as a whole less the reading of class files not yet loaded
+ * (`readMs`, `classFilesRead`), with the verdicts counted by kind (a reflection accessor's or an anonymous class's
+ * apart; a refusal with its reason and the opcode refused).
+ */
+function verifyAll(jvm: Jvm, methods: readonly JMethod[]): { methods: number; bytes: number; ms: number; verdicts: Record<string, number>; classFilesRead: number; readMs: number } {
+  const facts = new Map<JObject | null, ReturnType<typeof liveFacts>>();
+  const inputs = methods.map((m) => {
+    let f = facts.get(m.cls.loader);
+    if (f === undefined) facts.set(m.cls.loader, (f = liveFacts(jvm, m.cls.loader)));
+    return { input: verifyInput(m), facts: f };
+  });
+  const verdicts: Record<string, number> = {};
+  const answers = new Array<VerifyVerdict>(inputs.length);
+  const t0 = performance.now();
+  for (let i = 0; i < inputs.length; i++) answers[i] = verifyCode(inputs[i]!.input, inputs[i]!.facts);
+  // what reading class files not yet loaded took is the load's, not the verifier's
+  const readMs = [...facts.values()].reduce((n, f) => n + f.readMs, 0);
+  const read = [...facts.values()].reduce((n, f) => n + f.read, 0);
+  const ms = performance.now() - t0 - readMs;
+  answers.forEach((v, i) => {
+    const m = methods[i]!;
+    const kind = m.cls.reflectionAccessor ? 'reflection accessor ' : m.cls.host !== null ? 'anonymous class ' : '';
+    const a = kind + (v.ok === true ? 'accepted' : v.ok === 'load' ? 'load' : `${v.reason} at an opcode 0x${m.code!.code[v.pc]?.toString(16)}`);
+    verdicts[a] = (verdicts[a] ?? 0) + 1;
+  });
+  return { methods: methods.length, bytes: methods.reduce((n, m) => n + m.code!.code.length, 0), ms, verdicts, classFilesRead: read, readMs };
+}
+
+/** With `verify`, after the run: the verifier over the methods kept at the first selectPlaylist. */
+function verifyProfile(): unknown {
+  const jvm = jvmOf();
+  if (jvm === null || runAtPlaylist === null) return null;
+  const boot = runAtPlaylist.filter((m) => m.cls.fromBootJars);
+  const disc = runAtPlaylist.filter((m) => !m.cls.fromBootJars);
+  const discResult = verifyAll(jvm, disc);
+  const bootResult = verifyAll(jvm, boot);
+  const t0 = performance.now();
+  for (const m of boot) checkMethodCode(m);
+  const structuralBootMs = performance.now() - t0;
+  const t1 = performance.now();
+  for (const m of disc) checkMethodCode(m);
+  const structuralDiscMs = performance.now() - t1;
+  return { boot: bootResult, disc: discResult, structuralBootMs, structuralDiscMs };
+}
 
 // ---- the run ----
 
@@ -234,6 +417,7 @@ const onFromBdj = (m: FromBdj): void => {
     linkAtPlaylist = linkTimes();
     nativesAtPlaylist = [...nativeTime].map(([k, v]) => ({ key: k, ...v })).sort((x, y) => y.ms - x.ms);
     if (bytecodes) bytecodesAtPlaylist = [...bytecodes.bytecodes.values()].reduce((x, y) => x + y, 0);
+    if (profile === 'verify') runAtPlaylist = methodsRun();
   }
 };
 const onBoot = (m: Extract<ToBdj, { type: 'boot' }>): void => {
@@ -350,6 +534,7 @@ for (;;) {
 }
 if (bytecodes) setBytecodeProfile(null);
 points['end'] = snapshot();
+const verifyResult = profile === 'verify' ? verifyProfile() : null;
 
 // ---- naming what the exits were about, from the live JVM ----
 
@@ -421,6 +606,7 @@ const result = {
   changes: changeSpans,
   natives: profile === 'natives' ? { playlist: nativesAtPlaylist, end: [...nativeTime].map(([k, v]) => ({ key: k, ...v })).sort((x, y) => y.ms - x.ms) } : null,
   link: profile === 'link' ? { playlist: linkAtPlaylist, end: linkTimes() } : null,
+  verify: verifyResult,
   bytecodes: bytecodes ? { playlist: bytecodesAtPlaylist, end: [...bytecodes.bytecodes.values()].reduce((x, y) => x + y, 0) } : null,
   planeHashes,
   planeCopies: kernelCounts().handled.planeCopy,

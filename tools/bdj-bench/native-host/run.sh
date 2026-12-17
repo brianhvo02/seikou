@@ -7,7 +7,8 @@
 # the disc is fixtures/local/<alias> of this checkout, or of the main checkout when this is a worktree; ENGINE=c runs
 # Java on the C loop (the TypeScript interpreter by default), KEY=<menu key> also times one menu change and
 # KEY=<key>,<key>,... a sequence of them, each once the plane has been still for 1.5 s (STILL=<ms> changes that wait),
-# and PROFILE=natives, count or link measures what disc-bench.ts says. Without the disc it says so and stops (exit 0).
+# and PROFILE=natives, count, link or verify (the bytecode verifier over the methods a start-up runs) measures what
+# disc-bench.ts says. Without the disc it says so and stops (exit 0).
 set -e
 cd "$(dirname "$0")/../../.."
 ENTRY=tools/bdj-bench/interp-bench.ts

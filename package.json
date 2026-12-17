@@ -45,6 +45,7 @@
     "bdj-library:sync": "tsx tools/bdj-library/sync.ts",
     "bdj-library:check": "tsx tools/bdj-library/check.ts",
     "bdj-library:classes": "tsx tools/bdj-library/classes.ts",
+    "bdj-library:verify": "tsx tools/bdj-library/verify-all.ts",
     "ass-trace:build": "tools/ass-trace/build.sh",
     "ass-trace:golden": "tools/ass-trace/golden.sh",
     "ass-trace": "tsx tests/ass-trace/run.ts",

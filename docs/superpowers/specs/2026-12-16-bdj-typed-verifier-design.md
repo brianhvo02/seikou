@@ -149,11 +149,16 @@ it loads (885 of 3,508 and 777 of 4,059; 38 and 31% of their bytes); and the str
 to 8% of Java's start-up time without a JIT, about 0.3 µs a byte of code (the bytes were counted in the other run,
 so the rate is approximate).
 
-**Not measured, estimated.** A typed data-flow in TypeScript carries a type for every local and stack slot through
-every instruction, with merges and assignability tests. Estimated at 5 to 10 times the structural check per byte, so
-1.6 to 3.2 µs: 160 to 320 ms for the 100 KB of disc code a start-up runs, 0.7 to 1.4 s for the class library's
-share, on the Mac host with no JIT. In C, estimated at 3 to 10 ms for the disc code. An Apple TV is taken as three
-times slower than the Mac host, as in the earlier designs; nothing here was measured on one.
+**Estimated before it was built.** A typed data-flow in TypeScript carries a type for every local and stack slot
+through every instruction, with merges and assignability tests. Estimated at 5 to 10 times the structural check per
+byte, so 1.6 to 3.2 µs: 160 to 320 ms for the 100 KB of disc code a start-up runs, 0.7 to 1.4 s for the class
+library's share, on the Mac host with no JIT. In C, estimated at 3 to 10 ms for the disc code. An Apple TV is taken as
+three times slower than the Mac host, as in the earlier designs; nothing here was measured on one.
+
+**Measured once built** (section 13, "The verifier over the library, and its cost"): the TypeScript verifier takes
+0.69 and 0.60 µs a byte over the disc and generated code a start-up runs (70 ms for 102 KB on BDJ_DISC_A, 60 ms for
+100 KB on BDJ_DISC_B, Mac host, JIT off), about 2.5 times the structural check, not 5 to 10; trusting the class
+library saves 118 and 105 ms of structural check. The C port's entry condition is not met.
 
 ## 5. Constraints
 
@@ -752,7 +757,10 @@ Each ends with every BD-J suite passing in both modes and its figures written in
 - **Class loading order.** Verification loads classes earlier than execution would. A disc that depends on the
   order would behave differently; the library check is where that would show.
 - **The budget.** The estimates may be wrong in either direction. The decision between TypeScript and C waits for stage
-  1's measurement, and the C port is one more stage if it goes against TypeScript.
+  1's measurement, and the C port is one more stage if it goes against TypeScript. Measured (section 13): the
+  verifier's time over the disc code a start-up runs is less than the structural check it saves on the class
+  library, on both local discs, so the C port does not run. The verifier alone over the disc code (70 and 60 ms) is
+  more than 2% of start-up; the budget holds only with the class library trusted.
 - **The sandbox.** Disc code under libbluray's security manager may not call `setAccessible` on a private member of
   the class library, nor even look one up. Measured on 2026-12-16 with a probe Xlet (`tests/bdj/xlets/probe.jar`,
   source in `tests/bdj/xlets/src/bdjweb/probe/`) on a disc of its own: under the harness (libbluray on HotSpot),
@@ -768,7 +776,16 @@ Each ends with every BD-J suite passing in both modes and its figures written in
   `bdjweb.probe.AccessProbeXlet`); run `tools/bdj-trace/run.sh <folder> --seconds 15` and read the probe's `logN`
   lines on stderr, and `replayBdj(<folder>, { log })` (`tests/bdj/replay.ts`) with and without `BDJ_NATIVE=1` for ours.
 - **Subroutines.** The rules of 7.3 are stricter than the specification's text where it is silent. Real methods
-  they refuse stop working once the verifier is on; stage 1 counts them before that.
+  they refuse stop working once the verifier is on; stage 1 counts them before that. Counted (section 13): none of
+  the 421 distinct methods with a `jsr` in the library copies is refused.
+- **Classes the trimmed class library lacks.** A method whose verification needs a class neither the disc nor the
+  class library holds (402 distinct methods of 207 classes on 68 discs; section 13) is refused at run time with
+  whatever loading that class throws, even when the path that needs it never runs. HotSpot accepts most of them
+  only because the JDK holds the platform classes our jars leave out.
+- **The class library's own generated code.** Reflection's serialization constructor accessors (made at run time by
+  the class library's generator, `JClass.reflectionAccessor`) call a superclass's constructor on an object of
+  another class, which no verifier following 4.10 accepts; each local disc's start-up runs one. Unless such classes
+  are trusted as the class library is, switching the verifier on breaks them (section 13).
 
 ## 12. Decided by the owner
 
@@ -1245,3 +1262,69 @@ On 2026-12-16.
 - Owed: method handles resolved by `MethodHandleNatives.resolve` (natives/invoke.ts) record no constraint between the
   lookup's types and the member's declaring loader (5.4.3.5); the corpus owes HotSpot's verdict on two-loader cases
   (a parameter, a return, a field, an override, a definition after the link), which its one-loader oracle cannot run.
+
+**The verifier over the library, and its cost** (2026-12-16).
+
+- `npm run bdj-library:verify` (`tools/bdj-library/verify-all.ts`) runs `verifyCode` over every method with code of
+  every class file of the library copies, each class's names resolved among its own jar first, then its disc's other
+  jars, then the class library (`jarFacts`); a class met again (by hash) keeps its first verdicts. It writes
+  `$BDJ_LIBRARY_DIR/verify.md` (counts, reasons, class hashes, disc ids) and `verify-refused.tsv` (disc id, class
+  hash, reasons). A method whose verification is answered a class the jars cannot give (`jarFacts`'s opaque class) is
+  counted as `missing-class`, apart from the verifier's reasons: at run time the loader decides it. The whole run
+  takes 16 s in Node.
+- **The library copies** (176 discs, 59,516 distinct class files, **518,804 distinct methods**): 518,402 accepted;
+  **no method refused for any of the verifier's reasons**: `structure`, `wrong-type`, `not-assignable`,
+  `uninitialised`, `constructor`, `handler-type`, `protected`, `stack-*`, `return-*` 0; the subroutine rules
+  `return-address` 0, `recursive-jsr` 0, `subroutine` 0, `jsr-version` 0; `unsupported` 0. **All 421 distinct methods
+  with a `jsr` are accepted.** The most work for one method is 1,348,872, 12.4 times under `WORK_BUDGET`; no method
+  comes within ten times of it, and none is refused for the work or the frame budget.
+- **Missing classes**: 402 methods of 207 classes on 68 discs. 214 methods (59 classes, 21 discs) are of a class
+  whose superclass chain or interfaces the jars cannot give, so the class never links and the methods never run; 187
+  (148 classes, 66 discs) need a class that neither the disc's jars nor the class library hold, and 1 a class the
+  library holds and cannot link. Of the names missing, 14 are in the platform's packages (classes the trimmed
+  library leaves out) and 6 elsewhere.
+- **HotSpot on every class with a refused method** (`tools/bdj-classlib/oracle.sh discs`: each class linked under
+  `-Xverify:all` in a loader over its disc's jars, its own first, with the JDK and libbluray's jars below; the
+  copies mounted read-only; hashes and verdicts printed, nothing else; a control class must come back `VerifyError`
+  through the same path): 193 accepted, 14 `NoClassDefFoundError`, the same on two runs. Every class HotSpot accepts
+  needs only platform classes the full JDK holds and our jars do not (144 of the 148 that need an absent class, 47 of
+  59 whose own superclass chain is missing there, and 2 whose missing link is an interface or deeper); every class
+  that needs a missing class outside the platform's packages is refused by HotSpot as well. **No verifier bug found**:
+  nothing to fix in `flow.ts`, no corpus case added.
+- The local discs, with the same facts: BDJ_DISC_A 5,285 methods, 25 `missing-class` (20 of a class that cannot
+  link), no other refusal, 8 `jsr` methods accepted; BDJ_DISC_B 7,973 methods, 6 `missing-class`, 13 `jsr` methods
+  accepted.
+- **Timed** (`ENGINE=c PROFILE=verify sh tools/bdj-bench/native-host/run.sh disc <alias>`: the Mac host, JavaScriptCore
+  with the JIT off, the C loop; the methods that had run by Java's first `selectPlaylist`, verified once each after the
+  run with facts answered from the classes their loaders hold, a class not yet loaded read from its file and that
+  reading timed apart; five runs of each disc alternating, medians, spread between runs at most 2% (15% for the
+  3.7 ms of reading)):
+
+  | | BDJ_DISC_A | BDJ_DISC_B |
+  |---|---|---|
+  | Java start-up to the first `selectPlaylist` | 2,493 ms | 1,891 ms |
+  | Disc and generated methods run / bytes | 979 / 102,362 | 854 / 99,556 |
+  | Verifier over them (`disc.ms`) | 70.4 ms (0.69 µs a byte) | 59.5 ms (0.60 µs a byte) |
+  | Structural check over the same (`structuralDiscMs`, paid today) | 25.0 ms | 22.5 ms |
+  | Class library methods run / bytes | 7,019 / 450,476 | 6,602 / 418,816 |
+  | Verifier over them (`boot.ms`, not paid: trusted) | 357.6 ms (0.79 µs a byte) | 324.6 ms (0.78 µs a byte) |
+  | Structural check over them (`structuralBootMs`: the saving) | 117.6 ms (0.26 µs a byte) | 104.7 ms (0.25 µs a byte) |
+  | `disc.ms` less the saving | −47.3 ms | −45.4 ms |
+  | Budget, 2% of start-up | 48 ms | 37 ms |
+
+  The verifier costs about 2.5 times the structural check a byte, not the 5 to 10 times estimated (section 4).
+  **The C port's entry condition is not met** on either disc: the verifier's time over the disc code less the
+  saving is below zero. The verifier alone over the disc code is above 2% of start-up on both (70.4 against 48 ms,
+  59.5 against 37 ms), and handing it the structural check's answer would take off the 25 and 22.5 ms run twice;
+  the budget holds because the class library's structural check goes. The methods are the ones `PROFILE=link`
+  counted in section 4 (7,998 and 7,456, class library and disc together); its 177 and 158 ms for the structural
+  check include its wrapper's cost, where these (142.6 and 127.2 ms together) are timed in one loop.
+- **Refused among what a start-up runs**: on each disc one method, `uninitialised` at an `invokespecial`: a
+  serialization constructor accessor that the class library's reflection made at run time
+  (`sun/reflect/SerializationConstructorAccessorImpl`'s subclass, `newInstance`), whose code calls a superclass's
+  constructor (`java/lang/Object.<init>`) on an object it made of another class. No verifier following 4.10 accepts
+  that; the class library generates it on purpose. Every disc method a start-up runs is accepted (964 and 839), and
+  the 14 methods of anonymous classes on each; none needs a missing class. The stop rule (a method a local disc's
+  start-up runs refused) is met by that generated class, not by disc code: the owner decides whether classes the
+  class library's generator makes (`JClass.reflectionAccessor`) are trusted as the class library is.
+- The sandbox answer is section 11's (measured on 2026-12-16 with the probe Xlet), unchanged by this work.

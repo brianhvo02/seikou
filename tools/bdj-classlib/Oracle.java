@@ -42,6 +42,13 @@ import java.util.zip.ZipFile;
  * {@code accepted<TAB>count}. The first jar's classes are the JDK's own, resolved from the JDK's jars; a class of
  * another jar that the boot path resolves to a different file (a class of the same name earlier on the path) cannot be
  * linked in this JVM and is printed as {@code shadowed<TAB>name}.
+ *
+ * <p>{@code Oracle --disc <hash file> <jar>...}: a disc's jars, in path order. For each class file of the jars whose
+ * FNV-1a 64 hash (16 hex digits, tools/bdj-library/classes.ts classHash) is a line of the hash file, the first copy
+ * met: defines it in a fresh class loader that finds classes in that class file's own jar first, then the disc's
+ * other jars in order (its parent the bootstrap loader), links it and prints {@code hash<TAB>verdict}: the class name
+ * of the {@code LinkageError} linking threw, or {@code accept}. No name, no message and nothing of the disc is
+ * printed, and none of its code runs (nothing is initialised).
  */
 public final class Oracle {
     private Oracle() {}
@@ -77,6 +84,10 @@ public final class Oracle {
     public static void main(String[] args) throws Exception {
         if (args.length >= 1 && args[0].equals("--library")) {
             library(args);
+            return;
+        }
+        if (args.length >= 2 && args[0].equals("--disc")) {
+            disc(args);
             return;
         }
         if (args.length != 1) throw new IllegalArgumentException("usage: Oracle <corpus dir> | Oracle --library <jar>...");
@@ -214,5 +225,106 @@ public final class Oracle {
             }
         }
         System.out.println("accepted\t" + accepted);
+    }
+
+    /** Finds classes in a list of jars, in order, and defines them; parent: the bootstrap loader. */
+    private static final class JarsLoader extends ClassLoader {
+        private final List<ZipFile> jars;
+
+        JarsLoader(List<ZipFile> jars) {
+            super(null);
+            this.jars = jars;
+        }
+
+        @Override
+        protected Class<?> findClass(String name) throws ClassNotFoundException {
+            String entry = name.replace('.', '/') + ".class";
+            for (ZipFile z : jars) {
+                ZipEntry e = z.getEntry(entry);
+                if (e == null) continue;
+                byte[] b;
+                try {
+                    b = read(z, e);
+                } catch (java.io.IOException x) {
+                    throw new ClassNotFoundException("unreadable");
+                }
+                return defineClass(name, b, 0, b.length);
+            }
+            throw new ClassNotFoundException("absent");
+        }
+    }
+
+    private static byte[] read(ZipFile z, ZipEntry entry) throws java.io.IOException {
+        try (InputStream in = z.getInputStream(entry)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int k; (k = in.read(buf)) > 0; ) out.write(buf, 0, k);
+            return out.toByteArray();
+        }
+    }
+
+    /** FNV-1a 64 of the bytes, as 16 hex digits. */
+    static String fnv(byte[] b) {
+        long h = 0xcbf29ce484222325L;
+        for (byte x : b) {
+            h ^= x & 0xff;
+            h *= 0x100000001b3L;
+        }
+        return String.format("%016x", h);
+    }
+
+    private static void disc(String[] args) throws Exception {
+        java.util.Set<String> wanted = new java.util.HashSet<>();
+        for (String line : Files.readAllLines(Paths.get(args[1]), StandardCharsets.UTF_8)) {
+            if (!line.trim().isEmpty()) wanted.add(line.trim());
+        }
+        List<ZipFile> jars = new ArrayList<>();
+        for (int i = 2; i < args.length; i++) {
+            try {
+                jars.add(new ZipFile(args[i]));
+            } catch (java.io.IOException e) {
+                // an unreadable jar holds nothing
+            }
+        }
+        java.util.Set<String> judged = new java.util.HashSet<>();
+        for (ZipFile own : jars) {
+            Enumeration<? extends ZipEntry> en = own.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry entry = en.nextElement();
+                if (!entry.getName().endsWith(".class")) continue;
+                byte[] b;
+                try {
+                    b = read(own, entry);
+                } catch (java.io.IOException x) {
+                    continue;
+                }
+                String hash = fnv(b);
+                if (!wanted.contains(hash) || !judged.add(hash)) continue;
+                List<ZipFile> order = new ArrayList<>();
+                order.add(own);
+                for (ZipFile z : jars) if (z != own) order.add(z);
+                String name = className(b);
+                ZipEntry byName = own.getEntry(name.replace('.', '/') + ".class");
+                String verdict;
+                try {
+                    if (byName == null || !fnv(read(own, byName)).equals(hash)) {
+                        // the loader would find other bytes under the class's name: not this class file's verdict
+                        verdict = "other-bytes";
+                    } else {
+                        Class<?> c = Class.forName(name, false, new JarsLoader(order));
+                        c.getDeclaredMethods(); // links the class, which verifies it under -Xverify:all
+                        verdict = "accept";
+                    }
+                } catch (LinkageError x) {
+                    verdict = x.getClass().getName();
+                } catch (ClassNotFoundException x) {
+                    verdict = "not-found";
+                } catch (RuntimeException | java.io.IOException x) {
+                    verdict = x.getClass().getName();
+                }
+                System.out.println(hash + "\t" + verdict);
+            }
+        }
+        for (String h : wanted) if (!judged.contains(h)) System.out.println(h + "\tnot-on-disc");
     }
 }

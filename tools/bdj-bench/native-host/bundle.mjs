@@ -5,7 +5,8 @@
 // tables.ts, code-check.ts), and the boot class path's reads of the class library's jars (loader.ts's
 // ClassPath.findResource, as `ClassPath.findResource`), are timed: each is renamed in the bundle and wrapped by one of
 // the same name that adds its time and calls to globalThis.__linkTimes (the wrapper's own cost included; a call inside
-// another is counted in both).
+// another is counted in both). Any other mode (`verify`, `natives`, `count`) bundles the entry as it is: disc-bench.ts
+// measures those itself.
 import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 

@@ -73,7 +73,7 @@ export function classHash(bytes: Uint8Array): string {
 }
 
 /** The jsr and ret instructions of a method's code, walked by each instruction's length. */
-function walkCode(code: Uint8Array): { jsr: number; ret: number } {
+export function walkCode(code: Uint8Array): { jsr: number; ret: number } {
   let jsr = 0;
   let ret = 0;
   let pc = 0;
