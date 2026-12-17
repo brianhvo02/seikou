@@ -1706,7 +1706,7 @@ On 2026-12-16.
   after a collection, holding them across it: 18.5 million compared at 10,000, none changed; and each slot of the 34,613
   objects the calls made holds null or a live object of its declared class. The wild-heavy run: 621 accepted of
   12,000, 233 holding a wild step. Times at 10,000: TypeScript 24 s and 2.6 s, C loop 43 s and 3.8 s;
-  under `BDJ_GC_STRESS=1` 26 s and 2.8 s, 61 s and 4.7 s (at 20,000 the main run takes 57 s and 119 s). Asserted: every well-typed method accepted, every near miss
+  under `BDJ_GC_STRESS=1` 27 s and 2.8 s, 54 s and 4.7 s (at 20,000 the main run takes 57 s and 119 s). Asserted: every well-typed method accepted, every near miss
   refused (at least 100 of each kind), at least 50 accepted methods with each feature, more than a hundred objects
   compared per method, at least 100 accepted wild-heavy methods holding a wild step. Internal tables (objects with
   no class) are not hashed: they are the JVM's own, changed by any call.
