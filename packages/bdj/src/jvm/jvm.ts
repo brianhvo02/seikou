@@ -127,6 +127,8 @@ export interface VerifyStats {
   readonly byReason: ReadonlyMap<string, number>;
   /** The first refusal, or null. */
   readonly first: Refusal | null;
+  /** Every refusal counted, in order: each rule broken by a class once. */
+  readonly all: readonly Refusal[];
 }
 
 /**
@@ -268,6 +270,7 @@ export class Jvm {
   private refusals = 0;
   private readonly refusedBy = new Map<string, number>();
   private firstRefusal: Refusal | null = null;
+  private readonly refusalList: Refusal[] = [];
   /** The refusals counted already, by kind, reason and class hash. */
   private readonly reported = new Set<string>();
 
@@ -324,7 +327,7 @@ export class Jvm {
 
   /** What has been verified and refused so far. */
   verifyStats(): VerifyStats {
-    return { verified: this.verifiedMethods, bytes: this.verifiedBytes, refused: this.refusals, byReason: new Map(this.refusedBy), first: this.firstRefusal };
+    return { verified: this.verifiedMethods, bytes: this.verifiedBytes, refused: this.refusals, byReason: new Map(this.refusedBy), first: this.firstRefusal, all: [...this.refusalList] };
   }
 
   /**
@@ -342,6 +345,7 @@ export class Jvm {
       this.refusals++;
       this.refusedBy.set(key, (this.refusedBy.get(key) ?? 0) + 1);
       this.firstRefusal ??= r;
+      this.refusalList.push({ kind: r.kind, reason: r.reason, classHash: r.classHash });
       this.opts.onRefused?.(r);
       this.opts.warn?.(`BD-J: ${this.verify === 'on' ? 'refused' : 'would refuse'} (${key}) in class ${r.classHash}`);
     }

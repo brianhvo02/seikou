@@ -6,7 +6,7 @@ import { runBdjWorker, type BdjPort, type BdjWorkerHandle, type BdjWorkerOptions
 import { GraphicsPlaneReader, GraphicsPlaneWriter, planeHash } from '@seikou/bdj/graphics-plane';
 import type { TraceEntry } from '@seikou/bdj/host';
 import type { ClassLibrarySource } from '@seikou/bdj/runtime';
-import type { VerifyMode } from '@seikou/bdj/jvm/jvm';
+import type { Refusal, VerifyMode } from '@seikou/bdj/jvm/jvm';
 import { seikouBdjProvider } from '@seikou/bdj/provider';
 import { MemoryBdjStore, type BdjStore } from '@seikou/bdj/store/bdj-store';
 import type { WorkerLike } from '@seikou/bdj/session';
@@ -96,6 +96,8 @@ export interface ReplayVerify {
   readonly refused: number;
   /** Refusals by `kind:reason`. */
   readonly byReason: Readonly<Record<string, number>>;
+  /** Each refusal (a rule broken by a class, by its hash), once over the workers. */
+  readonly all: readonly Refusal[];
 }
 
 /**
@@ -114,6 +116,7 @@ function verifyOf(workers: readonly BdjWorkerHandle[]): ReplayVerify {
   let verified = 0;
   let refused = 0;
   const byReason: Record<string, number> = {};
+  const all = new Map<string, Refusal>();
   for (const w of workers) {
     const jvm = w.runtime?.jvm;
     if (jvm === undefined) continue;
@@ -122,8 +125,9 @@ function verifyOf(workers: readonly BdjWorkerHandle[]): ReplayVerify {
     verified += s.verified;
     refused += s.refused;
     for (const [k, n] of s.byReason) byReason[k] = (byReason[k] ?? 0) + n;
+    for (const r of s.all) all.set(`${r.kind}:${r.reason}:${r.classHash}`, r);
   }
-  return { mode, verified, refused, byReason };
+  return { mode, verified, refused, byReason, all: [...all.values()] };
 }
 
 /** Records the plane's hash at every flush of every GraphicsPlaneWriter (the BD-J worker runs in process) until undone. */
@@ -338,6 +342,7 @@ export async function replayPlayerBdj(
       flushes: [...flushes],
       events: [...events],
       threadDump: (lastWorker as BdjWorkerHandle | null)?.runtime?.threadDump() ?? [],
+      verify: verifyOf(workers),
     });
   /** Runs the script's steps from the current one while their waits hold (bdj_trace.c's step loop). */
   const runSteps = async (): Promise<void> => {

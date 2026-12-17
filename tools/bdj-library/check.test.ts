@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TraceEntry } from '@seikou/bdj/host';
 import { parseKeyScript } from '../../tests/bdj/key-script';
 import { libRunArgs } from './lib-run';
-import { classify, countedGaps, discId, EMPTY_PLANE_HASH, gapOf, missingClassesFromLog, parseLibblurayRun, progress, type RunRecord, type RunStep } from './classify';
+import { classify, countedGaps, discId, EMPTY_PLANE_HASH, gapOf, missingClassesFromLog, parseLibblurayRun, progress, verifierSection, type RunRecord, type RunStep } from './classify';
 
 // Made-up runs of the generic script: playlist 7 behind the menu, ok starts playlist 8.
 const sel = (pl: number, ret = 1): TraceEntry => ({ call: 'selectPlaylistN', args: [pl, -1, -1, '-1'], ret });
@@ -270,5 +270,52 @@ describe('libRunArgs', () => {
     const retry = libRunArgs('run.sh', '/d', 'generic.keys', limits, 2, 'bdjlib-x-2');
     expect(retry.join(' ')).toContain('--jvm-option -Dsun.zip.disableMemoryMapping=true');
     expect(retry.slice(-2)).toEqual(['--name', 'bdjlib-x-2']);
+  });
+});
+
+describe('verifierSection', () => {
+  const A = '0123456789abcdef';
+  const B = 'fedcba9876543210';
+  it('lists each refused class by hash with its kind and reason, the discs with a refusal and the methods verified', () => {
+    const results = [
+      { id: 'aaaaaaaaaa', ours: run({ verify: { verified: 120, refused: [{ classHash: A, kind: 'verify', reason: 'missing-class' }, { classHash: B, kind: 'access', reason: 'unsafe-caller' }] } }) },
+      { id: 'bbbbbbbbbb', ours: run({ verify: { verified: 80, refused: [] } }) },
+      { id: 'cccccccccc', ours: run() }, // a record made before the verifier: not counted
+    ];
+    const text = verifierSection(results, 'count').join('\n');
+    expect(text).toContain('Discs run with the verifier: 2; with a refusal: 1; methods verified: 200');
+    expect(text).toContain('| verify | missing-class | 1 | 1 |');
+    expect(text).toContain('| access | unsafe-caller | 1 | 1 |');
+    expect(text).toContain(`| ${A} | verify:missing-class | aaaaaaaaaa |`);
+    expect(text).toContain(`| ${B} | access:unsafe-caller | aaaaaaaaaa |`);
+    expect(text).toContain('| aaaaaaaaaa | 2 | access:unsafe-caller, verify:missing-class |');
+    expect(text).not.toContain('bbbbbbbbbb');
+  });
+
+  it('carries no name from a record: only ids, hashes, fixed reason codes and counts', () => {
+    const names = ['Starfall Wanderer', 'com/lanternroad/menu/MainXlet', 'drawFrame', 'lanternGlow', 'StarfallMenu.jar'];
+    const results = [
+      {
+        id: 'dddddddddd',
+        ours: run({
+          end: 'error',
+          endDetail: 'java.lang.VerifyError: com/lanternroad/menu/MainXlet.drawFrame in Starfall Wanderer',
+          missingClasses: ['com.lanternroad.menu.MainXlet'],
+          verify: {
+            verified: 3,
+            refused: [
+              { classHash: A, kind: 'verify', reason: 'structure: field lanternGlow of com/lanternroad/menu/MainXlet' },
+              { classHash: 'StarfallMenu.jar', kind: 'Starfall Wanderer', reason: 'drawFrame' },
+            ],
+          },
+        }),
+      },
+      { id: 'Starfall Wanderer', ours: run({ verify: { verified: 1, refused: [{ classHash: B, kind: 'final', reason: 'final-method-overridden' }] } }) },
+    ];
+    const text = verifierSection(results, 'count').join('\n');
+    for (const n of names) expect(text).not.toContain(n);
+    expect(text).toContain(`| ${A} | verify:structure | dddddddddd |`);
+    expect(text).toContain('| unknown | unknown | 1 | 1 |');
+    expect(text).toContain('| final | final-method-overridden | 1 | 1 |');
   });
 });
