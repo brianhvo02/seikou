@@ -18,6 +18,7 @@ import { parseSoundBdmv, type SoundClip } from '@seikou/bdmv/sound-parser';
 import type { BdjHost } from '../../host';
 import type { NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
+import { bytes } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { ZipArchive } from '../zip';
 import { urlSource } from './havi';
@@ -56,7 +57,11 @@ function clipOf(bytes: Uint8Array): SoundClip | null {
  */
 export function registerSoundNatives(table: NativeTable, host: BdjHost): void {
   const log = (msg: string): void => host.log(HSOUND, 0, msg, true);
-  const sounds = new WeakMap<JObject, Held>();
+  // by the HSound's offset; an entry goes when the collector frees its HSound, as a weak map's would
+  const sounds = new Map<number, Held>();
+  table.afterSweep((live) => {
+    for (const at of sounds.keys()) if (!live(at)) sounds.delete(at);
+  });
   let nextKey = 1;
   const held = (self: JObject): Held => {
     let h = sounds.get(self);
@@ -112,7 +117,7 @@ export function registerSoundNatives(table: NativeTable, host: BdjHost): void {
     },
     [HSOUND_KEYS.set]: (ctx, self, data): NativeResult => {
       if (self === null || data === null) return ctx.jvm.throwNew('java/lang/NullPointerException');
-      const all = (data as JArray).data as Int8Array;
+      const all = bytes(data as JArray);
       const clip = clipOf(new Uint8Array(all.buffer, all.byteOffset, all.length).slice());
       if (!clip) log(`set(): ${all.length} bytes are not a sound in the format of sound.bdmv; it stays silent`);
       replace(self as JObject, clip);

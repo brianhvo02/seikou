@@ -13,6 +13,7 @@ import type { NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
 import type { Vfs, VfsHandle, VfsMode } from '../vfs';
 import { JavaThrowable } from '../values';
+import { arrayLength, bytes } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
 import { offHeap } from './unsafe';
@@ -115,13 +116,13 @@ function closeFd(jvm: Jvm, fd: JObject | null): void {
 }
 
 function bytesOf(a: JValue): Uint8Array {
-  const d = (a as JArray).data as Int8Array;
+  const d = bytes(a as JArray);
   return new Uint8Array(d.buffer, d.byteOffset, d.length);
 }
 
 function checkBounds(jvm: Jvm, b: JValue, off: number, len: number): NativeResult | null {
   if (b === null) return jvm.throwNew('java/lang/NullPointerException');
-  if (off < 0 || len < 0 || off + len > ((b as JArray).data as Int8Array).length) return jvm.throwNew('java/lang/IndexOutOfBoundsException');
+  if (off < 0 || len < 0 || off + len > arrayLength(b as JArray)) return jvm.throwNew('java/lang/IndexOutOfBoundsException');
   return null;
 }
 
@@ -165,7 +166,14 @@ export function readBytes(ctx: NativeContext, self: JValue, b: JValue, off: JVal
   if (len === 0) return 0;
   const h = handleOf(jvm, self);
   if (!h) return jvm.throwNew('java/io/IOException', 'Stream Closed');
-  return readHandle(jvm, h, bytesOf(b), off as number, len as number);
+  // a disc read finishes after a suspension, when the heap may have grown and a view of it gone stale: it reads into
+  // bytes of its own, copied into the array once they are there
+  const into = b as JArray;
+  const buffer = new Uint8Array(len as number);
+  return readHandle(jvm, h, buffer, 0, len as number, (n) => {
+    if (n > 0) bytesOf(into).set(buffer.subarray(0, n), off as number);
+    return n;
+  });
 }
 
 function readByte(ctx: NativeContext, self: JValue): NativeResult {

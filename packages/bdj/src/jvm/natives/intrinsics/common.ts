@@ -6,10 +6,11 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import type { JClass, JMethod } from '../../loader';
+import type { JClass, JField, JMethod } from '../../loader';
+import { classOf, isObject, monitorOf } from '../../object';
 import type { JThread } from '../../threads';
 import type { Jvm } from '../../jvm';
-import type { JObject, JValue } from '../../values';
+import type { JArray, JObject, JValue } from '../../values';
 
 /** An intrinsic's answer when the bytecode must run instead. */
 export const DECLINE: unique symbol = Symbol('decline');
@@ -28,11 +29,45 @@ export type IntrinsicFn = (jvm: Jvm, t: JThread, m: JMethod, stack: readonly JVa
  */
 export type LoopHookFn = (jvm: Jvm, t: JThread, m: JMethod, locals: JValue[]) => number | typeof DECLINE;
 
-/** A loop hook on the goto at `pc` of a method whose bytecode has the given checksum (codeChecksum). */
+/**
+ * A loop hook on the goto at `pc` of a method whose bytecode has the given checksum (codeChecksum). `refs` names, by
+ * slot, each local the hook reads as a reference that is not one of the method's parameters, with its descriptor
+ * (`[B`, `[C`, `[I`, or `Lname;`): at the hook's pc the class library's code has put a reference of that type there.
+ * The C loop's frames do not say which slots hold references, so the driver reads these slots as references (0 as
+ * null) and every other local beyond the parameters as an int; and in every mode the hook runs only while each of them
+ * is null or a live object of that class (an array of exactly that kind; guardedHook), declining otherwise.
+ */
 export interface LoopHook {
   readonly pc: number;
   readonly checksum: number;
   readonly fn: LoopHookFn;
+  readonly refs?: Readonly<Record<number, string>>;
+}
+
+/**
+ * `hook` with its function made to decline unless each of its reference locals (`refs`) holds null or a live object
+ * of its descriptor's class (for an array descriptor, an array of exactly that class; for `Lname;`, any object):
+ * so that what a hook reads through as an array is one, whatever a slot holds. A hook with no `refs` as it is.
+ */
+export function guardedHook(hook: LoopHook): LoopHook {
+  const refs = hook.refs;
+  if (refs === undefined) return hook;
+  const slots = Object.keys(refs).map(Number);
+  const arrays = slots.map((i) => (refs[i]!.startsWith('[') ? refs[i]! : null));
+  const fn = hook.fn;
+  return {
+    ...hook,
+    fn: (jvm, t, m, locals) => {
+      for (let k = 0; k < slots.length; k++) {
+        const v = locals[slots[k]!];
+        if (v === null) continue;
+        if (!isObject(v)) return DECLINE;
+        const want = arrays[k];
+        if (want !== null && classOf(v).name !== want) return DECLINE;
+      }
+      return fn(jvm, t, m, locals);
+    },
+  };
 }
 
 /** The opcode a hooked goto is rewritten to in the interpreter's copy of the code (one the JVM leaves unused). */
@@ -62,13 +97,35 @@ export interface ClassLibraryHelpers {
   rectangleIntersection?: (clip: JObject, x: number, y: number, w: number, h: number, out: Span) => boolean;
   /** By class-library class name: that class's getRGB(int) as a function of the pixel, or null where it could throw. */
   readonly pixelConverters: Map<string, (cm: JObject) => ((pixel: number) => number) | null>;
+  /**
+   * By class-library class name: for a model of that class whose getRGB(int) is a shift and a mask of 255 per
+   * component, the shifts packed as the C module's pixel kernel takes them (red | green << 8 | blue << 16 | alpha << 24,
+   * alpha PIXELS_NO_ALPHA without one); null for any other model of the class.
+   */
+  readonly pixelShifts: Map<string, (cm: JObject) => number | null>;
+  /**
+   * Packs `count` pixels of a defiltered PNG row in the C module (kernels.ts kernelPngRow: kind PNG_ROW_RGBA,
+   * PNG_ROW_RGB or PNG_ROW_BYTES, pixel k from `row[spos + k * step]` to `out[at + k * colInc]`); true when it did,
+   * false (nothing written) when C refused. Set by a JVM on the C module; absent otherwise.
+   */
+  packPngRow?: (kind: number, row: JArray, spos: number, out: JArray, at: number, colInc: number, count: number, transparent: number) => boolean;
 }
 
-/** The slot of an instance field (or, with `isStatic`, a static one) found from `cls` as getfield resolves it. */
-export function slotOf(cls: JClass, name: string, desc: string, isStatic = false): number {
+/** The slot of an instance field found from `cls` as getfield resolves it. */
+export function slotOf(cls: JClass, name: string, desc: string): number {
   const f = cls.findField(name, desc);
-  if (!f || f.isStatic !== isStatic) throw new Error(`intrinsic: ${cls.name} has no ${isStatic ? 'static' : 'instance'} field ${name} ${desc}`);
+  if (!f || f.isStatic) throw new Error(`intrinsic: ${cls.name} has no instance field ${name} ${desc}`);
   return f.slot;
+}
+
+/**
+ * The static field `name` declared by `cls` or an ancestor, as getstatic resolves it. Read it with
+ * `getStatic(field.cls, field)`: the class that declares the field holds its value.
+ */
+export function staticFieldOf(cls: JClass, name: string, desc: string): JField {
+  const f = cls.findField(name, desc);
+  if (!f || !f.isStatic) throw new Error(`intrinsic: ${cls.name} has no static field ${name} ${desc}`);
+  return f;
 }
 
 /** Every perClass cache's reset of its one-entry fast path. */
@@ -106,8 +163,10 @@ export function perClass<T>(make: (cls: JClass) => T): (cls: JClass) => T {
 
 /** True when `t` could enter and leave `o`'s monitor at once, with nothing else to see (no owner, no waiting entrants). */
 export function monitorFree(t: JThread, o: JObject): boolean {
-  const m = o.monitor;
-  return m === null || m.owner === t || (m.owner === null && m.entrySet.length === 0);
+  const m = monitorOf(o);
+  if (m === null) return true;
+  const owner = m.ownerToken;
+  return owner === t.token || (owner === 0 && m.entrySet.length === 0);
 }
 
 /** f2i (JVM §6.5): NaN is 0, out-of-range values saturate. */

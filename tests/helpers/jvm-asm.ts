@@ -14,13 +14,23 @@ export interface AsmClassOptions {
   readonly interfaces?: readonly string[];
   readonly instanceFields?: readonly [string, string][];
   readonly bootstrapMethods?: readonly { readonly ref: Const; readonly args: readonly Const[] }[];
+  /**
+   * The class file's major version, 45 to 52; 52 when absent. Version 45 is written as 45.3, the first minor version
+   * whose Code attribute has the layout this assembler writes (before it, max_stack, max_locals and code_length were
+   * narrower; JVMS 4.7.3), as compilers of that version wrote it. The assembler never writes a StackMapTable, so a
+   * class below 50 is as its version requires and one of 50 or more has none.
+   */
+  readonly major?: number;
 }
 
 export interface AsmMethod {
   readonly name: string;
   readonly desc: string;
-  /** Bytecode; a `{ c: Const }` entry becomes its 2-byte constant-pool index. Absent for a native or abstract method. */
-  readonly code?: readonly (number | { readonly c: Const })[];
+  /**
+   * Bytecode; a `{ c: Const }` entry becomes its 2-byte constant-pool index, a `{ c1: Const }` entry its 1-byte index
+   * (ldc's; the index must be below 256). Absent for a native or abstract method.
+   */
+  readonly code?: readonly (number | { readonly c: Const } | { readonly c1: Const })[];
   /** Defaults to public static (0x0009); ACC_NATIVE is added when there is no code. */
   readonly access?: number;
   readonly maxStack?: number;
@@ -32,7 +42,7 @@ export const ACC_PUBLIC_STATIC = 0x0009;
 export const ACC_SYNCHRONIZED = 0x0020;
 const ACC_NATIVE = 0x0100;
 
-/** Emits a minimal class file (version 52, public, ACC_SUPER) with static fields and the given methods. */
+/** Emits a minimal class file (version 52 unless `opts.major` says otherwise, public, ACC_SUPER) with static fields and the given methods. */
 export function assembleClass(
   name: string,
   methods: readonly AsmMethod[],
@@ -40,6 +50,8 @@ export function assembleClass(
   superName = 'java/lang/Object',
   opts: AsmClassOptions = {},
 ): Uint8Array {
+  const major = opts.major ?? 52;
+  if (!Number.isInteger(major) || major < 45 || major > 52) throw new Error(`major version ${major} is not 45 to 52`);
   const out: number[] = [];
   const u1 = (v: number): void => void out.push(v & 0xff);
   const u2 = (v: number): void => { u1(v >> 8); u1(v); };
@@ -92,7 +104,17 @@ export function assembleClass(
   const codeName = cp(['utf8', 'Code']);
   const bodies = methods.map((m) => {
     const code: number[] | null = m.code ? [] : null;
-    for (const op of m.code ?? []) if (typeof op === 'number') code!.push(op & 0xff); else { const i = cp(op.c); code!.push(i >> 8, i & 0xff); }
+    for (const op of m.code ?? []) {
+      if (typeof op === 'number') code!.push(op & 0xff);
+      else if ('c1' in op) {
+        const i = cp(op.c1);
+        if (i > 255) throw new Error(`constant ${i} does not fit ldc's one-byte index`);
+        code!.push(i);
+      } else {
+        const i = cp(op.c);
+        code!.push(i >> 8, i & 0xff);
+      }
+    }
     const handlers = (m.handlers ?? []).map(([s, e, h, t]) => [s, e, h, t === null ? 0 : cp(['class', t])] as const);
     const access = (m.access ?? ACC_PUBLIC_STATIC) | (code || (m.access ?? 0) & 0x0400 ? 0 : ACC_NATIVE);
     return { access, name: cp(['utf8', m.name]), desc: cp(['utf8', m.desc]), code, handlers, maxStack: m.maxStack ?? 8, maxLocals: m.maxLocals ?? 4 };
@@ -104,7 +126,7 @@ export function assembleClass(
   const interfaces = (opts.interfaces ?? []).map((i) => cp(['class', i]));
   const bsms = (opts.bootstrapMethods ?? []).map((b) => [cp(b.ref), ...b.args.map((a) => cp(a))]);
   const bsmName = bsms.length > 0 ? cp(['utf8', 'BootstrapMethods']) : 0;
-  u4(0xcafebabe); u2(0); u2(52);
+  u4(0xcafebabe); u2(major === 45 ? 3 : 0); u2(major);
   u2(next);
   for (const e of pool) for (const b of e) u1(b);
   u2(opts.access ?? 0x21); u2(thisIndex); u2(superIndex);
@@ -224,7 +246,8 @@ export function storedZip(entries: readonly (readonly [name: string, data: Uint8
     const c = crc(data);
     le(local, 0x04034b50, 4); le(local, 10, 2); le(local, 0, 2); le(local, 0, 2); le(local, 0, 4);
     le(local, c, 4); le(local, data.length, 4); le(local, data.length, 4); le(local, nb.length, 2); le(local, 0, 2);
-    local.push(...nb, ...data);
+    for (const b of nb) local.push(b);
+    for (const b of data) local.push(b);
     le(central, 0x02014b50, 4); le(central, 20, 2); le(central, 10, 2); le(central, 0, 2); le(central, 0, 2); le(central, 0, 4);
     le(central, c, 4); le(central, data.length, 4); le(central, data.length, 4); le(central, nb.length, 2);
     le(central, 0, 2); le(central, 0, 2); le(central, 0, 2); le(central, 0, 2); le(central, 0, 4); le(central, offset, 4);
@@ -234,4 +257,30 @@ export function storedZip(entries: readonly (readonly [name: string, data: Uint8
   le(end, 0x06054b50, 4); le(end, 0, 4); le(end, entries.length, 2); le(end, entries.length, 2);
   le(end, central.length, 4); le(end, local.length, 4); le(end, 0, 2);
   return new Uint8Array([...local, ...central, ...end]);
+}
+
+/** What keepAlive needs of a Jvm: a place to add a source of the collector's roots. */
+interface RootsHost {
+  readonly natives: { addRoots(source: { roots(exact: (at: number) => void, maybe: (n: number) => void): void }): void };
+}
+
+/**
+ * Keeps what a test holds in JS variables alive across the JVM's collections, which see only the JVM's own roots
+ * (objects a test makes and uses across several runs of the scheduler would be freed otherwise). `keep` gives back
+ * its value, kept until `release`.
+ */
+export function keepAlive(jvm: RootsHost): { keep: <T>(v: T) => T; release: () => void } {
+  const kept = new Set<unknown>();
+  jvm.natives.addRoots({
+    roots: (_exact, maybe) => {
+      for (const v of kept) if (typeof v === 'number') maybe(v);
+    },
+  });
+  return {
+    keep: <T>(v: T): T => {
+      kept.add(v);
+      return v;
+    },
+    release: () => kept.clear(),
+  };
 }

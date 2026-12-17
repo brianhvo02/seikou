@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
+import { classOf, setStatic } from '@seikou/bdj/jvm/object';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JObject } from '@seikou/bdj/jvm/values';
@@ -23,6 +24,8 @@ const BSM_DESC = '(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljav
 const m = (cls: string, name: string, desc: string): { c: Const } => ({ c: ['method', cls, name, desc] });
 const mh = (desc: string): { c: Const } => m('java/lang/invoke/MethodHandle', 'invokeExact', desc);
 const handle = (kind: number, ref: readonly ['field' | 'method' | 'imethod', string, string, string]): { c: Const } => ({ c: ['mhandle', kind, ref] });
+/** A class of the class library's java.lang.invoke package (boot-loaded), whose code may call MethodHandle.linkTo*. */
+const LINK = 'java/lang/invoke/MhLink';
 const TARGET = handle(REF_invokeStatic, ['method', 'Mh', 'target', '(I)I']);
 const INIT_OBJECT = [ALOAD_0, INVOKESPECIAL, m('java/lang/Object', '<init>', '()V')];
 
@@ -42,7 +45,8 @@ describe('method handles and invokedynamic', () => {
       vfs: new Vfs({ disc: null, jdkLib: ZipArchive.open(RT), nowMs: () => Date.now() }),
     });
     await jvm.boot();
-    const define = (name: string, bytes: Uint8Array): void => void jvm.loader.define(name, bytes, null, null);
+    // the test's classes stand in for the class library's, which may name one another
+    const define = (name: string, bytes: Uint8Array): void => void jvm.loader.defineLibraryClass(name, bytes);
     define(
       'Indy',
       assembleClass(
@@ -133,18 +137,27 @@ describe('method handles and invokedynamic', () => {
               INVOKEVIRTUAL, m('java/lang/StringBuilder', 'toString', '()Ljava/lang/String;'), ARETURN],
           },
           { name: 'getter', desc: '()I', code: [LDC_W, handle(REF_getField, ['field', 'MhObj', 'v', 'I']), ...newObj('MhObj'), INVOKEVIRTUAL, mh('(LMhObj;)I'), IRETURN] },
-          // MethodHandle.linkToInterface(receiver, the handle's MemberName), as a DirectMethodHandle's form calls it
-          ...(['wrongReceiver', 'noMethod'] as const).map((name) => ({
-            name,
-            desc: '()I',
-            code: [LDC_W, name === 'wrongReceiver' ? handle(REF_invokeInterface, ['imethod', 'MhIface', 'hello', '()I']) : handle(REF_invokeInterface, ['imethod', 'MhAbs', 'gone', '()I']),
-              INVOKEVIRTUAL, m('java/lang/invoke/MethodHandle', 'internalMemberName', '()Ljava/lang/invoke/MemberName;'), ASTORE_0,
-              ...newObj(name === 'wrongReceiver' ? 'java/lang/Object' : 'MhNoImpl'), ALOAD_0,
-              INVOKESTATIC, m('java/lang/invoke/MethodHandle', 'linkToInterface', '(Ljava/lang/Object;Ljava/lang/invoke/MemberName;)I'), IRETURN],
-          })),
           { name: 'staticGetter', desc: '()I', code: [LDC_W, handle(REF_getStatic, ['field', 'Mh', 'n', 'I']), INVOKEVIRTUAL, mh('()I'), IRETURN] },
         ],
         [['n', 'I']],
+      ),
+    );
+    // linkTo* is package-private in java.lang.invoke, as in the JDK: its callers are the package's own classes
+    define(
+      LINK,
+      assembleClass(
+        LINK,
+        [
+            // MethodHandle.linkToInterface(receiver, the handle's MemberName), as a DirectMethodHandle's form calls it
+            ...(['wrongReceiver', 'noMethod'] as const).map((name) => ({
+              name,
+              desc: '()I',
+              code: [LDC_W, name === 'wrongReceiver' ? handle(REF_invokeInterface, ['imethod', 'MhIface', 'hello', '()I']) : handle(REF_invokeInterface, ['imethod', 'MhAbs', 'gone', '()I']),
+                INVOKEVIRTUAL, m('java/lang/invoke/MethodHandle', 'internalMemberName', '()Ljava/lang/invoke/MemberName;'), ASTORE_0,
+                ...newObj(name === 'wrongReceiver' ? 'java/lang/Object' : 'MhNoImpl'), ALOAD_0,
+                INVOKESTATIC, m('java/lang/invoke/MethodHandle', 'linkToInterface', '(Ljava/lang/Object;Ljava/lang/invoke/MemberName;)I'), IRETURN],
+            })),
+        ],
       ),
     );
   }, 60_000);
@@ -162,7 +175,7 @@ describe('method handles and invokedynamic', () => {
   it('invokeExact needs the exact type; invoke converts with asType', async () => {
     expect(await call('Mh', 'exact', '()I')).toBe(42);
     const boxed = (await call('Mh', 'generic', '()Ljava/lang/Object;')) as JObject;
-    expect(boxed.cls.name).toBe('java/lang/Integer');
+    expect(classOf(boxed).name).toBe('java/lang/Integer');
     expect(jvm.getField(boxed, 'value', 'I')).toBe(42);
     await expect(call('Mh', 'wrong', '()Ljava/lang/Object;')).rejects.toThrow(/WrongMethodTypeException/);
   });
@@ -179,13 +192,13 @@ describe('method handles and invokedynamic', () => {
     expect(await text('Mh', 'ctor')).toBe('built');
     expect(await call('Mh', 'getter', '()I')).toBe(7);
     const cls = jvm.loader.loadBoot('Mh')!;
-    cls.staticValues[cls.declaredField('n', 'I')!.slot] = 99;
+    setStatic(cls, cls.declaredField('n', 'I')!, 99);
     expect(await call('Mh', 'staticGetter', '()I')).toBe(99);
   });
 
   it('linkToInterface checks the receiver and the selected method, as invokeinterface does', async () => {
-    await expect(call('Mh', 'wrongReceiver', '()I')).rejects.toThrow(/IncompatibleClassChangeError: Class java.lang.Object does not implement/);
-    await expect(call('Mh', 'noMethod', '()I')).rejects.toThrow(/AbstractMethodError: MhNoImpl.gone\(\)I/);
+    await expect(call(LINK, 'wrongReceiver', '()I')).rejects.toThrow(/IncompatibleClassChangeError: Class java.lang.Object does not implement/);
+    await expect(call(LINK, 'noMethod', '()I')).rejects.toThrow(/AbstractMethodError: MhNoImpl.gone\(\)I/);
   });
 
   it('every Java method the VM replaces natively exists with bytecode in rt-bdj.jar', () => {

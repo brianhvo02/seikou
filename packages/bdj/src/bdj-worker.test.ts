@@ -18,6 +18,7 @@ import { ScopeQuotaError, type BdjStore, type LoadedSnapshot, type SaveResult, t
 import { discScopes } from './store/scopes';
 import { IoWatch, StartupWatch, runBdjWorker, type BdjPort } from './bdj-worker';
 import { createGraphicsPlane } from './graphics-plane';
+import type { Refusal } from './jvm/jvm';
 import { createRegisterBuffer } from './shared-registers';
 import { createStatusBlock } from './status-block';
 import type { FromBdj, ToBdj } from './worker-protocol';
@@ -582,6 +583,62 @@ describe('runBdjWorker and the storage scopes', () => {
     await vi.waitFor(() => expect(received.at(-1)).toEqual({ type: 'stopped' }));
     expect(received).toContainEqual({ type: 'log', line: `BD-J storage: ${persistent!.key} could not be saved (the disk is gone); tried again later`, error: true });
   }, 90_000);
+
+  describe('telling the engine once that a rule was broken (the bdj-verify notice)', () => {
+    const boot = (port: BdjPort, files: ReturnType<typeof fixtureDiscFiles>): void =>
+      port.onmessage!({
+        data: {
+          type: 'boot',
+          registers: createRegisterBuffer(),
+          status: createStatusBlock(),
+          plane: createGraphicsPlane(),
+          disc: { kind: 'files', entries: discEntries(files) },
+          readAheadBytes: 0,
+          discId: null,
+          classLibrary: { rt: jar('rt-bdj.jar'), libbluray: jar('libbluray-j2se.jar'), libblurayAwt: jar('libbluray-awt-j2se.jar') },
+        },
+      });
+    const refusal = (kind: 'access' | 'final', reason: Refusal['reason'], classHash: string): Refusal => ({ kind, reason, classHash });
+
+    it('sends verifyRefused once for two refusals, with the first one kind and reason, and nothing of a class name', async () => {
+      const received: FromBdj[] = [];
+      const port: BdjPort = { onmessage: null, postMessage: (m) => void received.push(m) };
+      const handle = runBdjWorker(port, { createStore: () => null, jvm: { verify: 'on' } });
+      boot(port, fixtureDiscFiles('disc-bdj'));
+      await vi.waitFor(() => expect(received.map((m) => m.type)).toContain('booted'), { timeout: 60_000 });
+      const sent = (): FromBdj[] => received.filter((m) => m.type === 'verifyRefused');
+      expect(sent()).toEqual([]);
+      const jvm = handle.runtime!.jvm;
+      jvm.refuse({ ...refusal('access', 'package-access', 'aaaa'), ...{ detail: 'com/example/Secret.method' } } as never);
+      jvm.refuse(refusal('final', 'final-method-overridden', 'bbbb'));
+      expect(sent()).toEqual([{ type: 'verifyRefused', kind: 'access', reason: 'package-access' }]);
+      port.onmessage!({ data: { type: 'stop' } });
+      await vi.waitFor(() => expect(received.at(-1)).toEqual({ type: 'stopped' }));
+    }, 120_000);
+
+    it('says nothing under count and off, and nothing once the session has failed', async () => {
+      for (const verify of ['off', 'count'] as const) {
+        const received: FromBdj[] = [];
+        const port: BdjPort = { onmessage: null, postMessage: (m) => void received.push(m) };
+        const handle = runBdjWorker(port, { createStore: () => null, jvm: { verify } });
+        boot(port, fixtureDiscFiles('disc-bdj'));
+        await vi.waitFor(() => expect(received.map((m) => m.type)).toContain('booted'), { timeout: 60_000 });
+        handle.runtime!.jvm.refuse(refusal('access', 'package-access', 'cccc'));
+        expect(received.filter((m) => m.type === 'verifyRefused')).toEqual([]);
+        port.onmessage!({ data: { type: 'stop' } });
+        await vi.waitFor(() => expect(received.at(-1)).toEqual({ type: 'stopped' }));
+      }
+      const received: FromBdj[] = [];
+      const port: BdjPort = { onmessage: null, postMessage: (m) => void received.push(m) };
+      const handle = runBdjWorker(port, { createStore: () => null, jvm: { verify: 'on' } });
+      boot(port, fixtureDiscFiles('disc-bdj'));
+      await vi.waitFor(() => expect(received.map((m) => m.type)).toContain('booted'), { timeout: 60_000 });
+      port.onmessage!({ data: { type: 'stop' } });
+      await vi.waitFor(() => expect(received.at(-1)).toEqual({ type: 'stopped' }));
+      handle.runtime!.jvm.refuse(refusal('access', 'package-access', 'dddd'));
+      expect(received.filter((m) => m.type === 'verifyRefused')).toEqual([]);
+    }, 120_000);
+  });
 
   describe("telling the engine once that saved data won't last (the bdj-storage notice, ruling R32)", () => {
     const boot = (port: BdjPort, files: ReturnType<typeof fixtureDiscFiles>): void =>

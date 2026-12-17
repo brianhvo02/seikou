@@ -7,9 +7,11 @@ import type { DecodedPicture } from '../../background';
 import type { BdjHost } from '../../host';
 import { Invoke } from '../interpreter';
 import { Jvm } from '../jvm';
+import { ints } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
+import { keepAlive } from '../../../../../tests/helpers/jvm-asm';
 import { READ_IMAGE, registerJpegNatives } from './jpeg';
 
 const file = (rel: string): Uint8Array => new Uint8Array(readFileSync(fileURLToPath(new URL(rel, import.meta.url))));
@@ -20,6 +22,8 @@ const jpegBytes = (n: number): Uint8Array<ArrayBuffer> => Uint8Array.from({ leng
 
 describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
   let jvm: Jvm;
+  /** The objects the test makes and holds across runs of the scheduler, which the collector cannot see. */
+  let keep: <T>(v: T) => T;
   /** What the host's decoder was given, and what it answers (null: it cannot decode). */
   const asked: Uint8Array[] = [];
   let answer: DecodedPicture | null = null;
@@ -45,7 +49,7 @@ describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
   }
 
   async function construct(cls: string, desc: string, args: readonly JValue[]): Promise<JObject> {
-    const o = jvm.heap.newObject(jvm.bootClass(cls));
+    const o = keep(jvm.heap.newObject(jvm.bootClass(cls)));
     const thrown = await call(cls, `<init>${desc}`, [o, ...args]);
     if (thrown) throw new Error(thrown);
     return o;
@@ -59,13 +63,13 @@ describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
     const h = vfs.open(path, 'w')!;
     vfs.write(h, bytes, 0, bytes.length);
     vfs.close(h);
-    const src = await construct('sun/awt/image/FileImageSource', '(Ljava/lang/String;)V', [jvm.heap.newString(path)]);
+    const src = await construct('sun/awt/image/FileImageSource', '(Ljava/lang/String;)V', [keep(jvm.heap.newString(path))]);
     const image = await construct('java/awt/BDImageConsumer', '(Ljava/awt/image/ImageProducer;)V', [src]);
     jvm.setField(src, 'awaitingFetch', 'Z', 1); // fetch here, not on an ImageFetcher thread
     await call('sun/awt/image/InputStreamImageSource', 'addConsumer(Ljava/awt/image/ImageConsumer;)V', [src, image]);
     const thrown = await call('sun/awt/image/InputStreamImageSource', 'doFetch()V', [src]);
     const buf = jvm.getField(image, 'backBuffer', '[I') as JArray | null;
-    return { width: jvm.getField(image, 'width', 'I') as number, height: jvm.getField(image, 'height', 'I') as number, pixels: buf ? [...(buf.data as Int32Array)].map((p) => p >>> 0) : null, thrown };
+    return { width: jvm.getField(image, 'width', 'I') as number, height: jvm.getField(image, 'height', 'I') as number, pixels: buf ? [...ints(buf)].map((p) => p >>> 0) : null, thrown };
   }
 
   beforeAll(async () => {
@@ -89,6 +93,7 @@ describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
       },
     };
     const view = new Proxy(host, { get: (t, key) => (key === 'decodeJpeg' && !withDecoder ? undefined : Reflect.get(t, key)) });
+    keep = keepAlive(jvm).keep;
     registerJpegNatives(jvm.natives, view as unknown as BdjHost);
     jvm.natives.register({
       // libbluray's own natives, which this bare JVM does not have
@@ -128,6 +133,33 @@ describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
     expect((await load(jpegBytes(64))).pixels).toBeNull();
     answer = { width: 2, height: 2, rgba: new Uint8Array(4) }; // fewer pixels than it says
     expect((await load(jpegBytes(64))).pixels).toBeNull();
+  });
+
+  it('lets go of each row once Java has it: what the thread holds stays bounded, not one row per row of the picture', async () => {
+    const height = 300;
+    const width = 4;
+    const rgba = new Uint8Array(width * height * 4).fill(200);
+    // the decoding thread's held list, read whenever the native reads a pixel
+    let first = -1;
+    let most = 0;
+    const thread = (): { held: readonly number[] } | null => jvm.currentThread;
+    const watched = new Proxy(rgba, {
+      get: (target, key) => {
+        const t = thread();
+        if (t !== null) {
+          if (first < 0) first = t.held.length;
+          most = Math.max(most, t.held.length);
+        }
+        const v = Reflect.get(target, key) as unknown;
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    answer = { width, height, rgba: watched };
+    const got = await load(jpegBytes(64));
+    expect(got.thrown).toBeNull();
+    expect(got.pixels!.length).toBe(width * height);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(most - first).toBeLessThan(8);
   });
 
   it('without a host decoder a JPEG loads no image, and nothing else fails', async () => {

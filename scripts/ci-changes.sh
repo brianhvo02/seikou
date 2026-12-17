@@ -26,7 +26,8 @@ printf '%s\n' "$files" | sed 's/^/  /' >&2
 FORCE='^(package\.json|packages/[^/]+/package\.json|package-lock\.json|tsconfig[^/]*\.json|tests/helpers/|\.github/workflows/(ci|release)\.yml|\.github/actions/|scripts/ci-|scripts/release|scripts/build-info\.ts)'
 PKG='package\.json|package-lock\.json'
 # Everything but Markdown (except docs/*.md and CHANGELOG.md, the /help pages), the owner's deploy files and the other
-# workflows.
+# workflows. Among those: tests/bdj/verify-corpus.test.ts reads tests/bdj/verify/ and scripts/make-verify-corpus.ts
+# (with tests/helpers/jvm-asm.ts), and tools/bdj-library/classes.test.ts the class-library jars, none of them Markdown.
 UNIT_SKIP='(\.md$|^server/deploy/|^\.github/workflows/)'
 UNIT_KEEP='^(docs/[^/]+\.md|CHANGELOG\.md)$'
 E2E='^(src/|tools/devsite/|server/|rendezvous/|fixtures/synthetic/|fixtures/shaders/|fixtures/encodes/|encoder/fixtures/disc-speech/|tests/e2e/|tests/ass-trace/png\.ts|public/|vite/|vite\.config\.ts|playwright\.config\.ts|index\.html|probe\.html|docs/[^/]+\.md$|CHANGELOG\.md$|packages/)'
@@ -34,6 +35,8 @@ ASS='^(packages/ass/|packages/engine/src/subs/|packages/engine/src/memory-profil
 SITE="^(src/|tools/devsite/|public/|vite/|vite\.config\.ts|index\.html|probe\.html|docs/[^/]+\.md$|CHANGELOG\.md$|tsconfig[^/]*\.json|$PKG|packages/)"
 IMAGE="^(server/|tsconfig\.server\.json|$PKG|packages/)"
 # BD-J (packages/bdj, packages/bdj-classlib) runs only in the browser: the server bundle never holds it.
+# packages/bdj/native/ (the C module, bdj.wasm) is part of packages/bdj and runs the same jobs; wasm.yml rebuilds the
+# module and checks it against its source, as it does packages/engine/wasm/.
 NOT_IMAGE='^packages/bdj(-classlib)?/'
 
 has() { printf '%s\n' "$files" | grep -Eq "$1"; }

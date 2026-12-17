@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
-import type { JitMode, JvmOptions } from '@seikou/bdj/jvm/jvm';
+import type { JvmOptions } from '@seikou/bdj/jvm/jvm';
+import { bytes, classOf, getStatic, setRefAt, setStatic } from '@seikou/bdj/jvm/object';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
@@ -23,14 +24,11 @@ const T_INT = 10;
 const GETSTATIC = 0xb2, ISTORE_1 = 0x3c, ILOAD_1 = 0x1b, IFLE = 0x9e, IINC = 0x84, GOTO = 0xa7;
 const ACC_PUBLIC = 0x0001;
 
-/** The JIT mode the suite runs under (defineConformance), and every JVM it made, whose JIT must not have failed. */
-let jitMode: JitMode = 'on';
-const made: Jvm[] = [];
+/** What defineConformance adds to every JVM's options (the collector's stress run sets heap sizes and a collection rate). */
+let extra: Partial<JvmOptions> = {};
 
 function newJvm(opts: JvmOptions): Jvm {
-  const jvm = new Jvm({ ...opts, jit: jitMode });
-  made.push(jvm);
-  return jvm;
+  return new Jvm({ ...opts, ...extra });
 }
 
 function bootedJvm(
@@ -59,12 +57,9 @@ function bootedJvm(
   });
 }
 
-/**
- * The conformance suite (each program's output against HotSpot's) under one JIT mode: `off` as the player runs, `force`
- * with every method compiled the first time it runs (conformance-jit.test.ts).
- */
-export function defineConformance(jit: JitMode): void {
-  jitMode = jit;
+/** The conformance suite: each program's output against HotSpot's; `options` are added to every JVM's. */
+export function defineConformance(options: Partial<JvmOptions> = {}): void {
+  extra = options;
 
   describe('Bare (before boot)', () => {
     const jvm = newJvm({
@@ -180,12 +175,12 @@ export function defineConformance(jit: JitMode): void {
         null,
       );
       const cls = jvm.loader.loadBoot('JoinT')!;
-      const n = cls.declaredField('n', 'I')!.slot;
+      const n = cls.declaredField('n', 'I')!;
       try {
         for (let slice = 1; slice <= 12; slice++) {
           for (let spin = 0; spin <= 80; spin++) {
             jvm.threads.slice = slice;
-            cls.staticValues[n] = spin;
+            setStatic(cls, n, spin);
             await jvm.callStatic('JoinT', 'go', '()V');
           }
         }
@@ -215,7 +210,7 @@ export function defineConformance(jit: JitMode): void {
         null,
       );
       const e = (await jvm.callStatic('NativeTop', 'copy', '()Ljava/lang/Throwable;')) as JObject;
-      expect(e.cls.name).toBe('java/lang/ArrayIndexOutOfBoundsException');
+      expect(classOf(e).name).toBe('java/lang/ArrayIndexOutOfBoundsException');
       const top = (await jvm.callStatic('NativeTop', 'top', '(Ljava/lang/Throwable;)Ljava/lang/StackTraceElement;', [e])) as JObject;
       const text = (f: string): string | null => jvm.heap.jsString(jvm.getField(top, f, 'Ljava/lang/String;') as JObject | null);
       expect(text('declaringClass')).toBe('java.lang.System');
@@ -278,7 +273,7 @@ export function defineConformance(jit: JitMode): void {
       const defined: string[] = [];
       const define = jvm.loader.define.bind(jvm.loader);
       const defineAnonymous = jvm.loader.defineAnonymous.bind(jvm.loader);
-      jvm.loader.define = (name, bytes, loader, pd) => (defined.push(name), define(name, bytes, loader, pd));
+      jvm.loader.define = (name, bytes, loader, pd, origin) => (defined.push(name), define(name, bytes, loader, pd, origin));
       jvm.loader.defineAnonymous = (host, bytes, patches) => {
         const c = defineAnonymous(host, bytes, patches);
         defined.push(c.name);
@@ -335,7 +330,7 @@ export function defineConformance(jit: JitMode): void {
     // HotSpot wrote under java.io.tmpdir; a disc writes under /persistent
     it('FileWriting prints what HotSpot prints, under /persistent', async () => {
       const args = jvm.heap.newArray(jvm.loader.arrayOf(jvm.bootClass('java/lang/String')), 1) as JArray;
-      (args.data as JValue[])[0] = jvm.heap.newString('/persistent');
+      setRefAt(args, 0, jvm.heap.newString('/persistent'));
       await runCapturing(jvm, io, 'conformance/FileWriting', 'main', '([Ljava/lang/String;)V', [args]);
       expect(io.out).toBe(new TextDecoder().decode(file('./conformance/FileWriting.out')));
     }, 60_000);
@@ -363,16 +358,22 @@ export function defineConformance(jit: JitMode): void {
       const jvm = bootedJvm((s) => (io.out += s), (s) => (io.err += s), [RT, file('./conformance.jar')]);
       await jvm.boot();
       const slice = jvm.threads.slice;
+      const every = jvm.threads.collectEvery;
       jvm.threads.slice = 1;
+      // under the collector's stress run, not a collection per bytecode (hours) but one every 997 slices: a prime, so
+      // that the collections fall at a different point of the four putters' lockstep each time, not always after the
+      // same thread's same instruction as a round interval would
+      if (every > 0) jvm.threads.collectEvery = 997;
       try {
         await runCapturing(jvm, io, 'conformance/Concurrent');
       } finally {
         jvm.threads.slice = slice;
+        jvm.threads.collectEvery = every;
       }
       expect(io.err).toBe('');
       expect(io.out).toBe(new TextDecoder().decode(file('./conformance/Concurrent.out')));
       const cls = jvm.loader.loadBoot('conformance/Concurrent')!;
-      const map = cls.staticValues[cls.findField('map', 'Ljava/util/concurrent/ConcurrentHashMap;')!.slot] as JObject;
+      const map = getStatic(cls, cls.findField('map', 'Ljava/util/concurrent/ConcurrentHashMap;')!) as JObject;
       expect(jvm.getField(map, 'counterCells', '[Ljava/util/concurrent/ConcurrentHashMap$CounterCell;')).not.toBeNull();
     }, 60_000);
   });
@@ -496,7 +497,8 @@ export function defineConformance(jit: JitMode): void {
       for (const [name, packed] of [['zlib', deflateSync(data)], ['gzip', gzipSync(data)]] as const) {
         const stream = await jvm.callStatic('Streams', name, '([B)Ljava/io/InputStream;', [byteArray(jvm, packed)]);
         const out = (await jvm.callStatic('Streams', 'drain', '(Ljava/io/InputStream;)[B', [stream!])) as JArray;
-        expect(new Uint8Array((out.data as Int8Array).buffer)).toEqual(data);
+        const drained = bytes(out);
+        expect(new Uint8Array(drained.buffer, drained.byteOffset, drained.length)).toEqual(data);
       }
     }, 60_000);
   });
@@ -623,18 +625,5 @@ export function defineConformance(jit: JitMode): void {
       expect(jvm.threads.live).toEqual([]);
       expect(await jvm.threads.run()).toBe('idle');
     }, 30_000);
-  });
-
-  afterAll(() => {
-    let compiled = 0;
-    const refused: Record<string, number> = {};
-    for (const jvm of made) {
-      const stats = jvm.jitStats();
-      expect(stats.failures, 'methods the JIT failed to compile').toEqual([]);
-      compiled += stats.compiled;
-      for (const [why, n] of Object.entries(stats.refused)) refused[why] = (refused[why] ?? 0) + n;
-    }
-    console.log(`JIT ${jit}: ${compiled} methods compiled, refused ${JSON.stringify(refused)}`);
-    if (jit === 'force') expect(compiled).toBeGreaterThan(1000);
   });
 }

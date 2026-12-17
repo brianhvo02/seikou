@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildSoundBdmv } from '../../../../../tests/helpers/bdmv-builders';
-import { storedZip } from '../../../../../tests/helpers/jvm-asm';
+import { keepAlive, storedZip } from '../../../../../tests/helpers/jvm-asm';
 import { syntheticSource } from '../../../../../tests/helpers/synthetic-disc';
 import type { BdjSoundClip, SoundAction } from '../../background';
 import type { BdjHost } from '../../host';
@@ -15,6 +15,7 @@ import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
 import { HSOUND_KEYS, registerSoundNatives } from './sound';
 import { byteArray } from './util';
+import { classOf } from '../object';
 
 const file = (rel: string): Uint8Array => new Uint8Array(readFileSync(fileURLToPath(new URL(rel, import.meta.url))));
 const RT = file('../../../../bdj-classlib/rt-bdj.jar');
@@ -28,24 +29,27 @@ describe('HSound (a BD-J title playing its own sound clips)', () => {
   const heard: { key: number; action: SoundAction; clip: BdjSoundClip | null }[] = [];
   const logged: string[] = [];
   let withSound = true;
+  /** The objects the test makes and holds across runs of the scheduler, which the collector cannot see. */
+  let keep: <T>(v: T) => T;
 
   /** Runs the method; the name of the exception it threw, or null. */
   async function run(key: string, args: readonly JValue[]): Promise<string | null> {
     const c = jvm.bootClass(HSOUND);
     const m: JMethod | undefined = c.methods.get(key);
     if (!m) throw new Error(`HSound.${key} is missing`);
+    args.forEach(keep);
     const t = jvm.threads.spawnWith(jvm.mainThread, (t) => jvm.withInit(t, c, () => new Invoke(m, args, () => undefined)));
     const ended = new AbortController();
     t.onTerminate = () => ended.abort();
     if (t.state !== 'terminated') await jvm.threads.run(ended.signal);
     t.onTerminate = null;
     if (t.state !== 'terminated') throw new Error(`HSound.${key} did not finish`);
-    return t.uncaught ? t.uncaught.cls.name : null;
+    return t.uncaught ? classOf(t.uncaught).name : null;
   }
 
-  const sound = (): JObject => jvm.heap.newObject(jvm.bootClass(HSOUND));
+  const sound = (): JObject => keep(jvm.heap.newObject(jvm.bootClass(HSOUND)));
   function url(protocol: string, path: string): JObject {
-    const u = jvm.heap.newObject(jvm.bootClass('java/net/URL'));
+    const u = keep(jvm.heap.newObject(jvm.bootClass('java/net/URL')));
     jvm.setField(u, 'protocol', 'Ljava/lang/String;', jvm.heap.newString(protocol));
     jvm.setField(u, 'file', 'Ljava/lang/String;', jvm.heap.newString(path));
     return u;
@@ -76,6 +80,7 @@ describe('HSound (a BD-J title playing its own sound clips)', () => {
       sound: (key: number, action: SoundAction, clip: BdjSoundClip | null) => void heard.push({ key, action, clip }),
     };
     const view = new Proxy(host, { get: (t, key) => (key === 'sound' && !withSound ? undefined : Reflect.get(t, key)) });
+    keep = keepAlive(jvm).keep;
     registerSoundNatives(jvm.natives, view as unknown as BdjHost);
     await jvm.boot();
   }, 60_000);

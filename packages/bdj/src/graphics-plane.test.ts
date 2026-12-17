@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GraphicsPlaneReader, GraphicsPlaneWriter, PLANE_HEIGHT, PLANE_WIDTH, createGraphicsPlane, updateGraphic } from './graphics-plane';
+import { GraphicsPlaneReader, GraphicsPlaneWriter, PLANE_HEIGHT, PLANE_LAYOUT, PLANE_WIDTH, createGraphicsPlane, initGraphicsPlane, updateGraphic } from './graphics-plane';
 
 /** A plain RGBA ImageData stand-in (Node has none). */
 const image = (): ImageData => ({ data: new Uint8ClampedArray(PLANE_WIDTH * PLANE_HEIGHT * 4), width: PLANE_WIDTH, height: PLANE_HEIGHT, colorSpace: 'srgb' }) as ImageData;
@@ -210,5 +210,65 @@ describe('GraphicsPlaneWriter / GraphicsPlaneReader', () => {
     expect(reader.copyDirtyInto(img)).toBeNull();
     expect(cas).not.toHaveBeenCalled();
     writer.unlock();
+  });
+});
+
+describe('a copy in C (a native host\'s plane copy)', () => {
+  it('draw hands the clipped rectangle to `copy` inside the lock and takes its count, leaving the pixels to it', () => {
+    const { writer, reader, pixels } = plane();
+    writer.init(1920, 1080);
+    const calls: unknown[] = [];
+    const held: boolean[] = [];
+    const copy = (stride: number, x0: number, y0: number, x1: number, y1: number): number => {
+      calls.push([stride, x0, y0, x1, y1]);
+      held.push(reader.tryHash() === null);
+      return 7;
+    };
+    updateGraphic(writer, 1920, 1080, backBuffer(1920, 1080, -1), 1900, 1070, 2000, 1200, copy);
+    expect(calls).toEqual([[1920, 1900, 1070, 1919, 1079]]);
+    expect(held).toEqual([true]);
+    expect(drawn(pixels).size).toBe(0); // the copy wrote nothing, and nothing else did
+    expect(reader.visible()).toBe(true); // its count of 7 opaque pixels was taken
+    const img = image();
+    reader.copyDirtyInto(img, false);
+    expect(reader.copyDirtyInto(img)).toBeNull();
+    updateGraphic(writer, 1920, 1080, backBuffer(1920, 1080, 0), 0, 0, 0, 0, () => -7);
+    expect(reader.visible()).toBe(false);
+  });
+
+  it('a copy answering null leaves the rows to the TypeScript loop, the plane as it would be without one', () => {
+    const a = plane();
+    const b = plane();
+    const java = backBuffer(1920, 1080, 0);
+    for (let i = 0; i < java.length; i += 7) java[i] = i % 3 === 0 ? -1 : 0x00ffffff;
+    for (const p of [a, b]) p.writer.init(1920, 1080);
+    let asked = 0;
+    updateGraphic(a.writer, 1920, 1080, java, 10, 20, 900, 700, () => (asked++, null));
+    updateGraphic(b.writer, 1920, 1080, java, 10, 20, 900, 700);
+    expect(asked).toBe(1);
+    expect(a.reader.hash()).toBe(b.reader.hash());
+    expect(a.reader.visible()).toBe(true);
+    expect(a.reader.version()).toBe(b.reader.version());
+  });
+
+  it('a plain buffer a host made, initialised by initGraphicsPlane, works on one thread as the shared one does', () => {
+    const plain = new ArrayBuffer(PLANE_LAYOUT.headerBytes + PLANE_LAYOUT.width * PLANE_LAYOUT.height * 4);
+    initGraphicsPlane(plain);
+    const shared = createGraphicsPlane();
+    expect(Buffer.compare(new Uint8Array(plain), new Uint8Array(shared))).toBe(0);
+    const java = backBuffer(1920, 1080, 0);
+    for (let i = 0; i < java.length; i += 5) java[i] = -1;
+    const out: string[] = [];
+    for (const buffer of [plain, shared]) {
+      const writer = new GraphicsPlaneWriter(buffer);
+      const reader = new GraphicsPlaneReader(buffer);
+      updateGraphic(writer, 1920, 1080, null, 0, 0, 0, 0);
+      updateGraphic(writer, 1920, 1080, java, 3, 4, 500, 600);
+      const img = image();
+      const rect = reader.copyDirtyInto(img);
+      out.push(JSON.stringify([rect, reader.hash(), reader.visible(), reader.flushCount(), reader.version()]));
+    }
+    expect(out[0]).toBe(out[1]);
+    expect(() => initGraphicsPlane(new ArrayBuffer(64))).toThrow(/needs/);
   });
 });

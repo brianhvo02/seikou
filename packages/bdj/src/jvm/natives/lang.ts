@@ -12,7 +12,10 @@ import type { NativeResult } from '../interpreter';
 import { ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC, externalName, retrying, selectMethod } from '../loader';
 import type { JClass, JMethod } from '../loader';
 import type { Jvm, StackTrace } from '../jvm';
+import { arrayLength, bytes as byteView, classOf, elements, monitorOf, nativeData, refAt, setNativeData, setRefAt, setStatic as writeStatic } from '../object';
 import { JThread } from '../threads';
+import { frameCount, frameMethod, framePc } from '../native/frames';
+import { kernelFnv64 } from '../native/kernels';
 import { JavaThrowable } from '../values';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
@@ -58,8 +61,8 @@ export const BASE_PROPERTIES: readonly (readonly [string, string])[] = [
 ];
 
 /** The class a java.lang.Class instance stands for. */
-export function classOf(o: JValue): JClass {
-  return (o as JObject).nativeData as JClass;
+export function mirroredClass(o: JValue): JClass {
+  return nativeData(o as JObject) as JClass;
 }
 
 /** Class.getModifiers: an inner class's InnerClasses flags, else its own, without ACC_SUPER (as HotSpot computes). */
@@ -100,13 +103,12 @@ export function stackTraceElement(jvm: Jvm, m: JMethod, pc: number): JObject {
 
 function threadTrace(jvm: Jvm, t: JThread | null): JArray {
   const items: JObject[] = [];
-  const frames = t?.frames ?? [];
-  for (let i = frames.length - 1; i >= 0; i--) items.push(stackTraceElement(jvm, frames[i]!.method, frames[i]!.pc));
+  if (t) for (let i = frameCount(t) - 1; i >= 0; i--) items.push(stackTraceElement(jvm, frameMethod(t, i), framePc(t, i)));
   return jvm.newArray(jvm.bootClass('java/lang/StackTraceElement'), items);
 }
 
 const jthread = (o: JValue): JThread | null => {
-  const d = (o as JObject).nativeData;
+  const d = nativeData(o as JObject);
   return d instanceof JThread ? d : null;
 };
 
@@ -114,34 +116,35 @@ function arraycopy(jvm: Jvm, src: JValue, srcPos: number, dst: JValue, dstPos: n
   if (src === null || dst === null) return jvm.throwNew('java/lang/NullPointerException');
   const s = src as JArray;
   const d = dst as JArray;
-  const sc = s.cls.componentType;
-  const dc = d.cls.componentType;
+  const sc = classOf(s).componentType;
+  const dc = classOf(d).componentType;
   if (!sc || !dc) return jvm.throwNew('java/lang/ArrayStoreException');
   if ((sc.isPrimitive || dc.isPrimitive) && sc !== dc) return jvm.throwNew('java/lang/ArrayStoreException');
-  if (length < 0 || srcPos < 0 || dstPos < 0 || srcPos + length > s.data.length || dstPos + length > d.data.length) {
+  if (length < 0 || srcPos < 0 || dstPos < 0 || srcPos + length > arrayLength(s) || dstPos + length > arrayLength(d)) {
     return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
   }
   if (length === 0) return undefined;
   if (s === d) {
-    s.data.copyWithin(dstPos, srcPos, srcPos + length);
-    return undefined;
-  }
-  if (sc.isPrimitive || sc.isSubclassOf(dc)) {
-    if (Array.isArray(s.data)) {
-      const sd = s.data;
-      const dd = d.data as (JObject | null)[];
-      for (let i = 0; i < length; i++) dd[dstPos + i] = sd[srcPos + i]!;
-    } else {
-      (d.data as Int32Array).set((s.data as Int32Array).subarray(srcPos, srcPos + length), dstPos);
+    if (sc.isPrimitive) elements(s).copyWithin(dstPos, srcPos, srcPos + length);
+    else {
+      const moved = Array.from({ length }, (_, i) => refAt(s, srcPos + i));
+      for (let i = 0; i < length; i++) setRefAt(d, dstPos + i, moved[i]!);
     }
     return undefined;
   }
-  const sd = s.data as (JObject | null)[];
-  const dd = d.data as (JObject | null)[];
+  if (sc.isPrimitive || sc.isSubclassOf(dc)) {
+    if (!sc.isPrimitive) {
+      for (let i = 0; i < length; i++) setRefAt(d, dstPos + i, refAt(s, srcPos + i));
+    } else {
+      // Source and destination have one primitive type, so one typed-array copy serves them all.
+      (elements(d) as Int32Array).set((elements(s) as Int32Array).subarray(srcPos, srcPos + length), dstPos);
+    }
+    return undefined;
+  }
   for (let i = 0; i < length; i++) {
-    const v = sd[srcPos + i]!;
-    if (v !== null && !v.cls.isSubclassOf(dc)) return jvm.throwNew('java/lang/ArrayStoreException');
-    dd[dstPos + i] = v;
+    const v = refAt(s, srcPos + i);
+    if (v !== null && !classOf(v).isSubclassOf(dc)) return jvm.throwNew('java/lang/ArrayStoreException');
+    setRefAt(d, dstPos + i, v);
   }
   return undefined;
 }
@@ -159,7 +162,7 @@ function forName(jvm: Jvm, t: JThread, nameObj: JValue, initialize: number, load
   const hit = jvm.loader.findLoaded(loader, name);
   if (hit) return done(hit);
   if (name.startsWith('[')) return retrying(() => done(jvm.loader.resolveIn(loader, name)));
-  return andThen(jvm.loader.loadVia(loader, name, false), (m) => done(classOf(m as JObject)));
+  return andThen(jvm.loader.loadVia(loader, name, false), (m) => done(mirroredClass(m as JObject)));
 }
 
 function throwCnfe(jvm: Jvm, name: string): NativeResult {
@@ -168,11 +171,27 @@ function throwCnfe(jvm: Jvm, name: string): NativeResult {
   return e;
 }
 
+/**
+ * A copy of the class file in `arr[off, off + len)` (a byte[], the range checked by the caller), the bytes a class is
+ * defined from: Java cannot change them after. When the JVM verifies anything and has its C module, the copy's hash
+ * (what refusals name the class by) is taken in C over the same bytes now and given to the loader with it
+ * (Loader.knownHashes), sparing the loader its TypeScript hash.
+ */
+export function classFileBytes(jvm: Jvm, arr: JArray, off: number, len: number): Uint8Array {
+  const data = byteView(arr);
+  const bytes = new Uint8Array(data.buffer, data.byteOffset + off, len).slice();
+  if (jvm.verify !== 'off' && jvm.module !== undefined) {
+    const hash = kernelFnv64(jvm.module, arr, off, len);
+    if (hash !== null) jvm.loader.knownHashes.set(bytes, hash);
+  }
+  return bytes;
+}
+
 function defineClass(jvm: Jvm, loader: JObject | null, name: JValue, b: JValue, off: number, len: number, pd: JValue): NativeResult {
   if (b === null) return jvm.throwNew('java/lang/NullPointerException');
-  const data = (b as JArray).data as Int8Array;
+  const data = byteView(b as JArray);
   if (off < 0 || len < 0 || off + len > data.length) return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
-  const bytes = new Uint8Array(data.buffer, data.byteOffset + off, len).slice();
+  const bytes = classFileBytes(jvm, b as JArray, off, len);
   let internal: string;
   if (name !== null) internal = internalName(jsStr(jvm, name));
   else {
@@ -183,7 +202,7 @@ function defineClass(jvm: Jvm, loader: JObject | null, name: JValue, b: JValue, 
       throw e;
     }
   }
-  return retrying(() => jvm.mirror(jvm.loader.define(internal, bytes, loader, pd as JObject | null)));
+  return retrying(() => jvm.mirror(jvm.loader.defineAtRunTime(internal, bytes, loader, pd as JObject | null)));
 }
 
 /**
@@ -192,7 +211,12 @@ function defineClass(jvm: Jvm, loader: JObject | null, name: JValue, b: JValue, 
  * manager happen here too.
  */
 interface PrivilegedFrame {
-  readonly frame: object;
+  /**
+   * The frame by its depth (frame index, 0 the outermost) and method: while the action runs the frames below it do not
+   * change, so no other frame matches both.
+   */
+  readonly depth: number;
+  readonly method: JMethod;
   /** The protection domain of the class that called doPrivileged (null: a boot class, fully trusted). */
   readonly domain: JObject | null;
   /** The AccessControlContext passed to doPrivileged, or null. */
@@ -209,13 +233,18 @@ const privilegedFrames = new WeakMap<JThread, PrivilegedFrame[]>();
 function doPrivileged(jvm: Jvm, t: JThread, action: JValue, iface: string, context: JValue = null): NativeResult {
   if (action === null) return jvm.throwNew('java/lang/NullPointerException');
   const a = action as JObject;
-  const m = selectMethod(a.cls, method(jvm.bootClass(iface), 'run()Ljava/lang/Object;'));
-  if (!m) return jvm.throwNew('java/lang/AbstractMethodError', `${externalName(a.cls.name)}.run()`);
+  const m = selectMethod(classOf(a), method(jvm.bootClass(iface), 'run()Ljava/lang/Object;'));
+  if (!m) return jvm.throwNew('java/lang/AbstractMethodError', `${externalName(classOf(a).name)}.run()`);
   // the top frame is this native's marker; the one under it called doPrivileged
-  const caller = t.frames[t.frames.length - 2];
+  const depth = frameCount(t) - 2;
+  const caller = depth >= 0 ? frameMethod(t, depth) : null;
+  // The record is removed by the action's continuation (its return or its throw path, `done` below) before the
+  // caller's frame can be popped, so a record never outlives its frame and a later frame at the same depth with the
+  // same method is never taken for it. That rests on every popped frame with a continuation having its continuation
+  // called: whoever pops frames (the interpreter, or a driver over frames in the block) must uphold it.
   let stack = privilegedFrames.get(t);
   if (!stack) privilegedFrames.set(t, (stack = []));
-  const entry: PrivilegedFrame | null = caller ? { frame: caller, domain: caller.method.cls.protectionDomain, context: context as JObject | null } : null;
+  const entry: PrivilegedFrame | null = caller ? { depth, method: caller, domain: caller.cls.protectionDomain, context: context as JObject | null } : null;
   if (entry) stack.push(entry);
   const marks = stack;
   const done = (): void => {
@@ -234,7 +263,7 @@ function doPrivileged(jvm: Jvm, t: JThread, action: JValue, iface: string, conte
       done();
       const exception = jvm.bootClass('java/lang/Exception');
       const runtime = jvm.bootClass('java/lang/RuntimeException');
-      if (e.cls.isSubclassOf(exception) && !e.cls.isSubclassOf(runtime)) {
+      if (classOf(e).isSubclassOf(exception) && !classOf(e).isSubclassOf(runtime)) {
         return throwConstructed(jvm, t, 'java/security/PrivilegedActionException', '(Ljava/lang/Exception;)V', [e]);
       }
       return new ThrowResult(e);
@@ -252,24 +281,23 @@ function doPrivileged(jvm: Jvm, t: JThread, action: JValue, iface: string, conte
  * code stays restricted), as the JDK specifies.
  */
 function stackAccessControlContext(jvm: Jvm, t: JThread): JObject | null {
-  const frames = t.frames;
   const privileged = privilegedFrames.get(t);
   const domains: JObject[] = [];
   let isPrivileged = false;
   let privilegedContext: JObject | null = null;
   // the top frame is this native's marker
-  for (let i = frames.length - 2; i >= 0; i--) {
-    const f = frames[i]!;
+  for (let i = frameCount(t) - 2; i >= 0; i--) {
+    const fm = frameMethod(t, i);
     let mark: PrivilegedFrame | undefined;
     if (privileged?.length) {
       for (let k = privileged.length - 1; k >= 0; k--) {
-        if (privileged[k]!.frame === f) {
+        if (privileged[k]!.depth === i && privileged[k]!.method === fm) {
           mark = privileged[k];
           break;
         }
       }
     }
-    const domain = mark ? mark.domain : f.method.cls.protectionDomain;
+    const domain = mark ? mark.domain : fm.cls.protectionDomain;
     // de-duplicated over the whole stack (HotSpot drops only consecutive repeats): a check against a set of domains is
     // the same either way, so neither side needs "fixing" to match the other
     if (domain !== null && !domains.includes(domain)) domains.push(domain);
@@ -302,7 +330,7 @@ function setProperties(jvm: Jvm, props: JObject): NativeResult {
 
 function setStatic(jvm: Jvm, cls: string, name: string, desc: string, v: JValue): undefined {
   const c = jvm.bootClass(cls);
-  c.staticValues[c.declaredField(name, desc)!.slot] = v;
+  writeStatic(c, c.declaredField(name, desc)!, v);
   return undefined;
 }
 
@@ -311,7 +339,7 @@ function startThread(jvm: Jvm, self: JObject): NativeResult {
   const thread = jvm.bootClass('java/lang/Thread');
   jvm.threads.spawnWith(self, (t) => {
     t.syncStatus(jvm.threadStatusSlot);
-    self.nativeData = t;
+    setNativeData(self, t);
     // HotSpot's ensure_join: under the Thread object's monitor, the thread stops being alive and joiners are woken.
     const finish = (): NativeResult =>
       withMonitor(jvm, t, self, () => {
@@ -333,9 +361,9 @@ function startThread(jvm: Jvm, self: JObject): NativeResult {
 /** The classes of the calling thread's frames below the native itself, innermost first, without Method.invoke. */
 function contextClasses(t: JThread): JClass[] {
   const out: JClass[] = [];
-  for (let i = t.frames.length - 2; i >= 0; i--) {
-    const m = t.frames[i]!.method;
-    if (m.cls.name === 'java/lang/reflect/Method' && m.name === 'invoke') continue;
+  for (let i = frameCount(t) - 2; i >= 0; i--) {
+    const m = frameMethod(t, i);
+    if (m.cls.name === 'java/lang/reflect/Method' && m.cls.fromBootJars && m.name === 'invoke') continue;
     out.push(m.cls);
   }
   return out;
@@ -350,7 +378,7 @@ export function registerLangNatives(table: NativeTable): void {
     'java/lang/Object.clone()Ljava/lang/Object;': (ctx, self) => {
       const o = self as JObject;
       const cloneable = ctx.jvm.bootClass('java/lang/Cloneable');
-      if (!o.cls.isSubclassOf(cloneable)) return ctx.jvm.throwNew('java/lang/CloneNotSupportedException', externalName(o.cls.name));
+      if (!classOf(o).isSubclassOf(cloneable)) return ctx.jvm.throwNew('java/lang/CloneNotSupportedException', externalName(classOf(o).name));
       return ctx.jvm.heap.clone(o);
     },
 
@@ -363,38 +391,38 @@ export function registerLangNatives(table: NativeTable): void {
       const code = codes[jsStr(ctx.jvm, name)];
       return code ? ctx.jvm.mirror(ctx.jvm.loader.primitive(code)) : ctx.jvm.throwNew('java/lang/ClassNotFoundException', jsStr(ctx.jvm, name));
     },
-    'java/lang/Class.isInstance(Ljava/lang/Object;)Z': (_ctx, self, o) => (o !== null && (o as JObject).cls.isSubclassOf(classOf(self)) ? 1 : 0),
+    'java/lang/Class.isInstance(Ljava/lang/Object;)Z': (_ctx, self, o) => (o !== null && classOf(o as JObject).isSubclassOf(mirroredClass(self)) ? 1 : 0),
     'java/lang/Class.isAssignableFrom(Ljava/lang/Class;)Z': (ctx, self, other) => {
       if (other === null) return ctx.jvm.throwNew('java/lang/NullPointerException');
-      return classOf(other).isSubclassOf(classOf(self)) ? 1 : 0;
+      return mirroredClass(other).isSubclassOf(mirroredClass(self)) ? 1 : 0;
     },
-    'java/lang/Class.isInterface()Z': (_ctx, self) => (classOf(self).isInterface ? 1 : 0),
-    'java/lang/Class.isArray()Z': (_ctx, self) => (classOf(self).componentType ? 1 : 0),
-    'java/lang/Class.isPrimitive()Z': (_ctx, self) => (classOf(self).isPrimitive ? 1 : 0),
-    'java/lang/Class.getName0()Ljava/lang/String;': (ctx, self) => ctx.jvm.heap.intern(externalName(classOf(self).name)),
+    'java/lang/Class.isInterface()Z': (_ctx, self) => (mirroredClass(self).isInterface ? 1 : 0),
+    'java/lang/Class.isArray()Z': (_ctx, self) => (mirroredClass(self).componentType ? 1 : 0),
+    'java/lang/Class.isPrimitive()Z': (_ctx, self) => (mirroredClass(self).isPrimitive ? 1 : 0),
+    'java/lang/Class.getName0()Ljava/lang/String;': (ctx, self) => ctx.jvm.heap.intern(externalName(mirroredClass(self).name)),
     'java/lang/Class.getSuperclass()Ljava/lang/Class;': (ctx, self) => {
-      const s = classOf(self).superClass;
+      const s = mirroredClass(self).superClass;
       return s ? ctx.jvm.mirror(s) : null;
     },
     'java/lang/Class.getInterfaces0()[Ljava/lang/Class;': (ctx, self) =>
-      ctx.jvm.newArray(ctx.jvm.bootClass('java/lang/Class'), classOf(self).interfaces.map((i) => ctx.jvm.mirror(i))),
+      ctx.jvm.newArray(ctx.jvm.bootClass('java/lang/Class'), mirroredClass(self).interfaces.map((i) => ctx.jvm.mirror(i))),
     'java/lang/Class.getComponentType()Ljava/lang/Class;': (ctx, self) => {
-      const c = classOf(self).componentType;
+      const c = mirroredClass(self).componentType;
       return c ? ctx.jvm.mirror(c) : null;
     },
-    'java/lang/Class.getModifiers()I': (_ctx, self) => classModifiers(classOf(self)),
+    'java/lang/Class.getModifiers()I': (_ctx, self) => classModifiers(mirroredClass(self)),
     'java/lang/Class.getDeclaringClass0()Ljava/lang/Class;': (ctx, self) => {
-      const c = classOf(self);
+      const c = mirroredClass(self);
       const ic = c.file?.innerClasses.find((e) => e.inner === c.name && e.outer !== null);
       return ic ? retrying(() => ctx.jvm.mirror(ctx.jvm.loader.resolveClass(c, ic.outer!))) : null;
     },
     'java/lang/Class.getDeclaredClasses0()[Ljava/lang/Class;': (ctx, self) => {
-      const c = classOf(self);
+      const c = mirroredClass(self);
       const names = (c.file?.innerClasses ?? []).filter((e) => e.outer === c.name && e.inner !== c.name).map((e) => e.inner);
       return retrying(() => ctx.jvm.newArray(ctx.jvm.bootClass('java/lang/Class'), names.map((n) => ctx.jvm.mirror(ctx.jvm.loader.resolveClass(c, n)))));
     },
     'java/lang/Class.getEnclosingMethod0()[Ljava/lang/Object;': (ctx, self) => {
-      const c = classOf(self);
+      const c = mirroredClass(self);
       const em = c.file?.enclosingMethod;
       if (!em) return null;
       return retrying(() => {
@@ -413,16 +441,16 @@ export function registerLangNatives(table: NativeTable): void {
       });
     },
     'java/lang/Class.getGenericSignature0()Ljava/lang/String;': (ctx, self) => {
-      const s = classOf(self).file?.signature;
+      const s = mirroredClass(self).file?.signature;
       return s ? ctx.jvm.heap.newString(s) : null;
     },
-    'java/lang/Class.getProtectionDomain0()Ljava/security/ProtectionDomain;': (_ctx, self) => classOf(self).protectionDomain,
+    'java/lang/Class.getProtectionDomain0()Ljava/security/ProtectionDomain;': (_ctx, self) => mirroredClass(self).protectionDomain,
     'java/lang/Class.getSigners()[Ljava/lang/Object;': (ctx, self) => {
-      const s = classOf(self).signers as JArray | null;
+      const s = mirroredClass(self).signers as JArray | null;
       return s ? ctx.jvm.heap.clone(s) : null;
     },
     'java/lang/Class.setSigners([Ljava/lang/Object;)V': (_ctx, self, signers) => {
-      classOf(self).signers = signers as JObject | null;
+      mirroredClass(self).signers = signers as JObject | null;
       return undefined;
     },
 
@@ -448,7 +476,7 @@ export function registerLangNatives(table: NativeTable): void {
     },
     'java/lang/Thread.holdsLock(Ljava/lang/Object;)Z': (ctx, o) => {
       if (o === null) return ctx.jvm.throwNew('java/lang/NullPointerException');
-      return (o as JObject).monitor?.owner === ctx.thread ? 1 : 0;
+      return monitorOf(o as JObject)?.ownerToken === ctx.thread.token ? 1 : 0;
     },
     'java/lang/Thread.interrupt0()V': (ctx, self) => {
       const t = jthread(self);
@@ -475,13 +503,17 @@ export function registerLangNatives(table: NativeTable): void {
     },
     'java/lang/Thread.dumpThreads([Ljava/lang/Thread;)[[Ljava/lang/StackTraceElement;': (ctx, threads) => {
       const jvm = ctx.jvm;
-      const traces = ((threads as JArray).data as (JObject | null)[]).map((o) => threadTrace(jvm, o ? jthread(o) : null));
+      const arr = threads as JArray;
+      const traces = Array.from({ length: arrayLength(arr) }, (_, i) => {
+        const o = refAt(arr, i);
+        return threadTrace(jvm, o ? jthread(o) : null);
+      });
       return jvm.newArray(jvm.loader.arrayOf(jvm.bootClass('java/lang/StackTraceElement')), traces);
     },
 
-    'java/lang/Throwable.getStackTraceDepth()I': (_ctx, self) => ((self as JObject).nativeData as StackTrace | null)?.methods.length ?? 0,
+    'java/lang/Throwable.getStackTraceDepth()I': (_ctx, self) => (nativeData(self as JObject) as StackTrace | null)?.methods.length ?? 0,
     'java/lang/Throwable.getStackTraceElement(I)Ljava/lang/StackTraceElement;': (ctx, self, i) => {
-      const trace = (self as JObject).nativeData as StackTrace | null;
+      const trace = nativeData(self as JObject) as StackTrace | null;
       const n = i as number;
       if (!trace || n < 0 || n >= trace.methods.length) return ctx.jvm.throwNew('java/lang/IndexOutOfBoundsException');
       return stackTraceElement(ctx.jvm, trace.methods[n]!, trace.pcs[n]!);

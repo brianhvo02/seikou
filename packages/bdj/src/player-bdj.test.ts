@@ -27,7 +27,7 @@ import { Player } from '@seikou/engine/player';
 import { MEMORY_PROFILES, type MemoryProfileName } from '@seikou/engine/memory-profile';
 import type { CompositorLike } from '@seikou/engine/render/compositor';
 import { GraphicsPlaneReader, GraphicsPlaneWriter, updateGraphic } from './graphics-plane';
-import { BDJ_STORAGE_MESSAGE, NO_PICTURE_MESSAGE, type EngineEvent, type PlaybackState, type StartPoint, type Telemetry } from '@seikou/engine/protocol';
+import { BDJ_STORAGE_MESSAGE, NO_PICTURE_MESSAGE, bdjVerifyMessage, type EngineEvent, type PlaybackState, type StartPoint, type Telemetry } from '@seikou/engine/protocol';
 
 const file = (rel: string): Uint8Array => new Uint8Array(readFileSync(fileURLToPath(new URL(rel, import.meta.url))));
 const CLASSES: ClassLibrarySource = {
@@ -173,7 +173,7 @@ async function harness(files: Map<string, Uint8Array<ArrayBuffer>>, opts: Harnes
         workers++;
         if (opts.worker) return opts.worker;
         const { port1, port2 } = new MessageChannel();
-        runBdjWorker(port2 as unknown as Parameters<typeof runBdjWorker>[0], workerFetch ? { fetch: workerFetch } : {});
+        const handle = runBdjWorker(port2 as unknown as Parameters<typeof runBdjWorker>[0], workerFetch ? { fetch: workerFetch } : {});
         toEngine = port2;
         const worker: WorkerLike = {
           postMessage: (m: ToBdj, transfer: Transferable[] = []) => {
@@ -190,6 +190,8 @@ async function harness(files: Map<string, Uint8Array<ArrayBuffer>>, opts: Harnes
             terminated = true;
             port1.close();
             port2.close();
+            // a terminated worker's JVM is gone with it: in this process its runtime gives the heap back
+            handle.runtime?.close();
           },
         };
         return worker;
@@ -786,6 +788,38 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     expect(storage()).toHaveLength(2);
   });
 
+  it('shows the bdj-verify notice once per disc open when the worker says a rule was broken, with a reason that carries no name', async () => {
+    const w = handWorker();
+    const h = await harness(bdjDisc(), { worker: w.worker });
+    await vi.waitFor(() => expect(w.sent.some((m) => m.type === 'boot')).toBe(true));
+    expect(notices(h)).not.toContain('bdj-verify');
+    w.emit({ type: 'verifyRefused', kind: 'verify', reason: 'wrong-type' });
+    w.emit({ type: 'booted', bootMs: 1 });
+    w.emit({ type: 'verifyRefused', kind: 'access', reason: 'package-access' }); // a second session's, or a second one of this: shown once all the same
+    const shown = (): EngineEvent[] => h.events.filter((e) => e.type === 'notice' && e.code === 'bdj-verify');
+    expect(shown()).toEqual([{ type: 'notice', code: 'bdj-verify', message: bdjVerifyMessage('wrong-type') }]);
+    await h.play(600); // a telemetry interval
+    expect(lastTelemetry(h)?.bdj?.verifyRejected).toBe(2);
+    expect(bdjVerifyMessage('wrong-type')).toBe("This disc's Java menu broke a safety rule (wrong-type), and that part of it was stopped. If the menu doesn't work, choose a playlist.");
+    const boots = w.sent.filter((m) => m.type === 'boot').length;
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(bdjDisc()) } });
+    await vi.waitFor(() => expect(w.sent.filter((m) => m.type === 'boot').length).toBe(boots + 1));
+    w.emit({ type: 'verifyRefused', kind: 'final', reason: 'final-method' });
+    expect(shown()).toHaveLength(2);
+  });
+
+  it('counts refusals in telemetry, and a refusal that kills the boot is followed by the bdj-failed notice naming verify', async () => {
+    const w = handWorker();
+    const h = await harness(bdjDisc(), { worker: w.worker });
+    await vi.waitFor(() => expect(w.sent.some((m) => m.type === 'boot')).toBe(true));
+    w.emit({ type: 'verifyRefused', kind: 'verify', reason: 'wrong-type' });
+    w.emit({ type: 'failed', code: 'verify', message: 'VerifyError' });
+    const codes = h.events.filter((e) => e.type === 'notice').map((e) => (e.type === 'notice' ? e.code : ''));
+    expect(codes).toEqual(['bdj-verify', 'bdj-failed']);
+    const failed = h.events.find((e) => e.type === 'notice' && e.code === 'bdj-failed');
+    expect(failed && failed.type === 'notice' ? failed.message : '').toContain('verify');
+  });
+
   /** A booted hand-driven title on a virtual timer clock, and its plane's writer. */
   async function bootedOnClock(): Promise<{ h: Harness; w: ReturnType<typeof handWorker>; clock: VirtualClock; writer: GraphicsPlaneWriter }> {
     const clock = new VirtualClock();
@@ -898,9 +932,9 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
   }, 30_000);
 
   /** A compositor that records its calls by name; drawBdj also notes the plane's buffer and copies it, as the real one does. */
-  function recordingCompositor(): { readonly compositor: CompositorLike; readonly calls: string[]; readonly planes: SharedArrayBuffer[] } {
+  function recordingCompositor(): { readonly compositor: CompositorLike; readonly calls: string[]; readonly planes: ArrayBufferLike[] } {
     const calls: string[] = [];
-    const planes: SharedArrayBuffer[] = [];
+    const planes: ArrayBufferLike[] = [];
     const image = { data: new Uint8ClampedArray(1920 * 1080 * 4), width: 1920, height: 1080 } as ImageData;
     const compositor: CompositorLike = {
       resize: () => void calls.push('resize'),
@@ -1223,7 +1257,7 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     expect(w.sent.find((m) => m.type === 'boot')).toMatchObject({ memoryStatsMs: 5000 });
     await h.play(600);
     expect(lastTelemetry(h)?.bdjMemory).toEqual({ jvm: null, freeType: null, planeBytes: (16 + 1920 * 1080) * 4, stillBytes: 0, compositorBytes: 0 });
-    const jvm = { bootJarBytes: 1, classes: 2, classFileBytes: 3, zipHandles: 4, zipBytes: 5, vfsFiles: 6, vfsBytes: 7, vfsUsedBytes: 8, jdkFileBytes: 9, jitCompiled: 10, jitCompileMs: 11 };
+    const jvm = { bootJarBytes: 1, classes: 2, classFileBytes: 3, zipHandles: 4, zipBytes: 5, vfsFiles: 6, vfsBytes: 7, vfsUsedBytes: 8, jdkFileBytes: 9, heapUsedBytes: 10, heapBlockBytes: 11, heapMaxBytes: 12, heapCollections: 13, heapCollectMs: 14 };
     w.emit({ type: 'memory', jvm, freeType: { wasmBytes: 2097152, faces: 1 } });
     await h.play(600);
     expect(lastTelemetry(h)?.bdjMemory).toMatchObject({ jvm, freeType: { wasmBytes: 2097152, faces: 1 } });
@@ -1573,7 +1607,7 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     await until(h, () => lastState(h) === 'playing');
     await h.play(600);
     // a playlist the user chose is not Java's first playlist
-    expect(lastTelemetry(h)?.bdj).toEqual({ bootMs: null, firstPlaylistMs: null, firstFrameMs: null, inputLatencyMs: null });
+    expect(lastTelemetry(h)?.bdj).toEqual({ bootMs: null, firstPlaylistMs: null, firstFrameMs: null, inputLatencyMs: null, verifyRejected: 0 });
   }, 90_000);
 
   it('falls back to the picker with bdj-failed on an unreadable libbluray jar (the browser\'s ?bdjfail=1 hook)', async () => {

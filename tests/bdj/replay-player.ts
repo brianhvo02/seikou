@@ -2,11 +2,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createRing, renderQuantum, ringViews } from '@seikou/engine/audio/ring';
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
-import { runBdjWorker, type BdjPort, type BdjWorkerHandle } from '@seikou/bdj/bdj-worker';
-import type { JitMode } from '@seikou/bdj/jvm/jvm';
+import { runBdjWorker, type BdjPort, type BdjWorkerHandle, type BdjWorkerOptions } from '@seikou/bdj/bdj-worker';
 import { GraphicsPlaneReader, GraphicsPlaneWriter, planeHash } from '@seikou/bdj/graphics-plane';
 import type { TraceEntry } from '@seikou/bdj/host';
 import type { ClassLibrarySource } from '@seikou/bdj/runtime';
+import type { Refusal, VerifyMode } from '@seikou/bdj/jvm/jvm';
 import { seikouBdjProvider } from '@seikou/bdj/provider';
 import { MemoryBdjStore, type BdjStore } from '@seikou/bdj/store/bdj-store';
 import type { WorkerLike } from '@seikou/bdj/session';
@@ -84,6 +84,55 @@ export interface PlayerBdjReplay {
   readonly steps: readonly SettledStep[];
   /** With a script: how many calls had been traced when each step ran (steps[i] ran after trace[0..stepCalls[i]]). */
   readonly stepCalls: readonly number[];
+  /** What the run's BD-J JVMs verified and refused, summed over every worker it started. */
+  readonly verify: ReplayVerify;
+}
+
+/** What a replay's JVMs verified and refused (Jvm.verifyStats, summed over its workers). */
+export interface ReplayVerify {
+  /** The verification switch of the JVMs (the environment's BDJ_VERIFY, else the default). */
+  readonly mode: VerifyMode | null;
+  /** What ran the JVMs' threads (Jvm.onLoop): the C loop, the TypeScript interpreter, `mixed` if workers differed, null with none. */
+  readonly interpreter: 'typescript' | 'c-loop' | 'mixed' | null;
+  readonly verified: number;
+  readonly refused: number;
+  /** Refusals by `kind:reason`. */
+  readonly byReason: Readonly<Record<string, number>>;
+  /** Each refusal (a rule broken by a class, by its hash), once over the workers. */
+  readonly all: readonly Refusal[];
+}
+
+/**
+ * Throws unless the replay's JVMs refused nothing; where they verify at all (`on`, the default, and `count`), also
+ * unless they verified some of the disc's methods. A committed fixture disc's code is code the verifier must accept.
+ */
+export function expectNothingRefused(run: PlayerBdjReplay, disc: string): void {
+  const v = run.verify;
+  if (v.refused !== 0) throw new Error(`${disc}: the verifier refused ${v.refused} (${JSON.stringify(v.byReason)})`);
+  if (v.mode !== 'off' && v.verified === 0) throw new Error(`${disc}: nothing verified under ${v.mode}`);
+}
+
+/** Sums verifyStats over the workers' JVMs. */
+function verifyOf(workers: readonly BdjWorkerHandle[]): ReplayVerify {
+  let mode: VerifyMode | null = null;
+  let interpreter: ReplayVerify['interpreter'] = null;
+  let verified = 0;
+  let refused = 0;
+  const byReason: Record<string, number> = {};
+  const all = new Map<string, Refusal>();
+  for (const w of workers) {
+    const jvm = w.runtime?.jvm;
+    if (jvm === undefined) continue;
+    mode = jvm.verify;
+    const ran = jvm.onLoop ? 'c-loop' : 'typescript';
+    interpreter = interpreter === null || interpreter === ran ? ran : 'mixed';
+    const s = jvm.verifyStats();
+    verified += s.verified;
+    refused += s.refused;
+    for (const [k, n] of s.byReason) byReason[k] = (byReason[k] ?? 0) + n;
+    for (const r of s.all) all.set(`${r.kind}:${r.reason}:${r.classHash}`, r);
+  }
+  return { mode, interpreter, verified, refused, byReason, all: [...all.values()] };
 }
 
 /** Records the plane's hash at every flush of every GraphicsPlaneWriter (the BD-J worker runs in process) until undone. */
@@ -124,7 +173,13 @@ export function traceEntryOf(name: BdjCallName, args: readonly BdjWireValue[], v
  * Two ends of an in-process channel between the engine and runBdjWorker: messages are delivered by reference (the
  * disc's Blob stand-ins for clips over 4 GiB cannot be cloned) on a later macrotask, in order, as a MessagePort does.
  */
-function inProcessWorker(onToBdj: (m: ToBdj) => void, onFromBdj: (m: FromBdj) => void, onHandle: (h: BdjWorkerHandle) => void, store: BdjStore): WorkerLike {
+function inProcessWorker(
+  onToBdj: (m: ToBdj) => void,
+  onFromBdj: (m: FromBdj) => void,
+  onHandle: (h: BdjWorkerHandle) => void,
+  store: BdjStore,
+  jvm: BdjWorkerOptions['jvm'],
+): WorkerLike {
   let closed = false;
   let handle: BdjWorkerHandle | null = null;
   const port: BdjPort = {
@@ -146,13 +201,10 @@ function inProcessWorker(onToBdj: (m: ToBdj) => void, onFromBdj: (m: FromBdj) =>
     },
     terminate: () => {
       closed = true;
-      handle?.runtime?.jvm.threads.halt();
+      handle?.runtime?.close();
     },
   };
-  // BDJ_JIT=off|on|force in the environment runs the JVM with that JIT mode (a check by hand); by default it is off,
-  // as the player runs it
-  const jit = (process.env.BDJ_JIT ?? 'off') as JitMode;
-  handle = runBdjWorker(port, { extraIntrinsics: registerClassLibraryIntrinsics, ...testBdjFonts, createStore: () => store, jit, ...(process.env.BDJ_JIT_THRESHOLD ? { jitThreshold: Number(process.env.BDJ_JIT_THRESHOLD) } : {}) });
+  handle = runBdjWorker(port, { extraIntrinsics: registerClassLibraryIntrinsics, ...testBdjFonts, createStore: () => store, ...(jvm ? { jvm } : {}) });
   onHandle(handle);
   return worker;
 }
@@ -197,6 +249,8 @@ export async function replayPlayerBdj(
     loopClock?: LoopClock;
     /** The disc's saved data (default: a new, empty one, as in a browser that never played it); a test passes one store to several runs as to several viewings. */
     store?: BdjStore;
+    /** The BD-J JVM's heap sizes and collection rate (the collector's stress runs); the player's by default. */
+    jvm?: BdjWorkerOptions['jvm'];
   },
 ): Promise<PlayerBdjReplay> {
   const dir = typeof discDir === 'string' ? discDir : fileURLToPath(discDir);
@@ -229,6 +283,8 @@ export async function replayPlayerBdj(
   let stepIdx = 0;
   let stepFrom = { events: 0, flushes: 0, at: 0 };
   let lastWorker: BdjWorkerHandle | null = null;
+  /** Every in-process BD-J worker of the run: their JVMs give the process's heap back when the run ends. */
+  const workers: BdjWorkerHandle[] = [];
 
   const onFromBdj = (m: FromBdj): void => {
     if (m.type !== 'call') return;
@@ -272,8 +328,10 @@ export async function replayPlayerBdj(
           onFromBdj,
           (h) => {
             lastWorker = h;
+            workers.push(h);
           },
           store,
+          opts.jvm,
         ),
       loadClassLibrary: async () => classes,
       ...(opts.decodeImage ? { decodeImage: opts.decodeImage } : {}),
@@ -289,6 +347,7 @@ export async function replayPlayerBdj(
       flushes: [...flushes],
       events: [...events],
       threadDump: (lastWorker as BdjWorkerHandle | null)?.runtime?.threadDump() ?? [],
+      verify: verifyOf(workers),
     });
   /** Runs the script's steps from the current one while their waits hold (bdj_trace.c's step loop). */
   const runSteps = async (): Promise<void> => {
@@ -406,9 +465,12 @@ export async function replayPlayerBdj(
       flushes: [...flushes],
       steps: [...steps],
       stepCalls: [...stepCalls],
+      verify: verifyOf(workers),
     };
   } finally {
     await player.handle({ type: 'close' });
     unhook();
+    // the player's stop of BD-J waits on this run's virtual clock, which no longer moves: end the JVMs here
+    for (const w of workers) w.runtime?.close();
   }
 }

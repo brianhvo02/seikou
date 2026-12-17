@@ -5,6 +5,8 @@ import { Invoke, Suspend, ThrowResult } from './interpreter';
 import { Jvm } from './jvm';
 import { withMonitor } from './natives/util';
 import type { JMethod } from './loader';
+import { classOf, getStatic, monitorOf } from './object';
+import { refuseMonitors } from './store';
 import type { JThread } from './threads';
 import { JavaThrowable } from './values';
 import type { JObject, JValue } from './values';
@@ -167,17 +169,17 @@ const T_METHODS: AsmMethod[] = [
 function setup(): { jvm: Jvm; clock: VirtualClock; spawn: (name: string, desc?: string) => JThread; get: (f: string) => JValue } {
   const clock = new VirtualClock();
   const jvm = new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {} });
-  jvm.loader.define('T', assembleClass('T', T_METHODS, [['n', 'I'], ['done', 'I'], ['flag', 'I'], ['caught', 'I']]), null, null);
-  jvm.loader.define('C', assembleClass('C', [
+  jvm.loader.defineLibraryClass('T', assembleClass('T', T_METHODS, [['n', 'I'], ['done', 'I'], ['flag', 'I'], ['caught', 'I']]));
+  jvm.loader.defineLibraryClass('C', assembleClass('C', [
     { name: '<clinit>', desc: '()V', code: [INVOKESTATIC, method('T', 'burn', '()V'), BIPUSH, 5, PUTSTATIC, { c: ['field', 'C', 'x', 'I'] }, RETURN] },
-  ], [['x', 'I']]), null, null);
+  ], [['x', 'I']]));
   const t = jvm.loader.loadBoot('T')!;
   const m = (name: string, desc = '()V'): JMethod => t.methods.get(name + desc)!;
   return {
     jvm,
     clock,
     spawn: (name, desc) => jvm.threads.spawn(null, m(name, desc), []),
-    get: (f) => t.staticValues[t.findField(f, 'I')!.slot]!,
+    get: (f) => getStatic(t, t.findField(f, 'I')!),
   };
 }
 
@@ -202,7 +204,7 @@ describe('yielding to the event loop', () => {
       stdout: () => {},
       stderr: () => {},
     });
-    jvm.loader.define('T', assembleClass('T', T_METHODS, [['n', 'I'], ['done', 'I'], ['flag', 'I'], ['caught', 'I']]), null, null);
+    jvm.loader.defineLibraryClass('T', assembleClass('T', T_METHODS, [['n', 'I'], ['done', 'I'], ['flag', 'I'], ['caught', 'I']]));
     jvm.threads.slice = 10;
     const t = jvm.threads.spawn(null, jvm.loader.loadBoot('T')!.methods.get('count()V')!, []);
     expect(await jvm.threads.run()).toBe('idle');
@@ -280,6 +282,50 @@ describe('monitors', () => {
     expect(get('n')).toBe(11);
   });
 
+  for (const [what, callee] of [['method', 'incSync()V'], ['native', 'slow()V']] as const) {
+    it(`a synchronized ${what} reached through an Invoke throws OutOfMemoryError when its object can have no monitor`, async () => {
+      const { jvm, clock, get, spawn } = setup();
+      jvm.natives.register({ 'T.slow()V': () => undefined });
+      const seen: string[] = [];
+      let refuse = true;
+      jvm.natives.register({
+        'T.viaInvoke()V': (ctx) => {
+          if (refuse) refuseMonitors(1);
+          return new Invoke(ctx.method.cls.methods.get(callee)!, [], () => (seen.push('returned'), undefined), (e) => (seen.push(classOf(e).name), undefined));
+        },
+      });
+      const t = spawn('viaInvoke');
+      expect(await runWithClock(jvm, clock)).toBe('idle');
+      refuseMonitors(0);
+      expect(seen).toEqual(['java/lang/OutOfMemoryError']);
+      expect(t.state).toBe('terminated');
+      expect(get('n')).toBe(0);
+      // nothing was left behind: the method runs and returns once its object can have a monitor
+      refuse = false;
+      spawn('viaInvoke');
+      expect(await runWithClock(jvm, clock)).toBe('idle');
+      expect(seen).toEqual(['java/lang/OutOfMemoryError', 'returned']);
+      expect(monitorOf(jvm.mirror(jvm.loader.loadBoot('T')!))?.owner ?? null).toBeNull();
+    });
+  }
+
+  it('a monitor entered 2^32 - 1 times refuses another entry with an InternalError, at the enter', () => {
+    const { jvm } = setup();
+    const o = jvm.mirror(jvm.loader.loadBoot('T')!);
+    const t = jvm.threads.spawnWith(null, () => new Suspend(new Promise(() => {})));
+    expect(jvm.threads.monitorEnter(t, o)).toBe(true);
+    monitorOf(o)!.count = 0xffffffff;
+    let thrown: unknown;
+    try {
+      jvm.threads.monitorEnter(t, o);
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(JavaThrowable);
+    expect(classOf((thrown as JavaThrowable).obj).name).toBe('java/lang/InternalError');
+    expect(monitorOf(o)).toMatchObject({ owner: t, count: 0xffffffff });
+  });
+
   it('a synchronized native holds the monitor until its suspension settles', async () => {
     const { jvm, clock, spawn, get } = setup();
     let release!: () => void;
@@ -294,7 +340,7 @@ describe('monitors', () => {
     release();
     expect(await run).toBe('idle');
     expect(get('flag')).toBe(1);
-    expect(jvm.mirror(jvm.loader.loadBoot('T')!).monitor?.owner).toBeNull();
+    expect(monitorOf(jvm.mirror(jvm.loader.loadBoot('T')!))?.owner).toBeNull();
   });
 });
 
@@ -381,7 +427,7 @@ describe('suspension', () => {
     spawn('holdAndScale');
     const b = spawn('callOuter');
     expect(await runWithClock(jvm, clock)).toBe('idle');
-    expect(b.uncaught?.cls.name).toBe('java/lang/IllegalStateException');
+    expect(classOf(b.uncaught!).name).toBe('java/lang/IllegalStateException');
   });
   it('a success-path continuation that throws runs exactly once', async () => {
     const { jvm, clock, spawn } = setup();
@@ -403,7 +449,7 @@ describe('suspension', () => {
     const b = spawn('callOuter');
     expect(await runWithClock(jvm, clock)).toBe('idle');
     expect(runs).toBe(1);
-    expect(b.uncaught?.cls.name).toBe('java/lang/RuntimeException');
+    expect(classOf(b.uncaught!).name).toBe('java/lang/RuntimeException');
   });
 });
 
@@ -510,11 +556,11 @@ describe('time slicing', () => {
 
   it('preempt() also stops a native Invoke chain before its next native', async () => {
     const { jvm } = setup();
-    jvm.loader.define('Q', assembleClass('Q', [
+    jvm.loader.defineLibraryClass('Q', assembleClass('Q', [
       { name: 'a', desc: '()V' },
       { name: 'b', desc: '()V' },
       { name: 'go', desc: '()V', code: [INVOKESTATIC, method('Q', 'a', '()V'), RETURN] },
-    ]), null, null);
+    ]));
     const q = jvm.loader.loadBoot('Q')!;
     let bRan = 0;
     const abort = new AbortController();
@@ -543,10 +589,10 @@ describe('time slicing', () => {
 
   it('preempt() ends the running thread\'s slice at its next call', async () => {
     const { jvm, get } = setup();
-    jvm.loader.define('P', assembleClass('P', [
+    jvm.loader.defineLibraryClass('P', assembleClass('P', [
       { name: 'mark', desc: '()V' },
       { name: 'go', desc: '()V', code: [INVOKESTATIC, method('P', 'mark', '()V'), INVOKESTATIC, method('T', 'count', '()V'), RETURN] },
-    ]), null, null);
+    ]));
     const t = jvm.threads.spawn(null, jvm.loader.loadBoot('P')!.methods.get('go()V')!, []);
     const abort = new AbortController();
     jvm.natives.register({ 'P.mark()V': () => {

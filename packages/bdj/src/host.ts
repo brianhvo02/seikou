@@ -126,7 +126,12 @@ export interface BdjHost {
   getPlaylistInfo(playlist: number): PlaylistInfo | null;
   getAacsData(type: number): Uint8Array | null;
   setVirtualPackage(vpPath: string | null, psrBackup: boolean): number | Promise<number>;
-  updateGraphic(width: number, height: number, argb: Int32Array | null, x0: number, y0: number, x1: number, y1: number): void;
+  /**
+   * Java_org_videolan_Libbluray_updateGraphicN: `argb` is a view of Java's back buffer (null to open or close the
+   * plane), and `ref` the same int[]'s reference, for a host that copies it in C (kernels.ts planeRowsCopy): a Java
+   * reference, to be used at once, before anything can collect; a host may ignore it.
+   */
+  updateGraphic(width: number, height: number, argb: Int32Array | null, x0: number, y0: number, x1: number, y1: number, ref?: number): void;
   /**
    * HStillImageBackgroundConfiguration.displayImage (natives/havi.ts), which libbluray leaves unimplemented: the still's
    * encoded bytes to show under the video in `rect`, or null for none. Not part of libbluray's trace.
@@ -361,7 +366,7 @@ export class RecordingHost implements BdjHost {
     return this.traced('setVirtualPackageN', [vpPath, psrBackup], r);
   }
 
-  updateGraphic(width: number, height: number, argb: Int32Array | null, x0: number, y0: number, x1: number, y1: number): void {
+  updateGraphic(width: number, height: number, argb: Int32Array | null, x0: number, y0: number, x1: number, y1: number, _ref?: number): void {
     this.updateGraphicCount++;
     this.record({ call: 'updateGraphicN', args: [width, height, x0, y0, x1, y1, argb === null], ret: null });
   }

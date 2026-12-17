@@ -1,6 +1,7 @@
 /*
  * A loop hook for the row loop of sun.awt.image.PNGImageDecoder.produceImage (pc 960 to 1699), which turns a
- * filtered row into pixels as that method does.
+ * filtered row into pixels as that method does. On the C module, 8-bit RGBA and RGB rows and the 8-bit byte path are
+ * packed there, through the helper the JVM sets (NativeTable.helpers.packPngRow).
  *
  * Derived from OpenJDK 8 (the class library in packages/bdj-classlib/rt-bdj.jar, whose source is named in
  * packages/bdj-classlib/NOTICE); see NOTICE in this directory.
@@ -15,7 +16,9 @@
  */
 
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
+import { arrayLength, bytes, getInt, getRef, ints } from '@seikou/bdj/jvm/object';
 import { DECLINE, perClass, slotOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
+import { PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA } from '@seikou/bdj/jvm/native/kernels';
 import type { LoopHook, LoopHookFn } from '@seikou/bdj/jvm/natives/intrinsics/common';
 
 const decoderSlots = perClass((cls) => ({
@@ -44,10 +47,10 @@ const BYTE_DEPTHS: Readonly<Record<number, readonly [shift: number, step: number
  *   for (col = startingCol, spos = 0; col < width; col += colInc) { <one pixel from rowByteBuffer[spos...]> }
  * Exits to pc 1702.
  */
-const produceRow: LoopHookFn = (_jvm, _t, m, locals: JValue[]) => {
-  const fields = (locals[0] as JObject).fields;
+const produceRow: LoopHookFn = (jvm, _t, m, locals: JValue[]) => {
+  const decoder = locals[0] as JObject;
   const s = decoderSlots(m.cls);
-  const width = fields[s.width] as number;
+  const width = getInt(decoder, s.width);
   const colInc = locals[17] as number;
   let col = locals[29] as number;
   let spos = locals[30] as number;
@@ -58,18 +61,28 @@ const produceRow: LoopHookFn = (_jvm, _t, m, locals: JValue[]) => {
   if (col >= width || colInc <= 0 || width > 0x3fffffff || rowArr === null) return DECLINE;
   const n = Math.ceil((width - col) / colInc);
   const lastCol = col + (n - 1) * colInc;
-  const row = rowArr.data as Int8Array;
+  const row = bytes(rowArr);
   if (wArr !== null) {
     const type = locals[7] as number;
     const t = INT_TYPES[type];
     if (t === undefined) return DECLINE;
     const [step, last] = t;
-    const out = wArr.data as Int32Array;
-    const tp16Arr = fields[s.transparentPixel16] as JArray | null;
+    const out = ints(wArr);
+    const tp16Arr = getRef(decoder, s.transparentPixel16);
     if (col + rowOffset < 0 || lastCol + rowOffset >= out.length) return DECLINE;
     if (spos < 0 || spos + (n - 1) * step + last >= row.length) return DECLINE;
-    if (type === 130 && tp16Arr !== null && tp16Arr.data.length < 6) return DECLINE;
-    const transparent = fields[s.transparentPixel] as number;
+    if (type === 130 && tp16Arr !== null && arrayLength(tp16Arr) < 6) return DECLINE;
+    const tp16 = tp16Arr === null ? null : bytes(tp16Arr);
+    const transparent = getInt(decoder, s.transparentPixel);
+    // the checks above are C's: the first and last pixel inside `out`, every sample inside the row
+    const pack = jvm.natives.helpers.packPngRow;
+    if (pack !== undefined && (type === 70 || type === 66) && pack(type === 70 ? PNG_ROW_RGBA : PNG_ROW_RGB, rowArr, spos, wArr, col + rowOffset, colInc, n, transparent)) {
+      // as the loop leaves them: col and spos past the row, and for RGB the last pixel in local 31
+      locals[29] = col + n * colInc;
+      locals[30] = spos + n * step;
+      if (type === 66) locals[31] = out[lastCol + rowOffset]!;
+      return 1702;
+    }
     let pixel = locals[31] as number;
     let l32 = locals[32] as JValue;
     let l33 = locals[33] as JValue;
@@ -92,7 +105,6 @@ const produceRow: LoopHookFn = (_jvm, _t, m, locals: JValue[]) => {
           break;
         case 130: {
           pixel = ((row[spos]! & 255) << 16) | ((row[spos + 2]! & 255) << 8) | (row[spos + 4]! & 255);
-          const tp16 = tp16Arr === null ? null : (tp16Arr.data as Int8Array);
           let isTransparent = tp16 !== null ? 1 : 0;
           let k = 0;
           while (isTransparent !== 0 && k < 6) {
@@ -127,13 +139,19 @@ const produceRow: LoopHookFn = (_jvm, _t, m, locals: JValue[]) => {
     locals[33] = l33;
   } else {
     if (bArr === null) return DECLINE;
-    const depth = fields[s.bitDepth] as number;
+    const depth = getInt(decoder, s.bitDepth);
     const d = BYTE_DEPTHS[depth];
     if (d === undefined) return DECLINE;
     const [shift, step] = d;
-    const out = bArr.data as Int8Array;
+    const out = bytes(bArr);
     if (col + rowOffset < 0 || lastCol + rowOffset >= out.length) return DECLINE;
     if (spos < 0 || (spos + (n - 1) * step) >> shift >= row.length) return DECLINE;
+    const pack = jvm.natives.helpers.packPngRow;
+    if (pack !== undefined && depth === 8 && pack(PNG_ROW_BYTES, rowArr, spos, bArr, col + rowOffset, colInc, n, 0)) {
+      locals[29] = col + n * colInc;
+      locals[30] = spos + n;
+      return 1702;
+    }
     for (; col < width; col += colInc) {
       const i = col + rowOffset;
       switch (depth) {
@@ -165,5 +183,5 @@ const produceRow: LoopHookFn = (_jvm, _t, m, locals: JValue[]) => {
 };
 
 export const pngLoopHooks: Readonly<Record<string, readonly LoopHook[]>> = {
-  'sun/awt/image/PNGImageDecoder.produceImage()V': [{ pc: 1699, checksum: 0xde6a4fe3, fn: produceRow }],
+  'sun/awt/image/PNGImageDecoder.produceImage()V': [{ pc: 1699, checksum: 0xde6a4fe3, fn: produceRow, refs: { 2: '[B', 3: '[I', 26: '[B' } }],
 };

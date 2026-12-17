@@ -4,9 +4,12 @@ Third-party code notices for @seikou/bdj (BD-J, the engine's optional provider)
 Parts of BD-J are TypeScript ports of, or derive from, the following
 projects. They are modified for Seikou (2026) and distributed under the
 GNU Lesser General Public License, version 2.1 or later (LGPL-2.1-or-later),
-except where a licence below says otherwise. Derived-file paths are relative to src/.
+except where a licence below says otherwise. Derived-file paths are relative to src/ (those starting native/, to the
+package root).
 The rest of the package is original Seikou code under LGPL-3.0-or-later (see
 LICENSE and COPYING); the LGPL-2.1 text is LICENSES/LGPL-2.1.txt.
+The C module in native/ (bdj.wasm and its sources) has its own notice,
+native/NOTICE.
 
 libbluray (https://www.videolan.org/developers/libbluray.html), LGPL-2.1-or-later
   Copyright (C) 2009-2010  John Stebbins
@@ -42,6 +45,8 @@ libbluray (https://www.videolan.org/developers/libbluray.html), LGPL-2.1-or-late
                           watch are original
     jvm/natives/intrinsics/graphics.ts from src/libbluray/bdj/java/java/awt/BDGraphicsBase.java (drawSpanN,
                           applyComposite, alphaBlend), Area.java (add) and BDRootWindow.java (isBackBufferClear)
+    native/draw.c         from src/libbluray/bdj/java/java/awt/BDGraphicsBase.java (alphaBlend, applyComposite, drawSpanN)
+    native/plane.c        from src/libbluray/bdj/native/org_videolan_Libbluray.c (_updateGraphic), through graphics-plane.ts
     jvm/natives/intrinsics/image.ts from src/libbluray/bdj/java/java/awt/BDImageConsumer.java (setPixels)
     jvm/natives/havi.ts   from src/libbluray/bdj/java/org/havi/ui/HStillImageBackgroundConfiguration.java
                           (displayImage's fields; the still itself is shown where libbluray leaves it unimplemented),

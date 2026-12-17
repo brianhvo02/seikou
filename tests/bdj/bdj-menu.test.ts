@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ShownStill } from '@seikou/bdj/background';
 import { createGraphicsPlane, planeHash } from '@seikou/bdj/graphics-plane';
 import type { CompositorLike } from '@seikou/engine/render/compositor';
-import type { replayPlayerBdj } from './replay-player';
+import { expectNothingRefused, type replayPlayerBdj } from './replay-player';
 import { replaySettled } from './settled';
 
 const DISC = new URL('../../fixtures/synthetic/disc-bdj-menu', import.meta.url);
@@ -25,6 +25,7 @@ describe('BD-J menu disc against libbluray (disc-bdj-menu)', () => {
     };
     const bitmap = { width: 64, height: 36, close: () => undefined } as unknown as ImageBitmap;
     const { run, golden: g } = await replayMenu('arrows', { compositor, decodeImage: async () => bitmap });
+    expectNothingRefused(run, 'disc-bdj-menu');
     expect(stills).toEqual([{ image: bitmap, rect: { x: 0.5, y: 0, width: 0.5, height: 1 } }]);
     // three settled menus (Play, Chapters, Extras focused), each with the logo and text in the disc's CFF font and in
     // the fallback font; Enter then plays 00000 behind an emptied plane
@@ -36,6 +37,7 @@ describe('BD-J menu disc against libbluray (disc-bdj-menu)', () => {
 
   it('a click on the MouseListener button changes it, a click on empty plane changes nothing', async () => {
     const { run } = await replayMenu('mouse');
+    expectNothingRefused(run, 'disc-bdj-menu');
     console.log(`disc-bdj-menu mouse: ${run.flushes.length} flushes (${run.flushes.join(' ')}), ${run.untilMs.toFixed(0)} ms`);
   }, 180_000);
 });

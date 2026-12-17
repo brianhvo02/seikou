@@ -98,7 +98,7 @@ export class BdjSession implements BdjSessionLike {
 
   constructor(private readonly deps: BdjSessionDeps) {
     this.hidden = deps.hidden ?? false;
-    deps.worker.onmessage = (e) => this.receive(e.data);
+    deps.worker.onmessage = ({ data }) => this.receive(data);
     deps.worker.onerror = (e) => this.fail('internal', `the BD-J worker failed: ${e.message}`);
   }
 
@@ -327,11 +327,11 @@ export class BdjSession implements BdjSessionLike {
         this.deps.onLog?.(`BD-J worker did not save its storage within ${STOP_SAVE_WAIT_MS} ms of the stop`, true);
         done();
       });
-      worker.onmessage = (e) => {
-        if (e.data.type === 'stopped') done();
-        else if (e.data.type === 'log') this.deps.onLog?.(e.data.line, e.data.error);
+      worker.onmessage = ({ data: msg }) => {
+        if (msg.type === 'stopped') done();
+        else if (msg.type === 'log') this.deps.onLog?.(msg.line, msg.error);
         // Java's shutdown may still write a general register (never a player register); the worker waits for no reply
-        else if (e.data.type === 'call' && e.data.name === 'writeReg' && e.data.args[0] === 0) void this.deps.host.handle('writeReg', e.data.args).catch(() => undefined);
+        else if (msg.type === 'call' && msg.name === 'writeReg' && msg.args[0] === 0) void this.deps.host.handle('writeReg', msg.args).catch(() => undefined);
       };
       worker.onerror = () => done();
       this.post({ type: 'stop' });
@@ -392,6 +392,9 @@ export class BdjSession implements BdjSessionLike {
         break;
       case 'storageLost':
         this.deps.onStorageLost?.(m.reason);
+        break;
+      case 'verifyRefused':
+        this.deps.onVerifyRefused?.(m.kind, m.reason);
         break;
       case 'stopped':
         break;

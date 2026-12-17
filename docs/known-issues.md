@@ -707,24 +707,128 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 
 ## BD-J (milestones 5b-5e)
 
-- **The JIT is built but off: it measured no faster at start-up (2026-11-24).** `packages/bdj/src/jvm/jit.ts`
-  (spec `docs/superpowers/specs/2026-11-24-bdj-jit-design.md`) compiles hot methods to JavaScript, frame by frame,
-  and passes the conformance suite with every method forced through it (16,506 methods), the trace, key-script and
-  local-disc goldens run with it forced, and a differential fuzz test against the interpreter (2,000 random
-  straight-line methods), which was added after an independent review found a wrong-code bug those had missed (a
-  pending expression reading a stack slot's variable after it was overwritten; fixed). On BDJ_DISC_A (`firstFrameMs` medians, 6 runs each, a quiet Mac) it
-  is no faster and a little slower: Chrome cold 4,844 ms off against 4,892 on, warm 4,821 against 4,870; WebKit cold
-  4,977 against 5,065; Firefox cold 5,233 against 5,234. In Node's replay Java's own time is 1,098 ms off against
-  1,110 on (cold). On the iPhone 17 Pro (iOS 27.2, disc server over the LAN) it is about even cold and 0.2 s slower
-  warm: BDJ_DISC_A 6,284 ms off against 6,193 on cold, 5,823 against 6,068 warm (5 runs each); BDJ_DISC_B 1,708
-  against 1,739 cold, 1,123 against 1,344 warm (4 runs), with `bdjMemory.jvm.jitCompiled` 87 and 13 in the JIT arm.
-  The same iPhone now opens BDJ_DISC_A well inside the 10 s target (the 5d gate's 8.3-9.0 s warm and 10.8 s cold
-  were measured differently, through `gate.ts`, so the two are not compared here). Each compiled method starts cold in the JS engine while the interpreter's one loop is already
-  optimised, and the start-up's 40 M bytecodes are spread over 7,500 methods; compiled code is faster once warm (a
-  tight loop 2.7x, call-heavy code 1.6x). So `JvmOptions.jit` defaults to `off`, the player runs it off (the branch
-  with it off matches main in all three browsers), and `?jit=1` (or `?jitthreshold=<n>`) turns it on for a
-  measurement. *Revisit when* BD-J work outside start-up (long menu animations) needs the steady-state speed, or the
-  iPad's cold start (not measured with the JIT) is the problem.
+- **The JIT was removed (2026-12-14).** A compiler of hot Java methods to JavaScript (`jvm/jit.ts`, spec
+  `docs/superpowers/specs/2026-11-24-bdj-jit-design.md`) was built on 2026-11-24 and passed the conformance suite with
+  every method forced through it, but measured no faster at start-up in Chrome, WebKit, Firefox and on an iPhone, and
+  on an Apple TV (JavaScriptCore with no JIT, where compiled JavaScript is interpreted too) start-up was 2.3 s slower
+  with it on. It stayed off in the player, and every change to the interpreter had to be carried into it, so the
+  owner chose to remove it when the interpreter's speed work began (spec
+  `docs/superpowers/specs/2026-12-14-bdj-interpreter-speed-design.md`). It is in the git history before that work.
+- **Thread stacks are scanned conservatively.** The collector cannot tell a number on a thread's stack or in its held
+  list from a reference, so a number that looks like one keeps that object alive. This costs memory only, never
+  correctness. *Revisit if* a disc's heap grows with no cause a leak check finds.
+- **The Java heap has a limit by memory profile, and a full heap throws.** The block grows to 256 MB on a desktop and
+  96 MB on a phone or tablet. At the limit the four allocating instructions (`new`, `newarray`, `anewarray`,
+  `multianewarray`) end the time slice so that a collection runs, then try once more; if there is still no room Java
+  gets an `OutOfMemoryError`, as on a JVM with a fixed `-Xmx`. An intrinsic that finds no room hands the call to its
+  bytecode, whose allocating instruction gets that collection and retry. A native's own allocation (a string or an
+  array a native makes) gets neither: it throws `OutOfMemoryError` at once, even when the heap is full only of
+  garbage a collection would free. A class's statics object is taken from the reserve when the heap is at its limit,
+  and class loading throws `OutOfMemoryError` when even the reserve has no room. A disc that needs more than the
+  limit fails inside Java, where libbluray's JVM would grow.
+- **A class whose static fields find no room keeps its class id until its JVM is disposed.** It leaves its
+  loader's class list, so its defining loader and protection domain are not kept alive by it, but each failed load
+  costs one class id until the JVM goes. Statics are taken from the heap's reserve, so loading a class on a heap full only of
+  garbage gets no collection and retry, and can leave too little of the reserve to make the `OutOfMemoryError`
+  itself, which then stops the runtime. *Revisit if* a disc is seen to fill the heap while still loading classes.
+- **With the C module, the class and method tables count against the Java heap.** A JVM made with the native
+  module keeps each class's and method's record, and each method's code once asked for, in the block as untraced
+  objects: about 0.26 MB after start-up, up to about 0.8 MB with every method's code written.
+- **The C module is off in browsers.** BD-J's C loop and its heavy natives in C (inflate, CRC and Adler, image and
+  span drawing, pixels through a colour model, PNG rows, the plane copy; spec
+  `docs/superpowers/specs/2026-12-15-bdj-natives-in-c-design.md`) run only where the module is switched on: tests
+  (`BDJ_NATIVE=1`) and the native host the Apple TV app will be built on. Browsers run the TypeScript interpreter and
+  the TypeScript natives, which with a JIT are not the bottleneck; in Node the C loop's cold round is still about 14 ms
+  slower than the TypeScript interpreter's (56 against 42 ms). Both interpreters run only bytecode the typed
+  verifier has passed (below), so the C module's safety no longer rests on the bytecode being well formed. *Revisit
+  when* the C module is weighed for browsers.
+- **A disc's Java bytecode is verified, and what that leaves open** (spec
+  `docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md`). Every method of a class that is not the class
+  library's is verified by type, as HotSpot's `-Xverify:all` does, at its first call rather than when its class
+  links; access, class-change, loading-constraint and final-method rules are checked at resolution and link. A
+  method that breaks a rule throws the error Java names for it (`VerifyError`, `IllegalAccessError` and so on) and
+  the player shows the `bdj-verify` notice once per disc. `BDJ_VERIFY=off|count|on` (tests and tools only) changes
+  the mode; `on` is the default. Over the library copies (176 BD-J discs) the start-up and the generic key script of
+  the library check refuse nothing, in either interpreter, and give every disc the verdict it had before the
+  verifier. What stays open:
+  - **Structured locking is not verified** (the JVM specification makes it optional): a `monitorexit` by a thread
+    that does not hold the monitor, and a method that returns holding one, are matters for the run time.
+  - **An interface type is `Object` to the verifier**, as in HotSpot: the run-time tests at `invokeinterface`, at a
+    member reached through an interface-typed name, and at `checkcast`, `instanceof` and `aastore` stay, and carry
+    the proof there.
+  - **Subroutine shapes HotSpot refuses are refused here too** (a subroutine with two `ret`s, return addresses of
+    two subroutines meeting on the stack, a `ret` through a dead return address, and the others the corpus
+    records), and a nest of subroutines deep enough to pass the verifier's work or frame budget is refused as
+    `unsupported`. No disc in the library has one: all 421 distinct methods with a `jsr` are accepted.
+  - **There is no cache of verdicts**: each start of a disc verifies the methods it runs again.
+  - **It costs start-up time.** Measured on the Mac host with JavaScriptCore's JIT off and the C loop (Java's time to
+    the first playlist, medians of three alternating runs, 2026-12-17), switching the verifier and the checks around
+    it from `off` to `on` adds about 140 to 220 ms to a disc's Java start-up of 1.8 to 2.7 s, several times the 2%
+    the design allowed; the owner set that budget aside on 2026-12-16, to be measured
+    again after the Apple TV app's call work, with a C port of the verifier or a verdict cache on the device as the
+    ways to bring it down. The figures are in the spec's last section.
+  - **A disc built to be slow can stall its own start-up at link time.** The loading-constraint check's worst case
+    is per name: in the worst case measured, a 74-byte class beside the largest classes a disc may define cost about
+    270 ms to link under `on`, and a disc may hold many such classes under different names. Nothing but that disc's own start is slowed, and no disc
+    in the library comes near it. *Revisit if* a real disc links slowly: bound the selections a link may make.
+  - **A deep recursion of very large frames stops the TypeScript interpreter with a JavaScript `RangeError`**
+    where Java says `StackOverflowError`: a method with `max_locals` and `max_stack` of 65,535 that calls itself
+    grows the thread's value array past JavaScript's array limit before the 4,000-frame limit is reached. It was so
+    before the verifier and is so with it `off`; the C loop throws `StackOverflowError`. The disc's Java stops and
+    nothing outside its own objects is read or written. *Revisit when* the interpreter is next touched: bound the
+    value array's growth and throw `StackOverflowError` there.
+  - **A method that names a class nobody holds throws `NoClassDefFoundError` when it is reached**, as on HotSpot,
+    since its verification needs the class. The static count over the library copies found 402 such methods on 68
+    discs; none was reached by the library check.
+  - **Reading a public static constant of `sun.misc.Unsafe` through a method handle is refused** (`unsafe-member`)
+    though `getstatic` of the same field works: a handle to any member of `Unsafe` is refused to a disc, on purpose,
+    rather than telling its fields apart.
+  - **Three behaviours hold in every mode, `off` included**: a class loader (or `Class.forName` through one) that
+    answers a class of another name gives `ClassNotFoundException` for `Class.forName` and `NoClassDefFoundError`
+    when a constant is resolved; a `sun.reflect.ConstantPool` made with a null pool throws `NullPointerException` and
+    one with a pool that is not a `Class` throws (`VerifyError` under `on`, else `IllegalArgumentException`), where
+    the JVM used to stop with a fatal error; and `ret` through a value that is not a return address is a
+    `VerifyError`.
+  - **The library check covers start-up and one generic key script** on stub streams. Code past that (a feature's
+    own menus, real video) is covered only by the static run over every method (`bdj-library:verify`).
+  - **CI runs the BD-J suites in the default mode only**: every suite now runs with the verifier on, in the
+    TypeScript interpreter. No job runs them with `BDJ_VERIFY=off` or `count`, on the C loop (`BDJ_NATIVE=1`) or
+    under `BDJ_GC_STRESS=1`; those are run by hand.
+  - **The C module is still off in browsers** (above), so a browser runs the verified bytecode in the TypeScript
+    interpreter.
+  *Revisit if* a disc shows the `bdj-verify` notice, or start-up time is weighed again.
+- **Some of BD-J's drawing and image work stays in TypeScript with the C module on.** Only the common cases moved
+  into C: the `DirectColorModel` with eight contiguous bits a component (and no premultiplied alpha) and the
+  `IndexColorModel`; 8-bit PNG rows (RGBA, RGB, palette and grey); and the SRC, SRC_OVER and XOR rules. Other colour
+  models and bit depths, the CLEAR rule, and any rule the intrinsic does not know run in TypeScript as before, as does
+  any call C refuses. An image drawn with uneven rows (cut by the source or the back buffer differently on different
+  rows) goes to C one row a call, with the per-row work in JavaScript. A browser's graphics plane is a shared buffer
+  the module cannot reach, so there the back buffer is copied into it in TypeScript; only a native host that maps
+  the plane copies it in C. On the measured discs none of these is a visible cost. *Revisit if* a disc's menus are
+  slow on the native host in one of these cases.
+- **A thread whose frames are in the block has a smaller stack and costs heap.** A thread given its values and frame
+  records in the block (`jvm/native/threads-native.ts`) holds at most 1,048,576 slots of values (8 MiB) and 4,000
+  frames, where a thread run by the TypeScript interpreter has the same frame limit but values that grow without one,
+  so a deep recursion of methods with hundreds of locals each can throw `StackOverflowError` sooner there. Each such
+  thread takes about 68 KiB of the Java heap from its start (64 KiB of values, 4 KiB of frame records, the record),
+  more as it grows, given back when it ends. *Revisit if* a disc is seen to overflow there and not on the TypeScript
+  interpreter, or to start enough threads that their areas crowd the heap.
+- **The Java heap's block never shrinks, and its free space is not merged.** A small request is served only from its
+  own size class's free list (or the block's unused end), and large free spans are split but never joined, so over a
+  long session the block's size can creep toward the sum of each size class's peak use rather than the peak of the
+  whole. The phone memory budget checks do not count the block. *Revisit when* a long replay has measured the
+  block's growth, and decide it with the native loop's allocator.
+- **With no JavaScript JIT the interpreter is about 8% slower than before the objects moved into the block, and a
+  collection takes tens of milliseconds.** A field, array element or class read through a typed array costs a few
+  nanoseconds more than a JavaScript property read when nothing is compiled; a collection at 6 to 9 MB live takes 40
+  to 80 ms there (2 to 5 ms with a JIT), nearly all of it the sweep's walk over dead objects; `new` costs 350 ns
+  where it cost 212. Measured over the whole change the slowdown is 8.1% (with a JIT, none). The owner accepted 5.7%
+  for the move into the block itself on 2026-12-14, because the native loop follows, and the 8.1% total on
+  2026-12-14 for the same reason. *Revisit if* an Apple TV menu stutters at a collection.
+- **Stress mode has limits.** Memory reused by an object of the same class hides a stale reference from the check,
+  and the instruction loop's fast paths read the block directly, so they are checked only where a value crosses a
+  boundary (a native's argument, a store through `object.ts`, a slice boundary). A thread that holds more than 10,000
+  entries outside any native scope throws in stress mode only, as a leak.
 - **5c timings (Chrome, production build, this machine).** Time from opening the disc to the first frame of the
   title's playlist, as `bdj.firstFrameMs`:
 
@@ -736,7 +840,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   The margin to the 5 s target on BDJ_DISC_A is 12-66 ms. About 4.0 s of its time is the disc's own animation and a
   `Thread.sleep(3000)`; about 0.7 s is interpretation. On a slower machine the local 5 s check may fail. 5e left
   the JIT (spec 5c section 4.7, stage 2) out, by the user's choice (start-up behaves fine); built on 2026-11-24, it
-  measured no faster (the entry above) and is off. Stage 1 (intrinsics) replaced the 5b figure of about 26 s in Node.
+  measured no faster and was removed on 2026-12-14 (the entry above). Stage 1 (intrinsics) replaced the 5b figure of about 26 s in Node.
 - **5d responsiveness and start-up (Task 11; Chrome, production build, this machine).** Menu responsiveness is
   telemetry `bdj.inputLatencyMs` (last, max, count): from a key press or click reaching the engine worker to the next
   presented frame whose BD-J plane holds a publication made after it. The first publication presented after an input
@@ -768,9 +872,8 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   itself enforces no BD-J authentication: the signer is never checked against the disc's root certificate
   (`BDMV/CERTIFICATE/app.discroot.crt` is not read), the permission request files (`bluray.*.perm`) are mounted but
   not used to grant anything (`BDJSecurityManager` applies one fixed sandbox to every xlet), and
-  `DSMCCObject.getSigners` is unimplemented. We run the same code, so the same holds here. There is no bytecode
-  verifier and there are no access checks: no `IllegalAccessError`, no `IncompatibleClassChangeError` for
-  `invokevirtual` on a static method, no check that a final method is not overridden.
+  `DSMCCObject.getSigners` is unimplemented. We run the same code, so the same holds here. The JVM verifies every
+  disc class's bytecode and checks access, class changes and final methods as HotSpot does (below).
 - **Disc preferences are per person, and Auto leaves audio and subtitles to the disc.** Each person sets audio,
   subtitle and menu language, country and region (Disc preferences, spec
   `docs/superpowers/specs/2026-11-16-disc-preferences-design.md`), kept on the NAS with their player settings and in a
@@ -1147,6 +1250,10 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
       it is logged, and the next open meets the same condition again if it persists.
   - **A disc without a disc ID** keys its BUDA scope by a fingerprint of its BDMV file list (ruling R15), so a
     re-ripped copy with other files starts with an empty BUDA scope.
+- **A resolution failure in an `invokedynamic` bootstrap's arguments is thrown as it is**, not wrapped in
+  BootstrapMethodError as JVMS 6.5 says, in every verify mode (it was so before the bytecode verifier too). No disc in
+  the library has `invokedynamic`; only the class library's own code reaches it. Left open: no case needs the
+  wrapping yet.
 
 ## Audio
 

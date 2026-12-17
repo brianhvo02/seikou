@@ -6,54 +6,39 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import type { JClass } from './loader';
-import type { Monitor } from './threads';
+import { classOf } from './object';
 
 /**
  * A Java value (JVM Specification, Java SE 8, §2.2 to §2.4): int, short, byte, char, boolean, float and double are
- * numbers; long is a bigint; a reference is a JObject or null. A returnAddress (§2.3.3), which `jsr` pushes and `ret`
+ * numbers; long is a bigint; a reference is a Ref or null. A returnAddress (§2.3.3), which `jsr` pushes and `ret`
  * reads, is a number: the bytecode offset to return to.
  */
-export type JValue = number | bigint | JObject | null;
-
-/** A Java object on the heap (`heap.ts`). Objects live only in the BD-J worker; the JS garbage collector frees them. */
-export interface JObject {
-  /** The object's class (for an array, its array class). */
-  readonly cls: JClass;
-  /** Instance fields, superclass fields first, indexed by `JField.slot`; empty for arrays. */
-  readonly fields: JValue[];
-  /** The object's monitor (§2.11.10), made on the first `monitorenter`, synchronized call or wait for class initialisation; null until then. */
-  monitor: Monitor | null;
-  /** The identity hash, 0 until `Heap.identityHash` gives one. */
-  hash: number;
-  /** Data the JVM's natives attach to the object (a Class mirror's JClass, a Thread's JThread, a Throwable's stack trace, a MemberName's target); null otherwise. */
-  nativeData: unknown;
-}
+export type JValue = number | bigint | Ref | null;
 
 /**
- * The elements of an array, by component type: boolean and byte in Int8Array, char in Uint16Array, short in
- * Int16Array, int in Int32Array, float in Float32Array, double in Float64Array, long in BigInt64Array and references
- * in a plain array.
+ * A reference to a Java object: the object's byte offset in the heap's block of memory (`store.ts`), never 0 and
+ * always a multiple of 8. Outside the storage files a null reference is `null`, never 0. Code outside `object.ts`,
+ * `heap.ts`, `store.ts` and the interpreter reaches an object's contents only through the accessors of `object.ts`.
  */
-export type ArrayData =
-  | Int8Array
-  | Uint16Array
-  | Int16Array
-  | Int32Array
-  | Float32Array
-  | Float64Array
-  | BigInt64Array
-  | (JObject | null)[];
+export type Ref = number & { readonly __ref: unique symbol };
 
-/** A Java array (§2.4): an object whose elements are in `data`. Its length is `data.length`. */
-export interface JArray extends JObject {
-  readonly data: ArrayData;
-}
+/** A Java object on the heap (`heap.ts`): a Ref. */
+export type JObject = Ref;
+
+/** A Java array (§2.4): a Ref to an object whose elements follow its header. */
+export type JArray = Ref;
+
+/**
+ * The elements of a primitive array, by component type, as a view of the heap: boolean and byte in Int8Array, char in
+ * Uint16Array, short in Int16Array, int in Int32Array, float in Float32Array, double in Float64Array and long in
+ * BigInt64Array. A view is made at each call and goes stale when the heap grows: never keep one across an allocation.
+ */
+export type ArrayData = Int8Array | Uint16Array | Int16Array | Int32Array | Float32Array | Float64Array | BigInt64Array;
 
 /** Carries a Java exception through JS frames (loader and native code) to the interpreter. */
 export class JavaThrowable extends Error {
   constructor(readonly obj: JObject) {
-    super(obj.cls.name);
+    super(classOf(obj).name);
   }
 }
 

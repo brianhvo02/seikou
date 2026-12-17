@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { fixtureDiscFiles } from '../../../tests/helpers/fixture-disc';
 import { VirtualClock, assembleClass, storedZip } from '../../../tests/helpers/jvm-asm';
 import type { AsmMethod } from '../../../tests/helpers/jvm-asm';
@@ -12,9 +12,11 @@ import type { DiscModel } from '@seikou/engine/disc/open-disc';
 import { BdjError } from './errors';
 import { RecordingHost } from './host';
 import type { BdjHost, TraceEntry } from './host';
+import { classOf, getRef } from './jvm/object';
 import type { JThread } from './jvm/threads';
 import type { JObject } from './jvm/values';
 import { ZipArchive } from './jvm/zip';
+import { forceMidWorkCollections } from './jvm/native/tables';
 import { BdjEvent, BdjRuntime } from './runtime';
 import type { BdjRuntimeDeps, ClassLibrarySource } from './runtime';
 
@@ -159,8 +161,8 @@ describe('BdjRuntime on disc-bdj', () => {
   it("passes the disc's id.bdmv disc ID to Libbluray.init, or 32 zeros without one, as _bdj_init does", async () => {
     const currentDisc = async (rt: BdjRuntime): Promise<string | null> => {
       const dm = (await rt.jvm.callStatic('org/bluray/ti/DiscManager', 'getDiscManager', '()Lorg/bluray/ti/DiscManager;')) as JObject;
-      const field = dm.cls.findField('discId', 'Ljava/lang/String;')!;
-      return rt.jvm.heap.jsString(dm.fields[field.slot] as JObject | null);
+      const field = classOf(dm).findField('discId', 'Ljava/lang/String;')!;
+      return rt.jvm.heap.jsString(getRef(dm, field.slot));
     };
     const withId = runtime({ discId: '88000000000000000000000000139561' }).rt;
     await withId.boot();
@@ -169,6 +171,31 @@ describe('BdjRuntime on disc-bdj', () => {
     await without.boot();
     expect(await currentDisc(without)).toBe('00000000000000000000000000000000');
   }, 60_000);
+
+  it('refuses close() from inside a native before anything is torn down: the runtime goes on running', async () => {
+    const { rt } = runtime();
+    let refused: unknown = null;
+    rt.jvm.natives.register({
+      'T.closeMe()V': () => {
+        try {
+          rt.close();
+        } catch (e) {
+          refused = e;
+        }
+        return undefined;
+      },
+    });
+    const BIPUSH = 0x10, IRETURN = 0xac, INVOKESTATIC = 0xb8, RETURN = 0xb1;
+    rt.jvm.loader.defineLibraryClass('T', assembleClass('T', [
+      { name: 'm', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'closeMe', '()V'] }, RETURN] },
+      { name: 'answer', desc: '()I', code: [BIPUSH, 42, IRETURN] },
+      { name: 'closeMe', desc: '()V' },
+    ]));
+    await rt.jvm.callStatic('T', 'm', '()V');
+    expect(String(refused)).toMatch(/Jvm.dispose was called while Java code or a native runs/);
+    expect(rt.jvm.threads.isHalted).toBe(false);
+    expect(await rt.jvm.callStatic('T', 'answer', '()I')).toBe(42);
+  });
 
   it('starts First Play and makes the control calls libbluray makes, up to the first selectPlaylistN', async () => {
     const { rt, lines, trace } = runtime();
@@ -277,10 +304,10 @@ describe('BdjRuntime on disc-bdj', () => {
   it('logs an uncaught exception in another Java thread and keeps running', async () => {
     const { rt, lines, trace } = runtime();
     await rt.boot();
-    rt.jvm.loader.define('bdjweb/Boom', threadClass('bdjweb/Boom', [
+    rt.jvm.loader.defineLibraryClass('bdjweb/Boom', threadClass('bdjweb/Boom', [
       NEW, { c: ['class', 'java/lang/RuntimeException'] }, DUP, LDC_W, { c: ['string', 'xlet failure'] },
       INVOKESPECIAL, { c: ['method', 'java/lang/RuntimeException', '<init>', '(Ljava/lang/String;)V'] }, ATHROW,
-    ]), null, null);
+    ]));
     await rt.jvm.callStatic('bdjweb/Boom', 'go', '(Ljava/lang/ThreadGroup;)V', [null]);
     rt.start(FIRST_PLAY);
     expect(await rt.run({ until: isSelectPlaylist })).toBe('until');
@@ -289,6 +316,9 @@ describe('BdjRuntime on disc-bdj', () => {
   }, 60_000);
 
   it('stop() returns within its timeout while a thread of the running xlet spins', async () => {
+    // timed on the wall clock, which the stress mode's collection at every class's link outruns
+    forceMidWorkCollections(false);
+    onTestFinished(() => forceMidWorkCollections(true));
     const { rt, lines } = runtime({ realClock: true });
     await rt.boot();
     rt.start(FIRST_PLAY);
@@ -298,7 +328,7 @@ describe('BdjRuntime on disc-bdj', () => {
     const group = (t: JThread): JObject => jvm.getField(t.javaThread!, 'group', 'Ljava/lang/ThreadGroup;') as JObject;
     const xlet = jvm.threads.live.find((t) => t.javaThread && str(group(t), 'name')?.endsWith('bdjweb.test.TitleXlet'));
     expect(xlet).toBeDefined();
-    jvm.loader.define('bdjweb/Spin', threadClass('bdjweb/Spin', [GOTO, 0, 0]), null, null);
+    jvm.loader.defineLibraryClass('bdjweb/Spin', threadClass('bdjweb/Spin', [GOTO, 0, 0]));
     await jvm.callStatic('bdjweb/Spin', 'go', '(Ljava/lang/ThreadGroup;)V', [group(xlet!)]);
     const t0 = performance.now();
     await rt.stop(1000);

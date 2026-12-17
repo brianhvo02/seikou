@@ -87,7 +87,8 @@ describe('gap throwables followed as they unwind (Ruling R13)', () => {
       systemProperties: new Map([['awt.toolkit', 'java.awt.BDToolkit']]),
     });
     await jvm.boot();
-    jvm.loader.define('Probe', PROBE, null, null);
+    // a stand-in for the class library, as its Unsafe call needs one
+    jvm.loader.defineLibraryClass('Probe', PROBE);
   }, 60_000);
 
   afterEach(() => {

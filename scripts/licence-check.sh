@@ -48,17 +48,19 @@ while IFS= read -r file; do
 done < <(git ls-files -- '*.ts' '*.tsx' '*.c' ':!packages/bdj-classlib/**')
 
 # Derived files, as each NOTICE lists them: under a libbluray, libudfread, FFmpeg or libass heading, the lines after
-# "Derived file(s)" up to a blank line whose first word is a .ts path followed (perhaps after a note) by "from".
+# "Derived file(s)" up to a blank line whose first word is a .ts path, or a .c path under native/, followed (perhaps after
+# a note) by "from". (A .c path elsewhere is an upstream's file, named in a note's continuation line.)
 derived() {
   awk '
     /^[^ \t]/ { upstream = ($0 ~ /^(libbluray|libudfread|FFmpeg|libass) /); inlist = 0; next }
     /^[ \t]*$/ { inlist = 0; next }
     upstream && /^[ \t]+Derived files?[ :(]/ { inlist = 1; next }
-    inlist && match($0, /^[ \t]+[A-Za-z0-9_.\/-]+\.ts[ \t]+(.*[ \t])?from[ \t]/) {
+    inlist && match($0, /^[ \t]+([A-Za-z0-9_.\/-]+\.ts|native\/[A-Za-z0-9_.\/-]+\.c)[ \t]+(.*[ \t])?from[ \t]/) {
       split(substr($0, RSTART, RLENGTH), f, /[ \t]+/); print f[2]
     }' "$1" | sort -u
 }
-# Each NOTICE with its paths' base: a package's are relative to its src/.
+# Each NOTICE with its paths' base: a package's are relative to its src/, but for a path starting native/, which is
+# relative to the package's root (the base's parent: packages/bdj/native's C files).
 count=0
 for pair in packages/ass/NOTICE:packages/ass/src packages/bdmv/NOTICE:packages/bdmv/src \
   packages/engine/NOTICE:packages/engine/src packages/pg/NOTICE:packages/pg/src packages/bdj/NOTICE:packages/bdj/src \
@@ -66,7 +68,10 @@ for pair in packages/ass/NOTICE:packages/ass/src packages/bdmv/NOTICE:packages/b
   notice="${pair%%:*}" base="${pair#*:}"
   while IFS= read -r path; do
     count=$((count + 1))
-    file="$base/$path"
+    case "$path" in
+      native/*) file="${base%/src}/$path" ;;
+      *) file="$base/$path" ;;
+    esac
     if [ ! -f "$file" ]; then problem "$notice lists $path as derived, but $file does not exist"; continue; fi
     # libass ports carry their SPDX line just past the 15-line window, after the ported-function list.
     head -n 30 "$file" | grep -q 'SPDX-License-Identifier: LGPL-2\.1-or-later' ||

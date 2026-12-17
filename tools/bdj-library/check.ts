@@ -1,15 +1,19 @@
 /**
- * npm run bdj-library:check -- [--only <id>...] [--ours-only] [--force] [--jobs N] [--lib-jobs N] [--no-run]
+ * npm run bdj-library:check -- [--only <id>...] [--ours-only] [--force] [--jobs N] [--lib-jobs N] [--no-run] [--verify off|count|on] [--native]
  *
  * Runs the generic key script (generic.keys) on every BD-J disc copied by sync.ts, in our player (one child process
  * per disc, hard kill at 150 s, --jobs at a time, default 6) and in libbluray (tools/bdj-trace/run.sh --keys, Docker,
  * --lib-jobs at a time, default 3), classifies each disc (classify.ts) and writes $BDJ_LIBRARY_DIR/results/<id>.json
  * and $BDJ_LIBRARY_DIR/summary.md. Incremental: a run is reused while the disc's copy, the script and (ours) the code
- * under src/, tests/bdj/ and tools/bdj-library/ or (libbluray) the harness image are unchanged. --only re-runs the
+ * under src/, packages/, tests/bdj/ and tools/bdj-library/ or (libbluray) the harness image are unchanged. --only re-runs the
  * given discs; --force re-runs everything; --ours-only leaves libbluray's runs as they are (reused when present);
- * --no-run only reclassifies and rewrites the summary. See tools/bdj-library/README.md.
+ * --no-run only reclassifies and rewrites the summary. --verify runs our side's JVMs in that verification mode
+ * (BDJ_VERIFY) and --native on the C loop (BDJ_NATIVE=1); either makes the run a variant with its own runs, stamps,
+ * results and summary (raw/<id>.ours.<variant>.*, results-<variant>/, summary-<variant>.md), so the plain run's stay
+ * as they were. See tools/bdj-library/README.md.
  *
- * Child mode (used by the above): check.ts --run-ours <disc dir> <out.json>
+ * Child mode (used by the above): check.ts --run-ours <disc dir> <out.json> [<step timeout s>] (the last for tests only:
+ * a step's wait in seconds, default 60)
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -22,7 +26,7 @@ import { codingName } from '@seikou/bdmv/stream-types';
 import { CONTROL_CALLS } from '../../tests/bdj/format';
 import { parseKeyScript } from '../../tests/bdj/key-script';
 import { replayPlayerBdj, type PlayerBdjReplay } from '../../tests/bdj/replay-player';
-import { classify, countedGaps, gapOf, libraryDir, missingClassesFromLog, parseLibblurayRun, platformClass, VERDICTS, type DiscVerdict, type RunEnd, type RunRecord } from './classify';
+import { classify, countedGaps, gapOf, libraryDir, missingClassesFromLog, parseLibblurayRun, platformClass, reasonCode, VERDICTS, verifierSection, type DiscVerdict, type VerifierVariant, type RunEnd, type RunRecord } from './classify';
 import { trackGaps } from './gaps';
 import { libRunArgs } from './lib-run';
 
@@ -75,7 +79,7 @@ const scrub = (s: string): string => s.replace(/(^|\s)\/\S+/g, '$1<path>').slice
 
 // ---------------------------------------------------------------------------------------------------- child: ours
 
-async function runOurs(dir: string, out: string): Promise<void> {
+async function runOurs(dir: string, out: string, stepTimeoutS = STEP_TIMEOUT_S): Promise<void> {
   const t0 = performance.now();
   const tracker = trackGaps();
   const logs: string[] = [];
@@ -89,7 +93,7 @@ async function runOurs(dir: string, out: string): Promise<void> {
       script: parseKeyScript(readFileSync(SCRIPT, 'utf8')),
       tailMs: TAIL_S * 1000,
       timeoutMs: RUN_LIMIT_S * 1000,
-      stepTimeoutMs: STEP_TIMEOUT_S * 1000,
+      stepTimeoutMs: stepTimeoutS * 1000,
       log: (line) => logs.push(line),
     });
   } catch (err) {
@@ -130,6 +134,9 @@ async function runOurs(dir: string, out: string): Promise<void> {
     ...(caughtGaps.length ? { caughtGaps } : {}),
     rejectedPlaylists: rejectedPlaylists(dir, calls),
     wallMs: Math.round(performance.now() - t0),
+    ...(run.verify && run.verify.mode !== null
+      ? { verify: { mode: run.verify.mode, ...(run.verify.interpreter !== null ? { interpreter: run.verify.interpreter } : {}), verified: run.verify.verified, refused: run.verify.all.map((r) => ({ classHash: r.classHash, kind: r.kind, reason: reasonCode(r.reason) })) } }
+      : {}),
   };
   writeFileSync(out, JSON.stringify(record));
   writeFileSync(`${out}.log`, logs.join('\n'));
@@ -160,10 +167,10 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
 }
 
 /** Runs a command with a hard kill (its container, then its whole process group); stdout and stderr to the given files. */
-function runKilled(cmd: string, args: readonly string[], stdoutFile: string, stderrFile: string, container: string | null = null): Promise<{ killed: boolean; code: number | null; ms: number }> {
+function runKilled(cmd: string, args: readonly string[], stdoutFile: string, stderrFile: string, container: string | null = null, env: NodeJS.ProcessEnv = process.env): Promise<{ killed: boolean; code: number | null; ms: number }> {
   const t0 = Date.now();
   return new Promise((resolve) => {
-    const p = spawn(cmd, args, { cwd: ROOT, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(cmd, args, { cwd: ROOT, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env });
     const child = { pid: p.pid!, container };
     active.add(child);
     const out: Buffer[] = [];
@@ -196,7 +203,7 @@ const sha = (s: string | Buffer): string => createHash('sha1').update(s).digest(
 
 /** What our side's result depends on: the contents of the code (committed or not) and the script. */
 function oursStamp(): string {
-  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '--', 'src', 'tests/bdj', 'tools/bdj-library'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 })
+  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '--', 'src', 'packages', 'tests/bdj', 'tools/bdj-library'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 })
     .split('\n')
     .filter((f) => f && existsSync(join(ROOT, f)))
     .sort();
@@ -249,7 +256,7 @@ const readJson = <T>(p: string): T | null => {
   }
 };
 
-function writeSummary(lib: string, results: readonly DiscResult[], runtime: string): Record<DiscVerdict, number> {
+function writeSummary(lib: string, results: readonly DiscResult[], runtime: string, variant: string, wants: VerifierVariant): Record<DiscVerdict, number> {
   const counts = Object.fromEntries(VERDICTS.map((v) => [v, 0])) as Record<DiscVerdict, number>;
   for (const r of results) counts[r.verdict]++;
   const tally = (xs: readonly string[]): string[] => {
@@ -267,6 +274,7 @@ function writeSummary(lib: string, results: readonly DiscResult[], runtime: stri
     `|---|---|`,
     ...VERDICTS.map((v) => `| ${v} | ${counts[v]} |`),
     ``,
+    ...verifierSection(results, wants),
     `## Unconfirmed: for a check by hand (Ruling R6)`,
     ``,
     `The menu was reached and ours agrees with libbluray on every step both ran, but a key was never compared and ours showed no reaction there, or a key was never tried.`,
@@ -316,23 +324,25 @@ function writeSummary(lib: string, results: readonly DiscResult[], runtime: stri
       .map((r) => `| ${r.id} | ${r.verdict} | ${r.detail.replace(/\|/g, '\\|')} | ${r.ours.steps.length} ${r.ours.end} | ${r.lib ? `${r.lib.steps.length} ${r.lib.end}` : '-'} | ${r.video ?? 'stub'} |`),
     ``,
   ];
-  writeFileSync(join(lib, 'summary.md'), lines.join('\n'));
+  writeFileSync(join(lib, variant ? `summary-${variant}.md` : 'summary.md'), lines.join('\n'));
   return counts;
 }
 
 async function main(argv: readonly string[]): Promise<void> {
-  if (argv[0] === '--run-ours') return runOurs(argv[1]!, argv[2]!);
   const count = (name: string, v: string | undefined): number => {
     const n = Number(v);
     if (!Number.isInteger(n) || n < 1 || n > 64) throw new Error(`${name} wants a whole number from 1 to 64, got ${v ?? 'nothing'}`);
     return n;
   };
+  if (argv[0] === '--run-ours') return runOurs(argv[1]!, argv[2]!, argv[3] !== undefined ? count('step timeout', argv[3]) : STEP_TIMEOUT_S);
   const only: string[] = [];
   let oursOnly = false;
   let force = false;
   let noRun = false;
   let jobs = 6;
   let libJobs = 3;
+  let verify: 'off' | 'count' | 'on' | null = null;
+  let native = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '--only') while (argv[i + 1] && !argv[i + 1]!.startsWith('--')) only.push(argv[++i]!);
@@ -341,11 +351,25 @@ async function main(argv: readonly string[]): Promise<void> {
     else if (a === '--no-run') noRun = true;
     else if (a === '--jobs') jobs = count(a, argv[++i]);
     else if (a === '--lib-jobs') libJobs = count(a, argv[++i]);
+    else if (a === '--verify') {
+      const v = argv[++i];
+      if (v !== 'off' && v !== 'count' && v !== 'on') throw new Error(`--verify wants off, count or on, got ${v ?? 'nothing'}`);
+      verify = v;
+    } else if (a === '--native') native = true;
     else throw new Error(`unknown option ${a}`);
   }
   const lib = libraryDir();
   const raw = join(lib, 'raw');
-  const resultsDir = join(lib, 'results');
+  // a run with --verify or --native is a variant: its own runs, stamps, results and summary
+  const variant = [verify, native ? 'native' : null].filter((x) => x !== null).join('-');
+  const oursName = variant ? `ours.${variant}` : 'ours';
+  const resultsDir = join(lib, variant ? `results-${variant}` : 'results');
+  // the child's JVMs take the mode from the environment; the plain run's take neither (the JVM's default)
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  delete childEnv.BDJ_VERIFY;
+  delete childEnv.BDJ_NATIVE;
+  if (verify) childEnv.BDJ_VERIFY = verify;
+  if (native) childEnv.BDJ_NATIVE = '1';
   mkdirSync(raw, { recursive: true });
   mkdirSync(resultsDir, { recursive: true });
   const all = discs(lib);
@@ -353,23 +377,24 @@ async function main(argv: readonly string[]): Promise<void> {
   if (unknown.length) throw new Error(`not in the library: ${unknown.join(' ')}`);
   const selected = only.length ? all.filter((d) => only.includes(d.id)) : all;
   const t0 = Date.now();
-  const oStamp = oursStamp();
+  const oStamp = variant ? sha(`${oursStamp()}\n${variant}`) : oursStamp();
   const lStamp = oursOnly || noRun ? null : libStamp();
   // each phase writes raw/<id>.<side>.stamp once the disc's run is in, so an interrupted check resumes where it stopped
-  const stampOf = (d: Disc, side: 'ours' | 'lib'): Stamp | null => readJson<Stamp>(join(raw, `${d.id}.${side}.stamp`));
+  const sideName = (side: 'ours' | 'lib'): string => (side === 'ours' ? oursName : side);
+  const stampOf = (d: Disc, side: 'ours' | 'lib'): Stamp | null => readJson<Stamp>(join(raw, `${d.id}.${sideName(side)}.stamp`));
   const fresh = (d: Disc, side: 'ours' | 'lib', stamp: string | null): boolean => {
     const s = stampOf(d, side);
     return !force && !only.length && s?.fingerprint === d.fingerprint && s.stamp === stamp;
   };
-  const writeStamp = (d: Disc, side: 'ours' | 'lib', stamp: string | null): void => writeFileSync(join(raw, `${d.id}.${side}.stamp`), JSON.stringify({ stamp, fingerprint: d.fingerprint }));
+  const writeStamp = (d: Disc, side: 'ours' | 'lib', stamp: string | null): void => writeFileSync(join(raw, `${d.id}.${sideName(side)}.stamp`), JSON.stringify({ stamp, fingerprint: d.fingerprint }));
   const oursTodo = noRun ? [] : selected.filter((d) => !fresh(d, 'ours', oStamp));
   const libTodo = noRun || oursOnly ? [] : selected.filter((d) => !fresh(d, 'lib', lStamp));
-  console.log(`${selected.length} discs: ours ${oursTodo.length} to run, libbluray ${libTodo.length} to run`);
+  console.log(`${selected.length} discs${variant ? ` (${variant})` : ''}: ours ${oursTodo.length} to run, libbluray ${libTodo.length} to run`);
 
   let done = 0;
   await pool(oursTodo, jobs, async (d) => {
-    const out = join(raw, `${d.id}.ours.json`);
-    const r = await runKilled(process.execPath, ['--import', 'tsx', SELF, '--run-ours', d.dir, out + '.tmp'], join(raw, `${d.id}.ours.stdout`), join(raw, `${d.id}.ours.stderr`));
+    const out = join(raw, `${d.id}.${oursName}.json`);
+    const r = await runKilled(process.execPath, ['--import', 'tsx', SELF, '--run-ours', d.dir, out + '.tmp'], join(raw, `${d.id}.${oursName}.stdout`), join(raw, `${d.id}.${oursName}.stderr`), null, childEnv);
     const rec = readJson<RunRecord>(out + '.tmp');
     const fallback: RunRecord = { side: 'ours', end: r.killed ? 'killed' : 'no-output', endDetail: r.killed ? null : `exit ${r.code}`, steps: [], calls: [], endHash: null, flushes: 0, missingClasses: [], rejectedPlaylists: [], wallMs: r.ms };
     writeFileSync(out, JSON.stringify(rec ?? fallback));
@@ -400,9 +425,9 @@ async function main(argv: readonly string[]): Promise<void> {
   /** The current gap rules (gapOf) over a record's entries. */
   const stillAGap = (c: string): boolean =>
     c.startsWith('native: ') || (c.startsWith('method: ') ? gapOf(`java.lang.NoSuchMethodError: ${c.slice(8)}`) !== null : platformClass(c) !== null);
-  const runtime = noRun ? 'Reclassified only.' : `This run: ours ${oursTodo.length}, libbluray ${libTodo.length} discs in ${Math.round((Date.now() - t0) / 60000)} min.`;
+  const runtime = noRun ? 'Reclassified only.' : `This run${variant ? ` (${variant})` : ''}: ours ${oursTodo.length}, libbluray ${libTodo.length} discs in ${Math.round((Date.now() - t0) / 60000)} min.`;
   for (const d of selected) {
-    const raw0 = readJson<RunRecord>(join(raw, `${d.id}.ours.json`));
+    const raw0 = readJson<RunRecord>(join(raw, `${d.id}.${oursName}.json`));
     if (!raw0) continue;
     // reapply the current platform-class rule, so a rule change needs no re-run
     const ours: RunRecord = { ...raw0, missingClasses: raw0.missingClasses.filter(stillAGap) };
@@ -432,9 +457,9 @@ async function main(argv: readonly string[]): Promise<void> {
     .filter((f) => f.endsWith('.json') && ids.has(f.slice(0, -5)))
     .map((f) => readJson<DiscResult>(join(resultsDir, f))!)
     .filter(Boolean);
-  const counts = writeSummary(lib, results, runtime);
+  const counts = writeSummary(lib, results, runtime, variant, { label: variant || 'default', mode: verify, interpreter: native ? 'c-loop' : 'typescript' });
   console.log(`${runtime} Verdicts over ${results.length} discs: ${VERDICTS.map((v) => `${v} ${counts[v]}`).join(', ')}`);
-  console.log(`summary: ${join(lib, 'summary.md')}`);
+  console.log(`summary: ${join(lib, variant ? `summary-${variant}.md` : 'summary.md')}`);
 }
 
 try {

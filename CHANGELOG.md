@@ -9,12 +9,14 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 ### Added
 
 - **Filter the library by language and country:** **Audio**, **Subtitles** and **Country** pickers under the search box narrow the NAS library to titles with a release that fits, each choice showing how many titles it leaves. Filters set together must fit one release. A title opened from a filtered list shows the matching release first, without changing the one you picked for yourself, and the filters stay in the address for Back, reloads and bookmarks. Needs the NAS updated.
+- **A BD-J disc whose Java code breaks Java's safety rules is stopped from running that code, and the player says so.**
 
 ### Changed
 
 - **The library says a filter is on after you scroll.** Once the filters have scrolled away, a small marker at the top of the library says how many are set; choose it to go back to them, or its **×** to clear them.
 - **A smaller server image, and much smaller updates.** The self-hosted server image is about 530 MB unpacked (from about 765 MB) and a first download about 200 MB (from about 275 MB). An update that changes only the server now downloads about 1 MB instead of about 190 MB, because ffmpeg's layer stays the same from one version to the next until it is refreshed for Debian's security updates (the update to this version still downloads the whole image once).
 - **The DVD label on a title follows its main discs:** a title whose seasons are Blu-rays no longer shows **DVD** because a bonus disc is one. Each disc still shows its own label. Needs the NAS updated.
+- **Blu-ray Java menus respond faster**, most of all where the browser runs without its JavaScript compiler (Lockdown Mode on iPhone, iPad and Mac).
 
 ### Fixed
 

@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { crc32 as nodeCrc, deflateRawSync, deflateSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { DeflateEncoder, ZipArchive, ZipError, adler32, crc32, inflateAll, inflateRaw } from './zip';
+import { DeflateEncoder, ZipArchive, ZipError, adler32, crc32, inflateAll, inflateRaw, type EntryInflater } from './zip';
 
 const JARS = [
   '../../../bdj-classlib/rt-bdj.jar',
@@ -265,6 +265,46 @@ describe('ZipArchive', () => {
     const z0 = ZipArchive.open(bytes);
     bytes[z0.dataOffset(z0.entries.get('a.txt')!)]! ^= 1;
     expect(() => ZipArchive.open(bytes).read('a.txt')).toThrow(ZipError);
+  });
+  it('with an inflater: a deflated entry goes through it, a null answer reads as with none, and the size and CRC are still checked', () => {
+    const z = ZipArchive.open(buildZip(entries));
+    const asked: number[] = [];
+    const none: EntryInflater = {
+      inflate: (raw, size) => {
+        asked.push(size);
+        expect(raw).toEqual(z.raw(z.entries.get('dir/b.bin')!));
+        return null;
+      },
+    };
+    for (const e of entries) expect(z.read(e.name, none)).toEqual(z.read(e.name));
+    // only the deflated entry was offered to it
+    expect(asked).toEqual([entries[1]!.data.length]);
+    const right = entries[1]!.data;
+    const good: EntryInflater = { inflate: () => ({ data: right, crc: nodeCrc(right) }) };
+    expect(z.read('dir/b.bin', good)).toBe(right);
+    // what the inflater answers is checked as inflateAll's output is
+    const wrongCrc: EntryInflater = { inflate: () => ({ data: right, crc: (nodeCrc(right) ^ 1) >>> 0 }) };
+    expect(() => z.read('dir/b.bin', wrongCrc)).toThrow('zip: CRC mismatch in dir/b.bin');
+    const wrongBytes = right.slice();
+    wrongBytes[5]! ^= 1;
+    const badData: EntryInflater = { inflate: () => ({ data: wrongBytes, crc: nodeCrc(right) }) };
+    expect(z.read('dir/b.bin', badData)).toBe(wrongBytes);
+    const short: EntryInflater = { inflate: () => ({ data: right.subarray(1), crc: nodeCrc(right.subarray(1)) }) };
+    expect(() => z.read('dir/b.bin', short)).toThrow('zip: CRC mismatch in dir/b.bin');
+  });
+  it('with an inflater answering null, a corrupt entry still throws its CRC mismatch', () => {
+    const bytes = buildZip(entries);
+    const z0 = ZipArchive.open(bytes);
+    const e = z0.entries.get('dir/b.bin')!;
+    // the stored CRC changed: the data inflates, its CRC no longer matches
+    const cd = bytes.length - 22 - (46 * 3 + 5 + 9 + 5);
+    const view = new DataView(bytes.buffer, bytes.byteOffset);
+    const at = cd + 46 + 5 + 16;
+    expect(view.getUint32(at, true)).toBe(e.crc);
+    view.setUint32(at, e.crc ^ 0x100, true);
+    const none: EntryInflater = { inflate: () => null };
+    expect(() => ZipArchive.open(bytes).read('dir/b.bin', none)).toThrow('zip: CRC mismatch in dir/b.bin');
+    expect(() => ZipArchive.open(bytes).read('dir/b.bin')).toThrow('zip: CRC mismatch in dir/b.bin');
   });
   it('opens and reads every entry of the committed jars', () => {
     for (const path of JARS) {

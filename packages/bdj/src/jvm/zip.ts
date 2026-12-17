@@ -6,8 +6,28 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+import { INFLATE_MESSAGES } from './native/streams';
+
 /** A malformed zip archive or DEFLATE stream; the zip natives turn it into Java's ZipException or DataFormatException. */
 export class ZipError extends Error {}
+
+/**
+ * A corrupt DEFLATE stream's error: `inflate: ` and zlib's own text for it (INFLATE_MESSAGES[k]), so that Java's
+ * DataFormatException says what zlib's would, whichever decoder ran.
+ */
+const corrupt = (k: number): ZipError => new ZipError(`inflate: ${INFLATE_MESSAGES[k]!}`);
+/** INFLATE_MESSAGES' indices of the texts the decoders throw. */
+const INVALID_BLOCK_TYPE = 4;
+const INVALID_STORED_LENGTHS = 5;
+const TOO_MANY_SYMBOLS = 6;
+const INVALID_CODE_LENGTHS = 7;
+const INVALID_REPEAT = 8;
+const MISSING_END_OF_BLOCK = 9;
+const INVALID_LITERAL_LENGTHS = 10;
+const INVALID_DISTANCES = 11;
+const INVALID_LITERAL_CODE = 12;
+const INVALID_DISTANCE_CODE = 13;
+const DISTANCE_TOO_FAR = 14;
 
 /**
  * One central directory file header of a zip archive (PKWARE APPNOTE.TXT §4.3.12), with its fields as §4.4 defines
@@ -51,7 +71,12 @@ const CRC_TABLES = (() => {
   for (let n = 0; n < 256; n++) for (let k = 1; k < 4; k++) t[k]![n] = t[0]![t[k - 1]![n]! & 0xff]! ^ (t[k - 1]![n]! >>> 8);
   return t;
 })();
-const CRC_TABLE = CRC_TABLES[0]!;
+/**
+ * The CRC-32 table (the reflected polynomial 0xEDB88320): entry b is the CRC of the byte b. Every Java class that
+ * computes a CRC-32 from a table of its own holds this one; an intrinsic compares a class's table with it before
+ * handing the work to zlib. Not to be written.
+ */
+export const CRC_TABLE: Int32Array = CRC_TABLES[0]!;
 
 /** The Adler-32 checksum (RFC 1950 §2.2) of `data[start, end)`, continuing from `seed` (1 for a new checksum). */
 export function adler32(data: Uint8Array, start = 0, end = data.length, seed = 1): number {
@@ -120,7 +145,19 @@ interface Huffman {
   readonly maxLen: number;
 }
 
-function buildHuffman(lengths: ArrayLike<number>, n: number, allowIncomplete: boolean): Huffman {
+/**
+ * Which code a table is for, as zlib's inflate_table takes it: the code length code (`codes`), the literal/length code
+ * (`lens`) or the distance code (`dists`). It decides what is accepted (zlib's rules) and the error's text.
+ */
+type CodeKind = 'codes' | 'lens' | 'dists';
+
+/**
+ * The table for the code of `n` symbols with these lengths, by zlib's rules (inftrees.c): an over-subscribed code is an
+ * error, and so is an incomplete one, except a literal/length or distance code whose one code is 1 bit long (the
+ * symbols it does not have are then invalid). A code with no symbols at all is accepted: for the code length code every
+ * pattern then reads as length 0 from 1 bit, as zlib's table does; for the others every pattern is invalid.
+ */
+function buildHuffman(lengths: ArrayLike<number>, n: number, kind: CodeKind): Huffman {
   const count = new Uint16Array(16);
   let maxLen = 0;
   for (let i = 0; i < n; i++) {
@@ -129,13 +166,15 @@ function buildHuffman(lengths: ArrayLike<number>, n: number, allowIncomplete: bo
     if (l > maxLen) maxLen = l;
   }
   count[0] = 0;
-  if (maxLen === 0) return { table: new Uint16Array(1), mask: 0, maxLen: 0 };
+  // zlib's table for no symbols: two entries of 1 bit, symbol 0 for the code length code's (which never checks them)
+  if (maxLen === 0) return { table: new Uint16Array(2).fill(kind === 'codes' ? (0 << 4) | 1 : 0), mask: 1, maxLen: 1 };
+  const error = kind === 'codes' ? INVALID_CODE_LENGTHS : kind === 'lens' ? INVALID_LITERAL_LENGTHS : INVALID_DISTANCES;
   let left = 1;
   for (let l = 1; l <= 15; l++) {
     left = (left << 1) - count[l]!;
-    if (left < 0) throw new ZipError('inflate: over-subscribed Huffman code');
+    if (left < 0) throw corrupt(error);
   }
-  if (left > 0 && !allowIncomplete) throw new ZipError('inflate: incomplete Huffman code');
+  if (left > 0 && (kind === 'codes' || maxLen !== 1)) throw corrupt(error);
   const next = new Uint16Array(16);
   for (let l = 1, code = 0; l <= 15; l++) {
     code = (code + count[l - 1]!) << 1;
@@ -161,9 +200,10 @@ const FIXED_LIT = (() => {
   l.fill(9, 144, 256);
   l.fill(7, 256, 280);
   l.fill(8, 280, 288);
-  return buildHuffman(l, 288, false);
+  return buildHuffman(l, 288, 'lens');
 })();
-const FIXED_DIST = buildHuffman(new Uint8Array(30).fill(5), 30, true);
+// zlib's fixed distance code has 32 codes of 5 bits; 30 and 31 are invalid distances
+const FIXED_DIST = buildHuffman(new Uint8Array(32).fill(5), 32, 'dists');
 
 /** A new streaming DEFLATE decoder with a 64 KiB output ring. */
 export function inflateRaw(): InflateCoroutine {
@@ -195,7 +235,8 @@ export function inflateRaw(): InflateCoroutine {
     return v;
   }
 
-  function* getSymbol(h: Huffman): Generator<void, number> {
+  /** The next symbol of `h`; an undecodable one is the corrupt stream `error` (an INFLATE_MESSAGES index). */
+  function* getSymbol(h: Huffman, error: number): Generator<void, number> {
     for (;;) {
       while (bitcnt <= 24 && inPos < inLen) {
         bitbuf |= inBuf[inPos++]! << bitcnt;
@@ -208,7 +249,7 @@ export function inflateRaw(): InflateCoroutine {
         bitcnt -= l;
         return e >> 4;
       }
-      if (bitcnt >= h.maxLen) throw new ZipError('inflate: invalid Huffman code');
+      if (bitcnt >= h.maxLen) throw corrupt(error);
       waiting = true;
       yield;
     }
@@ -218,13 +259,13 @@ export function inflateRaw(): InflateCoroutine {
     const hlit = (yield* getBits(5)) + 257;
     const hdist = (yield* getBits(5)) + 1;
     const hclen = (yield* getBits(4)) + 4;
-    if (hlit > 286 || hdist > 30) throw new ZipError('inflate: bad dynamic header');
+    if (hlit > 286 || hdist > 30) throw corrupt(TOO_MANY_SYMBOLS);
     const cl = new Uint8Array(19);
     for (let i = 0; i < hclen; i++) cl[CL_ORDER[i]!] = yield* getBits(3);
-    const clHuff = buildHuffman(cl, 19, false);
+    const clHuff = buildHuffman(cl, 19, 'codes');
     const lengths = new Uint8Array(hlit + hdist);
     for (let i = 0; i < hlit + hdist; ) {
-      const sym = yield* getSymbol(clHuff);
+      const sym = yield* getSymbol(clHuff, INVALID_CODE_LENGTHS);
       if (sym < 16) {
         lengths[i++] = sym;
         continue;
@@ -232,19 +273,18 @@ export function inflateRaw(): InflateCoroutine {
       let rep: number;
       let val = 0;
       if (sym === 16) {
-        if (i === 0) throw new ZipError('inflate: repeat with no previous length');
+        if (i === 0) throw corrupt(INVALID_REPEAT);
         val = lengths[i - 1]!;
         rep = 3 + (yield* getBits(2));
       } else if (sym === 17) rep = 3 + (yield* getBits(3));
       else rep = 11 + (yield* getBits(7));
-      if (i + rep > hlit + hdist) throw new ZipError('inflate: too many code lengths');
+      if (i + rep > hlit + hdist) throw corrupt(INVALID_REPEAT);
       lengths.fill(val, i, i + rep);
       i += rep;
     }
-    if (lengths[256] === 0) throw new ZipError('inflate: no end-of-block code');
-    // zlib accepts an incomplete distance code only when it has a single code
-    const lit = buildHuffman(lengths, hlit, false);
-    const dist = buildHuffman(lengths.subarray(hlit), hdist, true);
+    if (lengths[256] === 0) throw corrupt(MISSING_END_OF_BLOCK);
+    const lit = buildHuffman(lengths, hlit, 'lens');
+    const dist = buildHuffman(lengths.subarray(hlit), hdist, 'dists');
     return [lit, dist];
   }
 
@@ -257,7 +297,7 @@ export function inflateRaw(): InflateCoroutine {
         bitcnt -= bitcnt & 7;
         const len = yield* getBits(16);
         const nlen = yield* getBits(16);
-        if ((len ^ 0xffff) !== nlen) throw new ZipError('inflate: stored block length mismatch');
+        if ((len ^ 0xffff) !== nlen) throw corrupt(INVALID_STORED_LENGTHS);
         let left = len;
         while (left > 0) {
           if (wpos - rpos >= PAUSE_AT) {
@@ -281,7 +321,7 @@ export function inflateRaw(): InflateCoroutine {
         }
         continue;
       }
-      if (type === 3) throw new ZipError('inflate: invalid block type');
+      if (type === 3) throw corrupt(INVALID_BLOCK_TYPE);
       let lit = FIXED_LIT;
       let dist = FIXED_DIST;
       if (type === 2) [lit, dist] = yield* readDynamic();
@@ -295,7 +335,7 @@ export function inflateRaw(): InflateCoroutine {
         const e = litTable[bitbuf & litMask]!;
         const l = e & 15;
         if (e === 0 || l > bitcnt) {
-          if (e === 0 && bitcnt >= lit.maxLen) throw new ZipError('inflate: invalid literal/length code');
+          if (e === 0 && bitcnt >= lit.maxLen) throw corrupt(INVALID_LITERAL_CODE);
           waiting = true;
           yield;
           continue;
@@ -313,7 +353,7 @@ export function inflateRaw(): InflateCoroutine {
           ring[wpos++ & RING_MASK] = sym;
           continue;
         }
-        if (sym > 285) throw new ZipError('inflate: invalid length symbol');
+        if (sym > 285) throw corrupt(INVALID_LITERAL_CODE);
         const li = sym - 257;
         const lx = LEN_EXTRA[li]!;
         let length = LEN_BASE[li]!;
@@ -334,11 +374,11 @@ export function inflateRaw(): InflateCoroutine {
             bitcnt += 8;
           }
           const de = dist.table[bitbuf & dist.mask]!;
-          if (de === 0) throw new ZipError('inflate: invalid Huffman code');
+          if (de === 0) throw corrupt(INVALID_DISTANCE_CODE);
           bitbuf >>>= de & 15;
           bitcnt -= de & 15;
           ds = de >> 4;
-          if (ds > 29) throw new ZipError('inflate: invalid distance symbol');
+          if (ds > 29) throw corrupt(INVALID_DISTANCE_CODE);
           const dx = DIST_EXTRA[ds]!;
           while (bitcnt <= 24 && inPos < inLen) {
             bitbuf |= inBuf[inPos++]! << bitcnt;
@@ -349,13 +389,13 @@ export function inflateRaw(): InflateCoroutine {
           bitcnt -= dx;
         } else {
           if (lx > 0) length += yield* getBits(lx);
-          ds = yield* getSymbol(dist);
-          if (ds > 29) throw new ZipError('inflate: invalid distance symbol');
+          ds = yield* getSymbol(dist, INVALID_DISTANCE_CODE);
+          if (ds > 29) throw corrupt(INVALID_DISTANCE_CODE);
           const dx = DIST_EXTRA[ds]!;
           d = DIST_BASE[ds]!;
           if (dx > 0) d += yield* getBits(dx);
         }
-        if (d > wpos) throw new ZipError('inflate: distance too far back');
+        if (d > wpos) throw corrupt(DISTANCE_TOO_FAR);
         let from = wpos - d;
         for (let i = 0; i < length; i++) ring[wpos++ & RING_MASK] = ring[from++ & RING_MASK]!;
       }
@@ -450,7 +490,7 @@ export function inflateAll(data: Uint8Array, expectedSize?: number): Uint8Array 
     bitcnt -= k;
     return v;
   };
-  const symbol = (h: Huffman): number => {
+  const symbol = (h: Huffman, error: number): number => {
     for (;;) {
       while (bitcnt <= 24 && pos < data.length) {
         bitbuf |= data[pos++]! << bitcnt;
@@ -463,7 +503,7 @@ export function inflateAll(data: Uint8Array, expectedSize?: number): Uint8Array 
         bitcnt -= l;
         return e >> 4;
       }
-      if (bitcnt >= h.maxLen) throw new ZipError('inflate: invalid Huffman code');
+      if (bitcnt >= h.maxLen) throw corrupt(error);
       throw truncated();
     }
   };
@@ -471,13 +511,13 @@ export function inflateAll(data: Uint8Array, expectedSize?: number): Uint8Array 
     const hlit = bits(5) + 257;
     const hdist = bits(5) + 1;
     const hclen = bits(4) + 4;
-    if (hlit > 286 || hdist > 30) throw new ZipError('inflate: bad dynamic header');
+    if (hlit > 286 || hdist > 30) throw corrupt(TOO_MANY_SYMBOLS);
     const cl = new Uint8Array(19);
     for (let i = 0; i < hclen; i++) cl[CL_ORDER[i]!] = bits(3);
-    const clHuff = buildHuffman(cl, 19, false);
+    const clHuff = buildHuffman(cl, 19, 'codes');
     const lengths = new Uint8Array(hlit + hdist);
     for (let i = 0; i < hlit + hdist; ) {
-      const sym = symbol(clHuff);
+      const sym = symbol(clHuff, INVALID_CODE_LENGTHS);
       if (sym < 16) {
         lengths[i++] = sym;
         continue;
@@ -485,17 +525,17 @@ export function inflateAll(data: Uint8Array, expectedSize?: number): Uint8Array 
       let rep: number;
       let val = 0;
       if (sym === 16) {
-        if (i === 0) throw new ZipError('inflate: repeat with no previous length');
+        if (i === 0) throw corrupt(INVALID_REPEAT);
         val = lengths[i - 1]!;
         rep = 3 + bits(2);
       } else if (sym === 17) rep = 3 + bits(3);
       else rep = 11 + bits(7);
-      if (i + rep > hlit + hdist) throw new ZipError('inflate: too many code lengths');
+      if (i + rep > hlit + hdist) throw corrupt(INVALID_REPEAT);
       lengths.fill(val, i, i + rep);
       i += rep;
     }
-    if (lengths[256] === 0) throw new ZipError('inflate: no end-of-block code');
-    return [buildHuffman(lengths, hlit, false), buildHuffman(lengths.subarray(hlit), hdist, true)];
+    if (lengths[256] === 0) throw corrupt(MISSING_END_OF_BLOCK);
+    return [buildHuffman(lengths, hlit, 'lens'), buildHuffman(lengths.subarray(hlit), hdist, 'dists')];
   };
   for (let last = false; !last; ) {
     last = bits(1) === 1;
@@ -505,7 +545,7 @@ export function inflateAll(data: Uint8Array, expectedSize?: number): Uint8Array 
       bitcnt -= bitcnt & 7;
       const len = bits(16);
       const nlen = bits(16);
-      if ((len ^ 0xffff) !== nlen) throw new ZipError('inflate: stored block length mismatch');
+      if ((len ^ 0xffff) !== nlen) throw corrupt(INVALID_STORED_LENGTHS);
       room(len);
       let left = len;
       while (left > 0 && bitcnt >= 8) {
@@ -520,7 +560,7 @@ export function inflateAll(data: Uint8Array, expectedSize?: number): Uint8Array 
       pos += left;
       continue;
     }
-    if (type === 3) throw new ZipError('inflate: invalid block type');
+    if (type === 3) throw corrupt(INVALID_BLOCK_TYPE);
     const [lit, dist] = type === 2 ? dynamic() : [FIXED_LIT, FIXED_DIST];
     const litTable = lit.table;
     const litMask = lit.mask;
@@ -532,7 +572,7 @@ export function inflateAll(data: Uint8Array, expectedSize?: number): Uint8Array 
       const e = litTable[bitbuf & litMask]!;
       const l = e & 15;
       if (e === 0 || l > bitcnt) {
-        if (e === 0 && bitcnt >= lit.maxLen) throw new ZipError('inflate: invalid literal/length code');
+        if (e === 0 && bitcnt >= lit.maxLen) throw corrupt(INVALID_LITERAL_CODE);
         throw truncated();
       }
       bitbuf >>>= l;
@@ -544,15 +584,15 @@ export function inflateAll(data: Uint8Array, expectedSize?: number): Uint8Array 
         continue;
       }
       if (sym === 256) break;
-      if (sym > 285) throw new ZipError('inflate: invalid length symbol');
+      if (sym > 285) throw corrupt(INVALID_LITERAL_CODE);
       const li = sym - 257;
       const lx = LEN_EXTRA[li]!;
       const length = LEN_BASE[li]! + (lx > 0 ? bits(lx) : 0);
-      const ds = symbol(dist);
-      if (ds > 29) throw new ZipError('inflate: invalid distance symbol');
+      const ds = symbol(dist, INVALID_DISTANCE_CODE);
+      if (ds > 29) throw corrupt(INVALID_DISTANCE_CODE);
       const dx = DIST_EXTRA[ds]!;
       const d = DIST_BASE[ds]! + (dx > 0 ? bits(dx) : 0);
-      if (d > n) throw new ZipError('inflate: distance too far back');
+      if (d > n) throw corrupt(DISTANCE_TOO_FAR);
       room(length);
       let from = n - d;
       if (d >= length) {
@@ -570,6 +610,18 @@ export function inflateAll(data: Uint8Array, expectedSize?: number): Uint8Array 
 const SIG_EOCD = 0x06054b50;
 const SIG_CEN = 0x02014b50;
 const SIG_LOC = 0x04034b50;
+
+/**
+ * Another way to inflate a whole deflated entry, which ZipArchive.read takes (the C module's zlib, for the class
+ * library's jars: native/streams.ts's jarInflater).
+ */
+export interface EntryInflater {
+  /**
+   * The raw DEFLATE stream `raw` inflated, when it ends cleanly with exactly `size` bytes: the bytes and their CRC-32
+   * (unsigned). Null when it could not inflate them, for any reason: the caller inflates in TypeScript instead.
+   */
+  inflate(raw: Uint8Array, size: number): { readonly data: Uint8Array; readonly crc: number } | null;
+}
 
 /**
  * A zip or jar archive held whole in memory (PKWARE APPNOTE.TXT §4.3.6): the central directory is read when it is
@@ -675,16 +727,19 @@ export class ZipArchive {
   }
 
   /**
-   * The entry's uncompressed bytes, a new copy; null when there is no such entry. Throws ZipError for a method other
-   * than stored or deflated, a corrupt stream, or a size or CRC-32 that does not match the directory.
+   * The entry's uncompressed bytes, a new copy; null when there is no such entry. A deflated entry goes through
+   * `inflater` when one is given, and through inflateAll when there is none or it answers null. Throws ZipError for a
+   * method other than stored or deflated, a corrupt stream, or a size or CRC-32 that does not match the directory.
    */
-  read(name: string): Uint8Array | null {
+  read(name: string, inflater?: EntryInflater): Uint8Array | null {
     const entry = this.entries.get(name);
     if (!entry) return null;
     if (entry.method !== 0 && entry.method !== 8) throw new ZipError(`zip: unsupported compression method ${entry.method}`);
     const raw = this.raw(entry);
-    const data = entry.method === 0 ? raw.slice() : inflateAll(raw, entry.size);
-    if (data.length !== entry.size || crc32(data) !== entry.crc) throw new ZipError(`zip: CRC mismatch in ${name}`);
+    const done = entry.method === 8 ? (inflater?.inflate(raw, entry.size) ?? null) : null;
+    const data = done !== null ? done.data : entry.method === 0 ? raw.slice() : inflateAll(raw, entry.size); // not a Java object
+    const crc = done !== null ? done.crc : crc32(data);
+    if (data.length !== entry.size || crc !== entry.crc) throw new ZipError(`zip: CRC mismatch in ${name}`);
     return data;
   }
 }

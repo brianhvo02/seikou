@@ -27,6 +27,35 @@ const m = (owner: string, name: string, desc: string): { c: Const } => c(['metho
 const str = (s: string): { c: Const } => c(['string', s]);
 const cls = (n: string): { c: Const } => c(['class', n]);
 
+const ISTORE_0 = 0x3b, ILOAD_0 = 0x1a, IRETURN = 0xac, IINC = 0x84, GOTO = 0xa7;
+
+/** The bytes a piece of code takes (a constant's index takes two). */
+const bytes = (code: AsmCode): number => code.reduce<number>((n, op) => n + (typeof op === 'number' ? 1 : 2), 0);
+/** doPrivileged(new <action>()), its result dropped. */
+const privileged = (action: string): AsmCode => [
+  NEW, cls(action), DUP, INVOKESPECIAL, m(action, '<init>', '()V'),
+  INVOKESTATIC, m('java/security/AccessController', 'doPrivileged', '(Ljava/security/PrivilegedAction;)Ljava/lang/Object;'), POP,
+];
+/** `code`, then a jump over a handler that drops what it catches (caughtHandler, given where `code` starts, is its entry). */
+const caught = (code: AsmCode): AsmCode => [...code, GOTO, 0, 4, POP];
+const caughtHandler = (at: number, code: AsmCode): [number, number, number, string][] => [[at, at + bytes(code), at + bytes(code) + 3, 'java/lang/RuntimeException']];
+/** A check of user.home made by the method itself: on a SecurityException, local 0 (the denials) counts up. */
+const CHECK: AsmCode = [LDC_W, str('user.home'), INVOKESTATIC, m('java/lang/System', 'getProperty', '(Ljava/lang/String;)Ljava/lang/String;'), POP, GOTO, 0, 7, POP, IINC, 0, 1];
+/** Local 0 = 0, then each of `steps` followed by CHECK, then the denials returned. */
+const checksAfter = (steps: AsmCode[]): AsmCode => [ICONST_0, ISTORE_0, ...steps.flatMap((s) => [...s, ...CHECK]), ILOAD_0, IRETURN];
+/** The SecurityException handlers of checksAfter's checks. */
+const checkHandlers = (steps: AsmCode[]): [number, number, number, string][] => {
+  const out: [number, number, number, string][] = [];
+  let at = 2;
+  for (const s of steps) {
+    at += bytes(s);
+    // the check's getProperty call (ldc_w 3 bytes, invokestatic 3), its handler after the pop and the goto
+    out.push([at, at + 6, at + 10, 'java/lang/SecurityException']);
+    at += bytes(CHECK);
+  }
+  return out;
+};
+
 /** Trusted helpers on the boot class path (no protection domain). */
 const PROBE = assembleClass('AccessProbe', [
   {
@@ -69,6 +98,22 @@ const PROBE = assembleClass('AccessProbe', [
     ],
   },
   {
+    // trusted code calling doPrivileged twice from the same frame, with a check of its own after each call
+    name: 'twice',
+    desc: '()I',
+    code: checksAfter([privileged('TrustedAction'), privileged('TrustedAction')]),
+    maxLocals: 2,
+    handlers: checkHandlers([privileged('TrustedAction'), privileged('TrustedAction')]),
+  },
+  {
+    // trusted code whose action throws: it catches the exception, then makes a check of its own
+    name: 'afterThrow',
+    desc: '()I',
+    code: checksAfter([caught(privileged('ThrowingAction'))]),
+    maxLocals: 2,
+    handlers: [...caughtHandler(2, privileged('ThrowingAction')), ...checkHandlers([caught(privileged('ThrowingAction'))])],
+  },
+  {
     // c.getMethod(name).invoke(null), rethrowing what the method threw
     name: 'call',
     desc: '(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Object;',
@@ -92,6 +137,14 @@ const getProperty = (name: string): AsmCode => [LDC_W, str(name), INVOKESTATIC, 
 const TRUSTED_ACTION = assembleClass('TrustedAction', [init, { name: 'run', desc: '()Ljava/lang/Object;', access: ACC_PUBLIC, code: [...getProperty('user.home'), ARETURN] }], [], 'java/lang/Object', {
   interfaces: ['java/security/PrivilegedAction'],
 });
+/** A trusted action that throws a RuntimeException. */
+const THROWING_ACTION = assembleClass('ThrowingAction', [
+  init,
+  {
+    name: 'run', desc: '()Ljava/lang/Object;', access: ACC_PUBLIC,
+    code: [NEW, cls('java/lang/RuntimeException'), DUP, INVOKESPECIAL, m('java/lang/RuntimeException', '<init>', '()V'), ATHROW],
+  },
+], [], 'java/lang/Object', { interfaces: ['java/security/PrivilegedAction'] });
 /** An action that itself reads through trusted doPrivileged: the inner doPrivileged is where a walk stops. */
 const TRUSTED_NEST = assembleClass('TrustedNest', [
   init,
@@ -117,6 +170,8 @@ const UNTRUSTED = assembleClass('Untrusted', [
   { name: 'direct', desc: '()Ljava/lang/Object;', code: [LDC_W, str('user.home'), INVOKESTATIC, m('java/lang/System', 'getProperty', '(Ljava/lang/String;)Ljava/lang/String;'), ARETURN] },
   { name: 'granted', desc: '()Ljava/lang/Object;', code: [LDC_W, str('java.version'), INVOKESTATIC, m('java/lang/System', 'getProperty', '(Ljava/lang/String;)Ljava/lang/String;'), ARETURN] },
   { name: 'viaTrusted', desc: '()Ljava/lang/Object;', code: [LDC_W, str('user.home'), INVOKESTATIC, m('AccessProbe', 'readPrivileged', '(Ljava/lang/String;)Ljava/lang/Object;'), ARETURN] },
+  { name: 'twice', desc: '()I', code: [INVOKESTATIC, m('AccessProbe', 'twice', '()I'), IRETURN] },
+  { name: 'afterThrow', desc: '()I', code: [INVOKESTATIC, m('AccessProbe', 'afterThrow', '()I'), IRETURN] },
   {
     // its own action (a class of its own: a JDK action class in sun.* is itself out of bounds for it)
     name: 'ownPrivileged',
@@ -172,9 +227,12 @@ describe('access control over the interpreter stack (Ruling R20)', () => {
       vfs: new Vfs({ disc: null, jdkLib: ZipArchive.open(RT), nowMs: () => Date.now() }),
     });
     await jvm.boot();
-    jvm.loader.define('AccessProbe', PROBE, null, null);
-    jvm.loader.define('TrustedAction', TRUSTED_ACTION, null, null);
-    jvm.loader.define('TrustedNest', TRUSTED_NEST, null, null);
+    // the probe stands for the class library's code, which alone may call Unsafe (defineClass below),
+    jvm.loader.defineLibraryClass('AccessProbe', PROBE);
+    // and so do the actions it names: a library class's constants never resolve to a class defined at run time
+    jvm.loader.defineLibraryClass('TrustedAction', TRUSTED_ACTION);
+    jvm.loader.defineLibraryClass('TrustedNest', TRUSTED_NEST);
+    jvm.loader.defineLibraryClass('ThrowingAction', THROWING_ACTION);
     jvm.loader.define('Reader', READER, null, null);
     const loader = (await jvm.callStatic('java/lang/ClassLoader', 'getSystemClassLoader', '()Ljava/lang/ClassLoader;')) as JObject;
     const domain = (await jvm.callStatic('AccessProbe', 'domain', '()Ljava/security/ProtectionDomain;')) as JObject;
@@ -204,6 +262,15 @@ describe('access control over the interpreter stack (Ruling R20)', () => {
 
   it("stops at the innermost doPrivileged: trusted code nested inside the restricted class's own doPrivileged reads", async () => {
     expect(await call('nested')).not.toBeNull();
+  });
+
+  it('a frame that called doPrivileged is privileged no more once the call returns, between two calls and after them', async () => {
+    // the trusted method's own checks have the restricted class below them: each is denied
+    expect(jvm.getField((await call('twice')) as JObject, 'value', 'I')).toBe(2);
+  });
+
+  it('a frame whose privileged action threw is privileged no more once it catches the exception', async () => {
+    expect(jvm.getField((await call('afterThrow')) as JObject, 'value', 'I')).toBe(1);
   });
 
   it('a thread the restricted class starts inherits its context: trusted code alone on its stack is denied', async () => {

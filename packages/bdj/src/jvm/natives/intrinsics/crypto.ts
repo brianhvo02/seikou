@@ -11,6 +11,7 @@
  */
 
 import type { JArray, JObject } from '../../values';
+import { arrayLength, getRef, ints } from '../../object';
 import { DECLINE, perClass, slotOf } from './common';
 import type { IntrinsicFn } from './common';
 
@@ -21,13 +22,13 @@ const shaSlots = perClass((cls) => ({ W: slotOf(cls, 'W', '[I'), state: slotOf(c
  * expands W[16..79], runs the 80 rounds and adds into state[0..4].
  */
 const shaCompress: IntrinsicFn = (_jvm, _t, m, stack, base) => {
-  const fields = (stack[base] as JObject).fields;
+  const self = stack[base] as JObject;
   const s = shaSlots(m.cls);
-  const wArr = fields[s.W] as JArray | null;
-  const stateArr = fields[s.state] as JArray | null;
-  if (wArr === null || stateArr === null || wArr.data.length < 80 || stateArr.data.length < 5) return DECLINE;
-  const W = wArr.data as Int32Array;
-  const state = stateArr.data as Int32Array;
+  const wArr = getRef(self, s.W);
+  const stateArr = getRef(self, s.state);
+  if (wArr === null || stateArr === null || arrayLength(wArr) < 80 || arrayLength(stateArr) < 5) return DECLINE;
+  const W = ints(wArr);
+  const state = ints(stateArr);
   for (let t = 16; t <= 79; t++) {
     const temp = W[t - 3]! ^ W[t - 8]! ^ W[t - 14]! ^ W[t - 16]!;
     W[t] = (temp << 1) | (temp >>> 31);
@@ -69,10 +70,10 @@ export const mulAdd: IntrinsicFn = (_jvm, _t, _m, stack, base) => {
   const len = stack[base + 3] as number;
   const k = (stack[base + 4] as number) >>> 0;
   if (outArr === null) return DECLINE;
-  const out = outArr.data as Int32Array;
+  const out = ints(outArr);
   offset = (out.length - offset - 1) | 0;
-  if (len > 0 && (inArr === null || len > inArr.data.length || offset >= out.length || offset - len + 1 < 0)) return DECLINE;
-  const input = len > 0 ? (inArr!.data as Int32Array) : null;
+  if (len > 0 && (inArr === null || len > arrayLength(inArr) || offset >= out.length || offset - len + 1 < 0)) return DECLINE;
+  const input = len > 0 ? ints(inArr!) : null;
   const kl = k & 0xffff;
   const kh = k >>> 16;
   let carry = 0;

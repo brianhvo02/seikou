@@ -14,10 +14,11 @@
 import type { JClass } from '../../loader';
 import type { Jvm } from '../../jvm';
 import type { JArray, JObject } from '../../values';
+import { arrayLength, bytes as bytesOf, charAt as charOf, chars as charsOf, classOf, getInt, getRef, setInt, setRef } from '../../object';
 import { DECLINE, perClass, slotOf } from './common';
 import type { IntrinsicFn } from './common';
 
-const stringSlots = perClass((cls) => ({ value: slotOf(cls, 'value', '[C'), hash: slotOf(cls, 'hash', 'I') }));
+const stringSlots = perClass((cls) => ({ value: slotOf(cls, 'value', '[C'), hashAt: slotOf(cls, 'hash', 'I') }));
 
 const readyClasses = new WeakMap<Jvm, Map<string, JClass>>();
 
@@ -38,28 +39,31 @@ function classReady(jvm: Jvm, name: string): boolean {
 const mathReady = (jvm: Jvm): boolean => classReady(jvm, 'java/lang/Math');
 
 /** The chars of a String (its value field), or null. */
-const chars = (s: JObject, slot: number): Uint16Array | null => (s.fields[slot] as JArray | null)?.data as Uint16Array | null;
+function chars(s: JObject, slot: number): Uint16Array | null {
+  const a = getRef(s, slot);
+  return a === null ? null : charsOf(a);
+}
 
 /** String.hashCode(): the cached hash, or 31-based over the chars, cached when computed. */
 const hashCode: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const self = stack[base] as JObject;
   const s = stringSlots(m.cls);
-  let h = self.fields[s.hash] as number;
+  let h = getInt(self, s.hashAt);
   if (h !== 0) return h;
   const value = chars(self, s.value);
   if (value === null) return DECLINE;
   if (value.length === 0) return 0;
   for (let i = 0; i < value.length; i++) h = (Math.imul(31, h) + value[i]!) | 0;
-  self.fields[s.hash] = h;
+  setInt(self, s.hashAt, h);
   return h;
 };
 
 /** String.charAt(int). */
 const charAt: IntrinsicFn = (_jvm, _t, m, stack, base) => {
-  const value = chars(stack[base] as JObject, stringSlots(m.cls).value);
+  const value = getRef(stack[base] as JObject, stringSlots(m.cls).value);
   const i = stack[base + 1] as number;
-  if (value === null || i < 0 || i >= value.length) return DECLINE;
-  return value[i]!;
+  if (value === null || i < 0 || i >= arrayLength(value)) return DECLINE;
+  return charOf(value, i);
 };
 
 /** String.equals(Object): the same object, or a String with the same chars. */
@@ -67,7 +71,7 @@ const equals: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const self = stack[base] as JObject;
   const other = stack[base + 1] as JObject | null;
   if (self === other) return 1;
-  if (other === null || other.cls !== m.cls) return 0; // String is final: instanceof String is this class
+  if (other === null || classOf(other) !== m.cls) return 0; // String is final: instanceof String is this class
   const s = stringSlots(m.cls);
   const a = chars(self, s.value);
   const b = chars(other, s.value);
@@ -126,8 +130,8 @@ const utf8Decode: IntrinsicFn = (jvm, _t, _m, stack, base) => {
     // nothing to copy unless sp + len wraps past sp, in which case the bytecode reads (and throws)
     return ((sp + len) | 0) <= sp ? 0 : DECLINE;
   }
-  const sa = saArr.data as Int8Array;
-  const da = daArr.data as Uint16Array;
+  const sa = bytesOf(saArr);
+  const da = charsOf(daArr);
   if (sp < 0 || sp + len > sa.length || len > da.length) return DECLINE;
   for (let i = 0; i < len; i++) if (sa[sp + i]! < 0) return DECLINE;
   for (let i = 0; i < len; i++) da[i] = sa[sp + i]!;
@@ -142,7 +146,7 @@ const getChars: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const dstArr = stack[base + 3] as JArray | null;
   const at = stack[base + 4] as number;
   if (value === null || dstArr === null || begin < 0 || end > value.length || begin > end) return DECLINE;
-  const dst = dstArr.data as Uint16Array;
+  const dst = charsOf(dstArr);
   if (at < 0 || at + (end - begin) > dst.length) return DECLINE; // System.arraycopy throws
   dst.set(value.subarray(begin, end), at);
   return undefined;
@@ -158,15 +162,15 @@ const appendString: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const self = stack[base] as JObject;
   const str = stack[base + 1] as JObject | null;
   if (str === null) return DECLINE;
-  const src = chars(str, stringSlots(str.cls).value);
+  const src = chars(str, stringSlots(classOf(str)).value);
   const b = builderSlots(m.cls);
-  const valueArr = self.fields[b.value] as JArray | null;
-  const count = self.fields[b.count] as number;
+  const valueArr = getRef(self, b.value);
+  const count = getInt(self, b.count);
   if (src === null || valueArr === null || count < 0) return DECLINE;
-  const value = valueArr.data as Uint16Array;
+  const value = charsOf(valueArr);
   if (count + src.length > value.length) return DECLINE; // the array grows first
   value.set(src, count);
-  self.fields[b.count] = count + src.length;
+  setInt(self, b.count, count + src.length);
   return self;
 };
 
@@ -191,10 +195,13 @@ const parseIntWith =
     const str = stack[base] as JObject | null;
     const radix = fixedRadix ?? (stack[base + 1] as number);
     if (str === null || radix < 2 || radix > 36) return DECLINE;
-    const s = chars(str, stringSlots(str.cls).value);
-    if (s === null || s.length === 0) return DECLINE;
+    const slot = stringSlots(classOf(str)).value;
+    const before = chars(str, slot);
+    if (before === null || before.length === 0) return DECLINE;
     // the digits go through Character.digit, whose classes the bytecode would initialise
     if (!classReady(jvm, 'java/lang/Character') || !classReady(jvm, 'java/lang/CharacterData') || !classReady(jvm, 'java/lang/CharacterDataLatin1')) return DECLINE;
+    // taken again: classReady may load a class, whose statics object can grow the block and replace every view
+    const s = chars(str, slot)!;
     let i = 0;
     let negative = false;
     const first = s[0]!;
@@ -240,16 +247,17 @@ const stringFromUtf8: IntrinsicFn = (jvm, _t, m, stack, base) => {
   const offset = stack[base + 2] as number;
   const length = stack[base + 3] as number;
   const name = stack[base + 4] as JObject | null;
-  if (bytesArr === null || name === null || offset < 0 || length < 0 || offset > bytesArr.data.length - length) return DECLINE;
-  const n = chars(name, stringSlots(name.cls).value);
+  if (bytesArr === null || name === null || offset < 0 || length < 0 || offset > arrayLength(bytesArr) - length) return DECLINE;
+  const n = chars(name, stringSlots(classOf(name)).value);
   if (n === null || n.length > 5) return DECLINE;
   if (!UTF8_NAMES.has(String.fromCharCode(...n).toLowerCase())) return DECLINE;
   if (!classReady(jvm, 'java/lang/StringCoding') || !classReady(jvm, 'java/lang/StringCoding$StringDecoder') || !classReady(jvm, 'sun/nio/cs/UTF_8')) return DECLINE;
-  const bytes = bytesArr.data as Int8Array;
-  for (let i = offset; i < offset + length; i++) if (bytes[i]! < 0) return DECLINE;
-  const value = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), length);
-  (value.data as Uint16Array).set(bytes.subarray(offset, offset + length));
-  self.fields[stringSlots(m.cls).value] = value;
+  const check = bytesOf(bytesArr);
+  for (let i = offset; i < offset + length; i++) if (check[i]! < 0) return DECLINE;
+  const value = jvm.heap.tryNewArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), length);
+  if (value === null) return DECLINE; // no room: the bytecode allocates, after a collection if it must
+  charsOf(value).set(bytesOf(bytesArr).subarray(offset, offset + length)); // views taken again after the allocation
+  setRef(self, stringSlots(m.cls).value, value);
   return undefined;
 };
 
@@ -279,17 +287,17 @@ const asciiCase =
       if (first < 0 && c >= from && c <= from + 25) first = i;
     }
     if (first < 0) return self;
-    const baseLocale = locale.fields[localeSlots(locale.cls).baseLocale] as JObject | null;
+    const baseLocale = getRef(locale, localeSlots(classOf(locale)).baseLocale);
     if (baseLocale === null) return DECLINE;
-    const language = baseLocale.fields[baseLocaleSlots(baseLocale.cls).language] as JObject | null;
-    const lang = language === null ? null : chars(language, stringSlots(language.cls).value);
+    const language = getRef(baseLocale, baseLocaleSlots(classOf(baseLocale)).language);
+    const lang = language === null ? null : chars(language, stringSlots(classOf(language)).value);
     if (lang === null || SPECIAL_CASING.has(String.fromCharCode(...lang))) return DECLINE;
     let out = '';
     for (let i = 0; i < value.length; i++) {
       const c = value[i]!;
       out += String.fromCharCode(c >= from && c <= from + 25 ? c ^ 0x20 : c);
     }
-    return jvm.heap.newString(out);
+    return jvm.heap.tryNewString(out) ?? DECLINE; // no room: the bytecode allocates, after a collection if it must
   };
 
 /** The intrinsics in this file by native-table key, for NativeTable.intrinsify. */

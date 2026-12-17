@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: LGPL-3.0-or-later -->
+<!-- The native host may make JIT code (with the hardened runtime), so that JSC_useJIT=0, not a process without the
+     right to JIT, is what turns JavaScriptCore's JIT off: JIT=1 then measures the same host with it on. -->
+<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>

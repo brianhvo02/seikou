@@ -18,6 +18,7 @@ import { FreeTypeError } from '@seikou/engine/fonts/freetype';
 import { Invoke, Suspend } from '../interpreter';
 import type { NativeResult } from '../interpreter';
 import type { JClass, JMethod } from '../loader';
+import { chars as charView, classOf, setRefAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
 import { absolute, readVfsFile } from './io';
@@ -143,8 +144,8 @@ export function registerFontNatives(table: NativeTable, deps: FontNativeDeps = {
           const style = freeType.styleName(face);
           freeType.free(face);
           // NewStringUTF(NULL) is null
-          (array.data as JValue[])[0] = family === null ? null : jvm.heap.newString(family);
-          (array.data as JValue[])[1] = style === null ? null : jvm.heap.newString(style);
+          setRefAt(array, 0, family === null ? null : jvm.heap.newString(family));
+          setRefAt(array, 1, style === null ? null : jvm.heap.newString(style));
           return array;
         },
         () => null,
@@ -205,7 +206,7 @@ export function registerFontNatives(table: NativeTable, deps: FontNativeDeps = {
       // malloc(sizeof(jchar) * length) fails for a negative length
       if (len < 0) return 0;
       if (charArray === null) return ctx.jvm.throwNew('java/lang/NullPointerException');
-      const chars = (charArray as JArray).data as Uint16Array;
+      const chars = charView(charArray as JArray);
       // GetCharArrayRegion throws; the native sees the exception and returns 0
       if (off < 0 || off + len > chars.length) return ctx.jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
       let width = 0;
@@ -256,7 +257,7 @@ export function registerFontNatives(table: NativeTable, deps: FontNativeDeps = {
 
 /** GetMethodID(GetObjectClass(obj), name, sig): the class's own method or its superclasses'. */
 function findMethod(obj: JObject, key: string): JMethod | null {
-  for (let c: JClass | null = obj.cls; c; c = c.superClass) {
+  for (let c: JClass | null = classOf(obj); c; c = c.superClass) {
     const m = c.methods.get(key);
     if (m) return m;
   }

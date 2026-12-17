@@ -713,8 +713,8 @@ export class Vfs {
       out.set(handle.node.buf.subarray(pos, pos + n), offset);
       return n;
     }
-    if (handle.data) {
-      const data = handle.data();
+    if (handle.data) { // not a Java object
+      const data = handle.data(); // not a Java object
       if (data instanceof Promise) {
         return data.then(
           (bytes) => {

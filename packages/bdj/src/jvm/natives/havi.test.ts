@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { fixtureDiscFiles } from '../../../../../tests/helpers/fixture-disc';
+import { keepAlive } from '../../../../../tests/helpers/jvm-asm';
 import { syntheticSource } from '../../../../../tests/helpers/synthetic-disc';
 import type { ScreenRect } from '../../background';
 import type { BdjHost } from '../../host';
@@ -13,6 +14,7 @@ import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
 import { DISPLAY_IMAGE, registerHaviNatives } from './havi';
 import { byteArray } from './util';
+import { classOf } from '../object';
 
 const file = (rel: string): Uint8Array => new Uint8Array(readFileSync(fileURLToPath(new URL(rel, import.meta.url))));
 const RT = file('../../../../bdj-classlib/rt-bdj.jar');
@@ -26,6 +28,8 @@ describe('HStillImageBackgroundConfiguration.displayImage (background stills)', 
   const logged: string[] = [];
   let withDisplay = true;
   const files = fixtureDiscFiles('disc-bdj');
+  /** The objects the test makes and holds across runs of the scheduler, which the collector cannot see. */
+  let keep: <T>(v: T) => T;
 
   async function run(cls: string, key: string, args: readonly JValue[]): Promise<void> {
     const c = jvm.bootClass(cls);
@@ -33,18 +37,19 @@ describe('HStillImageBackgroundConfiguration.displayImage (background stills)', 
     for (let k: typeof c | null = c; k && !m; k = k.superClass) m = k.methods.get(key);
     if (!m) throw new Error(`${cls}.${key} is missing`);
     const method = m;
+    args.forEach(keep);
     const t = jvm.threads.spawnWith(jvm.mainThread, (t) => jvm.withInit(t, c, () => new Invoke(method, args, () => undefined)));
     const ended = new AbortController();
     t.onTerminate = () => ended.abort();
     if (t.state !== 'terminated') await jvm.threads.run(ended.signal);
     t.onTerminate = null;
     if (t.state !== 'terminated') throw new Error(`${cls}.${key} did not finish`);
-    if (t.uncaught) throw new Error(`${cls}.${key} threw ${t.uncaught.cls.name}`);
+    if (t.uncaught) throw new Error(`${cls}.${key} threw ${classOf(t.uncaught).name}`);
   }
 
   /** An object of `cls` with the given fields set, without running its constructors. */
   function make(cls: string, fields: Readonly<Record<string, readonly [string, JValue]>> = {}): JObject {
-    const o = jvm.heap.newObject(jvm.bootClass(cls));
+    const o = keep(jvm.heap.newObject(jvm.bootClass(cls)));
     for (const [name, [desc, v]] of Object.entries(fields)) jvm.setField(o, name, desc, v);
     return o;
   }
@@ -97,6 +102,7 @@ describe('HStillImageBackgroundConfiguration.displayImage (background stills)', 
     };
     // a host without displayImage (RecordingHost) is the same object with the method hidden
     const view = new Proxy(host, { get: (t, key) => (key === 'displayImage' && !withDisplay ? undefined : Reflect.get(t, key)) });
+    keep = keepAlive(jvm).keep;
     registerHaviNatives(jvm.natives, view as unknown as BdjHost);
     await jvm.boot();
   }, 60_000);

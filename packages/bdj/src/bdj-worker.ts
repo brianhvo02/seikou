@@ -19,9 +19,11 @@ import type { DecodedPicture } from './background';
 import { BdjError } from './errors';
 import type { FreeType } from '@seikou/engine/fonts/freetype';
 import type { NativeTable } from './jvm/natives/index';
-import type { JitMode } from './jvm/jvm';
 import { GraphicsPlaneReader, GraphicsPlaneWriter } from './graphics-plane';
-import { BdjRuntime } from './runtime';
+import { BdjRuntime, runtimeHeapSizes } from './runtime';
+import { moduleForHeap } from './jvm/native/environment';
+import type { BdjRuntimeDeps } from './runtime';
+import type { BdjRefusalKind } from '@seikou/engine/bdj-types';
 import { SharedRegisterView } from './shared-registers';
 import { StatusBlockReader } from './status-block';
 import type { BdjStore, StorageLoss } from './store/bdj-store';
@@ -168,10 +170,6 @@ function eventLoopTurn(): () => Promise<void> {
 export interface BdjWorkerOptions {
   /** JvmOptions.extraIntrinsics: the class library's intrinsics (packages/bdj-classlib/intrinsics), which the engine does not carry. */
   readonly extraIntrinsics?: (table: NativeTable) => void;
-  /** JvmOptions.jit: compiling hot Java methods to JavaScript (default off). */
-  readonly jit?: JitMode;
-  /** JvmOptions.jitThreshold (measurements). */
-  readonly jitThreshold?: number;
   /**
    * FreeType for the BD-J text natives (java_awt_BDFontMetrics.c, java_awt_BDGraphics.c), loaded when text is first
    * needed, not at boot: the entry fetches packages/engine/wasm/freetype/freetype.wasm. Calls share one load.
@@ -194,6 +192,14 @@ export interface BdjWorkerOptions {
    * the copy here is what keeps a page closed early from losing saves), or stays here on a server that keeps no people. Without it such a disc takes `createStore`, as a picked folder does.
    */
   readonly indexedDB?: IDBFactory;
+  /** Tests only: BdjRuntimeDeps.jvm, the JVM's heap sizes and collection rate for the collector's stress runs. */
+  readonly jvm?: BdjRuntimeDeps['jvm'];
+  /**
+   * The bytes of the C module (packages/bdj/native/bdj.wasm): given them, the worker loads the module at boot, makes
+   * the heap on its memory, and the module's instruction loop runs every Java thread (BdjRuntimeDeps.native).
+   * Without them the TypeScript interpreter runs them.
+   */
+  readonly nativeModule?: BufferSource;
 }
 
 /** Serves one BD-J session over `port`: boot, then title starts, events and call replies in arrival order. */
@@ -240,6 +246,8 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
   const fullRelay = new FullRelay();
   /** The engine has heard that saved data won't last (storageLost): it hears it once a session. */
   let storageLostSent = false;
+  /** The engine has heard that the disc's Java code was refused (verifyRefused): it hears it once a session. */
+  let verifyRefusedSent = false;
   /** No scope is kept past the session (no store, or the scopes could not be worked out): a write there is lost. */
   let unkept = false;
   /** Saves what Java changed, then has the store pass on what it holds (a NAS disc's write-ahead copy). */
@@ -259,6 +267,13 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
     post({ type: 'storageLost', reason });
   };
 
+  /** Tells the engine, once and only while the session runs, that the disc's Java code was refused (the viewer's `bdj-verify` notice). */
+  const verifyRefused = (kind: BdjRefusalKind, reason: string): void => {
+    if (verifyRefusedSent || ended) return;
+    verifyRefusedSent = true;
+    post({ type: 'verifyRefused', kind, reason });
+  };
+
   /** What the worker waits on (disc reads, the scopes, the fonts), and whether the engine was last told it waits. */
   const io = new IoWatch((pending) => post({ type: 'io', pending }));
 
@@ -275,7 +290,7 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
     post({ type: 'failed', code, message });
     ended = true;
     driving?.abort();
-    rt?.jvm.threads.halt();
+    rt?.close();
   };
 
   const call = (name: BdjCallName, args: readonly BdjWireValue[]): Promise<number | string> => {
@@ -395,7 +410,9 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
       if (!store && options.createStore) unkept = true;
       const storeLoading = store ? io.track(loadScopes(store, reads, m.discId)) : Promise.resolve(null);
       planeView = new GraphicsPlaneReader(m.plane);
+      const native = options.nativeModule ? await moduleForHeap(options.nativeModule, runtimeHeapSizes(m.memory)) : undefined;
       rt = new BdjRuntime({
+        ...(native ? { native } : {}),
         disc: reads,
         discId: m.discId,
         classLibrary: m.classLibrary,
@@ -432,8 +449,7 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
         },
         yieldTask: eventLoopTurn(),
         ...(options.extraIntrinsics ? { extraIntrinsics: options.extraIntrinsics } : {}),
-        ...(options.jit ? { jit: options.jit } : {}),
-        ...(options.jitThreshold ? { jitThreshold: options.jitThreshold } : {}),
+        ...(options.jvm ? { jvm: options.jvm } : {}),
         ...(loadFreeType && options.loadDefaultFont
           ? {
               fonts: {
@@ -451,6 +467,7 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
           else if (unkept && change !== 'mkdir' && [path, to].some((p) => p !== undefined && /^\/(persistent|buda)\//.test(p))) storageLost('memory-only');
         },
         onVfsFull: (path) => sync?.refused(path),
+        onRefused: (r) => verifyRefused(r.kind, r.reason),
       });
       // boot() reports a JDK failure itself, with its BdjError code
       const [, , scopes] = await Promise.all([loading, rt.bootJdk().catch(() => undefined), storeLoading]);
@@ -536,7 +553,8 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
     }
     ended = true;
     driving?.abort();
-    rt?.jvm.threads.halt();
+    // whatever state BD-J was in, its JVM ends here and gives the heap back
+    rt?.close();
     // the snapshot is what Java left: after a shutdown that ran out of time possibly in the middle of a write (a file
     // half written stays so, as after a power cut); a NAS disc's write-ahead copy is put on the NAS too, while the
     // engine waits (else at the next open)

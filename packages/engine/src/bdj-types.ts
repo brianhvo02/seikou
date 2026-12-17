@@ -136,6 +136,8 @@ export interface BdjMemoryBudgets {
   readonly classBytes: number;
   /** The memory mounts' capacity: a write beyond it fails as on a full disk. */
   readonly vfsBytes: number;
+  /** The most the Java heap may grow to; without it, a desktop's 256 MB. */
+  readonly heapBytes?: number;
 }
 
 /**
@@ -159,13 +161,26 @@ export interface JvmMemoryStats {
   readonly vfsUsedBytes: number;
   /** /jdk/lib/ files read from rt-bdj.jar. */
   readonly jdkFileBytes: number;
-  /** Methods the JIT compiled to JavaScript (each a closure the JVM keeps), and the time compiling them took. */
-  readonly jitCompiled: number;
-  readonly jitCompileMs: number;
+  /** The Java heap: the bytes its objects take now (live or not yet collected). */
+  readonly heapUsedBytes: number;
+  /**
+   * The bytes the heap's block of memory has now, the allocator's header and its two bitmaps (1/32 of the block's
+   * maximum together) included: what the heap costs the device.
+   */
+  readonly heapBlockBytes: number;
+  /** The most bytes the heap's objects may take (its soft maximum). */
+  readonly heapMaxBytes: number;
+  /** Collections the heap has run. The heap is the process's, so every JVM in it is counted. */
+  readonly heapCollections: number;
+  /** The milliseconds those collections took in all. */
+  readonly heapCollectMs: number;
 }
 
 /** What went wrong when BD-J failed: a class the library lacks, a native method missing, a class that failed verification, or an error in the JVM itself. */
 export type BdjErrorCode = 'class-not-found' | 'unsatisfied-link' | 'verify' | 'internal';
+
+/** The kind of rule a BD-J disc's Java code broke and was refused for (the JVM's `Refusal.kind`). */
+export type BdjRefusalKind = 'verify' | 'access' | 'class-change' | 'loading-constraint' | 'final';
 
 /**
  * Why a BD-J session's saved data won't last (the viewer gets the `bdj-storage` notice, once per disc open): a scope kept in memory
@@ -213,8 +228,11 @@ export type ToBdj =
       readonly registers: SharedArrayBuffer;
       /** The playback status block: the playback time in 45 kHz ticks and the UO mask, written by the engine. */
       readonly status: SharedArrayBuffer;
-      /** The graphics plane (graphics-plane.ts) Java's updateGraphicN draws into. */
-      readonly plane: SharedArrayBuffer;
+      /**
+       * The graphics plane (graphics-plane.ts) Java's updateGraphicN draws into: a SharedArrayBuffer in a browser; a
+       * native host that runs both sides on one thread may map the plane itself as a plain buffer.
+       */
+      readonly plane: ArrayBufferLike;
       /** Picked files, or a disc on the NAS (or the dev disc server), which the BD-J worker reads with its own RemoteSource. */
       readonly disc: DiscSpec;
       /** The BD-J worker's read-ahead budget for a NAS disc (the memory profile's bdjRemoteReadAheadBytes). */
@@ -284,6 +302,12 @@ export type FromBdj =
    * engine shows the viewer its `bdj-storage` notice.
    */
   | { readonly type: 'storageLost'; readonly reason: StorageLoss }
+  /**
+   * The disc's Java code broke a safety rule and was refused (the JVM under `verify: 'on'`): sent once per session, at the
+   * first refusal, and never after a stop or a failure. `reason` is a fixed code, never a name from the disc. The engine
+   * shows the viewer its `bdj-verify` notice.
+   */
+  | { readonly type: 'verifyRefused'; readonly kind: BdjRefusalKind; readonly reason: string }
   /** The answer to `stop`: the worker can be terminated. */
   | { readonly type: 'stopped' };
 
@@ -324,7 +348,8 @@ export interface PlaneRect {
  * @internal
  */
 export interface GraphicsPlaneReaderLike {
-  readonly buffer: SharedArrayBuffer;
+  /** The plane's buffer: shared with the BD-J worker in a browser, the host's own mapping on a native host. */
+  readonly buffer: ArrayBufferLike;
   /** The version the last copyDirtyInto that copied anything took; -1 before the first. */
   copiedVersion(): number;
   flushCount(): number;
@@ -421,8 +446,8 @@ export interface BdjSessionDeps {
   readonly regs: SharedArrayBuffer;
   /** Writes the playback time and UO mask for the worker. */
   readonly status: StatusBlockWriterLike;
-  /** The graphics plane's shared buffer (createGraphicsPlane). */
-  readonly plane: SharedArrayBuffer;
+  /** The graphics plane's buffer (createGraphicsPlane; shared in a browser). */
+  readonly plane: ArrayBufferLike;
   /** bd_tell_time's position in 45 kHz ticks, published before selectPlaylist and seek reply. */
   readonly time45: () => bigint;
   /** The session is over because boot or the JVM failed, or the start-up timeout ran out (the player then falls back to the playlist picker). */
@@ -440,6 +465,11 @@ export interface BdjSessionDeps {
    * called once the session has stopped.
    */
   readonly onStorageLost?: (reason: StorageLoss) => void;
+  /**
+   * The disc's Java code was refused for breaking a safety rule (the worker's `verifyRefused`): the player shows the
+   * `bdj-verify` notice. Never called once the session has stopped.
+   */
+  readonly onVerifyRefused?: (kind: BdjRefusalKind, reason: string) => void;
   /** The worker's NAS reads got a 401: a fresh token is wanted (setToken delivers it). */
   readonly onTokenNeeded?: () => void;
   /** A monotonic clock in milliseconds (performance.now), for durations. */

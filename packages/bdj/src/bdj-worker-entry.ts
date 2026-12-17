@@ -37,21 +37,14 @@ const decodeJpeg = async (bytes: Uint8Array): Promise<{ width: number; height: n
     const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('no 2D canvas in this worker');
     ctx.drawImage(bitmap, 0, 0);
-    return { width, height, rgba: ctx.getImageData(0, 0, width, height).data };
+    return { width, height, rgba: ctx.getImageData(0, 0, width, height).data }; // not a Java object
   } finally {
     bitmap.close();
   }
 };
 
-// Test-only: the page's ?jit=1 reaches this worker in its name (provider.ts) and turns the JIT on (it is off by
-// default); ?jitthreshold=<n> turns it on with that heat for compiling a method.
-const testFlags = new Set(((self as unknown as { name?: string }).name ?? '').split(':')[1]?.split(',') ?? []);
-const jitThreshold = Number([...testFlags].find((f) => f.startsWith('jitthreshold='))?.slice('jitthreshold='.length));
-
 runBdjWorker(globalThis as unknown as BdjPort, {
   extraIntrinsics: registerClassLibraryIntrinsics,
-  jit: testFlags.has('jit') || (Number.isInteger(jitThreshold) && jitThreshold > 0) ? 'on' : 'off',
-  ...(Number.isInteger(jitThreshold) && jitThreshold > 0 ? { jitThreshold } : {}),
   // a failed load is remembered for this worker's session (one BD-J entry): later fonts fail at once rather than each
   // waiting for the fetch's timeout again (natives/fonts.ts, fonts/system-fonts.ts)
   loadFreeType: () => (freeType ??= loadFreeType(fetch(freetypeWasmUrl, { signal: AbortSignal.timeout(ASSET_FETCH_TIMEOUT_MS) }))),

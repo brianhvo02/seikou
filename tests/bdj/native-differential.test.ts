@@ -1,0 +1,3830 @@
+/*
+ * Original code for Seikou: the C instruction loop against the TypeScript interpreter. Each test assembles methods,
+ * runs each in a TypeScript-mode Jvm through the real interpreter and in a native-mode Jvm through the C loop
+ * (native/driver.ts), and expects the same: the same return value, bit for bit (a float or a double compared by its
+ * bits, except that any NaN equals any NaN: NaN bit patterns are not compared, since Java defines no arithmetic NaN's
+ * payload and a JavaScript number need not keep one; the one rule Java does give for a NaN's bits, that fneg and
+ * dneg flip only the sign, is checked in C on raw slot bits that never pass through a number), or the same exception
+ * at the same pc (its class and message), or, stopped by the budget, the same pc. Both Jvms run on one heap, on the C module's memory. Every
+ * method also passes through the code check before C runs it (codeFor); a rejection fails the comparison.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { memoryBacking } from '@seikou/bdj/jvm/block';
+import { Jvm, type VerifyMode } from '@seikou/bdj/jvm/jvm';
+import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
+import { Invoke, complete, execute, setBytecodeProfile, setUnwindObserver, type BytecodeProfile, type Frame } from '@seikou/bdj/jvm/interpreter';
+import { classOf, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
+import { I32, STRESS, U32, classForId, collectNow, collectionCount, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
+import { JThread } from '@seikou/bdj/jvm/threads';
+import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
+import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
+import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
+import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
+import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
+import { createNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, pushNativeMarker, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
+import { VirtualClock, assembleClass, keepAlive, type AsmClassOptions, type AsmMethod, type Const } from '../helpers/jvm-asm';
+import { readNativeModule } from '../helpers/bdj-native';
+
+const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
+const BOOT = [
+  jar('../../packages/bdj-classlib/libbluray-j2se.jar'),
+  jar('../../packages/bdj-classlib/libbluray-awt-j2se.jar'),
+  jar('../../packages/bdj-classlib/rt-bdj.jar'),
+];
+const SIZES: HeapSizes = { initial: 32 * 1024 * 1024, max: 128 * 1024 * 1024 };
+
+
+// --- a small assembler with labels ---------------------------------------------------------------------------------
+
+/** One item of code: a byte, a label's place, a branch to a label, or a whole switch instruction. */
+type Item =
+  | number
+  | { readonly at: string }
+  | { readonly jump: number; readonly to: string }
+  | { readonly jumpWide: number; readonly to: string }
+  | { readonly table: { readonly low: number; readonly targets: readonly string[]; readonly dflt: string } }
+  | { readonly lookup: { readonly pairs: readonly (readonly [number, string])[]; readonly dflt: string } };
+
+const be4 = (v: number): number[] => [(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff];
+const be2 = (v: number): number[] => [(v >>> 8) & 0xff, v & 0xff];
+
+/** The bytes of `items`, branches and switch tables resolved (a switch's padding follows its own pc). */
+function asm(items: readonly Item[]): number[] {
+  const size = (it: Item, pc: number): number => {
+    if (typeof it === 'number') return 1;
+    if ('at' in it) return 0;
+    if ('jump' in it) return 3;
+    if ('jumpWide' in it) return 5;
+    const pad = 3 - (pc & 3);
+    if ('table' in it) return 1 + pad + 12 + 4 * it.table.targets.length;
+    return 1 + pad + 8 + 8 * it.lookup.pairs.length;
+  };
+  const labels = new Map<string, number>();
+  let pc = 0;
+  for (const it of items) {
+    if (typeof it === 'object' && 'at' in it) labels.set(it.at, pc);
+    pc += size(it, pc);
+  }
+  const to = (name: string): number => {
+    const v = labels.get(name);
+    if (v === undefined) throw new Error(`no label ${name}`);
+    return v;
+  };
+  const out: number[] = [];
+  for (const it of items) {
+    const here = out.length;
+    if (typeof it === 'number') out.push(it & 0xff);
+    else if ('at' in it) continue;
+    else if ('jump' in it) out.push(it.jump, ...be2(to(it.to) - here));
+    else if ('jumpWide' in it) out.push(it.jumpWide, ...be4(to(it.to) - here));
+    else {
+      out.push('table' in it ? 0xaa : 0xab);
+      while ((out.length & 3) !== 0) out.push(0);
+      if ('table' in it) {
+        const t = it.table;
+        out.push(...be4(to(t.dflt) - here), ...be4(t.low), ...be4(t.low + t.targets.length - 1));
+        for (const target of t.targets) out.push(...be4(to(target) - here));
+      } else {
+        const l = it.lookup;
+        out.push(...be4(to(l.dflt) - here), ...be4(l.pairs.length));
+        for (const [k, target] of l.pairs) out.push(...be4(k), ...be4(to(target) - here));
+      }
+    }
+  }
+  return out;
+}
+
+// --- opcodes -------------------------------------------------------------------------------------------------------
+
+const NOP = 0x00, ACONST_NULL = 0x01, ICONST_0 = 0x03, LCONST_0 = 0x09, BIPUSH = 0x10, SIPUSH = 0x11, LDC_W = 0x13;
+const ILOAD = 0x15, LLOAD = 0x16, FLOAD = 0x17, DLOAD = 0x18, ALOAD = 0x19;
+const ISTORE = 0x36, LSTORE = 0x37, FSTORE = 0x38, DSTORE = 0x39, ASTORE = 0x3a;
+const IADD = 0x60, LADD = 0x61, IMUL = 0x68, LMUL = 0x69, ISHR = 0x7a, LSHL = 0x79, IINC = 0x84, I2L = 0x85;
+const IF_ICMPGE = 0xa2, GOTO = 0xa7, JSR = 0xa8, RET = 0xa9;
+const IRETURN = 0xac, LRETURN = 0xad, FRETURN = 0xae, DRETURN = 0xaf, ARETURN = 0xb0, RETURN = 0xb1;
+const WIDE = 0xc4, GOTO_W = 0xc8, JSR_W = 0xc9;
+
+/** A method's argument and return kinds by descriptor letter. */
+type Kind = 'I' | 'J' | 'F' | 'D' | 'L';
+const OBJ = 'Ljava/lang/Object;';
+const descOf = (k: Kind): string => (k === 'L' ? OBJ : k);
+const wide = (k: Kind): boolean => k === 'J' || k === 'D';
+const LOAD: Record<Kind, number> = { I: ILOAD, J: LLOAD, F: FLOAD, D: DLOAD, L: ALOAD };
+const STORE: Record<Kind, number> = { I: ISTORE, J: LSTORE, F: FSTORE, D: DSTORE, L: ASTORE };
+const RETURNS: Record<Kind, number> = { I: IRETURN, J: LRETURN, F: FRETURN, D: DRETURN, L: ARETURN };
+/** The first of each kind's four `_<n>` load and store forms. */
+const LOAD_N: Record<Kind, number> = { I: 0x1a, J: 0x1e, F: 0x22, D: 0x26, L: 0x2a };
+const STORE_N: Record<Kind, number> = { I: 0x3b, J: 0x3f, F: 0x43, D: 0x47, L: 0x4b };
+
+/** Code that loads arguments of `kinds` (a static method's, from local 0) with the indexed load forms. */
+function loadArgs(kinds: readonly Kind[]): number[] {
+  const out: number[] = [];
+  let slot = 0;
+  for (const k of kinds) {
+    out.push(LOAD[k], slot);
+    slot += wide(k) ? 2 : 1;
+  }
+  return out;
+}
+const slotsOf = (kinds: readonly Kind[]): number => kinds.reduce((n, k) => n + (wide(k) ? 2 : 1), 0);
+
+// --- operands ------------------------------------------------------------------------------------------------------
+
+/** A seeded generator (mulberry32): the same operands on every run. */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return (t ^ (t >>> 14)) >>> 0;
+  };
+}
+
+const INT_MIN = -2147483648, INT_MAX = 2147483647;
+const LONG_MIN = -(2n ** 63n), LONG_MAX = 2n ** 63n - 1n;
+const INT_EXTREMES: readonly number[] = [0, 1, -1, INT_MIN, INT_MAX, 31, 32, 33, 63, 64];
+const LONG_EXTREMES: readonly bigint[] = [0n, 1n, -1n, LONG_MIN, LONG_MAX, 31n, 32n, 33n, 63n, 64n, 65n];
+const DOUBLE_EXTREMES: readonly number[] = [
+  0, -0, 1, -1, Number.MIN_VALUE, -Number.MIN_VALUE, Number.MAX_VALUE, -Number.MAX_VALUE, Infinity, -Infinity, NaN,
+  2 ** 31, 2 ** 31 - 1, -(2 ** 31) - 1, -(2 ** 31), 2147483647.5, -2147483648.5, 2 ** 63, -(2 ** 63), 9223372036854774784, 1e30, -1e30, 0.5, -2.5,
+];
+const F32_MIN = 1.401298464324817e-45, F32_MAX = 3.4028234663852886e38;
+const FLOAT_EXTREMES: readonly number[] = [
+  ...new Set([
+    0, -0, 1, -1, F32_MIN, -F32_MIN, F32_MAX, -F32_MAX, Infinity, -Infinity, NaN,
+    2 ** 31, -(2 ** 31), 2147483520, -2147483904, 2 ** 63, -(2 ** 63), 9223371487098961920, 1e30, -1e30, 0.5, -2.5, 1.17549435e-38,
+  ].map(Math.fround)),
+];
+
+const f64 = new Float64Array(1);
+const u32x2 = new Uint32Array(f64.buffer);
+const f32 = new Float32Array(1);
+const u32x1 = new Uint32Array(f32.buffer);
+
+function randomInt(r: () => number): number {
+  switch (r() % 4) {
+    case 0: return r() | 0;
+    case 1: return (r() % 201) - 100;
+    case 2: return ((1 << (r() % 32)) + (r() % 3) - 1) | 0;
+    default: return -(r() % 70) | 0;
+  }
+}
+function randomLong(r: () => number): bigint {
+  switch (r() % 4) {
+    case 0: return BigInt.asIntN(64, (BigInt(r()) << 32n) | BigInt(r()));
+    case 1: return BigInt((r() % 201) - 100);
+    case 2: return BigInt.asIntN(64, (1n << BigInt(r() % 64)) + BigInt((r() % 3) - 1));
+    default: return BigInt(r() | 0);
+  }
+}
+function randomDouble(r: () => number): number {
+  switch (r() % 3) {
+    case 0:
+      u32x2[0] = r();
+      u32x2[1] = r();
+      return f64[0]!;
+    case 1:
+      return ((r() / 2 ** 32) - 0.5) * 2 ** ((r() % 140) - 70);
+    default:
+      return (r() % 2001) - 1000 + (r() % 4) / 4;
+  }
+}
+function randomFloat(r: () => number): number {
+  if (r() % 3 === 0) {
+    u32x1[0] = r();
+    return f32[0]!;
+  }
+  return Math.fround(randomDouble(r));
+}
+const RANDOM: Record<Exclude<Kind, 'L'>, (r: () => number) => JValue> = { I: randomInt, J: randomLong, F: randomFloat, D: randomDouble };
+const EXTREMES: Record<Exclude<Kind, 'L'>, readonly JValue[]> = { I: INT_EXTREMES, J: LONG_EXTREMES, F: FLOAT_EXTREMES, D: DOUBLE_EXTREMES };
+
+/** Operand tuples of `kinds`: every combination of the extremes (one or two operands), then `count` seeded random ones. */
+function tuples(kinds: readonly Exclude<Kind, 'L'>[], seed: number, count = 200): JValue[][] {
+  const out: JValue[][] = [];
+  if (kinds.length === 1) for (const a of EXTREMES[kinds[0]!]) out.push([a]);
+  else if (kinds.length === 2) for (const a of EXTREMES[kinds[0]!]) for (const b of EXTREMES[kinds[1]!]) out.push([a, b]);
+  const r = rng(seed);
+  for (let i = 0; i < count; i++) {
+    // a random operand next to an extreme now and then, and equal operands, as well as two random ones
+    const t = kinds.map((k) => (r() % 5 === 0 ? EXTREMES[k][r() % EXTREMES[k].length]! : RANDOM[k](r)));
+    if (kinds.length === 2 && kinds[0] === kinds[1] && r() % 10 === 0) t[1] = t[0]!;
+    out.push(t);
+  }
+  return out;
+}
+
+// --- the two modes -------------------------------------------------------------------------------------------------
+
+let native: WasmNativeModule;
+let tsJvm: Jvm;
+let nJvm: Jvm;
+/** The native thread every native run reuses. */
+let nThread: JThread;
+let nextId = 2_000_000;
+/** Objects for reference operands, on the shared heap. */
+let objA: number;
+let objB: number;
+
+function newJvm(module?: NativeModule, verify?: VerifyMode): Jvm {
+  const clock = new VirtualClock();
+  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native: module ?? null, ...(verify ? { verify } : {}) });
+}
+
+/** Pairs of Jvms (with the native thread) of a stated verification mode, made on the file's heap when first asked for. */
+const modePairs = new Map<VerifyMode, { readonly ts: Jvm; readonly n: Jvm; readonly thread: JThread }>();
+
+/**
+ * Runs `fn` with tsJvm, nJvm and nThread standing for a pair of Jvms whose verification mode is `verify`, whatever
+ * the environment asks of the file's own pair: for a test whose methods break a rule on purpose, so that what it
+ * asserts does not depend on BDJ_VERIFY.
+ */
+function withVerify<T>(verify: VerifyMode, fn: () => T): T {
+  let p = modePairs.get(verify);
+  if (p === undefined) {
+    const thread = new JThread(nextId++, null);
+    const n = newJvm(native, verify);
+    expect(createNativeThread(n, thread)).not.toBeNull();
+    p = { ts: newJvm(undefined, verify), n, thread };
+    modePairs.set(verify, p);
+  }
+  const saved = { ts: tsJvm, n: nJvm, thread: nThread };
+  tsJvm = p.ts;
+  nJvm = p.n;
+  nThread = p.thread;
+  try {
+    return fn();
+  } finally {
+    tsJvm = saved.ts;
+    nJvm = saved.n;
+    nThread = saved.thread;
+  }
+}
+
+/** The same class in both Jvms. */
+interface Pair {
+  readonly ts: JClass;
+  readonly nat: JClass;
+}
+
+let classCount = 0;
+/** Defines a class of `methods` (named uniquely) in both Jvms, as a class of the class library, with `statics`, a superclass and `opts`. */
+function defineBoth(methods: readonly AsmMethod[], name = `d/C${classCount++}`, statics: readonly [string, string][] = [], superName?: string, opts?: AsmClassOptions): Pair {
+  const bytes = assembleClass(name, methods, statics, superName, opts);
+  tsJvm.loader.defineLibraryClass(name, bytes);
+  nJvm.loader.defineLibraryClass(name, bytes);
+  return { ts: tsJvm.loader.loadBoot(name)!, nat: nJvm.loader.loadBoot(name)! };
+}
+
+/** How a run ended, in terms both modes share. */
+type Outcome =
+  | { readonly kind: 'value'; readonly value: JValue | undefined; readonly used?: number }
+  | { readonly kind: 'throw'; readonly cls: string; readonly message: string | null; readonly pc: number }
+  | { readonly kind: 'budget'; readonly pc: number };
+
+/** The thread runTs runs, whose values are roots of tsJvm's collections while it runs (it is not the scheduler's). */
+let tsThread: JThread | null = null;
+
+/**
+ * Runs `m` in the TypeScript interpreter on a thread of its own, with `budget` instructions at most. A slice the
+ * interpreter ends for want of room is followed by a collection, as the scheduler makes, and the run goes on.
+ */
+function runTs(m: JMethod, args: readonly JValue[], budget = 1e9, count = false): Outcome {
+  const t = new JThread(nextId++, null);
+  tsThread = t;
+  let value: JValue | undefined;
+  let thrown: number | null = null;
+  let throwPc = -1;
+  complete(tsJvm, t, new Invoke(m, args, (ret) => ((value = ret), undefined), (e) => ((thrown = e), undefined)));
+  setUnwindObserver((_e, method) => {
+    // the last time the unwind passes through m: where the exception finally left it (a finally may rethrow)
+    if (method === m) throwPc = (t.frames[t.frames.length - 1] as Frame).pc;
+  });
+  const profile: BytecodeProfile | null = count ? { bytecodes: new Map(), calls: new Map() } : null;
+  setBytecodeProfile(profile);
+  let reason;
+  try {
+    for (;;) {
+      reason = execute(tsJvm, t, budget);
+      if (reason !== 'budget' || t.allocFailedAt < 0) break;
+      tsJvm.collect();
+    }
+  } finally {
+    setUnwindObserver(null);
+    setBytecodeProfile(null);
+    tsThread = null;
+  }
+  if (reason === 'budget') return { kind: 'budget', pc: (t.frames[t.frames.length - 1] as Frame).pc };
+  if (reason !== 'finished') throw new Error(`the TypeScript run of ${m.nativeKey} ended ${reason}`);
+  if (thrown !== null) {
+    const message = tsJvm.heap.jsString(tsJvm.getField(thrown, 'detailMessage', 'Ljava/lang/String;') as number | null);
+    return { kind: 'throw', cls: classOf(thrown).name, message, pc: throwPc };
+  }
+  return { kind: 'value', value, ...(profile ? { used: profile.bytecodes.get(m) ?? 0 } : {}) };
+}
+
+/** Runs `m` in C through the driver on the reused native thread. */
+function runNative(m: JMethod, args: readonly JValue[], budget = 1e9, slice?: number): Outcome {
+  const o = executeMethodNative(nJvm, native, m, args, { thread: nThread, budget, ...(slice !== undefined ? { slice } : {}) });
+  if (o.exit === 'rejected') throw new Error(`the code check rejected ${m.nativeKey}: ${o.reason}`);
+  if (o.exit === EXIT_BUDGET) return { kind: 'budget', pc: o.pc };
+  if (o.exit === EXIT_THROW_NEW || o.exit === EXIT_THROW) return { kind: 'throw', cls: o.exception!.cls, message: o.exception!.message, pc: o.pc };
+  expect(o.exit).toBe(EXIT_RETURNED);
+  return { kind: 'value', value: o.value, used: budget - o.budgetLeft };
+}
+
+/** Equal values: numbers bit for bit by Object.is, but any NaN equals any NaN. */
+function sameValue(a: JValue | undefined, b: JValue | undefined): boolean {
+  if (typeof a === 'number' && typeof b === 'number') return (a !== a && b !== b) || Object.is(a, b);
+  return a === b;
+}
+
+function sameOutcome(a: Outcome, b: Outcome): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'value') return sameValue(a.value, (b as typeof a).value);
+  if (a.kind === 'throw') return a.cls === (b as typeof a).cls && a.message === (b as typeof a).message && a.pc === (b as typeof a).pc;
+  return a.pc === (b as typeof a).pc;
+}
+
+const show = (o: Outcome): string => JSON.stringify(o, (_k, v: unknown) => (typeof v === 'bigint' ? `${v}n` : typeof v === 'number' && !Number.isFinite(v) ? String(v) : Object.is(v, -0) ? '-0' : v));
+const showArgs = (args: readonly JValue[]): string => args.map((a) => (typeof a === 'bigint' ? `${a}n` : Object.is(a, -0) ? '-0' : String(a))).join(', ');
+
+/** The counts of what the file ran, for the summary at its end. */
+const counts = { methods: 0, tuples: 0 };
+
+/**
+ * The slices every tuple also runs in natively, beside the default: the C loop stops every 1, 2, 3 or 7 instructions
+ * (unwinds included, which count too) and the driver resumes it, so a run resumed anywhere, in the middle of a call,
+ * a return or an unwind, must end as the whole run does.
+ */
+const SLICES: readonly number[] = [1, 2, 3, 7];
+
+/**
+ * Runs method `name``desc` of `pair` with every tuple in both modes and expects the same outcome for each, natively
+ * also in each of `slices`; returns the outcomes (the TypeScript mode's).
+ */
+function sameInBothModes(pair: Pair, name: string, desc: string, argTuples: readonly (readonly JValue[])[], slices: readonly number[] = SLICES): Outcome[] {
+  const tm = pair.ts.methods.get(name + desc);
+  const nm = pair.nat.methods.get(name + desc);
+  if (tm === undefined || nm === undefined) throw new Error(`no method ${name}${desc}`);
+  counts.methods++;
+  const wrong: string[] = [];
+  const outcomes: Outcome[] = [];
+  for (const args of argTuples) {
+    counts.tuples++;
+    const a = runTs(tm, args);
+    let b: Outcome;
+    try {
+      b = runNative(nm, args);
+    } catch (e) {
+      wrong.push(`${name}${desc}(${showArgs(args)}): TypeScript ${show(a)}, C ${(e as Error).message}`);
+      continue;
+    }
+    if (!sameOutcome(a, b)) wrong.push(`${name}${desc}(${showArgs(args)}): TypeScript ${show(a)}, C ${show(b)}`);
+    // each sliced run beside a run in TypeScript, so that both modes go through the same runs (a class's failed
+    // initialisation, say, answers differently the second time)
+    for (const slice of slices) {
+      const a2 = runTs(tm, args);
+      let c: Outcome;
+      try {
+        c = runNative(nm, args, 1e9, slice);
+      } catch (e) {
+        wrong.push(`${name}${desc}(${showArgs(args)}) in slices of ${slice}: TypeScript ${show(a2)}, C ${(e as Error).message}`);
+        continue;
+      }
+      if (!sameOutcome(a2, c)) wrong.push(`${name}${desc}(${showArgs(args)}) in slices of ${slice}: TypeScript ${show(a2)}, C ${show(c)}`);
+    }
+    outcomes.push(a);
+  }
+  expect(wrong.slice(0, 8), `${wrong.length} of ${argTuples.length} differ`).toEqual([]);
+  return outcomes;
+}
+
+beforeAll(async () => {
+  resetHeap();
+  native = await loadNativeModule(readNativeModule(), heapBlockSizes(SIZES));
+  createHeapOn(SIZES, memoryBacking(native.memory));
+  tsJvm = newJvm();
+  nJvm = newJvm(native);
+  tsJvm.natives.addRoots({
+    roots: (exact, maybe) => {
+      // the objects the tuples pass, kept for the whole file (a link that finds no room for its tables collects)
+      if (objA !== undefined) exact(objA);
+      if (objB !== undefined) exact(objB);
+      const t = tsThread;
+      if (t === null) return;
+      for (const v of t.values) if (typeof v === 'number') maybe(v);
+      for (let i = 0; i < t.held.length; i += 2) maybe(t.held[i]!);
+    },
+  });
+  nThread = new JThread(nextId++, null);
+  expect(createNativeThread(nJvm, nThread)).not.toBeNull();
+  const object = tsJvm.loader.loadBoot('java/lang/Object')!;
+  objA = tsJvm.heap.newObject(object);
+  objB = tsJvm.heap.newObject(object);
+}, 120_000);
+
+afterAll(() => {
+  nThread.state = 'terminated';
+  tsJvm.dispose();
+  nJvm.dispose();
+  for (const p of modePairs.values()) {
+    p.thread.state = 'terminated';
+    p.ts.dispose();
+    p.n.dispose();
+  }
+  resetHeap();
+  console.log(`native differential: ${counts.methods} methods, ${counts.tuples} operand tuples`);
+});
+
+// --- the tests -----------------------------------------------------------------------------------------------------
+
+describe('fmod', () => {
+  it('equals JavaScript % on doubles, bit for bit, over edges and random pairs', () => {
+    const r = rng(7);
+    const xs: number[] = [...DOUBLE_EXTREMES, 3, -3, 7.5, 1e-310, -1e-310, 2.2250738585072014e-308, 5e-324 * 3];
+    let n = 0;
+    const wrong: string[] = [];
+    const check = (x: number, y: number): void => {
+      n++;
+      const want = x % y;
+      const got = native.fmod(x, y);
+      if (!((want !== want && got !== got) || Object.is(want, got))) wrong.push(`${x} % ${y}: ${want}, C ${got}`);
+    };
+    for (const x of xs) for (const y of xs) check(x, y);
+    for (let i = 0; i < 300_000; i++) {
+      const y = randomDouble(r);
+      // near multiples of y as well as anything: the long division's every step
+      const x = i % 3 === 0 ? y * ((r() % 100000) - 50000) + randomDouble(r) * 1e-6 : randomDouble(r);
+      check(x, y);
+    }
+    expect(wrong.slice(0, 8), `${wrong.length} of ${n}`).toEqual([]);
+  });
+
+  it('equals Math.fround of % on floats, bit for bit', () => {
+    const r = rng(8);
+    const xs = [...FLOAT_EXTREMES, Math.fround(3), Math.fround(-7.25), Math.fround(1e-40), Math.fround(-1e-44)];
+    let n = 0;
+    const wrong: string[] = [];
+    const check = (x: number, y: number): void => {
+      n++;
+      // the exact remainder of two floats is a float: % on the two as doubles is exact, and fround leaves it as it is
+      const want = Math.fround(x % y);
+      const got = native.fmodf(x, y);
+      if (!((want !== want && got !== got) || Object.is(want, got))) wrong.push(`${x} % ${y}: ${want}, C ${got}`);
+    };
+    for (const x of xs) for (const y of xs) check(x, y);
+    for (let i = 0; i < 300_000; i++) {
+      const y = randomFloat(r);
+      const x = i % 3 === 0 ? Math.fround(y * ((r() % 2000) - 1000) + randomFloat(r) * 1e-3) : randomFloat(r);
+      check(x, y);
+    }
+    expect(wrong.slice(0, 8), `${wrong.length} of ${n}`).toEqual([]);
+  });
+});
+
+/** An operator applied to arguments of `args` and returned as `ret`: one generated method. */
+interface OpCase {
+  readonly name: string;
+  readonly op: number;
+  readonly args: readonly Exclude<Kind, 'L'>[];
+  readonly ret: Kind;
+}
+
+const op = (name: string, opcode: number, args: string, ret: Kind): OpCase => ({ name, op: opcode, args: [...args] as Exclude<Kind, 'L'>[], ret });
+const OPS: readonly OpCase[] = [
+  op('iadd', 0x60, 'II', 'I'), op('ladd', 0x61, 'JJ', 'J'), op('fadd', 0x62, 'FF', 'F'), op('dadd', 0x63, 'DD', 'D'),
+  op('isub', 0x64, 'II', 'I'), op('lsub', 0x65, 'JJ', 'J'), op('fsub', 0x66, 'FF', 'F'), op('dsub', 0x67, 'DD', 'D'),
+  op('imul', 0x68, 'II', 'I'), op('lmul', 0x69, 'JJ', 'J'), op('fmul', 0x6a, 'FF', 'F'), op('dmul', 0x6b, 'DD', 'D'),
+  op('idiv', 0x6c, 'II', 'I'), op('ldiv', 0x6d, 'JJ', 'J'), op('fdiv', 0x6e, 'FF', 'F'), op('ddiv', 0x6f, 'DD', 'D'),
+  op('irem', 0x70, 'II', 'I'), op('lrem', 0x71, 'JJ', 'J'), op('frem', 0x72, 'FF', 'F'), op('drem', 0x73, 'DD', 'D'),
+  op('ineg', 0x74, 'I', 'I'), op('lneg', 0x75, 'J', 'J'), op('fneg', 0x76, 'F', 'F'), op('dneg', 0x77, 'D', 'D'),
+  op('ishl', 0x78, 'II', 'I'), op('lshl', 0x79, 'JI', 'J'), op('ishr', 0x7a, 'II', 'I'), op('lshr', 0x7b, 'JI', 'J'),
+  op('iushr', 0x7c, 'II', 'I'), op('lushr', 0x7d, 'JI', 'J'), op('iand', 0x7e, 'II', 'I'), op('land', 0x7f, 'JJ', 'J'),
+  op('ior', 0x80, 'II', 'I'), op('lor', 0x81, 'JJ', 'J'), op('ixor', 0x82, 'II', 'I'), op('lxor', 0x83, 'JJ', 'J'),
+  op('i2l', 0x85, 'I', 'J'), op('i2f', 0x86, 'I', 'F'), op('i2d', 0x87, 'I', 'D'), op('l2i', 0x88, 'J', 'I'),
+  op('l2f', 0x89, 'J', 'F'), op('l2d', 0x8a, 'J', 'D'), op('f2i', 0x8b, 'F', 'I'), op('f2l', 0x8c, 'F', 'J'),
+  op('f2d', 0x8d, 'F', 'D'), op('d2i', 0x8e, 'D', 'I'), op('d2l', 0x8f, 'D', 'J'), op('d2f', 0x90, 'D', 'F'),
+  op('i2b', 0x91, 'I', 'I'), op('i2c', 0x92, 'I', 'I'), op('i2s', 0x93, 'I', 'I'), op('lcmp', 0x94, 'JJ', 'I'),
+  op('fcmpl', 0x95, 'FF', 'I'), op('fcmpg', 0x96, 'FF', 'I'), op('dcmpl', 0x97, 'DD', 'I'), op('dcmpg', 0x98, 'DD', 'I'),
+];
+
+const methodDesc = (args: readonly Kind[], ret: Kind | 'V'): string => `(${args.map(descOf).join('')})${ret === 'V' ? 'V' : descOf(ret)}`;
+
+describe('arithmetic, logic, conversions and comparisons', () => {
+  let pair: Pair;
+  beforeAll(() => {
+    pair = defineBoth(OPS.map((o) => ({ name: o.name, desc: methodDesc(o.args, o.ret), maxLocals: slotsOf(o.args), maxStack: 4, code: [...loadArgs(o.args), o.op, RETURNS[o.ret]] })));
+  });
+  OPS.forEach((o, i) => {
+    it(`${o.name} on extremes and 200 random operand tuples`, () => {
+      sameInBothModes(pair, o.name, methodDesc(o.args, o.ret), tuples(o.args, 1000 + i));
+    });
+  });
+
+  it('a division by zero throws ArithmeticException at the same pc, past instructions before it', () => {
+    const pair2 = defineBoth([
+      { name: 'i', desc: '(II)I', maxLocals: 2, code: [NOP, ...loadArgs(['I', 'I']), NOP, 0x6c, IRETURN] },
+      { name: 'r', desc: '(JJ)J', maxLocals: 4, code: [...loadArgs(['J', 'J']), 0x71, LRETURN] },
+    ]);
+    const o = sameInBothModes(pair2, 'i', '(II)I', [[5, 0], [INT_MIN, 0], [0, 0]]);
+    expect(o.every((x) => x.kind === 'throw' && x.pc === 6 && x.cls === 'java/lang/ArithmeticException')).toBe(true);
+    const p = sameInBothModes(pair2, 'r', '(JJ)J', [[5n, 0n], [LONG_MIN, -1n]]);
+    expect(p[0]).toEqual({ kind: 'throw', cls: 'java/lang/ArithmeticException', message: '/ by zero', pc: 4 });
+    expect(p[1]).toEqual({ kind: 'value', value: 0n });
+  });
+
+  it('conversions at their rounding and saturation edges', () => {
+    const dBits = (x: number): bigint => ((f64[0] = x), (BigInt(u32x2[1]!) << 32n) | BigInt(u32x2[0]!));
+    const dOf = (b: bigint): number => ((u32x2[0] = Number(b & 0xffffffffn)), (u32x2[1] = Number((b >> 32n) & 0xffffffffn)), f64[0]!);
+    /** x and the doubles next to it on either side. */
+    const dNear = (x: number): number[] => [dOf(dBits(x) - 1n), x, dOf(dBits(x) + 1n)];
+    /** x (a float) and the floats next to it on either side. */
+    const fNear = (x: number): number[] => {
+      f32[0] = x;
+      const b = u32x1[0]!;
+      return [b - 1, b, b + 1].map((v) => ((u32x1[0] = v), f32[0]!));
+    };
+    const both = <T>(xs: T[], neg: (x: T) => T): T[] => [...xs, ...xs.map(neg)];
+    // l2f: longs whose rounding to a double lands on a float's halfway point, so that rounding twice would differ
+    const l2f = both([
+      2n ** 60n + 2n ** 36n + 1n, 2n ** 60n + 2n ** 36n, 2n ** 60n + 2n ** 36n - 1n, 2n ** 60n + 3n * 2n ** 36n, 2n ** 62n + 2n ** 38n + 1n,
+      2n ** 24n + 1n, 2n ** 24n + 3n, 2n ** 53n + 1n, 2n ** 40n + 2n ** 16n + 1n, LONG_MAX, 2n ** 63n - 2n ** 39n, 2n ** 63n - 2n ** 39n - 1n,
+    ], (x) => -x).concat([LONG_MIN]);
+    const l2d = both([2n ** 53n + 1n, 2n ** 53n + 3n, 2n ** 54n + 2n, 2n ** 54n + 6n, 2n ** 62n + 2n ** 9n, 2n ** 62n + 2n ** 9n + 1n, LONG_MAX], (x) => -x).concat([LONG_MIN]);
+    // d2f: the float maximum and the halfway point above it, halfway points between floats, the subnormal boundaries
+    const half = F32_MAX + 2 ** 103;
+    const d2f = both([
+      ...dNear(F32_MAX), ...dNear(half), ...dNear(2 ** -149), ...dNear(2 ** -150), ...dNear(3 * 2 ** -150),
+      ...dNear(2 ** -126), ...dNear(2 ** -126 - 2 ** -150), ...dNear(1 + 2 ** -24), ...dNear(1 + 3 * 2 ** -24), 2 ** 128, Infinity,
+    ], (x) => -x).concat([NaN]);
+    // i2f: ties at and above 2^24
+    const i2f = both([16777216, 16777217, 16777218, 16777219, 16777220, 33554433, 33554434, 33554435, 33554438, INT_MAX, INT_MAX - 64, INT_MAX - 63, 2 ** 30 + 64, 2 ** 30 + 65], (x) => -x).concat([INT_MIN, INT_MIN + 1]);
+    // float and double to int and long: at and beside 2^31 and 2^63, either sign
+    const fEdges = both([...fNear(2 ** 31), ...fNear(2 ** 63), ...fNear(2 ** 31 - 128), Infinity, 0.5, 1.5], (x) => -x).concat([NaN]);
+    const dEdges = both([...dNear(2 ** 31), ...dNear(2 ** 31 - 1), ...dNear(2 ** 63), ...dNear(2 ** 63 - 1024), 2147483647.5, Infinity, 0.5], (x) => -x).concat([NaN]);
+    const run = (name: string, values: JValue[]): void => {
+      const o = OPS.find((x) => x.name === name)!;
+      sameInBothModes(pair, name, methodDesc(o.args, o.ret), values.map((v) => [v]));
+    };
+    run('l2f', l2f);
+    run('l2d', l2d);
+    run('d2f', d2f);
+    run('i2f', i2f);
+    for (const name of ['f2i', 'f2l', 'f2d']) run(name, fEdges);
+    for (const name of ['d2i', 'd2l']) run(name, dEdges);
+  });
+});
+
+describe('raw bits', () => {
+  it('fneg and dneg flip exactly the sign bit of a NaN with a payload, in C, on slot bits no number carries', () => {
+    // the argument goes in as an int or a long, is loaded as a float or a double, negated, and comes back as an int
+    // or a long: its bits are written and read as slot bits only
+    const pair = defineBoth([
+      { name: 'dneg', desc: '(J)J', maxLocals: 4, maxStack: 2, code: [DLOAD, 0, 0x77, DSTORE, 2, LLOAD, 2, LRETURN] },
+      { name: 'fneg', desc: '(I)I', maxLocals: 2, maxStack: 1, code: [FLOAD, 0, 0x76, FSTORE, 1, ILOAD, 1, IRETURN] },
+    ]);
+    const dm = pair.nat.methods.get('dneg(J)J')!;
+    const fm = pair.nat.methods.get('fneg(I)I')!;
+    for (const bits of [0x7ff0000000000001n, 0x7ff8deadbeef0001n, 0x7fffffffffffffffn, BigInt.asIntN(64, 0xfff0000000000123n), BigInt.asIntN(64, 0xfff8000000000000n)]) {
+      const o = executeMethodNative(nJvm, native, dm, [bits], { thread: nThread });
+      expect(o, bits.toString(16)).toMatchObject({ exit: EXIT_RETURNED, value: BigInt.asIntN(64, bits ^ (1n << 63n)) });
+    }
+    for (const bits of [0x7f800001, 0x7fc12345, 0x7fffffff, 0xff800abc | 0, 0xffc00000 | 0]) {
+      const o = executeMethodNative(nJvm, native, fm, [bits], { thread: nThread });
+      expect(o, bits.toString(16)).toMatchObject({ exit: EXIT_RETURNED, value: (bits ^ 0x80000000) | 0 });
+    }
+  });
+});
+
+describe('the code check', () => {
+  it('rejects a method whose store would land past its frame: no code is written and the loop never runs it', () => {
+    // iconst_0; wide istore 65534; return, in a method of one local
+    const pair = defineBoth([{ name: 'probe', desc: '()V', maxLocals: 1, maxStack: 1, code: [ICONST_0, WIDE, ISTORE, 0xff, 0xfe, RETURN] }]);
+    const m = pair.nat.methods.get('probe()V')!;
+    const o = executeMethodNative(nJvm, native, m, [], { thread: nThread });
+    expect(o).toEqual({ exit: 'rejected', reason: 'pc 1: local 65534 past max_locals 1' });
+    expect(codeFor(m)).toBe(0);
+    expect(codeRejection(m)).toBe('pc 1: local 65534 past max_locals 1');
+    const rec = methodRecordAt(m.id);
+    expect(U32[(rec + METHOD_FLAGS) >>> 2]! & METHOD_CODE_REJECTED).toBe(METHOD_CODE_REJECTED);
+    expect(U32[(rec + METHOD_CODE) >>> 2]).toBe(0);
+  });
+
+  it('accepts a finally compiled with jsr and ret, subroutines nested, and runs it as the TypeScript interpreter does', () => {
+    const code = [
+      0x1a, 0x3c, JSR, 0, 11, 0x1b, IRETURN, // 0 x = a; 2 jsr finally; 5 return x
+      0x4d, JSR, 0, 5, 0x2c, 0xbf, // 7 the catch-all: keep the exception, jsr finally, throw it again
+      0x4e, IINC, 1, 5, JSR, 0, 5, RET, 3, // 13 finally: x += 5, then the inner finally, ret
+      ASTORE, 4, 0x1b, ICONST_0 + 3, IMUL, 0x3c, RET, 4, // 22 inner finally: x *= 3, ret
+    ];
+    const pair = defineBoth([{ name: 'f', desc: '(I)I', maxLocals: 5, maxStack: 2, code, handlers: [[0, 2, 7, null]] }]);
+    const o = sameInBothModes(pair, 'f', '(I)I', [[0], [1], [-5], [INT_MAX], [INT_MIN]]);
+    expect(o.map((x) => (x as { value: number }).value)).toEqual([0, 1, -5, INT_MAX, INT_MIN].map((a) => Math.imul((a + 5) | 0, 3)));
+  });
+
+  it('accepts a ret whose local was forged, and the C loop stops it with VerifyError, never jumping', () => {
+    // x = a; jsr S; return 0 (at 5) ... S: keep the return address in local 2, then ret 1: local 1 holds the argument
+    const tail = (ret: number[]): number[] => [0x1a, 0x3c, JSR, 0, 6, ICONST_0, IRETURN, NOP, 0x4d, ...ret];
+    const pair = defineBoth([
+      { name: 'ret', desc: '(I)I', maxLocals: 3, maxStack: 1, code: tail([RET, 1]) },
+      { name: 'wideRet', desc: '(I)I', maxLocals: 3, maxStack: 1, code: tail([WIDE, RET, 0, 1]) },
+      { name: 'noJsr', desc: '(I)I', maxLocals: 2, maxStack: 1, code: [0x1a, 0x3c, RET, 1] },
+    ]);
+    for (const name of ['ret', 'wideRet']) {
+      const m = pair.nat.methods.get(`${name}(I)I`)!;
+      // 5 follows the jsr: a ret may go there
+      expect(executeMethodNative(nJvm, native, m, [5], { thread: nThread })).toMatchObject({ exit: EXIT_RETURNED, value: 0 });
+      for (const forged of [0, 2, 3, 6, 7, 8, 9, 100, -1, INT_MIN]) {
+        const o = executeMethodNative(nJvm, native, m, [forged], { thread: nThread });
+        expect(o, `${name} to ${forged}`).toMatchObject({ exit: EXIT_THROW_NEW, exitA: THROW_NEW_VERIFY, pc: 9 });
+        expect((o as { exitB: number }).exitB | 0).toBe(forged);
+      }
+    }
+    const m = pair.nat.methods.get('noJsr(I)I')!;
+    for (const forged of [0, 1, 2, 3, 4]) expect(executeMethodNative(nJvm, native, m, [forged], { thread: nThread })).toMatchObject({ exit: EXIT_THROW_NEW, exitA: THROW_NEW_VERIFY, pc: 2 });
+  });
+});
+
+describe('constants', () => {
+  it('every constant push, bipush and sipush over their whole ranges', () => {
+    const methods: AsmMethod[] = [
+      { name: 'null', desc: `()${OBJ}`, maxLocals: 0, code: [ACONST_NULL, ARETURN] },
+      ...[-1, 0, 1, 2, 3, 4, 5].map((v) => ({ name: `i${v + 1}`, desc: '()I', maxLocals: 0, code: [0x03 + v, IRETURN] })),
+      ...[0, 1].map((v) => ({ name: `l${v}`, desc: '()J', maxLocals: 0, code: [0x09 + v, LRETURN] })),
+      ...[0, 1, 2].map((v) => ({ name: `f${v}`, desc: '()F', maxLocals: 0, code: [0x0b + v, FRETURN] })),
+      ...[0, 1].map((v) => ({ name: `d${v}`, desc: '()D', maxLocals: 0, code: [0x0e + v, DRETURN] })),
+      ...Array.from({ length: 256 }, (_, b) => ({ name: `b${b}`, desc: '()I', maxLocals: 0, code: [BIPUSH, b, IRETURN] })),
+      ...[0x0000, 0x0001, 0x007f, 0x0080, 0x00ff, 0x0100, 0x7fff, 0x8000, 0x8001, 0xfffe, 0xffff, 0x1234, 0xabcd].map((s) => ({ name: `s${s}`, desc: '()I', maxLocals: 0, code: [SIPUSH, ...be2(s), IRETURN] })),
+    ];
+    const pair = defineBoth(methods);
+    const outs = methods.map((m) => sameInBothModes(pair, m.name, m.desc, [[]])[0]);
+    // and they are the constants themselves
+    expect(outs.slice(0, 15).map((o) => (o!.kind === 'value' ? o!.value : o))).toEqual([null, -1, 0, 1, 2, 3, 4, 5, 0n, 1n, 0, 1, 2, 0, 1]);
+    expect(outs[15 + 0x80]).toEqual({ kind: 'value', value: -128 });
+    expect(outs[15 + 256 + 7]).toEqual({ kind: 'value', value: -32768 });
+  });
+});
+
+describe('locals', () => {
+  /** The value of each kind the store-then-load methods move. */
+  const values = (k: Kind, seed: number): JValue[][] =>
+    k === 'L' ? [[null], [objA], [objB]] : tuples([k], seed, 20);
+
+  /** A store form and a load form of kind `k` at local `n`: `_<n>`, indexed or wide. */
+  const forms = (k: Kind, n: number): { name: string; store: number[]; load: number[] }[] => {
+    const out: { name: string; store: number[]; load: number[] }[] = [];
+    if (n <= 3) out.push({ name: 'short', store: [STORE_N[k] + n], load: [LOAD_N[k] + n] });
+    if (n <= 255) out.push({ name: 'indexed', store: [STORE[k], n], load: [LOAD[k], n] });
+    out.push({ name: 'wide', store: [WIDE, STORE[k], ...be2(n)], load: [WIDE, LOAD[k], ...be2(n)] });
+    return out;
+  };
+
+  for (const k of ['I', 'J', 'F', 'D', 'L'] as const) {
+    it(`every load and store form of ${k}, up to the highest local a wide form reaches`, () => {
+      // 65535 is the most locals a method has: an int-like value's highest local is 65534, a wide one's 65533
+      const highest = wide(k) ? 65533 : 65534;
+      const locals = [0, 1, 2, 3, 4, 200, 255, 256, 300, highest];
+      const methods: AsmMethod[] = [];
+      for (const n of locals) {
+        const fs = forms(k, n);
+        // every store form with every load form at the same local
+        for (const s of fs) for (const l of fs) {
+          methods.push({
+            name: `m${n}_${s.name}_${l.name}`,
+            desc: methodDesc([k], k),
+            maxLocals: Math.max(n + (wide(k) ? 2 : 1), 2),
+            maxStack: 2,
+            code: [LOAD[k], 0, ...s.store, ...l.load, RETURNS[k]],
+          });
+        }
+      }
+      const pair = defineBoth(methods);
+      for (const m of methods) {
+        const outs = sameInBothModes(pair, m.name, m.desc, values(k, 77));
+        // and the value comes back as it went in
+        values(k, 77).forEach((args, i) => expect(sameValue((outs[i] as { value: JValue }).value, args[0]!)).toBe(true));
+      }
+    });
+  }
+
+  it('iinc and wide iinc with negative and 16-bit increments', () => {
+    const methods: AsmMethod[] = [];
+    for (const c of [-128, -1, 0, 1, 5, 127]) methods.push({ name: `i${c + 128}`, desc: '(I)I', maxLocals: 1, code: [IINC, 0, c & 0xff, ILOAD, 0, IRETURN] });
+    for (const c of [-32768, -129, -1, 0, 1, 128, 255, 256, 32767, 12345]) {
+      methods.push({ name: `w${c + 32768}`, desc: '(I)I', maxLocals: 1, code: [WIDE, IINC, 0, 0, ...be2(c), ILOAD, 0, IRETURN] });
+      methods.push({ name: `h${c + 32768}`, desc: '(I)I', maxLocals: 301, code: [ILOAD, 0, WIDE, ISTORE, ...be2(300), WIDE, IINC, ...be2(300), ...be2(c), WIDE, ILOAD, ...be2(300), IRETURN] });
+    }
+    const pair = defineBoth(methods);
+    for (const m of methods) sameInBothModes(pair, m.name, m.desc, tuples(['I'], 5, 40));
+  });
+});
+
+describe('stack operations', () => {
+  /** A form: the kinds on the stack before (bottom first) and, by index into them, what is there after. */
+  interface Form {
+    readonly name: string;
+    readonly op: number;
+    readonly before: readonly ('I' | 'J')[];
+    readonly after: readonly number[];
+  }
+  const FORMS: readonly Form[] = [
+    { name: 'pop', op: 0x57, before: ['I', 'I'], after: [0] },
+    { name: 'pop2_1', op: 0x58, before: ['I', 'I', 'I'], after: [0] },
+    { name: 'pop2_2', op: 0x58, before: ['I', 'J'], after: [0] },
+    { name: 'dup', op: 0x59, before: ['I'], after: [0, 0] },
+    { name: 'dup_x1', op: 0x5a, before: ['I', 'I'], after: [1, 0, 1] },
+    { name: 'dup_x2_1', op: 0x5b, before: ['I', 'I', 'I'], after: [2, 0, 1, 2] },
+    { name: 'dup_x2_2', op: 0x5b, before: ['J', 'I'], after: [1, 0, 1] },
+    { name: 'dup2_1', op: 0x5c, before: ['I', 'I'], after: [0, 1, 0, 1] },
+    { name: 'dup2_2', op: 0x5c, before: ['J'], after: [0, 0] },
+    { name: 'dup2_x1_1', op: 0x5d, before: ['I', 'I', 'I'], after: [1, 2, 0, 1, 2] },
+    { name: 'dup2_x1_2', op: 0x5d, before: ['I', 'J'], after: [1, 0, 1] },
+    { name: 'dup2_x2_1', op: 0x5e, before: ['I', 'I', 'I', 'I'], after: [2, 3, 0, 1, 2, 3] },
+    { name: 'dup2_x2_2', op: 0x5e, before: ['I', 'I', 'J'], after: [2, 0, 1, 2] },
+    { name: 'dup2_x2_3', op: 0x5e, before: ['J', 'I', 'I'], after: [1, 2, 0, 1, 2] },
+    { name: 'dup2_x2_4', op: 0x5e, before: ['J', 'J'], after: [1, 0, 1] },
+    { name: 'swap', op: 0x5f, before: ['I', 'I'], after: [1, 0] },
+  ];
+
+  /** Distinct sentinels: ints that fit sipush, and longs with distinct high and low words. */
+  const intSentinel = (i: number): number => 0x1111 * (i + 1) + 3;
+  const longSentinel = (i: number): bigint => (BigInt(i + 5) << 32n) + BigInt(0x60 + i);
+
+  /**
+   * A method that pushes a bottom int, then the form's values, applies the operation, stores what is left into locals
+   * and returns h = h * 31 + v over it, bottom first, as a long: a wrong order, a lost value or a value of the wrong
+   * category changes it.
+   */
+  function method(f: Form): { m: AsmMethod; expected: bigint } {
+    const before: ('I' | 'J')[] = ['I', ...f.before];
+    const after = [0, ...f.after.map((i) => i + 1)];
+    const code: number[] = [];
+    const value = (i: number): bigint => (before[i] === 'J' ? longSentinel(i) : BigInt(intSentinel(i)));
+    before.forEach((k, i) => {
+      if (k === 'I') code.push(SIPUSH, ...be2(intSentinel(i)));
+      else code.push(BIPUSH, i + 5, I2L, BIPUSH, 32, LSHL, BIPUSH, 0x60 + i, I2L, LADD);
+    });
+    code.push(f.op);
+    // locals for what is left, then store it, top first
+    const local: number[] = [];
+    let next = 0;
+    for (const i of after) {
+      local.push(next);
+      next += before[i] === 'J' ? 2 : 1;
+    }
+    for (let p = after.length - 1; p >= 0; p--) code.push(before[after[p]!] === 'J' ? LSTORE : ISTORE, local[p]!);
+    code.push(LCONST_0);
+    let expected = 0n;
+    after.forEach((i, p) => {
+      code.push(BIPUSH, 31, I2L, LMUL);
+      if (before[i] === 'J') code.push(LLOAD, local[p]!);
+      else code.push(ILOAD, local[p]!, I2L);
+      code.push(LADD);
+      expected = BigInt.asIntN(64, expected * 31n + value(i));
+    });
+    code.push(LRETURN);
+    return { m: { name: f.name, desc: '()J', maxLocals: next, maxStack: 16, code }, expected };
+  }
+
+  it('each operation in each of its category forms, values distinct, against the specification', () => {
+    const built = FORMS.map(method);
+    const pair = defineBoth(built.map((b) => b.m));
+    for (const b of built) {
+      const [o] = sameInBothModes(pair, b.m.name, b.m.desc, [[]]);
+      expect(o, b.m.name).toEqual({ kind: 'value', value: b.expected });
+    }
+  });
+});
+
+describe('branches', () => {
+  const UNARY = [['ifeq', 0x99], ['ifne', 0x9a], ['iflt', 0x9b], ['ifge', 0x9c], ['ifgt', 0x9d], ['ifle', 0x9e]] as const;
+  const BINARY = [['if_icmpeq', 0x9f], ['if_icmpne', 0xa0], ['if_icmplt', 0xa1], ['if_icmpge', 0xa2], ['if_icmpgt', 0xa3], ['if_icmple', 0xa4]] as const;
+  /** Returns 1 when the branch is taken, 0 when not. */
+  const brancher = (args: readonly Kind[], opcode: number): number[] =>
+    asm([...loadArgs(args), { jump: opcode, to: 'yes' }, ICONST_0, IRETURN, { at: 'yes' }, ICONST_0 + 1, IRETURN]);
+
+  it('every conditional branch, taken and not', () => {
+    const methods: AsmMethod[] = [
+      ...UNARY.map(([name, o]) => ({ name, desc: '(I)I', maxLocals: 1, code: brancher(['I'], o) })),
+      ...BINARY.map(([name, o]) => ({ name, desc: '(II)I', maxLocals: 2, code: brancher(['I', 'I'], o) })),
+      { name: 'if_acmpeq', desc: `(${OBJ}${OBJ})I`, maxLocals: 2, code: brancher(['L', 'L'], 0xa5) },
+      { name: 'if_acmpne', desc: `(${OBJ}${OBJ})I`, maxLocals: 2, code: brancher(['L', 'L'], 0xa6) },
+      { name: 'ifnull', desc: `(${OBJ})I`, maxLocals: 1, code: brancher(['L'], 0xc6) },
+      { name: 'ifnonnull', desc: `(${OBJ})I`, maxLocals: 1, code: brancher(['L'], 0xc7) },
+    ];
+    const pair = defineBoth(methods);
+    for (const [name] of UNARY) {
+      const o = sameInBothModes(pair, name, '(I)I', tuples(['I'], 31));
+      expect(new Set(o.map((x) => (x as { value: number }).value))).toEqual(new Set([0, 1]));
+    }
+    for (const [name] of BINARY) {
+      const o = sameInBothModes(pair, name, '(II)I', tuples(['I', 'I'], 32));
+      expect(new Set(o.map((x) => (x as { value: number }).value))).toEqual(new Set([0, 1]));
+    }
+    const refs = [null, objA, objB];
+    const refPairs = refs.flatMap((a) => refs.map((b) => [a, b]));
+    for (const name of ['if_acmpeq', 'if_acmpne']) sameInBothModes(pair, name, `(${OBJ}${OBJ})I`, refPairs);
+    for (const name of ['ifnull', 'ifnonnull']) sameInBothModes(pair, name, `(${OBJ})I`, refs.map((r) => [r]));
+  });
+
+  /** sum over i < n of i * 31 + (i >> 3), the loop closed by `back`. */
+  const sumLoop = (back: Item, prefix: Item[] = []): number[] =>
+    asm([
+      ...prefix,
+      ICONST_0, 0x3d /* istore_2 */, ICONST_0, 0x3c /* istore_1 */,
+      { at: 'top' }, 0x1b /* iload_1 */, 0x1a /* iload_0 */, { jump: IF_ICMPGE, to: 'end' },
+      0x1c /* iload_2 */, 0x1b, BIPUSH, 31, IMUL, 0x1b, ICONST_0 + 3, ISHR, IADD, IADD, 0x3d,
+      IINC, 1, 1, back,
+      { at: 'end' }, 0x1c, IRETURN,
+    ]);
+  const sumOf = (n: number): number => {
+    let s = 0;
+    for (let i = 0; i < n; i++) s = (s + ((Math.imul(i, 31) + (i >> 3)) | 0)) | 0;
+    return s;
+  };
+  const N = [[0], [1], [2], [9], [1000], [-5], [100_000]];
+
+  it('backward branches: loops by goto and by goto_w, entered by a forward goto_w', () => {
+    const methods: AsmMethod[] = [
+      { name: 'byGoto', desc: '(I)I', maxLocals: 3, code: sumLoop({ jump: GOTO, to: 'top' }) },
+      { name: 'byGotoW', desc: '(I)I', maxLocals: 3, code: sumLoop({ jumpWide: GOTO_W, to: 'top' }, [{ jumpWide: GOTO_W, to: 'in' }, NOP, NOP, { at: 'in' }]) },
+    ];
+    const pair = defineBoth(methods);
+    for (const m of methods) {
+      const o = sameInBothModes(pair, m.name, m.desc, N);
+      expect(o.map((x) => (x as { value: number }).value)).toEqual(N.map(([n]) => sumOf(n!)));
+    }
+  });
+
+  it('a goto the class library hooks (opcode 0xcb in the code) is the goto it replaced, hook or no hook', () => {
+    const code = sumLoop({ jump: GOTO, to: 'top' });
+    const gotoPc = 23;
+    expect(code[gotoPc]).toBe(GOTO);
+    const checksum = codeChecksum(new Uint8Array(code));
+    // one hook declines (the interpreter takes the goto), one runs the rest of the loop itself and leaves at its end
+    const finish = (_jvm: unknown, _t: unknown, _m: unknown, locals: JValue[]): number => {
+      let i = locals[1] as number;
+      let s = locals[2] as number;
+      for (; i < (locals[0] as number); i++) s = (s + ((Math.imul(i, 31) + (i >> 3)) | 0)) | 0;
+      locals[1] = i;
+      locals[2] = s;
+      return gotoPc + 3;
+    };
+    for (const jvm of [tsJvm, nJvm]) {
+      jvm.natives.hookLoops({
+        'h/Hooked.declines(I)I': [{ pc: gotoPc, checksum, fn: () => DECLINE }],
+        'h/Hooked.finishes(I)I': [{ pc: gotoPc, checksum, fn: finish }],
+      });
+    }
+    const pair = defineBoth([
+      { name: 'declines', desc: '(I)I', maxLocals: 3, code },
+      { name: 'finishes', desc: '(I)I', maxLocals: 3, code },
+    ], 'h/Hooked');
+    for (const name of ['declines', 'finishes']) {
+      const m = pair.nat.methods.get(`${name}(I)I`)!;
+      expect(I32[(codeFor(m) >>> 2) + gotoPc]).toBe(0xcb);
+      const o = sameInBothModes(pair, name, '(I)I', N);
+      expect(o.map((x) => (x as { value: number }).value)).toEqual(N.map(([n]) => sumOf(n!)));
+    }
+  });
+
+  it('jsr and ret, jsr_w and wide ret: a subroutine called twice', () => {
+    const sub = (store: number[], ret: number[]): Item[] => [{ at: 'sub' }, ...store, IINC, 1, 5, ...ret];
+    const body = (call: Item): Item[] => [ILOAD, 0, ISTORE, 1, call, call, ILOAD, 1, IRETURN];
+    const methods: AsmMethod[] = [
+      { name: 'jsr', desc: '(I)I', maxLocals: 3, code: asm([...body({ jump: JSR, to: 'sub' }), ...sub([ASTORE, 2], [RET, 2])]) },
+      { name: 'jsrW', desc: '(I)I', maxLocals: 3, code: asm([...body({ jumpWide: JSR_W, to: 'sub' }), ...sub([ASTORE, 2], [RET, 2])]) },
+      { name: 'wideRet', desc: '(I)I', maxLocals: 400, code: asm([...body({ jump: JSR, to: 'sub' }), ...sub([WIDE, ASTORE, ...be2(399)], [WIDE, RET, ...be2(399)])]) },
+    ];
+    const pair = defineBoth(methods);
+    for (const m of methods) {
+      const o = sameInBothModes(pair, m.name, m.desc, [[0], [7], [INT_MAX]]);
+      expect(o.map((x) => (x as { value: number }).value)).toEqual([10, 17, (INT_MAX + 10) | 0]);
+    }
+  });
+});
+
+describe('switches', () => {
+  /** A switch on the int argument after `pad` nops (so its table starts at each alignment), each case returning its own number. */
+  function tableMethod(name: string, low: number, count: number, hole: number, pad: number): AsmMethod {
+    const targets = Array.from({ length: count }, (_, i) => (i === hole ? 'dflt' : `c${i}`));
+    const items: Item[] = [...Array<number>(pad).fill(NOP), ILOAD, 0, { table: { low, targets, dflt: 'dflt' } }];
+    for (let i = 0; i < count; i++) items.push({ at: `c${i}` }, SIPUSH, ...be2(1000 + i), IRETURN);
+    items.push({ at: 'dflt' }, SIPUSH, ...be2(0xfff9), IRETURN);
+    return { name, desc: '(I)I', maxLocals: 1, code: asm(items) };
+  }
+  function lookupMethod(name: string, keys: readonly number[], pad: number): AsmMethod {
+    const items: Item[] = [...Array<number>(pad).fill(NOP), ILOAD, 0, { lookup: { pairs: keys.map((k, i) => [k, `c${i}`] as const), dflt: 'dflt' } }];
+    keys.forEach((_, i) => items.push({ at: `c${i}` }, SIPUSH, ...be2(1000 + i), IRETURN));
+    items.push({ at: 'dflt' }, SIPUSH, ...be2(0xfff9), IRETURN);
+    return { name, desc: '(I)I', maxLocals: 1, code: asm(items) };
+  }
+  const keysAround = (ks: readonly number[]): number[][] => {
+    const out = new Set<number>([INT_MIN, INT_MAX, 0, -1, 1]);
+    for (const k of ks) for (const d of [-1, 0, 1]) out.add((k + d) | 0);
+    const r = rng(ks.length + 3);
+    for (let i = 0; i < 20; i++) out.add(randomInt(r));
+    return [...out].map((k) => [k]);
+  };
+
+  it('tableswitch: negative bounds, a hole, the extreme keys, one entry, the default, at each alignment', () => {
+    const tables: [string, number, number, number][] = [
+      ['small', 0, 4, -1], ['negative', -5, 4, -1], ['hole', -2, 5, 2], ['lowest', INT_MIN, 3, -1], ['highest', INT_MAX - 2, 3, -1], ['one', 7, 1, -1], ['oneMin', INT_MIN, 1, -1],
+      ['bottom4', INT_MIN, 4, -1], ['top4', INT_MAX - 3, 4, -1], ['oneMax', INT_MAX, 1, -1],
+    ];
+    const methods: AsmMethod[] = [];
+    for (const [name, low, count, hole] of tables) for (let pad = 0; pad < 4; pad++) methods.push(tableMethod(`${name}${pad}`, low, count, hole, pad));
+    const pair = defineBoth(methods);
+    for (const [name, low, count] of tables) {
+      for (let pad = 0; pad < 4; pad++) {
+        const o = sameInBothModes(pair, `${name}${pad}`, '(I)I', keysAround([low, (low + count - 1) | 0]));
+        expect(o.some((x) => (x as { value: number }).value === -7)).toBe(true);
+        expect(o.some((x) => (x as { value: number }).value === 1000)).toBe(true);
+      }
+    }
+  });
+
+  it('lookupswitch: no pairs, one pair, many sorted pairs; misses below, between and above, at each alignment', () => {
+    const sets: [string, number[]][] = [
+      ['empty', []], ['single', [42]], ['many', [INT_MIN, -1000, -3, 0, 2, 7, 100, 65536, 1 << 30, INT_MAX]], ['negatives', [-9, -8, -6]],
+    ];
+    const methods: AsmMethod[] = [];
+    for (const [name, keys] of sets) for (let pad = 0; pad < 4; pad++) methods.push(lookupMethod(`${name}${pad}`, keys, pad));
+    const pair = defineBoth(methods);
+    for (const [name, keys] of sets) {
+      for (let pad = 0; pad < 4; pad++) {
+        const o = sameInBothModes(pair, `${name}${pad}`, '(I)I', keysAround(keys));
+        expect(o.filter((x) => (x as { value: number }).value >= 1000).length).toBe(keys.length);
+      }
+    }
+  });
+});
+
+describe('returns', () => {
+  it('every return kind', () => {
+    const methods: AsmMethod[] = [
+      { name: 'v', desc: '()V', maxLocals: 0, code: [RETURN] },
+      ...(['I', 'J', 'F', 'D', 'L'] as const).map((k) => ({ name: `r${k}`, desc: methodDesc([k], k), maxLocals: 2, code: [LOAD[k], 0, RETURNS[k]] })),
+    ];
+    const pair = defineBoth(methods);
+    expect(sameInBothModes(pair, 'v', '()V', [[]])).toEqual([{ kind: 'value', value: undefined }]);
+    for (const k of ['I', 'J', 'F', 'D'] as const) sameInBothModes(pair, `r${k}`, methodDesc([k], k), tuples([k], 90, 20));
+    sameInBothModes(pair, 'rL', methodDesc(['L'], 'L'), [[null], [objA]]);
+  });
+});
+
+describe('the budget', () => {
+  const sumOf12 = ((): number => {
+    let s = 0;
+    for (let i = 0; i < 12; i++) s = (s + Math.imul(i, 31) + (i >> 3)) | 0;
+    return s;
+  })();
+
+  let pair: Pair;
+  beforeAll(() => {
+    pair = defineBoth([
+      {
+        name: 'sum', desc: '(I)I', maxLocals: 3,
+        code: asm([
+          ICONST_0, 0x3d, ICONST_0, 0x3c, { at: 'top' }, 0x1b, 0x1a, { jump: IF_ICMPGE, to: 'end' },
+          0x1c, 0x1b, BIPUSH, 31, IMUL, 0x1b, ICONST_0 + 3, ISHR, IADD, IADD, 0x3d, IINC, 1, 1, { jump: GOTO, to: 'top' },
+          { at: 'end' }, 0x1c, IRETURN,
+        ]),
+      },
+    ]);
+  });
+
+  it('a run stops before the same instruction in both modes, for every budget up to the whole run', () => {
+    const tm = pair.ts.methods.get('sum(I)I')!;
+    const nm = pair.nat.methods.get('sum(I)I')!;
+    const whole = runTs(tm, [12], 1e9, true);
+    expect(whole.kind).toBe('value');
+    const used = (whole as { used: number }).used;
+    // 4 to set up, 15 an iteration, 5 to leave (the test that ends the loop, then the load and the return)
+    expect(used).toBe(4 + 12 * 15 + 5);
+    for (let budget = 0; budget <= used + 2; budget++) {
+      const a = runTs(tm, [12], budget, true);
+      const b = runNative(nm, [12], budget);
+      expect(sameOutcome(a, b), `budget ${budget}: TypeScript ${show(a)}, C ${show(b)}`).toBe(true);
+      if (budget < used) expect(b.kind).toBe('budget');
+      else expect(b).toEqual({ kind: 'value', value: sumOf12, used });
+    }
+  });
+
+  it('the same result and the same instructions counted, whatever the slices it runs in', () => {
+    const nm = pair.nat.methods.get('sum(I)I')!;
+    for (const slice of [1, 2, 3, 7, 15, 16, 100]) expect(runNative(nm, [12], 10_000, slice)).toEqual({ kind: 'value', value: sumOf12, used: 189 });
+  });
+});
+
+describe('what the loop leaves to the driver', () => {
+  it('a trap of the C code (a forged thread record) is a fatal error of the virtual machine, not a WebAssembly error', () => {
+    const pair = defineBoth([{ name: 'one', desc: '()I', maxLocals: 0, code: [ICONST_0 + 1, IRETURN] }]);
+    const m = pair.nat.methods.get('one()I')!;
+    expect(codeFor(m)).not.toBe(0);
+    const t = new JThread(nextId++, null);
+    const n = createNativeThread(nJvm, t)!;
+    expect(pushNativeFrame(t, m, 0)).toBe('pushed');
+    // the frames area moved past the end of the memory (a values area there is refused at entry, before any read)
+    const word = (n.at + THREAD_FRAMES) >>> 2;
+    const frames = U32[word]!;
+    U32[word] = 0xfffffff0;
+    try {
+      expect(() => executeNative(nJvm, t, 100)).toThrow(/^fatal: the C loop trapped/);
+    } finally {
+      U32[word] = frames;
+      n.finish();
+    }
+    // the virtual machine runs on
+    sameInBothModes(pair, 'one', '()I', [[]]);
+  });
+
+  it('invokedynamic: the call site linked once by Java code, then called every time, as the TypeScript interpreter does', () => {
+    const name = `d/C${classCount++}`;
+    const bsm: Const = ['mhandle', 6, ['method', 'java/lang/invoke/LambdaMetafactory', 'metafactory', '(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;']];
+    const args: Const[] = [['mtype', '()V'], ['mhandle', 6, ['method', name, 'r', '()V']], ['mtype', '()V']];
+    const pair = defineBoth(
+      [
+        // k(n): n times, a Runnable from the call site, run; then 0
+        { name: 'k', desc: '(I)I', maxLocals: 1, maxStack: 2, code: lasm([
+          { at: 'top' }, ILOAD, 0, { jump: IFEQ, to: 'out' },
+          0xba, { c: ['indy', 0, 'run', '()Ljava/lang/Runnable;'] }, 0, 0,
+          INVOKEINTERFACE, { c: ['imethod', 'java/lang/Runnable', 'run', '()V'] }, 1, 0,
+          0x84, 0, 0xff, { jump: 0xa7, to: 'top' },
+          { at: 'out' }, ICONST_0, IRETURN,
+        ]).code },
+        { name: 'r', desc: '()V', maxLocals: 0, code: [RETURN] },
+      ],
+      name,
+      [],
+      undefined,
+      { bootstrapMethods: [{ ref: bsm, args }] },
+    );
+    sameInBothModes(pair, 'k', '(I)I', [[0], [1], [5]]);
+  });
+
+  it('an exception being unwound stays a root while a catch class is linked, a link that finds no room collecting', () => {
+    const rte = 'java/lang/RuntimeException';
+    // a catch class of the class library no other test loads: the search links it there
+    const unloaded = 'java/util/zip/DataFormatException';
+    expect(nJvm.loader.findLoaded(null, unloaded)).toBeFalsy();
+    const make = [0xbb, { c: ['class', rte] as Const }, 0x59, 0xb7, { c: ['method', rte, '<init>', '()V'] as Const }];
+    const name = `d/C${classCount++}`;
+    const pair = defineBoth([
+      // synchronized (its frame popped, its monitor given back, by the loop or by the driver); its locals put the
+      // exception above the caller's frame, where no scan of the thread's slots looks once the frame is gone
+      { name: 'thrower', desc: '()V', access: 0x0029, maxLocals: 4, maxStack: 2, code: [...make, 0xbf] },
+      {
+        name: 'caller', desc: '()I', maxLocals: 0, maxStack: 1,
+        code: [INVOKESTATIC, { c: ['method', name, 'thrower', '()V'] }, ICONST_0, IRETURN, 0xc1, { c: ['class', rte] }, IRETURN],
+        handlers: [[0, 3, 5, unloaded], [0, 3, 5, rte]],
+      },
+      { name: 'warm', desc: '()V', maxLocals: 0, maxStack: 2, code: [...make, 0x57, RETURN] },
+    ], name);
+    // a thread of its own, no other thread's stale values naming what it allocates
+    const t = new JThread(nextId++, null);
+    expect(createNativeThread(nJvm, t)).not.toBeNull();
+    // RuntimeException's constructors written and quickened first, so that the throw allocates no table
+    expect(executeMethodNative(nJvm, native, pair.nat.methods.get('warm()V')!, [], { thread: t })).toMatchObject({ exit: EXIT_RETURNED });
+    const caller = pair.nat.methods.get('caller()I')!;
+    expect(codeFor(caller)).not.toBe(0);
+    expect(codeFor(pair.nat.methods.get('thrower()V')!)).not.toBe(0);
+    const before = collectionCount();
+    let armed = false;
+    try {
+      const o = executeMethodNative(nJvm, native, caller, [], {
+        thread: t,
+        observe: (exit) => {
+          // the catch class's link at the search finds no room once, and collects: the search is the driver's once an
+          // exit leaves the unwind to it (EXIT_THROW), or the loop's, which exits to have the class linked
+          if ((exit === EXIT_THROW || exit === EXIT_RESOLVE) && !armed) {
+            armed = true;
+            failTableAllocation(1);
+          }
+        },
+      });
+      expect(armed).toBe(true);
+      expect(collectionCount()).toBeGreaterThan(before);
+      expect(o).toMatchObject({ exit: EXIT_RETURNED, value: 1 });
+    } finally {
+      failTableAllocation(undefined);
+      t.native!.finish();
+    }
+    sameInBothModes(pair, 'caller', '()I', [[]]);
+  });
+
+  it('an exception the loop leaves to the driver to unwind (a lock it cannot give back) stays a root while a catch class is linked', () => {
+    const rte = 'java/lang/RuntimeException';
+    // another catch class of the class library no other test loads
+    const unloaded = 'java/io/UTFDataFormatException';
+    expect(nJvm.loader.findLoaded(null, unloaded)).toBeFalsy();
+    const make = [0xbb, { c: ['class', rte] as Const }, 0x59, 0xb7, { c: ['method', rte, '<init>', '()V'] as Const }];
+    const name = `d/C${classCount++}`;
+    const pair = defineBoth([
+      { name: 'thrower', desc: '()V', access: 0x0029, maxLocals: 4, maxStack: 2, code: [...make, 0xbf] },
+      {
+        name: 'caller', desc: '()I', maxLocals: 0, maxStack: 1,
+        code: [INVOKESTATIC, { c: ['method', name, 'thrower', '()V'] }, ICONST_0, IRETURN, 0xc1, { c: ['class', rte] }, IRETURN],
+        handlers: [[0, 3, 5, unloaded], [0, 3, 5, rte]],
+      },
+      { name: 'warm', desc: '()V', maxLocals: 0, maxStack: 2, code: [...make, 0x57, RETURN] },
+    ], name);
+    const t = new JThread(nextId++, null);
+    expect(createNativeThread(nJvm, t)).not.toBeNull();
+    expect(executeMethodNative(nJvm, native, pair.nat.methods.get('warm()V')!, [], { thread: t })).toMatchObject({ exit: EXIT_RETURNED });
+    const caller = pair.nat.methods.get('caller()I')!;
+    expect(codeFor(caller)).not.toBe(0);
+    expect(codeFor(pair.nat.methods.get('thrower()V')!)).not.toBe(0);
+    // the class's monitor made, then another thread put in its entry set: the loop takes the monitor at the call
+    // (it is free), but cannot give it back at the unwind (a release must hand it on), and exits there
+    const mirror = nJvm.mirror(pair.nat);
+    const waiter = new JThread(nextId++, null);
+    expect(nJvm.threads.monitorEnter(waiter, mirror)).toBe(true);
+    nJvm.threads.monitorExit(waiter, mirror);
+    const m = monitorOf(mirror)!;
+    m.entrySet.push(waiter);
+    m.entrySetChanged();
+    const before = collectionCount();
+    const exits: number[] = [];
+    let armed = false;
+    try {
+      const o = executeMethodNative(nJvm, native, caller, [], {
+        thread: t,
+        observe: (exit) => {
+          exits.push(exit);
+          if (exit === EXIT_THROW && !armed) {
+            armed = true;
+            // the waiter goes (it never runs), so that the release the driver makes hands the monitor to no one
+            m.entrySet.length = 0;
+            m.entrySetChanged();
+            failTableAllocation(1);
+          }
+        },
+      });
+      expect(exits).toContain(EXIT_THROW);
+      expect(armed).toBe(true);
+      expect(collectionCount()).toBeGreaterThan(before);
+      expect(o).toMatchObject({ exit: EXIT_RETURNED, value: 1 });
+      expect(monitorOf(mirror)?.owner ?? null).toBeNull();
+    } finally {
+      m.entrySet.length = 0;
+      m.entrySetChanged();
+      failTableAllocation(undefined);
+      t.native!.finish();
+    }
+    sameInBothModes(pair, 'caller', '()I', [[]]);
+  });
+});
+
+// --- calls, returns and exceptions ---------------------------------------------------------------------------------
+
+const INVOKEVIRTUAL = 0xb6, INVOKESPECIAL = 0xb7, INVOKESTATIC = 0xb8, INVOKEINTERFACE = 0xb9;
+const MONITORENTER = 0xc2, MONITOREXIT = 0xc3, ICONST_1 = 0x04, IFEQ = 0x99, ISUB = 0x64, IRETURN_ = IRETURN;
+const I2L_ = I2L, F2L = 0x8c, D2L = 0x8f, LCONST_1 = 0x0a, ARETURN_ = ARETURN;
+
+/** Code with labels and constants: a byte, a label's place, a 2-byte branch to a label, or a 2-byte constant index. */
+type LItem = number | { readonly at: string } | { readonly jump: number; readonly to: string } | { readonly c: Const };
+
+/** The code of `items` (constants left for the assembler) and the pc of each label. */
+function lasm(items: readonly LItem[]): { code: Code; at: (label: string) => number } {
+  const labels = new Map<string, number>();
+  let pc = 0;
+  for (const it of items) {
+    if (typeof it === 'number') pc++;
+    else if ('at' in it) labels.set(it.at, pc);
+    else pc += 'jump' in it ? 3 : 2;
+  }
+  const at = (l: string): number => {
+    const v = labels.get(l);
+    if (v === undefined) throw new Error(`no label ${l}`);
+    return v;
+  };
+  const code: Code = [];
+  for (const it of items) {
+    if (typeof it === 'number') code.push(it);
+    else if ('at' in it) continue;
+    else if ('jump' in it) {
+      const here = codeBytes(code);
+      code.push(it.jump, ...be2(at(it.to) - here));
+    } else code.push(it);
+  }
+  return { code, at };
+}
+
+const ACC_PUBLIC = 0x0001, ACC_ABSTRACT_ = 0x0400, ACC_INTERFACE = 0x0200, ACC_SYNC = 0x0020;
+const OBJECT_INIT: Const = ['method', 'java/lang/Object', '<init>', '()V'];
+/** A constructor that calls Object's. */
+const initMethod: AsmMethod = { name: '<init>', desc: '()V', access: ACC_PUBLIC, maxLocals: 1, maxStack: 1, code: [ALOAD, 0, INVOKESPECIAL, { c: OBJECT_INIT }, RETURN] };
+
+/** Code that makes a new object of class `cls` with its no-argument constructor, leaving it on the stack. */
+const make = (cls: string): Code => [NEW, { c: ['class', cls] }, DUP, INVOKESPECIAL, { c: ['method', cls, '<init>', '()V'] }];
+/** Code that throws a new `cls` (a Throwable with a no-argument constructor). */
+const throwNew = (cls: string): Code => [...make(cls), ATHROW];
+
+/** Runs each tuple twice in both modes: the first run resolves and quickens, the second runs the quick forms. */
+function twice(pair: Pair, name: string, desc: string, argTuples: readonly (readonly JValue[])[] = [[]]): Outcome[] {
+  return sameInBothModes(pair, name, desc, argTuples.flatMap((t) => [t, t]));
+}
+
+let callClasses = 0;
+/** The classes the tests below define, for the selection check. */
+const callClassNames: string[] = [];
+const callName = (base: string): string => {
+  const name = `c/${base}${callClasses++}`;
+  callClassNames.push(name);
+  return name;
+};
+/** A name for a class defined only in a pair of a stated mode (withVerify), left out of the selection check. */
+const modeName = (base: string): string => `c/${base}${callClasses++}`;
+
+/** The code that folds arguments of `kinds` (a static method's) into one long: acc = acc * 31 + arg as a long. */
+function foldArgs(kinds: readonly Kind[]): number[] {
+  const out: number[] = [LCONST_0];
+  let slot = 0;
+  for (const k of kinds) {
+    out.push(SIPUSH, 0, 31, I2L_, LMUL, LOAD[k], slot);
+    if (k === 'I') out.push(I2L_);
+    else if (k === 'F') out.push(F2L);
+    else if (k === 'D') out.push(D2L);
+    // a reference as 1, null as 0 (instanceof would take only this Jvm's objects)
+    else if (k === 'L') out.push(0xc6, 0, 7, ICONST_1, GOTO, 0, 4, ICONST_0, I2L_);
+    out.push(LADD);
+    slot += wide(k) ? 2 : 1;
+  }
+  return out;
+}
+
+/** A value of kind `k` from `r`; references are objA, objB or null. */
+function valueOf(k: Kind, r: () => number): JValue {
+  if (k === 'L') return [objA, objB, null][r() % 3]!;
+  return r() % 4 === 0 ? EXTREMES[k][r() % EXTREMES[k].length]! : RANDOM[k](r);
+}
+
+describe('calls, returns and exceptions', () => {
+  it('static calls with every mix of argument kinds: 0 to 12 arguments, wide ones first, in the middle and last, and 255 argument slots', () => {
+    const r = rng(71);
+    const lists: Kind[][] = [[], ['I'], ['J'], ['D'], ['F'], ['L'], ['J', 'I'], ['I', 'J'], ['I', 'J', 'I'], ['D', 'F', 'L'], ['F', 'D'], ['J', 'D', 'J'], ['L', 'J', 'L', 'D']];
+    const all: Kind[] = ['I', 'J', 'F', 'D', 'L'];
+    for (let i = 0; i < 16; i++) lists.push(Array.from({ length: 1 + (r() % 12) }, () => all[r() % 5]!));
+    lists.push(['I', ...Array.from({ length: 127 }, (): Kind => 'J')]);
+    lists.push([...Array.from({ length: 127 }, (): Kind => 'D'), 'L']);
+    for (const kinds of lists) {
+      const cls = callName('Args');
+      const desc = `(${kinds.map(descOf).join('')})J`;
+      const slots = slotsOf(kinds);
+      const foldCode = foldArgs(kinds);
+      const pair = defineBoth(
+        [
+          { name: 'f', desc, maxLocals: slots, maxStack: 8, code: [...foldCode, LRETURN] },
+          { name: 't', desc, maxLocals: slots, maxStack: slots + 2, code: [...loadArgs(kinds), INVOKESTATIC, { c: ['method', cls, 'f', desc] }, LRETURN] },
+        ],
+        cls,
+      );
+      const argTuples = Array.from({ length: 6 }, () => kinds.map((k) => valueOf(k, r)));
+      twice(pair, 't', desc, argTuples);
+    }
+  });
+
+  it('returns of every kind, through one and two calls', () => {
+    for (const k of ['I', 'J', 'F', 'D', 'L'] as const) {
+      const cls = callName('Ret');
+      const d = descOf(k);
+      const pair = defineBoth(
+        [
+          { name: 'id', desc: `(${d})${d}`, maxLocals: 2, maxStack: 2, code: [LOAD[k], 0, RETURNS[k]] },
+          { name: 'mid', desc: `(${d})${d}`, maxLocals: 2, maxStack: 2, code: [LOAD[k], 0, INVOKESTATIC, { c: ['method', cls, 'id', `(${d})${d}`] }, RETURNS[k]] },
+          { name: 't', desc: `(${d})${d}`, maxLocals: 2, maxStack: 4, code: [LOAD[k], 0, INVOKESTATIC, { c: ['method', cls, 'mid', `(${d})${d}`] }, RETURNS[k]] },
+        ],
+        cls,
+      );
+      twice(pair, 't', `(${d})${d}`, k === 'L' ? [[null], [objA], [objB]] : tuples([k], 72, 20));
+    }
+  });
+
+  it('a void call leaves the caller its stack: what lies below the arguments survives', () => {
+    const cls = callName('Void');
+    const pair = defineBoth(
+      [
+        { name: 'v', desc: '(JI)V', maxLocals: 3, maxStack: 1, code: [RETURN] },
+        { name: 't', desc: '(I)I', maxLocals: 1, maxStack: 6, code: [ILOAD, 0, LCONST_1, ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 'v', '(JI)V'] }, ICONST_1, IADD, IRETURN_] },
+      ],
+      cls,
+    );
+    twice(pair, 't', '(I)I', [[5], [-7]]);
+  });
+
+  it('virtual calls: overridden three levels down, final, through an abstract class, private and super calls by invokespecial, constructors', () => {
+    const a = callName('A'), b = callName('B'), c = callName('C'), x = callName('X'), y = callName('Y');
+    const aPair = defineBoth([initMethod,
+      { name: 'f', desc: '(I)I', access: ACC_PUBLIC, maxLocals: 2, code: [ILOAD, 1, ICONST_1, IADD, IRETURN_] },
+      { name: 'fin', desc: '()I', access: ACC_PUBLIC | 0x0010, maxLocals: 1, code: [BIPUSH, 40, IRETURN_] },
+      { name: 'p', desc: '()I', access: 0x0002, maxLocals: 1, code: [BIPUSH, 9, IRETURN_] },
+      { name: 'callP', desc: '()I', access: ACC_PUBLIC, maxLocals: 1, maxStack: 2, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', a, 'p', '()I'] }, IRETURN_] },
+      // invokespecial of its own private method on null
+      { name: 'nullS', desc: '()I', maxLocals: 1, maxStack: 4, code: [ACONST_NULL, INVOKESPECIAL, { c: ['method', a, 'p', '()I'] }, IRETURN_] },
+    ], a);
+    defineBoth([{ ...initMethod, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', a, '<init>', '()V'] }, RETURN] },
+      { name: 'f', desc: '(I)I', access: ACC_PUBLIC, maxLocals: 2, code: [ILOAD, 1, BIPUSH, 2, IADD, IRETURN_] },
+    ], b, [], a);
+    defineBoth([{ ...initMethod, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', b, '<init>', '()V'] }, RETURN] },
+      // 100 + super.f(n)
+      { name: 'f', desc: '(I)I', access: ACC_PUBLIC, maxLocals: 2, maxStack: 3, code: [BIPUSH, 100, ALOAD, 0, ILOAD, 1, INVOKESPECIAL, { c: ['method', b, 'f', '(I)I'] }, IADD, IRETURN_] },
+    ], c, [], b);
+    defineBoth([initMethod, { name: 'g', desc: '(J)J', access: ACC_PUBLIC | ACC_ABSTRACT_ }], x, [], undefined, { access: 0x0421 });
+    defineBoth([{ ...initMethod, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', x, '<init>', '()V'] }, RETURN] },
+      { name: 'g', desc: '(J)J', access: ACC_PUBLIC, maxLocals: 3, maxStack: 4, code: [LLOAD, 1, LLOAD, 1, LMUL, LRETURN] },
+    ], y, [], x);
+    // a concrete class that leaves the abstract method unimplemented (bytecode may): the call throws AbstractMethodError
+    const z = callName('Z');
+    defineBoth([{ ...initMethod, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', x, '<init>', '()V'] }, RETURN] }], z, [], x);
+    const k = callName('K');
+    defineBoth([
+      { name: '<init>', desc: '(IJ)V', access: ACC_PUBLIC, maxLocals: 4, maxStack: 3, code: [ALOAD, 0, INVOKESPECIAL, { c: OBJECT_INIT }, ALOAD, 0, ILOAD, 1, PUTFIELD, { c: ['field', k, 'v', 'I'] }, ALOAD, 0, LLOAD, 2, PUTFIELD, { c: ['field', k, 'w', 'J'] }, RETURN] },
+    ], k, [], undefined, { instanceFields: [['v', 'I'], ['w', 'J']] });
+    const virt = (cls: string): Code => [...make(cls), ILOAD, 0, INVOKEVIRTUAL, { c: ['method', a, 'f', '(I)I'] }, IRETURN_];
+    const pair = defineBoth([
+      { name: 'onA', desc: '(I)I', maxLocals: 1, maxStack: 4, code: virt(a) },
+      { name: 'onB', desc: '(I)I', maxLocals: 1, maxStack: 4, code: virt(b) },
+      { name: 'onC', desc: '(I)I', maxLocals: 1, maxStack: 4, code: virt(c) },
+      { name: 'fin', desc: '()I', maxLocals: 1, maxStack: 4, code: [...make(c), INVOKEVIRTUAL, { c: ['method', a, 'fin', '()I'] }, IRETURN_] },
+      { name: 'abs', desc: '(J)J', maxLocals: 2, maxStack: 4, code: [...make(y), LLOAD, 0, INVOKEVIRTUAL, { c: ['method', x, 'g', '(J)J'] }, LRETURN] },
+      { name: 'absMissing', desc: '(J)J', maxLocals: 2, maxStack: 4, code: [...make(z), LLOAD, 0, INVOKEVIRTUAL, { c: ['method', x, 'g', '(J)J'] }, LRETURN] },
+      { name: 'priv', desc: '()I', maxLocals: 1, maxStack: 4, code: [...make(c), INVOKEVIRTUAL, { c: ['method', a, 'callP', '()I'] }, IRETURN_] },
+      { name: 'ctor', desc: '(IJ)J', maxLocals: 4, maxStack: 6, code: [NEW, { c: ['class', k] }, DUP, ILOAD, 0, LLOAD, 1, INVOKESPECIAL, { c: ['method', k, '<init>', '(IJ)V'] }, ASTORE, 3, ALOAD, 3, GETFIELD, { c: ['field', k, 'w', 'J'] }, ALOAD, 3, GETFIELD, { c: ['field', k, 'v', 'I'] }, I2L_, LADD, LRETURN] },
+      { name: 'nullV', desc: '()I', maxLocals: 1, maxStack: 4, code: [ACONST_NULL, ICONST_1, INVOKEVIRTUAL, { c: ['method', a, 'f', '(I)I'] }, IRETURN_] },
+    ], callName('V'));
+    for (const n of ['onA', 'onB', 'onC']) twice(pair, n, '(I)I', [[1], [-5]]);
+    twice(pair, 'fin', '()I');
+    twice(pair, 'abs', '(J)J', [[3n], [LONG_MIN]]);
+    // the second run goes through the quick form
+    expect(twice(pair, 'absMissing', '(J)J', [[3n]])).toEqual(Array(2).fill({ kind: 'throw', cls: 'java/lang/AbstractMethodError', message: `${z.replace(/\//g, '.')}.g(J)J`, pc: 9 }));
+    twice(pair, 'priv', '()I');
+    twice(pair, 'ctor', '(IJ)J', [[4, 5n], [-1, LONG_MAX]]);
+    expect(twice(pair, 'nullV', '()I')[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 2 });
+    expect(twice(aPair, 'nullS', '()I')[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 1 });
+    // A's private method by invokespecial from another class, on null: no access check lets it resolve, so the null
+    // receiver is met only where none is made (off), and under on the call is IllegalAccessError before it
+    const otherNullS = (): Outcome[] => {
+      const owner = modeName('PA');
+      defineBoth([initMethod, { name: 'p', desc: '()I', access: 0x0002, maxLocals: 1, code: [BIPUSH, 9, IRETURN_] }], owner);
+      const caller = defineBoth([
+        { name: 'nullS', desc: '()I', maxLocals: 1, maxStack: 4, code: [ACONST_NULL, INVOKESPECIAL, { c: ['method', owner, 'p', '()I'] }, IRETURN_] },
+      ], modeName('PV'));
+      return twice(caller, 'nullS', '()I');
+    };
+    expect(withVerify('off', otherNullS)[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 1 });
+    expect(withVerify('on', otherNullS)[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IllegalAccessError', pc: 1 });
+  });
+
+  it('interface calls: two interfaces with one method, implemented by a superclass, a missing method, a method that is not public, a receiver that does not implement it, null', () => {
+    const i1 = callName('I'), i2 = callName('J');
+    const iface = { access: ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT_ };
+    defineBoth([{ name: 'm', desc: '(IJ)J', access: ACC_PUBLIC | ACC_ABSTRACT_ }], i1, [], undefined, iface);
+    defineBoth([{ name: 'm', desc: '(IJ)J', access: ACC_PUBLIC | ACC_ABSTRACT_ }], i2, [], undefined, iface);
+    const p = callName('P'), r0 = callName('R'), q = callName('Q'), miss = callName('Miss'), np = callName('NP');
+    const body = (n: number): AsmMethod => ({ name: 'm', desc: '(IJ)J', access: ACC_PUBLIC, maxLocals: 4, maxStack: 4, code: [LLOAD, 2, ILOAD, 1, I2L_, LADD, SIPUSH, 0, n, I2L_, LADD, LRETURN] });
+    defineBoth([initMethod, body(1)], p, [], undefined, { interfaces: [i1, i2] });
+    defineBoth([initMethod, body(2)], r0);
+    defineBoth([{ ...initMethod, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', r0, '<init>', '()V'] }, RETURN] }], q, [], r0, { interfaces: [i1] });
+    defineBoth([initMethod], miss, [], undefined, { interfaces: [i1], access: 0x21 });
+    defineBoth([initMethod, { ...body(3), access: 0 }], np, [], undefined, { interfaces: [i1] });
+    const call = (cls: string, via: string): Code => [...make(cls), ILOAD, 0, LLOAD, 1, INVOKEINTERFACE, { c: ['imethod', via, 'm', '(IJ)J'] }, 4, 0, LRETURN];
+    const pair = defineBoth([
+      { name: 'p1', desc: '(IJ)J', maxLocals: 3, maxStack: 6, code: call(p, i1) },
+      { name: 'p2', desc: '(IJ)J', maxLocals: 3, maxStack: 6, code: call(p, i2) },
+      { name: 'q', desc: '(IJ)J', maxLocals: 3, maxStack: 6, code: call(q, i1) },
+      { name: 'miss', desc: '(IJ)J', maxLocals: 3, maxStack: 6, code: call(miss, i1) },
+      { name: 'np', desc: '(IJ)J', maxLocals: 3, maxStack: 6, code: call(np, i1) },
+      { name: 'not', desc: '(IJ)J', maxLocals: 3, maxStack: 6, code: call(r0, i1) },
+      { name: 'nul', desc: '(IJ)J', maxLocals: 3, maxStack: 6, code: [ACONST_NULL, ILOAD, 0, LLOAD, 1, INVOKEINTERFACE, { c: ['imethod', i1, 'm', '(IJ)J'] }, 4, 0, LRETURN] },
+    ], callName('U'));
+    const args: JValue[][] = [[1, 2n], [INT_MIN, LONG_MAX]];
+    twice(pair, 'p1', '(IJ)J', args);
+    twice(pair, 'p2', '(IJ)J', args);
+    twice(pair, 'q', '(IJ)J', args);
+    expect(twice(pair, 'miss', '(IJ)J', args)[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/AbstractMethodError' });
+    twice(pair, 'np', '(IJ)J', args);
+    expect(twice(pair, 'not', '(IJ)J', args)[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IncompatibleClassChangeError' });
+    expect(twice(pair, 'nul', '(IJ)J', args)[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 5 });
+  });
+
+  it('recursion to the frame limit: the depth StackOverflowError is thrown at is the same, and a frame that does not catch it passes it on', () => {
+    const cls = callName('Rec');
+    const deep = lasm([
+      { at: 's' }, ILOAD, 0, ICONST_1, IADD, INVOKESTATIC, { c: ['method', cls, 'd', '(I)I'] }, { at: 'e' }, IRETURN_,
+      { at: 'h' }, POP, ILOAD, 0, IRETURN_,
+    ]);
+    const pair = defineBoth([
+      { name: 'd', desc: '(I)I', maxLocals: 1, maxStack: 2, code: deep.code, handlers: [[deep.at('s'), deep.at('e'), deep.at('h'), 'java/lang/StackOverflowError']] },
+      { name: 'down', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, ICONST_1, IADD, INVOKESTATIC, { c: ['method', cls, 'down', '(I)I'] }, IRETURN_] },
+    ], cls);
+    const depth = twice(pair, 'd', '(I)I', [[1]]);
+    // the entry frame is depth 1: the deepest call is made from depth 4000
+    expect(depth[0]).toEqual({ kind: 'value', value: 4000 });
+    expect(twice(pair, 'down', '(I)I', [[0]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/StackOverflowError', pc: 4 });
+  });
+
+  it('a thread whose areas grow in the middle of a deep recursion keeps every frame\'s locals', () => {
+    const cls = callName('Grow');
+    // g(n, x, d) = n == 0 ? x : g(n - 1, x * 3 + n, d + 0.5) + n + x (with d kept in each frame)
+    const g = lasm([
+      ILOAD, 0, { jump: IFEQ, to: 'z' },
+      ILOAD, 0, ICONST_1, ISUB, LLOAD, 1, SIPUSH, 0, 3, I2L_, LMUL, ILOAD, 0, I2L_, LADD, DLOAD, 3, INVOKESTATIC, { c: ['method', cls, 'g', '(IJD)J'] },
+      ILOAD, 0, I2L_, LADD, LLOAD, 1, LADD, DLOAD, 3, D2L, LADD, LRETURN,
+      { at: 'z' }, LLOAD, 1, LRETURN,
+    ]);
+    const pair = defineBoth([{ name: 'g', desc: '(IJD)J', maxLocals: 40, maxStack: 8, code: g.code }], cls);
+    twice(pair, 'g', '(IJD)J', [[3000, 1n, 0.25], [50, -7n, 1e9]]);
+  });
+
+  it('a frame the loop pushes is the frame pushNativeFrame pushes, word for word', () => {
+    const cls = callName('Push');
+    const pair = defineBoth([
+      { name: 'callee', desc: '(JI)I', maxLocals: 6, maxStack: 3, code: [ILOAD, 2, IRETURN_] },
+      { name: 'caller', desc: '(JI)I', maxLocals: 3, maxStack: 5, code: [NOP, LLOAD, 0, ILOAD, 2, INVOKESTATIC, { c: ['method', cls, 'callee', '(JI)I'] }, IRETURN_] },
+    ], cls);
+    const caller = pair.nat.methods.get('caller(JI)I')!;
+    const callee = pair.nat.methods.get('callee(JI)I')!;
+    // a first run quickens the call
+    expect(runNative(caller, [1n, 2])).toMatchObject({ kind: 'value', value: 2 });
+    const frameWords = (t: JThread, i: number): number[] => {
+      const rec = nativeRecord(t);
+      const at = rec.frames + i * FRAME_RECORD_BYTES;
+      return Array.from(U32.subarray(at >>> 2, (at + FRAME_RECORD_BYTES) >>> 2));
+    };
+    const enter = (t: JThread): void => {
+      expect(pushNativeFrame(t, caller, 0)).toBe('pushed');
+      writeSlot(t, 0, 'J', 1n);
+      writeSlot(t, 2, 'I', 2);
+      U32[(t.native!.at + THREAD_ENTRY_DEPTH) >>> 2] = 1;
+    };
+    const t1 = new JThread(nextId++, null);
+    const t2 = new JThread(nextId++, null);
+    expect(createNativeThread(nJvm, t1)).not.toBeNull();
+    expect(createNativeThread(nJvm, t2)).not.toBeNull();
+    try {
+      enter(t1);
+      // nop, two loads and the call: the budget ends at the callee's first instruction
+      expect(native.run(t1.native!.at, 4)).toBe(EXIT_BUDGET);
+      expect(nativeRecord(t1).depth).toBe(2);
+      enter(t2);
+      setNativeSp(t2, 3 + 3);
+      setNativeFramePc(t2, 5, 8);
+      expect(pushNativeFrame(t2, callee, 3)).toBe('pushed');
+      expect(frameWords(t1, 1)).toEqual(frameWords(t2, 1));
+      expect(frameWords(t1, 0)).toEqual(frameWords(t2, 0));
+      // and the run goes on from there to the return
+      expect(native.run(t1.native!.at, 100)).toBe(EXIT_RETURNED);
+      expect(nativeRecord(t1).depth).toBe(1);
+    } finally {
+      t1.native!.finish();
+      t2.native!.finish();
+    }
+  });
+
+  it('an exception thrown three frames down and caught two up has the same stack trace, method and pc, in both modes', () => {
+    const cls = callName('Trace');
+    const a = lasm([
+      { at: 's' }, ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 'b', '(I)V'] }, ACONST_NULL, ARETURN_, { at: 'e' },
+      { at: 'h' }, ARETURN_,
+    ]);
+    const pair = defineBoth([
+      { name: 'top', desc: '(I)Ljava/lang/Object;', maxLocals: 1, maxStack: 2, code: [NOP, ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 'a', '(I)Ljava/lang/Object;'] }, ARETURN_] },
+      { name: 'a', desc: '(I)Ljava/lang/Object;', maxLocals: 1, maxStack: 2, code: a.code, handlers: [[a.at('s'), a.at('e'), a.at('h'), 'java/lang/RuntimeException']] },
+      { name: 'b', desc: '(I)V', maxLocals: 1, maxStack: 2, code: [NOP, NOP, ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 'c', '(I)V'] }, RETURN] },
+      { name: 'c', desc: '(I)V', maxLocals: 1, maxStack: 3, code: [NOP, ...throwNew('java/lang/IllegalStateException')] },
+    ], cls);
+    const traceOf = (o: Outcome): string[] => {
+      if (o.kind !== 'value' || typeof o.value !== 'number') throw new Error(`no exception: ${show(o)}`);
+      const trace = nativeData(o.value) as { methods: JMethod[]; pcs: number[] };
+      return trace.methods.map((m, i) => `${m.name}${m.desc}@${trace.pcs[i]}`);
+    };
+    for (let round = 0; round < 2; round++) {
+      const ts = traceOf(runTs(pair.ts.methods.get('top(I)Ljava/lang/Object;')!, [round]));
+      const c = traceOf(runNative(pair.nat.methods.get('top(I)Ljava/lang/Object;')!, [round]));
+      expect(c).toEqual(ts);
+      expect(ts.slice(0, 4)).toEqual(['c(I)V@5', 'b(I)V@4', 'a(I)Ljava/lang/Object;@2', 'top(I)Ljava/lang/Object;@3']);
+    }
+  });
+
+  it('handlers: a superclass and an interface of the exception, an unrelated class passed over, the first of overlapping ranges, a finally that rethrows, a finally by jsr and ret', () => {
+    const marker = callName('Marker');
+    defineBoth([], marker, [], undefined, { access: ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT_ });
+    const ex = callName('Ex');
+    defineBoth([{ ...initMethod, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', 'java/lang/IllegalStateException', '<init>', '()V'] }, RETURN] }], ex, [], 'java/lang/IllegalStateException', { interfaces: [marker] });
+    const caught = (type: string, n: number): AsmMethod => {
+      const l = lasm([{ at: 's' }, ...throwNew(ex), { at: 'e' }, { at: 'h' }, POP, BIPUSH, n, IRETURN_]);
+      return { name: `by${n}`, desc: '()I', maxLocals: 1, maxStack: 3, code: l.code, handlers: [[l.at('s'), l.at('e'), l.at('h'), type]] };
+    };
+    const cls = callName('H');
+    // an unrelated handler first, then the one that takes it, nested in the same range
+    const two = lasm([{ at: 's' }, ...throwNew(ex), { at: 'e' }, { at: 'h1' }, POP, BIPUSH, 1, IRETURN_, { at: 'h2' }, POP, BIPUSH, 2, IRETURN_]);
+    // overlapping ranges both taking it: the first entry wins
+    const over = lasm([NOP, { at: 's' }, NOP, ...throwNew(ex), { at: 'e' }, { at: 'h1' }, POP, BIPUSH, 1, IRETURN_, { at: 'h2' }, POP, BIPUSH, 2, IRETURN_]);
+    // try { throw } finally { local 1 += 5; rethrow }: the rethrow leaves the method from the handler's athrow
+    const fin = lasm([ICONST_0, ISTORE, 1, { at: 's' }, ...throwNew(ex), { at: 'e' }, { at: 'h' }, ASTORE, 2, IINC, 1, 5, ALOAD, 2, ATHROW]);
+    // try { if (n == 0) throw; return n } finally (by jsr) { n += 3 }: a handler that calls the subroutine and rethrows
+    const jsr = lasm([
+      { at: 's' }, ILOAD, 0, { jump: IFEQ, to: 'thr' }, { jump: JSR, to: 'sub' }, ILOAD, 0, IRETURN_,
+      { at: 'thr' }, ...throwNew(ex), { at: 'e' },
+      { at: 'h' }, ASTORE, 1, { jump: JSR, to: 'sub' }, ALOAD, 1, ATHROW,
+      { at: 'sub' }, ASTORE, 2, IINC, 0, 3, RET, 2,
+    ]);
+    // a handler whose range covers itself: a throw from the handler is caught by the handler again, until a count ends it
+    const self = lasm([
+      ICONST_0, ISTORE, 0,
+      { at: 's' }, ...throwNew(ex),
+      { at: 'h' }, POP, IINC, 0, 1, ILOAD, 0, BIPUSH, 5, { jump: IF_ICMPGE, to: 'out' }, ...throwNew(ex), { at: 'e' },
+      { at: 'out' }, ILOAD, 0, IRETURN_,
+    ]);
+    const pair = defineBoth([
+      caught('java/lang/RuntimeException', 3),
+      caught(marker, 4),
+      caught('java/lang/Throwable', 5),
+      { name: 'two', desc: '()I', maxLocals: 1, maxStack: 3, code: two.code, handlers: [[two.at('s'), two.at('e'), two.at('h1'), 'java/lang/ArithmeticException'], [two.at('s'), two.at('e'), two.at('h2'), 'java/lang/RuntimeException']] },
+      { name: 'over', desc: '()I', maxLocals: 1, maxStack: 3, code: over.code, handlers: [[over.at('s'), over.at('e'), over.at('h1'), marker], [0, over.at('e'), over.at('h2'), null]] },
+      { name: 'fin', desc: '()I', maxLocals: 3, maxStack: 3, code: fin.code, handlers: [[fin.at('s'), fin.at('e'), fin.at('h'), null]] },
+      { name: 'jsr', desc: '(I)I', maxLocals: 3, maxStack: 3, code: jsr.code, handlers: [[jsr.at('s'), jsr.at('e'), jsr.at('h'), null]] },
+      { name: 'self', desc: '()I', maxLocals: 1, maxStack: 3, code: self.code, handlers: [[self.at('s'), self.at('e'), self.at('h'), null]] },
+      { name: 'unrelated', desc: '()I', maxLocals: 1, maxStack: 3, code: caught('java/lang/ArithmeticException', 6).code!, handlers: caught('java/lang/ArithmeticException', 6).handlers! },
+    ], cls);
+    expect(twice(pair, 'by3', '()I')[0]).toEqual({ kind: 'value', value: 3 });
+    expect(twice(pair, 'by4', '()I')[0]).toEqual({ kind: 'value', value: 4 });
+    expect(twice(pair, 'by5', '()I')[0]).toEqual({ kind: 'value', value: 5 });
+    expect(twice(pair, 'two', '()I')[0]).toEqual({ kind: 'value', value: 2 });
+    expect(twice(pair, 'over', '()I')[0]).toEqual({ kind: 'value', value: 1 });
+    expect(twice(pair, 'fin', '()I')[0]).toMatchObject({ kind: 'throw', cls: ex, pc: fin.at('e') + 7 });
+    twice(pair, 'jsr', '(I)I', [[0], [4]]);
+    expect(twice(pair, 'self', '()I')[0]).toEqual({ kind: 'value', value: 5 });
+    expect(twice(pair, 'unrelated', '()I')[0]).toMatchObject({ kind: 'throw', cls: ex, pc: 7 });
+  });
+
+  it('a catch class that cannot be loaded is passed over, as the TypeScript interpreter passes it over', () => {
+    const l = lasm([{ at: 's' }, ...throwNew('java/lang/IllegalStateException'), { at: 'e' }, { at: 'h1' }, POP, BIPUSH, 1, IRETURN_, { at: 'h2' }, POP, BIPUSH, 2, IRETURN_]);
+    const pair = defineBoth([
+      { name: 'm', desc: '()I', maxLocals: 1, maxStack: 3, code: l.code, handlers: [[l.at('s'), l.at('e'), l.at('h1'), 'c/NoSuchClass'], [l.at('s'), l.at('e'), l.at('h2'), null]] },
+    ], callName('Missing'));
+    expect(twice(pair, 'm', '()I')[0]).toEqual({ kind: 'value', value: 2 });
+  });
+
+  it('an exception through a synchronized method releases its monitor; through a native\'s continuation calls it once', () => {
+    const cls = callName('Sync');
+    let calls = 0;
+    for (const jvm of [tsJvm, nJvm]) {
+      jvm.natives.register({
+        [`${cls}.k()I`]: (ctx) => new Invoke(ctx.method.cls.methods.get('s()I')!, [], (v) => v, () => {
+          calls++;
+          return 7;
+        }),
+      });
+    }
+    const pair = defineBoth([
+      { name: 's', desc: '()I', access: 0x0009 | ACC_SYNC, maxLocals: 1, maxStack: 3, code: throwNew('java/lang/IllegalStateException') },
+      { name: 'k', desc: '()I', access: 0x0009 },
+      { name: 't', desc: '()I', maxLocals: 1, maxStack: 3, code: [INVOKESTATIC, { c: ['method', cls, 's', '()I'] }, IRETURN_] },
+      { name: 'viaK', desc: '()I', maxLocals: 1, maxStack: 3, code: [INVOKESTATIC, { c: ['method', cls, 'k', '()I'] }, ICONST_1, IADD, IRETURN_] },
+    ], cls);
+    expect(twice(pair, 't', '()I')[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IllegalStateException', pc: 0 });
+    for (const [jvm, c] of [[tsJvm, pair.ts], [nJvm, pair.nat]] as const) {
+      // another thread takes the class's monitor at once: no thread holds it
+      const other = new JThread(nextId++, null);
+      expect(jvm.threads.monitorEnter(other, jvm.mirror(c))).toBe(true);
+      jvm.threads.monitorExit(other, jvm.mirror(c));
+    }
+    calls = 0;
+    expect(twice(pair, 'viaK', '()I')[0]).toEqual({ kind: 'value', value: 8 });
+    // once a run: two tuples, each run once whole and once in every slicing, in both modes
+    expect(calls).toBe(2 * 2 * (1 + SLICES.length));
+  });
+
+  it('a synchronized native a continuation calls gives its monitor back when it finds no room for its record (OutOfMemoryError)', () => {
+    const cls = callName('SyncNat');
+    // a synchronized native no class declares (as a method made while Java runs is): it has no record until called
+    let lone: JMethod | null = null;
+    nJvm.natives.register({
+      [`${cls}.sn()I`]: () => 3,
+      [`${cls}.k()I`]: () => new Invoke(lone!, [], (v) => v),
+    });
+    const bytes = assembleClass(cls, [
+      { name: 'sn', desc: '()I', access: 0x0009 | ACC_SYNC | 0x0100 },
+      { name: 'k', desc: '()I', access: 0x0009 | 0x0100 },
+      { name: 'viaK', desc: '()I', access: 0x0009, maxLocals: 0, maxStack: 1, code: [INVOKESTATIC, { c: ['method', cls, 'k', '()I'] }, IRETURN_] },
+    ]);
+    nJvm.loader.defineLibraryClass(cls, bytes);
+    const c = nJvm.loader.loadBoot(cls)!;
+    const viaK = c.methods.get('viaK()I')!;
+    expect(codeFor(viaK)).not.toBe(0);
+    const t = new JThread(nextId++, null);
+    expect(createNativeThread(nJvm, t)).not.toBeNull();
+    try {
+      // a first run through the declared native: the classes initialised, the call quickened
+      lone = c.methods.get('sn()I')!;
+      expect(executeMethodNative(nJvm, native, viaK, [], { thread: t })).toMatchObject({ exit: EXIT_RETURNED, value: 3 });
+      lone = { ...lone, id: 0 };
+      // the method ids taken up to the end of a chunk of records, so that the next record needs a new chunk
+      for (let filler = tableCounters(); filler.freeMethodIds > 0 || filler.nextMethodId % TABLE_CHUNK_RECORDS !== 0; filler = tableCounters()) {
+        tableLoneMethod(nJvm.tables!, { ...lone, id: 0 });
+      }
+      // its record finds no room, and none after the collection either
+      failTableAllocation(1, 2);
+      const o = executeMethodNative(nJvm, native, viaK, [], { thread: t });
+      expect(o).toMatchObject({ exit: EXIT_THROW, exception: { cls: 'java/lang/OutOfMemoryError' } });
+      // another thread takes the class's monitor at once: no thread holds it
+      const other = new JThread(nextId++, null);
+      expect(nJvm.threads.monitorEnter(other, nJvm.mirror(c))).toBe(true);
+      nJvm.threads.monitorExit(other, nJvm.mirror(c));
+    } finally {
+      failTableAllocation(undefined);
+      t.native!.finish();
+    }
+  });
+
+  it('exceptions from a native and from an intrinsic are caught by the caller; an intrinsic that declines runs the bytecode', () => {
+    const cls = callName('Nat');
+    for (const jvm of [tsJvm, nJvm]) {
+      jvm.natives.register({ [`${cls}.n(I)I`]: (ctx, v) => ((v as number) === 0 ? ctx.jvm.throwNew('java/lang/IllegalStateException', 'from a native') : (v as number) * 2) });
+      jvm.natives.intrinsify({
+        [`${cls}.i(I)I`]: (j, _t, _m, stack, base) => {
+          const v = stack[base] as number;
+          if (v === 0) throw new JavaThrowable(j.throwNew('java/lang/IllegalArgumentException', 'from an intrinsic').exception);
+          return v < 0 ? DECLINE : v * 3;
+        },
+      });
+    }
+    const guarded = (name: string): AsmMethod => {
+      const l = lasm([{ at: 's' }, ILOAD, 0, INVOKESTATIC, { c: ['method', cls, name, '(I)I'] }, IRETURN_, { at: 'e' }, { at: 'h' }, POP, BIPUSH, -1, IRETURN_]);
+      return { name: `g${name}`, desc: '(I)I', maxLocals: 1, maxStack: 2, code: l.code, handlers: [[l.at('s'), l.at('e'), l.at('h'), 'java/lang/RuntimeException']] };
+    };
+    const pair = defineBoth([
+      { name: 'n', desc: '(I)I', access: 0x0009 },
+      { name: 'i', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, BIPUSH, 10, IADD, IRETURN_] },
+      guarded('n'),
+      guarded('i'),
+      { name: 'raw', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 'n', '(I)I'] }, IRETURN_] },
+    ], cls);
+    twice(pair, 'gn', '(I)I', [[0], [5]]);
+    twice(pair, 'gi', '(I)I', [[0], [5], [-4]]);
+    expect(twice(pair, 'raw', '(I)I', [[0]])[0]).toEqual({ kind: 'throw', cls: 'java/lang/IllegalStateException', message: 'from a native', pc: 2 });
+  });
+
+  it('natives returning each kind, and a synchronized native', () => {
+    const cls = callName('NatRet');
+    const values: Record<Kind, JValue> = { I: -5, J: LONG_MIN + 3n, F: Math.fround(1.5), D: -0, L: null };
+    for (const jvm of [tsJvm, nJvm]) {
+      const entries: Record<string, (ctx: unknown, ...a: JValue[]) => JValue> = {};
+      for (const k of ['I', 'J', 'F', 'D', 'L'] as const) entries[`${cls}.r${k}(I)${descOf(k)}`] = () => values[k];
+      entries[`${cls}.sy(J)J`] = (_c, v) => (v as bigint) + 1n;
+      jvm.natives.register(entries);
+    }
+    const methods: AsmMethod[] = [{ name: 'sy', desc: '(J)J', access: 0x0009 | ACC_SYNC }, { name: 'tsy', desc: '(J)J', maxLocals: 2, maxStack: 4, code: [LLOAD, 0, INVOKESTATIC, { c: ['method', cls, 'sy', '(J)J'] }, LRETURN] }];
+    for (const k of ['I', 'J', 'F', 'D', 'L'] as const) {
+      methods.push({ name: `r${k}`, desc: `(I)${descOf(k)}`, access: 0x0009 });
+      methods.push({ name: `t${k}`, desc: `()${descOf(k)}`, maxLocals: 1, maxStack: 3, code: [ICONST_1, INVOKESTATIC, { c: ['method', cls, `r${k}`, `(I)${descOf(k)}`] }, RETURNS[k]] });
+    }
+    const pair = defineBoth(methods, cls);
+    for (const k of ['I', 'J', 'F', 'D', 'L'] as const) twice(pair, `t${k}`, `()${descOf(k)}`);
+    twice(pair, 'tsy', '(J)J', [[1n], [LONG_MIN]]);
+    // a long past 64 bits from a native: the driver takes it to 64 bits, as a slot holds it (the TypeScript
+    // interpreter hands the native's bigint on as it is)
+    for (const slice of [undefined, 1]) expect(runNative(pair.nat.methods.get('tsy(J)J')!, [LONG_MAX], 1e9, slice)).toMatchObject({ kind: 'value', value: LONG_MIN });
+  });
+
+  it('monitorenter and monitorexit: balanced, on null, and an exit without an enter', () => {
+    const pair = defineBoth([
+      { name: 'bal', desc: '(Ljava/lang/Object;)I', maxLocals: 1, maxStack: 2, code: [ALOAD, 0, MONITORENTER, ALOAD, 0, MONITORENTER, ALOAD, 0, MONITOREXIT, ALOAD, 0, MONITOREXIT, ICONST_1, IRETURN_] },
+      { name: 'nul', desc: '()I', maxLocals: 1, maxStack: 2, code: [NOP, ACONST_NULL, MONITORENTER, ICONST_1, IRETURN_] },
+      { name: 'nulx', desc: '()I', maxLocals: 1, maxStack: 2, code: [ACONST_NULL, MONITOREXIT, ICONST_1, IRETURN_] },
+      { name: 'unowned', desc: '(Ljava/lang/Object;)I', maxLocals: 1, maxStack: 2, code: [NOP, ALOAD, 0, MONITOREXIT, ICONST_1, IRETURN_] },
+    ], callName('Mon'));
+    twice(pair, 'bal', '(Ljava/lang/Object;)I', [[objA]]);
+    expect(twice(pair, 'nul', '()I')[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 2 });
+    expect(twice(pair, 'nulx', '()I')[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 1 });
+    expect(twice(pair, 'unowned', '(Ljava/lang/Object;)I', [[objB]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IllegalMonitorStateException', pc: 3 });
+  });
+
+  it('a static call to a class not yet initialised runs its initialiser once; an initialiser that throws', () => {
+    const ok = callName('Init'), bad = callName('Bad');
+    defineBoth([
+      { name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, maxStack: 2, code: [GETSTATIC, { c: ['field', ok, 'n', 'I'] }, ICONST_1, IADD, PUTSTATIC, { c: ['field', ok, 'n', 'I'] }, RETURN] },
+      { name: 'get', desc: '()I', maxLocals: 0, maxStack: 1, code: [GETSTATIC, { c: ['field', ok, 'n', 'I'] }, IRETURN_] },
+    ], ok, [['n', 'I']]);
+    defineBoth([
+      { name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, maxStack: 2, code: throwNew('java/lang/IllegalStateException') },
+      { name: 'get', desc: '()I', maxLocals: 0, maxStack: 1, code: [ICONST_1, IRETURN_] },
+    ], bad);
+    const pair = defineBoth([
+      { name: 'ok', desc: '()I', maxLocals: 0, maxStack: 2, code: [INVOKESTATIC, { c: ['method', ok, 'get', '()I'] }, INVOKESTATIC, { c: ['method', ok, 'get', '()I'] }, IADD, IRETURN_] },
+      { name: 'bad', desc: '()I', maxLocals: 0, maxStack: 2, code: [NOP, INVOKESTATIC, { c: ['method', bad, 'get', '()I'] }, IRETURN_] },
+    ], callName('Calls'));
+    expect(twice(pair, 'ok', '()I')).toEqual([{ kind: 'value', value: 2 }, { kind: 'value', value: 2 }]);
+    const [first, second] = twice(pair, 'bad', '()I');
+    expect(first).toMatchObject({ kind: 'throw', cls: 'java/lang/ExceptionInInitializerError', pc: 1 });
+    expect(second).toMatchObject({ kind: 'throw', cls: 'java/lang/NoClassDefFoundError', pc: 1 });
+  });
+
+  it('the invoke instructions are rewritten to their quick forms', () => {
+    const cls = callName('Q');
+    const iface = callName('QI');
+    defineBoth([{ name: 'm', desc: '()I', access: ACC_PUBLIC | ACC_ABSTRACT_ }], iface, [], undefined, { access: ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT_ });
+    const impl = callName('QC');
+    defineBoth([initMethod, { name: 'm', desc: '()I', access: ACC_PUBLIC, maxLocals: 1, code: [BIPUSH, 6, IRETURN_] }], impl, [], undefined, { interfaces: [iface] });
+    const code: Code = [
+      INVOKESTATIC, { c: ['method', cls, 'one', '()I'] },
+      ...make(impl), INVOKEVIRTUAL, { c: ['method', impl, 'm', '()I'] }, IADD,
+      ...make(impl), INVOKEINTERFACE, { c: ['imethod', iface, 'm', '()I'] }, 1, 0, IADD, IRETURN_,
+    ];
+    const pair = defineBoth([
+      { name: 'one', desc: '()I', maxLocals: 0, maxStack: 1, code: [ICONST_1, IRETURN_] },
+      { name: 't', desc: '()I', maxLocals: 0, maxStack: 4, code },
+    ], cls);
+    // invokestatic at 0, new at 3, dup at 6, invokespecial at 7, invokevirtual at 10, new 14, invokespecial 18, invokeinterface 21
+    expect(quickensInBothModes(pair, 't', '()I', [[], []], [0, 7, 10, 18, 21])[0]).toEqual({ kind: 'value', value: 13 });
+    const m = pair.nat.methods.get('t()I')!;
+    expect([0, 10, 21].map((pc) => blockWord(m, pc).word)).toEqual([QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, QUICK_INVOKEINTERFACE]);
+    expect(blockWord(m, 7).word).toBe(QUICK_INVOKESPECIAL);
+  });
+
+  it('the C selection equals tables.ts over every pair of these classes and methods', () => {
+    let pairs = 0;
+    const wrong: string[] = [];
+    const classes = callClassNames.map((n) => nJvm.loader.loadBoot(n)!).filter((c) => c.classId !== 0);
+    for (const rc of classes) {
+      if (rc.isInterface) continue;
+      for (const mc of classes) {
+        for (const m of mc.methods.values()) {
+          if (m.id === 0 || m.isStatic) continue;
+          pairs++;
+          const v = native.select(rc.classId, m.id, false), vt = recordSelectVirtual(rc.classId, m.id);
+          const i = native.select(rc.classId, m.id, true), it = recordSelectInterface(rc.classId, m.id);
+          if (v !== vt || i !== it) wrong.push(`${rc.name} ${m.nativeKey}: C ${v}/${i}, tables.ts ${vt}/${it}`);
+        }
+      }
+    }
+    expect(pairs).toBeGreaterThan(100);
+    expect(wrong.slice(0, 8)).toEqual([]);
+  });
+
+  it('assignability ends, false, on array classes whose components lead round in a cycle', () => {
+    const a = nJvm.loader.arrayOf(nJvm.loader.loadBoot('java/lang/String')!);
+    const b = nJvm.loader.arrayOf(nJvm.loader.loadBoot('java/lang/Thread')!);
+    const ra = classRecordAt(a.classId), rb = classRecordAt(b.classId);
+    const saved = [U32[(ra + CLASS_COMPONENT) >>> 2]!, U32[(rb + CLASS_COMPONENT) >>> 2]!];
+    try {
+      U32[(ra + CLASS_COMPONENT) >>> 2] = a.classId;
+      U32[(rb + CLASS_COMPONENT) >>> 2] = b.classId;
+      expect(native.assignable(a.classId, b.classId)).toBe(false);
+    } finally {
+      U32[(ra + CLASS_COMPONENT) >>> 2] = saved[0]!;
+      U32[(rb + CLASS_COMPONENT) >>> 2] = saved[1]!;
+    }
+    expect(native.assignable(a.classId, b.classId)).toBe(false);
+    expect(native.assignable(a.classId, nJvm.loader.arrayOf(nJvm.loader.loadBoot('java/lang/Object')!).classId)).toBe(true);
+  });
+});
+
+describe('call shapes', () => {
+  /** A loop of 9,000 calls of `callee`, each result popped, then 100 constants pushed and popped; answers the count. */
+  function churnCalls(callee: Const): Code {
+    return lasm([
+      ICONST_0, ISTORE, 0,
+      { at: 'top' }, ILOAD, 0, SIPUSH, ...be2(9000), { jump: IF_ICMPGE, to: 'end' },
+      INVOKESTATIC, { c: callee }, POP,
+      ...Array<number>(100).fill(ICONST_0), ...Array<number>(100).fill(POP),
+      IINC, 0, 1, { jump: GOTO, to: 'top' },
+      { at: 'end' }, ILOAD, 0, IRETURN_,
+    ]).code;
+  }
+
+  it('a return of another kind than its method\'s descriptor\'s is accepted and fails when it runs: VerifyError at the return, caught in the caller, no slot gained', () => {
+    const cls = callName('BadRet');
+    // for (i = 0; i < 10000; i++) { try { bad(); } catch (VerifyError e) {} } return i
+    const c = lasm([
+      ICONST_0, ISTORE, 0,
+      { at: 'top' }, ILOAD, 0, SIPUSH, ...be2(10_000), { jump: IF_ICMPGE, to: 'end' },
+      { at: 's' }, INVOKESTATIC, { c: ['method', cls, 'bad', '()I'] }, POP, { at: 'e' }, { jump: GOTO, to: 'next' },
+      { at: 'h' }, POP,
+      { at: 'next' }, IINC, 0, 1, { jump: GOTO, to: 'top' },
+      { at: 'end' }, ILOAD, 0, IRETURN_,
+    ]);
+    const pair = defineBoth([
+      // bad()I { lconst_0; lreturn }
+      { name: 'bad', desc: '()I', maxLocals: 0, maxStack: 2, code: [LCONST_0, LRETURN] },
+      { name: 'churn', desc: '()I', maxLocals: 1, maxStack: 101, code: churnCalls(['method', cls, 'bad', '()I']) },
+      { name: 'catcher', desc: '()I', maxLocals: 1, maxStack: 2, code: c.code, handlers: [[c.at('s'), c.at('e'), c.at('h'), 'java/lang/VerifyError']] },
+      // the frames below: a long the calls must leave alone
+      { name: 'outer', desc: '(J)J', maxLocals: 2, maxStack: 4, code: [INVOKESTATIC, { c: ['method', cls, 'catcher', '()I'] }, I2L_, LLOAD, 0, LADD, LRETURN] },
+    ], cls);
+    const bad = pair.nat.methods.get('bad()I')!;
+    expect(codeFor(bad)).not.toBe(0);
+    expect(codeRejection(bad)).toBeUndefined();
+    const message = `${cls.replace(/\//g, '.')}.bad()I returns the wrong kind: lreturn, where its descriptor returns by ireturn`;
+    const before = nativeRecord(nThread).depth;
+    for (const slice of [undefined, 1, 7]) {
+      // uncaught, it passes out of the entry method at its call
+      expect(runNative(pair.nat.methods.get('churn()I')!, [], 1e9, slice)).toEqual({ kind: 'throw', cls: 'java/lang/VerifyError', message, pc: 11 });
+      expect(nativeRecord(nThread).depth).toBe(before);
+      // thrown at the return itself, every time; caught by the caller, whose stack is as it was
+      let atReturn = 0;
+      let worst = -Infinity;
+      const o = executeMethodNative(nJvm, native, pair.nat.methods.get('outer(J)J')!, [1n << 40n], {
+        thread: nThread,
+        ...(slice === undefined ? {} : { slice }),
+        observe: (exit) => {
+          const rec = nativeRecord(nThread);
+          const top = nativeFrame(nThread, rec.depth - 1);
+          worst = Math.max(worst, rec.sp - top.end);
+          if (exit === EXIT_THROW_NEW && top.method === bad.id && top.pc === 1) atReturn++;
+        },
+      });
+      expect(o).toMatchObject({ exit: EXIT_RETURNED, value: (1n << 40n) + 10_000n });
+      expect(atReturn).toBe(10_000);
+      expect(worst).toBeLessThanOrEqual(0);
+      expect(nativeRecord(nThread).depth).toBe(before);
+    }
+  });
+
+  it('a return of the wrong kind on a path not taken: the method runs and returns its value, in both modes', () => {
+    const pair = defineBoth([
+      // ok(I)I { if (i != 0) { lconst_0; lreturn } return 5 }
+      { name: 'ok', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, IFEQ, ...be2(5), LCONST_0, LRETURN, BIPUSH, 5, IRETURN_] },
+      // ref(I)Ljava/lang/Object; { if (i != 0) return; return null }
+      { name: 'ref', desc: '(I)Ljava/lang/Object;', maxLocals: 1, maxStack: 1, code: [ILOAD, 0, IFEQ, ...be2(4), RETURN, ACONST_NULL, ARETURN] },
+    ], callName('NotTaken'));
+    expect(sameInBothModes(pair, 'ok', '(I)I', [[0]])).toEqual([{ kind: 'value', value: 5 }]);
+    expect(sameInBothModes(pair, 'ref', '(I)Ljava/lang/Object;', [[0]])).toEqual([{ kind: 'value', value: null }]);
+    expect(runNative(pair.nat.methods.get('ok(I)I')!, [1])).toMatchObject({ kind: 'throw', cls: 'java/lang/VerifyError', pc: 6 });
+  });
+
+  it('no room for a called method\'s code in the block is a collection and one more try, then OutOfMemoryError at the call, not an error of the driver', () => {
+    const cls = callName('NoRoom');
+    const pair = defineBoth([
+      { name: 'callee', desc: '()I', maxLocals: 0, maxStack: 1, code: [BIPUSH, 9, IRETURN_] },
+      { name: 'caller', desc: '()I', maxLocals: 0, maxStack: 1, code: [NOP, INVOKESTATIC, { c: ['method', cls, 'callee', '()I'] }, IRETURN_] },
+    ], cls);
+    const caller = pair.nat.methods.get('caller()I')!;
+    nJvm.loader.loadBoot('java/lang/OutOfMemoryError');
+    codeFor(caller);
+    // no room twice: before the collection and after it
+    failTableAllocation(1, 2);
+    try {
+      expect(runNative(caller, [])).toMatchObject({ kind: 'throw', cls: 'java/lang/OutOfMemoryError', pc: 1 });
+    } finally {
+      failTableAllocation(undefined);
+    }
+    // no room once: the collection makes room, and the call runs
+    const once = callName('NoRoomOnce');
+    const again = defineBoth([
+      { name: 'callee', desc: '()I', maxLocals: 0, maxStack: 1, code: [BIPUSH, 7, IRETURN_] },
+      { name: 'caller', desc: '()I', maxLocals: 0, maxStack: 1, code: [NOP, INVOKESTATIC, { c: ['method', once, 'callee', '()I'] }, IRETURN_] },
+    ], once);
+    const caller2 = again.nat.methods.get('caller()I')!;
+    codeFor(caller2);
+    failTableAllocation(1);
+    try {
+      expect(runNative(caller2, [])).toMatchObject({ kind: 'value', value: 7 });
+    } finally {
+      failTableAllocation(undefined);
+    }
+    // with room, the same call runs
+    expect(runNative(caller, [])).toMatchObject({ kind: 'value', value: 9 });
+  });
+
+  it('a return leaves its caller\'s sp by the call site\'s result, whatever slots a forged return instruction moved', () => {
+    const cls = callName('Forged');
+    const pair = defineBoth([
+      { name: 'good', desc: '()I', maxLocals: 0, maxStack: 2, code: [ICONST_0 + 5, IRETURN_] },
+      { name: 'churn', desc: '()I', maxLocals: 1, maxStack: 101, code: churnCalls(['method', cls, 'good', '()I']) },
+      // the frames below the churn's: a canary the forged returns must leave alone
+      { name: 'outer', desc: '(J)J', maxLocals: 2, maxStack: 4, code: [INVOKESTATIC, { c: ['method', cls, 'churn', '()I'] }, I2L_, LLOAD, 0, LADD, LRETURN] },
+    ], cls);
+    const outer = pair.nat.methods.get('outer(J)J')!;
+    // a first run writes the code and quickens the calls
+    expect(runNative(outer, [1n << 40n])).toMatchObject({ kind: 'value', value: (1n << 40n) + 9000n });
+    // good's ireturn (one slot) forged into lreturn (two): the C loop's caller would gain a slot at every call
+    const good = pair.nat.methods.get('good()I')!;
+    const words = new Uint32Array(native.memory.buffer);
+    const at = (codeFor(good) >>> 2) + 1;
+    expect(words[at]).toBe(IRETURN_);
+    words[at] = LRETURN;
+    try {
+      const before = nativeRecord(nThread).depth;
+      for (const slice of [1, 3, 1_000_000]) {
+        // at every exit the running frame's sp is inside its frame
+        let worst = 0;
+        const o = executeMethodNative(nJvm, native, outer, [1n << 40n], {
+          thread: nThread,
+          slice,
+          observe: () => {
+            const rec = nativeRecord(nThread);
+            const top = nativeFrame(nThread, rec.depth - 1);
+            worst = Math.max(worst, rec.sp - top.end);
+          },
+        });
+        expect(o).toMatchObject({ exit: EXIT_RETURNED, value: (1n << 40n) + 9000n });
+        expect(worst).toBeLessThanOrEqual(0);
+        expect(nativeRecord(nThread).depth).toBe(before);
+      }
+    } finally {
+      words[at] = IRETURN_;
+    }
+  });
+
+  it('receivers of an unrelated class: a selected method of the call site\'s shape runs as TypeScript runs it; one of another shape, or none, is VerifyError', () => {
+    const s = callName('S'), same = callName('Same'), other = callName('Other'), short = callName('Short');
+    defineBoth([initMethod, { name: 'f', desc: '()I', access: ACC_PUBLIC, maxLocals: 1, code: [BIPUSH, 7, IRETURN_] }], s);
+    // each class's first method of its own takes the same vtable place as S.f
+    defineBoth([initMethod, { name: 'h', desc: '()I', access: ACC_PUBLIC, maxLocals: 1, code: [BIPUSH, 11, IRETURN_] }], same);
+    defineBoth([initMethod, { name: 'h', desc: '()J', access: ACC_PUBLIC, maxLocals: 1, maxStack: 2, code: [LCONST_1, LRETURN] }], other);
+    defineBoth([initMethod], short);
+    const confused = (cls: string): AsmMethod => ({ name: `on${cls.slice(cls.lastIndexOf('/') + 1)}`, desc: '()I', maxLocals: 0, maxStack: 2, code: [...make(cls), INVOKEVIRTUAL, { c: ['method', s, 'f', '()I'] }, IRETURN_] });
+    const pair = defineBoth([confused(s), confused(same), confused(other), confused(short)], callName('Conf'));
+    const name = (cls: string): string => `on${cls.slice(cls.lastIndexOf('/') + 1)}`;
+    expect(twice(pair, name(s), '()I')[0]).toEqual({ kind: 'value', value: 7 });
+    expect(twice(pair, name(same), '()I')[0]).toEqual({ kind: 'value', value: 11 });
+    // TypeScript runs these too, on stacks a verifier would have refused: only the native runs are compared
+    for (const cls of [other, short]) {
+      const m = pair.nat.methods.get(`${name(cls)}()I`)!;
+      for (const slice of [undefined, 1]) for (let k = 0; k < 2; k++) expect(runNative(m, [], 1e9, slice)).toMatchObject({ kind: 'throw', cls: 'java/lang/VerifyError', pc: 7 });
+    }
+  });
+
+  it('a selected method whose record has another shape is VerifyError, by invokevirtual and by invokeinterface', () => {
+    const i = callName('I'), b = callName('B'), d = callName('D');
+    defineBoth([{ name: 'm', desc: '(I)I', access: ACC_PUBLIC | ACC_ABSTRACT_ }], i, [], undefined, { access: ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT_ });
+    defineBoth([initMethod, { name: 'm', desc: '(I)I', access: ACC_PUBLIC, maxLocals: 2, maxStack: 2, code: [ILOAD, 1, ICONST_1, IADD, IRETURN_] }], b, [], undefined, { interfaces: [i] });
+    const dm = defineBoth([{ ...initMethod, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', b, '<init>', '()V'] }, RETURN] },
+      { name: 'm', desc: '(I)I', access: ACC_PUBLIC, maxLocals: 2, maxStack: 2, code: [ILOAD, 1, ICONST_1 + 1, IADD, IRETURN_] }], d, [], b).nat.methods.get('m(I)I')!;
+    const pair = defineBoth([
+      { name: 'v', desc: '(I)I', maxLocals: 1, maxStack: 3, code: [...make(d), ILOAD, 0, INVOKEVIRTUAL, { c: ['method', b, 'm', '(I)I'] }, IRETURN_] },
+      { name: 'i', desc: '(I)I', maxLocals: 1, maxStack: 3, code: [...make(d), ILOAD, 0, INVOKEINTERFACE, { c: ['imethod', i, 'm', '(I)I'] }, 2, 0, IRETURN_] },
+    ], callName('Shape'));
+    expect(twice(pair, 'v', '(I)I', [[5]])[0]).toEqual({ kind: 'value', value: 7 });
+    expect(twice(pair, 'i', '(I)I', [[5]])[0]).toEqual({ kind: 'value', value: 7 });
+    const words = new Uint32Array(native.memory.buffer);
+    // D.m's record says it leaves two slots
+    const shapeAt = (methodRecordAt(dm.id) + METHOD_SHAPE) >>> 2;
+    const shape = words[shapeAt]!;
+    expect(shape).toBe(2 | (1 << 16));
+    words[shapeAt] = 2 | (2 << 16);
+    try {
+      for (const n of ['v', 'i']) {
+        for (const slice of [undefined, 1]) expect(runNative(pair.nat.methods.get(`${n}(I)I`)!, [5], 1e9, slice)).toMatchObject({ kind: 'throw', cls: 'java/lang/VerifyError', pc: 9 });
+      }
+    } finally {
+      words[shapeAt] = shape;
+    }
+    expect(runNative(pair.nat.methods.get('v(I)I')!, [5])).toMatchObject({ kind: 'value', value: 7 });
+  });
+
+  it('invokevirtual of a default method an interface gives a class, and of an Object method on an array', () => {
+    const dI = callName('DI'), e = callName('E'), f = callName('F');
+    defineBoth([{ name: 'd', desc: '(I)I', access: ACC_PUBLIC, maxLocals: 2, maxStack: 2, code: [ILOAD, 1, BIPUSH, 20, IADD, IRETURN_] }], dI, [], undefined, { access: ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT_ });
+    defineBoth([initMethod], e, [], undefined, { interfaces: [dI] });
+    defineBoth([{ ...initMethod, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', e, '<init>', '()V'] }, RETURN] },
+      { name: 'd', desc: '(I)I', access: ACC_PUBLIC, maxLocals: 2, maxStack: 2, code: [ILOAD, 1, BIPUSH, 30, IADD, IRETURN_] }], f, [], e);
+    const pair = defineBoth([
+      { name: 'onE', desc: '(I)I', maxLocals: 1, maxStack: 3, code: [...make(e), ILOAD, 0, INVOKEVIRTUAL, { c: ['method', e, 'd', '(I)I'] }, IRETURN_] },
+      { name: 'onF', desc: '(I)I', maxLocals: 1, maxStack: 3, code: [...make(f), ILOAD, 0, INVOKEVIRTUAL, { c: ['method', e, 'd', '(I)I'] }, IRETURN_] },
+      { name: 'arr', desc: '()I', maxLocals: 1, maxStack: 3, code: [ICONST_0 + 3, NEWARRAY, 10, DUP, INVOKEVIRTUAL, { c: ['method', 'java/lang/Object', 'equals', '(Ljava/lang/Object;)Z'] }, IRETURN_] },
+      { name: 'arrs', desc: '()I', maxLocals: 1, maxStack: 4, code: [ICONST_0 + 3, NEWARRAY, 10, ICONST_0 + 3, NEWARRAY, 10, INVOKEVIRTUAL, { c: ['method', 'java/lang/Object', 'equals', '(Ljava/lang/Object;)Z'] }, IRETURN_] },
+    ], callName('Def'));
+    expect(twice(pair, 'onE', '(I)I', [[1]])[0]).toEqual({ kind: 'value', value: 21 });
+    expect(twice(pair, 'onF', '(I)I', [[1]])[0]).toEqual({ kind: 'value', value: 31 });
+    expect(twice(pair, 'arr', '()I')[0]).toEqual({ kind: 'value', value: 1 });
+    expect(twice(pair, 'arrs', '()I')[0]).toEqual({ kind: 'value', value: 0 });
+  });
+
+  it('a continuation that throws in the middle of an unwind: the new exception goes on to the caller', () => {
+    const cls = callName('KThrow');
+    for (const jvm of [tsJvm, nJvm]) {
+      jvm.natives.register({
+        [`${cls}.k()I`]: (ctx) => new Invoke(ctx.method.cls.methods.get('s()I')!, [], (v) => v, () => ctx.jvm.throwNew('java/lang/IllegalArgumentException', 'from the continuation')),
+      });
+    }
+    const caught = lasm([{ at: 's' }, NOP, INVOKESTATIC, { c: ['method', cls, 'mid', '()I'] }, { at: 'e' }, IRETURN_, { at: 'h' }, POP, BIPUSH, 55, IRETURN_]);
+    const pair = defineBoth([
+      { name: 's', desc: '()I', access: 0x0009 | ACC_SYNC, maxLocals: 1, maxStack: 3, code: throwNew('java/lang/IllegalStateException') },
+      { name: 'k', desc: '()I', access: 0x0009 },
+      // between the native and its caller: a frame the unwind passes through
+      { name: 'mid', desc: '()I', maxLocals: 0, maxStack: 2, code: [NOP, NOP, INVOKESTATIC, { c: ['method', cls, 'k', '()I'] }, ICONST_1, IADD, IRETURN_] },
+      { name: 'caught', desc: '()I', maxLocals: 1, maxStack: 2, code: caught.code, handlers: [[caught.at('s'), caught.at('e'), caught.at('h'), 'java/lang/IllegalArgumentException']] },
+      { name: 'uncaught', desc: '()I', maxLocals: 1, maxStack: 2, code: [NOP, INVOKESTATIC, { c: ['method', cls, 'mid', '()I'] }, IRETURN_] },
+    ], cls);
+    expect(twice(pair, 'caught', '()I')[0]).toEqual({ kind: 'value', value: 55 });
+    expect(twice(pair, 'uncaught', '()I')[0]).toEqual({ kind: 'throw', cls: 'java/lang/IllegalArgumentException', message: 'from the continuation', pc: 1 });
+  });
+
+  it('an invokestatic waiting for its class, met by the thread that initialises it, calls the method without waiting', () => {
+    const w = callName('W');
+    const c = defineBoth([
+      { name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, maxStack: 0, code: [RETURN] },
+      { name: 'get', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, BIPUSH, 3, IADD, IRETURN_] },
+    ], w).nat;
+    const pair = defineBoth([{ name: 'cw', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, INVOKESTATIC, { c: ['method', w, 'get', '(I)I'] }, IRETURN_] }], callName('CW'));
+    expect(c.state).not.toBe('initialized');
+    const was = c.state;
+    let forced = 0;
+    // the exit for the class's initialisation, met while `nThread` is the class's initialising thread (as when its
+    // static initialiser calls code that calls the class's methods)
+    const o = executeMethodNative(nJvm, native, pair.nat.methods.get('cw(I)I')!, [4], {
+      thread: nThread,
+      observe: (exit) => {
+        if (exit !== EXIT_INIT_CLASS || forced++ > 0) return;
+        c.state = 'initializing';
+        c.initThread = nThread;
+      },
+    });
+    c.state = was;
+    c.initThread = null;
+    expect(forced).toBe(1);
+    expect(o).toMatchObject({ exit: EXIT_RETURNED, value: 7 });
+    // and once the class is free, the call initialises it and is quickened as usual
+    twice(pair, 'cw', '(I)I', [[4]]);
+    expect(c.state).toBe('initialized');
+  });
+});
+
+// --- monitors on the C loop ----------------------------------------------------------------------------------------
+
+/** The kinds of exit a run of `m` in C makes (executeMethodNative's observe), on the reused native thread. */
+function exitsOf(m: JMethod, args: readonly JValue[]): number[] {
+  const exits: number[] = [];
+  const o = executeMethodNative(nJvm, native, m, args, { thread: nThread, observe: (e) => exits.push(e) });
+  if (o.exit === 'rejected') throw new Error(`the code check rejected ${m.nativeKey}`);
+  return exits;
+}
+
+/** The exits of `exits` other than the run's last (the entry frame's return or throw, always TypeScript's). */
+const midRun = (exits: readonly number[]): number[] => exits.slice(0, -1);
+
+describe('monitors on the C loop', () => {
+  const IFNE = 0x9a, IFLE = 0x9e;
+  const OBJECT_WAIT: Const = ['method', 'java/lang/Object', 'wait', '()V'];
+  const OBJECT_NOTIFY: Const = ['method', 'java/lang/Object', 'notify', '()V'];
+
+  it('monitorenter and monitorexit, nested and recursive, run in C with no exit, the monitor free after', () => {
+    const pair = defineBoth([
+      { name: 'rec', desc: '(Ljava/lang/Object;Ljava/lang/Object;)I', maxLocals: 2, maxStack: 2, code: [
+        ALOAD, 0, MONITORENTER, ALOAD, 0, MONITORENTER, ALOAD, 1, MONITORENTER, ALOAD, 0, MONITORENTER,
+        ALOAD, 0, MONITOREXIT, ALOAD, 1, MONITOREXIT, ALOAD, 0, MONITOREXIT, ALOAD, 0, MONITOREXIT, ICONST_1, IRETURN_,
+      ] },
+    ], callName('MonRec'));
+    twice(pair, 'rec', '(Ljava/lang/Object;Ljava/lang/Object;)I', [[objA, objB]]);
+    const m = pair.nat.methods.get('rec(Ljava/lang/Object;Ljava/lang/Object;)I')!;
+    expect(midRun(exitsOf(m, [objA, objB]))).toEqual([]);
+    for (const jvm of [tsJvm, nJvm]) {
+      const other = new JThread(nextId++, null);
+      for (const o of [objA, objB]) {
+        expect(jvm.threads.monitorEnter(other, o)).toBe(true);
+        expect(monitorOf(o)).toMatchObject({ owner: other, count: 1 });
+        jvm.threads.monitorExit(other, o);
+      }
+    }
+  });
+
+  it('a monitorexit of a monitor another thread holds is IllegalMonitorStateException in both modes, that thread still its owner', () => {
+    const pair = defineBoth([
+      { name: 'x', desc: '(Ljava/lang/Object;)I', maxLocals: 1, maxStack: 2, code: [NOP, ALOAD, 0, MONITOREXIT, ICONST_1, IRETURN_] },
+      { name: 'ex', desc: '(Ljava/lang/Object;)I', maxLocals: 1, maxStack: 2, code: [ALOAD, 0, MONITORENTER, ALOAD, 0, MONITOREXIT, ALOAD, 0, MONITOREXIT, ICONST_1, IRETURN_] },
+    ], callName('MonOther'));
+    const other = new JThread(nextId++, null);
+    expect(tsJvm.threads.monitorEnter(other, objB)).toBe(true);
+    try {
+      expect(twice(pair, 'x', '(Ljava/lang/Object;)I', [[objB]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IllegalMonitorStateException', pc: 3 });
+      expect(monitorOf(objB)).toMatchObject({ owner: other, count: 1 });
+    } finally {
+      tsJvm.threads.monitorExit(other, objB);
+    }
+    // one exit too many, of a monitor the thread took in C
+    expect(twice(pair, 'ex', '(Ljava/lang/Object;)I', [[objA]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IllegalMonitorStateException', pc: 8 });
+    expect(monitorOf(objA)?.owner ?? null).toBeNull();
+  });
+
+  it('synchronized methods that return, throw, are unwound through and are static are entered and left in C, the lock given back once', () => {
+    const cls = callName('SyncC');
+    const catchAll = (body: LItem[], after: LItem[]): { code: Code; handlers: [number, number, number, null][] } => {
+      const l = lasm([{ at: 's' }, ...body, { at: 'e' }, ...after]);
+      return { code: l.code, handlers: [[l.at('s'), l.at('e'), l.at('h'), null]] };
+    };
+    const callerCatch = catchAll([ALOAD, 0, INVOKESTATIC, { c: ['method', cls, 'sthrow', '(Ljava/lang/Throwable;)I'] }, IRETURN_], [{ at: 'h' }, POP, BIPUSH, -1, IRETURN_]);
+    const deep = catchAll([ALOAD, 0, INVOKESTATIC, { c: ['method', cls, 'mid', '(Ljava/lang/Throwable;)I'] }, IRETURN_], [{ at: 'h' }, POP, BIPUSH, -2, IRETURN_]);
+    const pair = defineBoth([
+      initMethod,
+      { name: 'sv', desc: '(I)I', access: ACC_PUBLIC | ACC_SYNC, maxLocals: 2, maxStack: 2, code: [ILOAD, 1, ICONST_1, IADD, IRETURN_] },
+      { name: 'ss', desc: '(I)I', access: 0x0009 | ACC_SYNC, maxLocals: 1, maxStack: 2, code: [ILOAD, 0, ICONST_1, ISUB, IRETURN_] },
+      { name: 'sthrow', desc: '(Ljava/lang/Throwable;)I', access: 0x0009 | ACC_SYNC, maxLocals: 1, maxStack: 1, code: [ALOAD, 0, ATHROW] },
+      { name: 'mid', desc: '(Ljava/lang/Throwable;)I', maxLocals: 1, maxStack: 1, code: [ALOAD, 0, INVOKESTATIC, { c: ['method', cls, 'sthrow', '(Ljava/lang/Throwable;)I'] }, IRETURN_] },
+      { name: 'callerCatch', desc: '(Ljava/lang/Throwable;)I', maxLocals: 1, maxStack: 2, code: callerCatch.code, handlers: callerCatch.handlers },
+      { name: 'deep', desc: '(Ljava/lang/Throwable;)I', maxLocals: 1, maxStack: 2, code: deep.code, handlers: deep.handlers },
+      { name: 'viaStatic', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 'ss', '(I)I'] }, INVOKESTATIC, { c: ['method', cls, 'ss', '(I)I'] }, IRETURN_] },
+      // its receiver an object of its own virtual machine's class, kept in a static field (its monitor made by its first call)
+      { name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, maxStack: 2, code: [...make(cls), PUTSTATIC, { c: ['field', cls, 'inst', `L${cls};`] }, RETURN] },
+      { name: 'viaInstance', desc: '(I)I', maxLocals: 1, maxStack: 3, code: [GETSTATIC, { c: ['field', cls, 'inst', `L${cls};`] }, ILOAD, 0, INVOKEVIRTUAL, { c: ['method', cls, 'sv', '(I)I'] }, IRETURN_] },
+    ], cls, [['inst', `L${cls};`]]);
+    const { keep, release } = keepAlive(tsJvm);
+    try {
+      const exc = keep(tsJvm.throwNew('java/lang/IllegalStateException', 'held').exception);
+      twice(pair, 'viaStatic', '(I)I', [[5], [INT_MIN]]);
+      twice(pair, 'viaInstance', '(I)I', [[7]]);
+      expect(twice(pair, 'callerCatch', '(Ljava/lang/Throwable;)I', [[exc]])[0]).toEqual({ kind: 'value', value: -1 });
+      expect(twice(pair, 'deep', '(Ljava/lang/Throwable;)I', [[exc]])[0]).toEqual({ kind: 'value', value: -2 });
+      // once warm, none of them leaves the loop before its own end
+      for (const [name, desc, args] of [['viaStatic', '(I)I', [5]], ['viaInstance', '(I)I', [7]], ['callerCatch', '(Ljava/lang/Throwable;)I', [exc]], ['deep', '(Ljava/lang/Throwable;)I', [exc]]] as const) {
+        expect(midRun(exitsOf(pair.nat.methods.get(name + desc)!, args)), name).toEqual([]);
+      }
+      // each lock given back exactly once: another thread takes it at a count of 1
+      for (const [jvm, c] of [[tsJvm, pair.ts], [nJvm, pair.nat]] as const) {
+        const other = new JThread(nextId++, null);
+        const lock = jvm.mirror(c);
+        expect(jvm.threads.monitorEnter(other, lock)).toBe(true);
+        expect(monitorOf(lock)).toMatchObject({ owner: other, count: 1 });
+        jvm.threads.monitorExit(other, lock);
+      }
+    } finally {
+      release();
+    }
+  });
+
+  it('a monitor taken in C is the one the natives see: Thread.holdsLock inside a synchronized method and a monitorenter', () => {
+    const cls = callName('Holds');
+    const holds: Code = [LDC_W, { c: ['class', cls] }, INVOKESTATIC, { c: ['method', 'java/lang/Thread', 'holdsLock', '(Ljava/lang/Object;)Z'] }];
+    const pair = defineBoth([
+      { name: 'in', desc: '()I', access: 0x0009 | ACC_SYNC, maxLocals: 0, maxStack: 1, code: [...holds, IRETURN_] },
+      { name: 'out', desc: '()I', maxLocals: 0, maxStack: 1, code: [INVOKESTATIC, { c: ['method', cls, 'in', '()I'] }, POP, ...holds, IRETURN_] },
+      { name: 'block', desc: '(Ljava/lang/Object;)I', maxLocals: 1, maxStack: 2, code: [ALOAD, 0, MONITORENTER, ALOAD, 0, INVOKESTATIC, { c: ['method', 'java/lang/Thread', 'holdsLock', '(Ljava/lang/Object;)Z'] }, ALOAD, 0, MONITOREXIT, IRETURN_] },
+    ], cls);
+    expect(twice(pair, 'in', '()I')[0]).toEqual({ kind: 'value', value: 1 });
+    expect(twice(pair, 'out', '()I')[0]).toEqual({ kind: 'value', value: 0 });
+    expect(twice(pair, 'block', '(Ljava/lang/Object;)I', [[objA]])[0]).toEqual({ kind: 'value', value: 1 });
+  });
+
+  /** A class whose threads contend for a synchronized static method and for a monitor on an object in a static field, and wait and notify. */
+  function contention(cls: string): AsmMethod[] {
+    const n: Const = ['field', cls, 'n', 'I'];
+    const k: Const = ['field', cls, 'k', 'I'];
+    const lock: Const = ['field', cls, 'lock', OBJ];
+    const flag: Const = ['field', cls, 'flag', 'I'];
+    const value: Const = ['field', cls, 'value', 'I'];
+    const loop = lasm([
+      { at: 's' }, ILOAD, 0, { jump: IFLE, to: 'end' },
+      INVOKESTATIC, { c: ['method', cls, 'inc', '()V'] },
+      GETSTATIC, { c: lock }, MONITORENTER, GETSTATIC, { c: k }, ICONST_1, IADD, PUTSTATIC, { c: k }, GETSTATIC, { c: lock }, MONITOREXIT,
+      IINC, 0, -1, { jump: GOTO, to: 's' },
+      { at: 'end' }, RETURN,
+    ]);
+    const consumer = lasm([
+      GETSTATIC, { c: lock }, DUP, ASTORE, 0, MONITORENTER,
+      { at: 'w' }, GETSTATIC, { c: flag }, { jump: IFNE, to: 'got' }, GETSTATIC, { c: lock }, INVOKEVIRTUAL, { c: OBJECT_WAIT }, { jump: GOTO, to: 'w' },
+      { at: 'got' }, GETSTATIC, { c: value }, ISTORE, 1, ALOAD, 0, MONITOREXIT, ILOAD, 1, IRETURN_,
+    ]);
+    return [
+      { name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, maxStack: 2, code: [...make('java/lang/Object'), PUTSTATIC, { c: lock }, RETURN] },
+      { name: 'inc', desc: '()V', access: 0x0009 | ACC_SYNC, maxLocals: 0, maxStack: 2, code: [GETSTATIC, { c: n }, ICONST_1, IADD, PUTSTATIC, { c: n }, RETURN] },
+      { name: 'loop', desc: '(I)V', maxLocals: 1, maxStack: 2, code: loop.code },
+      { name: 'consumer', desc: '()I', maxLocals: 2, maxStack: 2, code: consumer.code },
+      { name: 'producer', desc: '()V', maxLocals: 1, maxStack: 2, code: [
+        GETSTATIC, { c: lock }, DUP, ASTORE, 0, MONITORENTER, BIPUSH, 42, PUTSTATIC, { c: value }, ICONST_1, PUTSTATIC, { c: flag },
+        GETSTATIC, { c: lock }, INVOKEVIRTUAL, { c: OBJECT_NOTIFY }, ALOAD, 0, MONITOREXIT, RETURN,
+      ] },
+      { name: 'get', desc: '()I', maxLocals: 0, maxStack: 2, code: [GETSTATIC, { c: n }, GETSTATIC, { c: k }, IADD, IRETURN_] },
+    ];
+  }
+
+  /** Counts the times `jvm`'s scheduler finds a monitor taken and blocks a thread on it, while `fn` runs. */
+  async function countingBlocks(jvm: Jvm, fn: () => Promise<void>): Promise<number> {
+    const sched = jvm.threads;
+    const enter = sched.monitorEnter;
+    let blocks = 0;
+    sched.monitorEnter = (t, o) => {
+      const r = enter.call(sched, t, o);
+      if (!r) blocks++;
+      return r;
+    };
+    try {
+      await fn();
+    } finally {
+      sched.monitorEnter = enter;
+    }
+    return blocks;
+  }
+
+  /** The value of `get()I` of `pair` in the mode of `jvm`. */
+  const getOf = (jvm: Jvm, pair: Pair): number =>
+    (jvm === tsJvm ? (runTs(pair.ts.methods.get('get()I')!, []) as { value: number }) : (runNative(pair.nat.methods.get('get()I')!, []) as { value: number })).value;
+
+  it('two threads contending for monitors and a synchronized method: the blocked thread resumes and no increment is lost, in both modes, at several slices', async () => {
+    const cls = callName('Contend');
+    const pair = defineBoth(contention(cls), cls, [['n', 'I'], ['k', 'I'], ['lock', OBJ], ['flag', 'I'], ['value', 'I']]);
+    for (const [jvm, c] of [[tsJvm, pair.ts], [nJvm, pair.nat]] as const) {
+      for (const slice of [3, 7, 50]) {
+        const before = getOf(jvm, pair);
+        const saved = jvm.threads.slice;
+        jvm.threads.slice = slice;
+        try {
+          const blocks = await countingBlocks(jvm, async () => {
+            const a = jvm.threads.spawn(null, c.methods.get('loop(I)V')!, [300]);
+            const b = jvm.threads.spawn(null, c.methods.get('loop(I)V')!, [300]);
+            expect(await jvm.threads.run()).toBe('idle');
+            expect([a.state, b.state, a.uncaught, b.uncaught]).toEqual(['terminated', 'terminated', null, null]);
+          });
+          expect(blocks, `slice ${slice}`).toBeGreaterThan(0);
+        } finally {
+          jvm.threads.slice = saved;
+        }
+        expect(getOf(jvm, pair) - before).toBe(1200);
+      }
+    }
+  });
+
+  it('a blocked thread is woken by a release in C: a slice that ends inside the monitor, then the holder leaves it', async () => {
+    const cls = callName('Wake');
+    const pair = defineBoth(contention(cls), cls, [['n', 'I'], ['k', 'I'], ['lock', OBJ], ['flag', 'I'], ['value', 'I']]);
+    for (const [jvm, c] of [[tsJvm, pair.ts], [nJvm, pair.nat]] as const) {
+      const saved = jvm.threads.slice;
+      // the first thread stops inside its first synchronized call, and the second blocks on the class's monitor
+      jvm.threads.slice = 6;
+      try {
+        const blocks = await countingBlocks(jvm, async () => {
+          const a = jvm.threads.spawn(null, c.methods.get('loop(I)V')!, [1]);
+          const b = jvm.threads.spawn(null, c.methods.get('loop(I)V')!, [1]);
+          expect(await jvm.threads.run()).toBe('idle');
+          expect([a.state, b.state]).toEqual(['terminated', 'terminated']);
+        });
+        expect(blocks).toBeGreaterThan(0);
+      } finally {
+        jvm.threads.slice = saved;
+      }
+    }
+  });
+
+  it('wait and notify across monitors taken and left in C: the consumer waits, the producer notifies and leaves, the consumer takes the value', async () => {
+    const cls = callName('WaitNotify');
+    const pair = defineBoth(contention(cls), cls, [['n', 'I'], ['k', 'I'], ['lock', OBJ], ['flag', 'I'], ['value', 'I']]);
+    for (const [jvm, c] of [[tsJvm, pair.ts], [nJvm, pair.nat]] as const) {
+      const consumer = jvm.threads.spawn(null, c.methods.get('consumer()I')!, []);
+      const producer = jvm.threads.spawn(null, c.methods.get('producer()V')!, []);
+      expect(await jvm.threads.run()).toBe('idle');
+      expect([consumer.state, producer.state, consumer.uncaught, producer.uncaught]).toEqual(['terminated', 'terminated', null, null]);
+      expect(consumer.result).toBe(42);
+    }
+  });
+
+  it('an uncontended loop of monitors and synchronized calls leaves the C loop only for its slices', async () => {
+    const cls = callName('Quiet');
+    const pair = defineBoth(contention(cls), cls, [['n', 'I'], ['k', 'I'], ['lock', OBJ], ['flag', 'I'], ['value', 'I']]);
+    const loop = pair.nat.methods.get('loop(I)V')!;
+    // the class initialised and every instruction quickened first
+    await nJvm.callStatic(cls, 'loop', '(I)V', [1]);
+    exitsOf(loop, [1]);
+    const exits = midRun(exitsOf(loop, [1000]));
+    expect(exits.filter((e) => e !== EXIT_BUDGET)).toEqual([]);
+  });
+});
+
+// --- intrinsics and natives the loop calls -------------------------------------------------------------------------
+
+describe('intrinsics and natives the loop selects', () => {
+  const CALOAD = 0x34, NEWARRAY_ = 0xbc, T_CHAR = 5, INVOKEVIRTUAL_ = 0xb6, INVOKESTATIC_ = 0xb8;
+  const GET_CHARS: Const = ['method', 'java/lang/String', 'getChars', '(II[CI)V'];
+  const ARRAYCOPY: Const = ['method', 'java/lang/System', 'arraycopy', '(Ljava/lang/Object;ILjava/lang/Object;II)V'];
+  const CHAR_AT: Const = ['method', 'java/lang/String', 'charAt', '(I)C'];
+
+  it('an intrinsic that answers, one that declines and throws, and a native that returns or throws, warm, in slices', () => {
+    const cls = callName('Calls');
+    // getChars(0, n, new char[size], 0), then the array's last char
+    const chars = (n: number, size: number): Code => [
+      LDC_W, { c: ['string', 'abc'] }, 0x03, BIPUSH, n, BIPUSH, size, NEWARRAY_, T_CHAR, DUP, ASTORE, 1, 0x03, INVOKEVIRTUAL_, { c: GET_CHARS },
+      ALOAD, 1, BIPUSH, size - 1, CALOAD, IRETURN,
+    ];
+    // arraycopy of `len` chars of a char[3] into a char[2], then the copy's first char
+    const copy: Code = [
+      0x06, NEWARRAY_, T_CHAR, DUP, 0x03, BIPUSH, 0x41, 0x55, ASTORE, 0, ALOAD, 0, 0x03,
+      0x05, NEWARRAY_, T_CHAR, DUP, ASTORE, 1, 0x03, ILOAD, 2, INVOKESTATIC_, { c: ARRAYCOPY },
+      ALOAD, 1, 0x03, CALOAD, IRETURN,
+    ];
+    const pair = defineBoth([
+      { name: 'fits', desc: '()I', maxLocals: 2, maxStack: 6, code: chars(3, 3) },
+      { name: 'short', desc: '()I', maxLocals: 2, maxStack: 6, code: chars(3, 2) },
+      { name: 'copy', desc: '(I)I', maxLocals: 3, maxStack: 6, code: [ILOAD, 0, ISTORE, 2, ...copy] },
+      { name: 'at', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [LDC_W, { c: ['string', 'xyz'] }, ILOAD, 0, INVOKEVIRTUAL_, { c: CHAR_AT }, IRETURN] },
+    ], cls);
+    expect(twice(pair, 'fits', '()I')[0]).toEqual({ kind: 'value', value: 0x63 });
+    expect(twice(pair, 'short', '()I')[0]).toMatchObject({ kind: 'throw' });
+    const kinds = (name: string, args: readonly number[]): string[] => args.map((a) => twice(pair, name, '(I)I', [[a]])[0]!.kind);
+    expect(kinds('copy', [1, 2, 3, -1])).toEqual(['value', 'value', 'throw', 'throw']);
+    expect(kinds('at', [0, 2, 3, -1])).toEqual(['value', 'value', 'throw', 'throw']);
+  });
+});
+
+/** Words of a thread record that differ between two threads in the same state: where their areas lie, and the token. */
+const THREAD_OWN_WORDS = [THREAD_FRAMES >>> 2, THREAD_VALUES >>> 2, THREAD_TOKEN >>> 2];
+
+describe('the driver\'s call of a native the loop leaves to it', () => {
+  it('natives of 0 to 7 arguments of every kind, each kind of result and void: the arguments arrive and the result lands as in TypeScript', () => {
+    const r = rng(907);
+    const lists: Kind[][] = [[], ['I'], ['J'], ['D'], ['F'], ['L'], ['J', 'D'], ['L', 'F', 'I'], ['I', 'J', 'F', 'D'], ['I', 'J', 'F', 'D', 'L'], ['D', 'J', 'D', 'J', 'I'], ['I', 'I', 'J', 'I', 'D', 'L'], ['L', 'L', 'L', 'L', 'L', 'L', 'L']];
+    const results = ['I', 'J', 'F', 'D', 'L', 'V'] as const;
+    for (const kinds of lists) {
+      for (const rk of results) {
+        const cls = callName('NatArgs');
+        const desc = `(${kinds.map(descOf).join('')})${rk === 'V' ? 'V' : descOf(rk)}`;
+        // a value of the result's kind made from every argument, so that a misplaced one shows
+        const fold = (...a: JValue[]): JValue | undefined => {
+          let i = 0, j = 7n, f = Math.fround(0.5), d = 0.25;
+          let o: JValue = null;
+          a.forEach((v, n) => {
+            const k = kinds[n]!;
+            if (k === 'I') i = (i * 31 + (v as number)) | 0;
+            else if (k === 'J') j = BigInt.asIntN(64, j * 3n + (v as bigint));
+            else if (k === 'F') f = Math.fround(f + (v as number));
+            else if (k === 'D') d = d * 2 + (v as number);
+            else o = v;
+            i = (i + n) | 0;
+          });
+          return rk === 'I' ? i : rk === 'J' ? j : rk === 'F' ? f : rk === 'D' ? d : rk === 'L' ? o : undefined;
+        };
+        for (const jvm of [tsJvm, nJvm]) jvm.natives.register({ [`${cls}.n${desc}`]: (_c: unknown, ...a: JValue[]) => fold(...a) });
+        const slots = slotsOf(kinds);
+        const ret = rk === 'V' ? [ICONST_0, IRETURN] : [RETURNS[rk]];
+        const tdesc = `(${kinds.map(descOf).join('')})${rk === 'V' ? 'I' : descOf(rk)}`;
+        const pair = defineBoth([
+          { name: 'n', desc, access: 0x0009 },
+          { name: 't', desc: tdesc, maxLocals: slots, maxStack: slots + 2, code: [...loadArgs(kinds), INVOKESTATIC, { c: ['method', cls, 'n', desc] }, ...ret] },
+        ], cls);
+        twice(pair, 't', tdesc, Array.from({ length: 3 }, () => kinds.map((k) => valueOf(k, r))));
+      }
+    }
+  });
+
+  it('the marker the quick call pushes is the frame pushNativeFrame pushes for the native, word for word, and it changes nothing when the frames area is full', () => {
+    const cls = callName('Marker');
+    nJvm.natives.register({ [`${cls}.n(JI)I`]: () => 0 });
+    tsJvm.natives.register({ [`${cls}.n(JI)I`]: () => 0 });
+    const pair = defineBoth([
+      { name: 'n', desc: '(JI)I', access: 0x0009 },
+      { name: 'caller', desc: '(JI)I', maxLocals: 3, maxStack: 5, code: [LLOAD, 0, ILOAD, 2, INVOKESTATIC, { c: ['method', cls, 'n', '(JI)I'] }, IRETURN_] },
+    ], cls);
+    const caller = pair.nat.methods.get('caller(JI)I')!;
+    const callee = pair.nat.methods.get('n(JI)I')!;
+    const words = (at: number, bytes: number): number[] => Array.from(U32.subarray(at >>> 2, (at + bytes) >>> 2));
+    const record = (t: JThread): number[] => [THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH].map((o) => U32[(t.native!.at + o) >>> 2]!);
+    const frames = (t: JThread): number[] => words(nativeRecord(t).frames, 2 * FRAME_RECORD_BYTES);
+    const enter = (t: JThread): void => {
+      expect(pushNativeFrame(t, caller, 0)).toBe('pushed');
+      writeSlot(t, 0, 'J', 1n);
+      writeSlot(t, 2, 'I', 2);
+      setNativeSp(t, 3 + 3);
+      setNativeFramePc(t, 5, 8);
+    };
+    const t1 = new JThread(nextId++, null);
+    const t2 = new JThread(nextId++, null);
+    expect(createNativeThread(nJvm, t1)).not.toBeNull();
+    expect(createNativeThread(nJvm, t2)).not.toBeNull();
+    try {
+      enter(t1);
+      enter(t2);
+      expect(pushNativeMarker(t1.native!, callee, 3, U32[(methodRecordAt(callee.id) + METHOD_SHAPE) >>> 2]! >>> 16)).toBe(true);
+      expect(pushNativeFrame(t2, callee, 3)).toBe('pushed');
+      expect(frames(t1)).toEqual(frames(t2));
+      expect(record(t1)).toEqual(record(t2));
+      expect(t1.native!.continuations[1]).toBeUndefined();
+      // a frames area with no room for one more: false, and the thread as it was
+      popNativeFrame(t1);
+      const capacity = U32[(t1.native!.at + THREAD_FRAMES_CAPACITY) >>> 2]!;
+      U32[(t1.native!.at + THREAD_FRAMES_CAPACITY) >>> 2] = 1;
+      const before = [...frames(t1), ...record(t1)];
+      expect(pushNativeMarker(t1.native!, callee, 3, 1)).toBe(false);
+      expect([...frames(t1), ...record(t1)]).toEqual(before);
+      U32[(t1.native!.at + THREAD_FRAMES_CAPACITY) >>> 2] = capacity;
+    } finally {
+      t1.native!.finish();
+      t2.native!.finish();
+    }
+  });
+
+  it('a native on every frame of a deep recursion: the frames area grows under a marker, and at the frame limit the call is StackOverflowError as in TypeScript', () => {
+    const cls = callName('NatRec');
+    for (const jvm of [tsJvm, nJvm]) jvm.natives.register({ [`${cls}.n(I)I`]: (_c: unknown, v: JValue) => ((v as number) * 7 + 1) | 0 });
+    const N: Const = ['method', cls, 'n', '(I)I'];
+    // r(k) = k == 0 ? n(0) : n(k) + r(k - 1)
+    const rec = lasm([
+      ILOAD, 0, { jump: IFEQ, to: 'z' },
+      ILOAD, 0, INVOKESTATIC, { c: N }, ILOAD, 0, ICONST_1, ISUB, INVOKESTATIC, { c: ['method', cls, 'r', '(I)I'] }, IADD, IRETURN_,
+      { at: 'z' }, ICONST_0, INVOKESTATIC, { c: N }, IRETURN_,
+    ]);
+    // d(k): n(k), then d(k + 1), the depth reached when StackOverflowError comes back
+    const deep = lasm([
+      { at: 's' }, ILOAD, 0, INVOKESTATIC, { c: N }, POP, ILOAD, 0, ICONST_1, IADD, INVOKESTATIC, { c: ['method', cls, 'd', '(I)I'] }, { at: 'e' }, IRETURN_,
+      { at: 'h' }, POP, ILOAD, 0, IRETURN_,
+    ]);
+    const pair = defineBoth([
+      { name: 'n', desc: '(I)I', access: 0x0009 },
+      { name: 'r', desc: '(I)I', maxLocals: 1, maxStack: 3, code: rec.code },
+      { name: 'd', desc: '(I)I', maxLocals: 1, maxStack: 2, code: deep.code, handlers: [[deep.at('s'), deep.at('e'), deep.at('h'), 'java/lang/StackOverflowError']] },
+    ], cls);
+    twice(pair, 'r', '(I)I', [[1], [40], [3000]]);
+    twice(pair, 'd', '(I)I', [[1]]);
+  });
+
+  it('the marker the loop pushes at a call of a native is the frame pushNativeMarker pushes, word for word', () => {
+    const cls = callName('LoopMarker');
+    for (const jvm of [tsJvm, nJvm]) jvm.natives.register({ [`${cls}.n(JI)I`]: () => 5 });
+    const pair = defineBoth([
+      { name: 'n', desc: '(JI)I', access: 0x0009 },
+      { name: 'caller', desc: '(JI)I', maxLocals: 3, maxStack: 6, code: [NOP, LLOAD, 0, ILOAD, 2, INVOKESTATIC, { c: ['method', cls, 'n', '(JI)I'] }, IRETURN_] },
+    ], cls);
+    const caller = pair.nat.methods.get('caller(JI)I')!;
+    const callee = pair.nat.methods.get('n(JI)I')!;
+    expect(runNative(caller, [1n, 2])).toMatchObject({ kind: 'value', value: 5 });
+    const words = (at: number, bytes: number): number[] => Array.from(U32.subarray(at >>> 2, (at + bytes) >>> 2));
+    const state = (t: JThread): number[] => [
+      ...[THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH].map((o) => U32[(t.native!.at + o) >>> 2]!),
+      ...words(nativeRecord(t).frames, 2 * FRAME_RECORD_BYTES),
+      ...words(U32[(t.native!.at + THREAD_VALUES) >>> 2]!, 8 * 8),
+    ];
+    const enter = (t: JThread): void => {
+      expect(createNativeThread(nJvm, t)).not.toBeNull();
+      expect(pushNativeFrame(t, caller, 0)).toBe('pushed');
+      writeSlot(t, 0, 'J', 1n);
+      writeSlot(t, 2, 'I', 2);
+      U32[(t.native!.at + THREAD_ENTRY_DEPTH) >>> 2] = 1;
+    };
+    const t1 = new JThread(nextId++, null);
+    const t2 = new JThread(nextId++, null);
+    try {
+      enter(t1);
+      enter(t2);
+      // nop, two loads, then the call: the loop pushes the marker and exits
+      expect(native.run(t1.native!.at, 100)).toBe(EXIT_CALL);
+      expect(U32[(nativeRecord(t1).frames + FRAME_RECORD_BYTES + FRAME_FLAGS) >>> 2]! & FRAME_MARKER).toBe(FRAME_MARKER);
+      // the same call laid out in TypeScript: the loads' values, the caller's pc at the call and next pc after it
+      writeSlot(t2, 3, 'J', 1n);
+      writeSlot(t2, 5, 'I', 2);
+      setNativeSp(t2, 6);
+      setNativeFramePc(t2, 5, 8);
+      expect(pushNativeMarker(t2.native!, callee, 3, U32[(methodRecordAt(callee.id) + METHOD_SHAPE) >>> 2]! >>> 16)).toBe(true);
+      expect(state(t1)).toEqual(state(t2));
+    } finally {
+      t1.native!.finish();
+      t2.native!.finish();
+    }
+  });
+
+  it('the quick call leaves the thread record, the frames and the caller\'s slots word for word as the general path does, for every kind of result', () => {
+    const kinds = ['I', 'J', 'F', 'D', 'L', 'V'] as const;
+    const answers: Record<(typeof kinds)[number], JValue | undefined> = { I: -7, J: LONG_MIN + 5n, F: Math.fround(-2.5), D: 1e300, L: null, V: undefined };
+    for (const k of kinds) {
+      const cls = callName('Pin');
+      const desc = `(JI)${k === 'V' ? 'V' : descOf(k)}`;
+      for (const jvm of [tsJvm, nJvm]) jvm.natives.register({ [`${cls}.n${desc}`]: () => (k === 'L' ? objA : answers[k]) });
+      const pair = defineBoth([
+        { name: 'n', desc, access: 0x0009 },
+        { name: 'caller', desc: '(JI)I', maxLocals: 3, maxStack: 6, code: [NOP, LLOAD, 0, ILOAD, 2, INVOKESTATIC, { c: ['method', cls, 'n', desc] }, ICONST_0, IRETURN_] },
+      ], cls);
+      const caller = pair.nat.methods.get('caller(JI)I')!;
+      // a first run quickens the call and writes the native's record
+      expect(runNative(caller, [1n, 2])).toMatchObject({ kind: 'value', value: 0 });
+      const words = (at: number, bytes: number): number[] => Array.from(U32.subarray(at >>> 2, (at + bytes) >>> 2));
+      const state = (t: JThread): number[] => {
+        const rec = nativeRecord(t);
+        return [...words(t.native!.at, THREAD_RECORD_BYTES).filter((_, i) => !THREAD_OWN_WORDS.includes(i)), ...words(rec.frames, 2 * FRAME_RECORD_BYTES), ...words(U32[(t.native!.at + THREAD_VALUES) >>> 2]!, 8 * 8)];
+      };
+      const run = (quick: boolean): { state: number[]; returns: string[] } => {
+        const t = new JThread(nextId++, null);
+        expect(createNativeThread(nJvm, t)).not.toBeNull();
+        try {
+          expect(pushNativeFrame(t, caller, 0)).toBe('pushed');
+          writeSlot(t, 0, 'J', 1n);
+          writeSlot(t, 2, 'I', 2);
+          U32[(t.native!.at + THREAD_ENTRY_DEPTH) >>> 2] = 1;
+          // nop, two loads, then the call exits to TypeScript
+          expect(native.run(t.native!.at, 100)).toBe(EXIT_CALL);
+          // the loop has pushed the native's marker; the general path takes it off and calls from the call instruction
+          expect(U32[(nativeRecord(t).frames + FRAME_RECORD_BYTES + FRAME_FLAGS) >>> 2]! & FRAME_MARKER).toBe(FRAME_MARKER);
+          callExitForTests(nJvm, t, quick);
+          return { state: state(t), returns: [...t.native!.returns] };
+        } finally {
+          t.native!.finish();
+        }
+      };
+      const quick = run(true);
+      const general = run(false);
+      expect(quick.state, `result ${k}`).toEqual(general.state);
+      expect(quick.returns, `result ${k}`).toEqual(general.returns);
+    }
+  });
+
+  it('a method that takes over a disposed Jvm\'s method id is called as itself through the quick call, never as the dead method', () => {
+    const goneIds = new Set<number>();
+    {
+      const gone = newJvm(native);
+      const cls = callName('GoneIds');
+      const natives: Record<string, (c: unknown, v: JValue) => JValue> = {};
+      const methods: AsmMethod[] = [];
+      const code: Code = [];
+      for (let i = 0; i < 40; i++) {
+        natives[`${cls}.n${i}(I)I`] = (_c, v) => ((v as number) + 1) | 0;
+        methods.push({ name: `n${i}`, desc: '(I)I', access: 0x0009 });
+        code.push(ILOAD, 0, INVOKESTATIC, { c: ['method', cls, `n${i}`, '(I)I'] }, POP);
+      }
+      gone.natives.register(natives);
+      methods.push({ name: 't', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [...code, ICONST_0, IRETURN_] });
+      gone.loader.defineLibraryClass(cls, assembleClass(cls, methods));
+      const c = gone.loader.loadBoot(cls)!;
+      expect(executeMethodNative(gone, native, c.methods.get('t(I)I')!, [5])).toMatchObject({ exit: EXIT_RETURNED, value: 0 });
+      for (let i = 0; i < 40; i++) goneIds.add(c.methods.get(`n${i}(I)I`)!.id);
+      gone.dispose();
+    }
+    const cls = callName('TakesIds');
+    const natives: Record<string, (c: unknown, a: JValue, b: JValue) => JValue> = {};
+    const methods: AsmMethod[] = [];
+    for (let i = 0; i < 400; i++) {
+      natives[`${cls}.m${i}(JI)J`] = (_c, a, b) => (a as bigint) * 3n + BigInt(b as number) + BigInt(i);
+      methods.push({ name: `m${i}`, desc: '(JI)J', access: 0x0009 });
+    }
+    nJvm.natives.register(natives);
+    nJvm.loader.defineLibraryClass(cls, assembleClass(cls, methods));
+    const c = nJvm.loader.loadBoot(cls)!;
+    const taken = [...c.methods.values()].filter((m) => goneIds.has(m.id));
+    expect(taken.length, 'a method of the new class took a dead method\'s id').toBeGreaterThan(0);
+    for (const m of taken) {
+      const i = Number(m.name.slice(1));
+      const callerName = callName('TakesIdsCaller');
+      nJvm.loader.defineLibraryClass(callerName, assembleClass(callerName, [{ name: 't', desc: '(J)J', maxLocals: 2, maxStack: 4, code: [LLOAD, 0, BIPUSH, 9, INVOKESTATIC, { c: ['method', cls, m.name, '(JI)J'] }, LRETURN] }]));
+      const t = nJvm.loader.loadBoot(callerName)!.methods.get('t(J)J')!;
+      for (const v of [4n, -11n]) expect(executeMethodNative(nJvm, native, t, [v])).toMatchObject({ exit: EXIT_RETURNED, value: v * 3n + 9n + BigInt(i) });
+    }
+  });
+
+  it('a disposed Jvm\'s methods that went through the quick call are collected with it', async () => {
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    const ref = ((): WeakRef<JMethod> => {
+      const gone = newJvm(native);
+      const cls = callName('Collected');
+      gone.natives.register({ [`${cls}.n(I)I`]: (_c: unknown, v: JValue) => ((v as number) * 2) | 0 });
+      gone.loader.defineLibraryClass(cls, assembleClass(cls, [
+        { name: 'n', desc: '(I)I', access: 0x0009 },
+        { name: 't', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 'n', '(I)I'] }, IRETURN_] },
+      ]));
+      const c = gone.loader.loadBoot(cls)!;
+      expect(executeMethodNative(gone, native, c.methods.get('t(I)I')!, [21])).toMatchObject({ exit: EXIT_RETURNED, value: 42 });
+      const w = new WeakRef(c.methods.get('n(I)I')!);
+      gone.dispose();
+      // the heap gives a disposed Jvm's class ids back (and lets go of its classes) at its next collection
+      collectNow();
+      return w;
+    })();
+    // deref keeps its target alive to the end of the job it runs in: each collection runs in a job of its own
+    const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    let alive = true;
+    for (let i = 0; i < 10 && alive; i++) {
+      await tick();
+      gc();
+      await tick();
+      alive = ref.deref() !== undefined;
+    }
+    expect(alive).toBe(false);
+  });
+
+  it('what a native allocates for its result is held until the result is on the caller\'s stack, through collections', () => {
+    const cls = callName('NatAlloc');
+    for (const jvm of [tsJvm, nJvm]) {
+      jvm.natives.register({
+        // a string, with garbage made before and after it
+        [`${cls}.s(I)Ljava/lang/String;`]: (ctx: { jvm: Jvm }, v: JValue) => {
+          ctx.jvm.heap.newString('garbage before');
+          const out = ctx.jvm.heap.newString(`value ${v as number}`);
+          ctx.jvm.heap.newString('garbage after');
+          return out;
+        },
+      });
+    }
+    const HASH: Const = ['method', 'java/lang/String', 'hashCode', '()I'];
+    const pair = defineBoth([
+      { name: 's', desc: '(I)Ljava/lang/String;', access: 0x0009 },
+      { name: 't', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 's', '(I)Ljava/lang/String;'] }, INVOKEVIRTUAL, { c: HASH }, IRETURN_] },
+    ], cls);
+    const want = (k: number): number => {
+      let h = 0;
+      for (const ch of `value ${k}`) h = (h * 31 + ch.charCodeAt(0)) | 0;
+      return h;
+    };
+    for (const k of [0, 5, -3]) expect(twice(pair, 't', '(I)I', [[k]])[0]).toMatchObject({ kind: 'value', value: want(k) });
+  });
+});
+
+// --- objects and arrays --------------------------------------------------------------------------------------------
+
+const LDC = 0x12, LDC2_W = 0x14, POP = 0x57, DUP = 0x59, IF_ACMPEQ = 0xa5, ATHROW = 0xbf;
+const GETSTATIC = 0xb2, PUTSTATIC = 0xb3, GETFIELD = 0xb4, PUTFIELD = 0xb5, NEW = 0xbb, NEWARRAY = 0xbc, ANEWARRAY = 0xbd;
+const ARRAYLENGTH = 0xbe, CHECKCAST = 0xc0, INSTANCEOF = 0xc1, MULTIANEWARRAY = 0xc5, AALOAD = 0x32, AASTORE = 0x53, IFNULL = 0xc6;
+
+/** Code: bytes and constant-pool operands (2-byte, or 1-byte for ldc). */
+type Code = (number | { readonly c: Const } | { readonly c1: Const })[];
+/** The bytes `code` takes. */
+const codeBytes = (code: Code): number => code.reduce<number>((n, x) => n + (typeof x === 'number' ? 1 : 'c' in x ? 2 : 1), 0);
+
+/** A field's descriptor letter and the kind of value that carries it on the stack. */
+const FIELD_KINDS = ['Z', 'B', 'C', 'S', 'I', 'F', 'J', 'D', 'L'] as const;
+type FieldKind = (typeof FIELD_KINDS)[number];
+const stackKind = (k: FieldKind): Kind => (k === 'Z' || k === 'B' || k === 'C' || k === 'S' ? 'I' : k);
+const fieldDesc = (k: FieldKind): string => (k === 'L' ? OBJ : k);
+/** Values for a field of kind `k`: what Java code may store there, including ints beyond a narrow field's range. */
+function fieldValues(k: FieldKind, seed: number): JValue[][] {
+  if (k === 'L') return [[null], [objA], [objB]];
+  const sk = stackKind(k) as Exclude<Kind, 'L'>;
+  const extra = sk === 'I' ? [0x1ff, 0x1ffff, -129, 128, 255, 256, 65535, 65536, -32769, 32768].map((v) => [v]) : [];
+  return [...tuples([sk], seed, 12), ...extra];
+}
+
+/** The word at `pc` of `m`'s code in the block, and the code's length there. */
+function blockWord(m: JMethod, pc: number): { word: number; length: number } {
+  return { word: U32[(codeFor(m) >>> 2) + pc]!, length: U32[(methodRecordAt(m.id) + METHOD_CODE_LENGTH) >>> 2]! };
+}
+
+/**
+ * sameInBothModes, with the instructions at `pcs` of the C mode's method checked: their opcodes as the class file has
+ * them before the first run (which resolves and rewrites them), quick forms after, the code's length unchanged; the
+ * later tuples run the quick forms.
+ */
+function quickensInBothModes(pair: Pair, name: string, desc: string, argTuples: readonly (readonly JValue[])[], pcs: readonly number[]): Outcome[] {
+  const m = pair.nat.methods.get(name + desc)!;
+  // the code is written into the block at the first run: write it now to see the words before
+  expect(codeFor(m)).not.toBe(0);
+  const bytes = m.code!.code;
+  const before = pcs.map((pc) => blockWord(m, pc));
+  pcs.forEach((pc, i) => expect(before[i]!.word, `${name} pc ${pc} before`).toBe(bytes[pc]));
+  const out = sameInBothModes(pair, name, desc, argTuples);
+  pcs.forEach((pc, i) => {
+    const after = blockWord(m, pc);
+    expect(after.word, `${name} pc ${pc} after`).toBeGreaterThanOrEqual(0x100);
+    expect(after.length).toBe(before[i]!.length);
+  });
+  return out;
+}
+
+const LOAD_OF: Record<Kind, number> = LOAD;
+const RET_OF: Record<Kind, number> = RETURNS;
+
+describe('fields', () => {
+  let n = 0;
+  const unique = (base: string): string => `${base}${n++}`;
+
+  /** A class with an instance field and a static field of every kind, named f<kind>, and a subclass of it. */
+  function fieldClasses(): { f: string; g: string; s: string } {
+    const f = unique('d/F');
+    const g = unique('d/G');
+    const s = unique('d/S');
+    const fields = FIELD_KINDS.map((k) => [`f${k}`, fieldDesc(k)] as [string, string]);
+    defineBoth([], f, [], undefined, { instanceFields: fields });
+    defineBoth([], g, [], f);
+    defineBoth([], s, fields);
+    return { f, g, s };
+  }
+
+  it('every kind of instance and static field, written and read, through the class and through a subclass, then quick', () => {
+    const { f, g, s } = fieldClasses();
+    const methods: AsmMethod[] = [];
+    for (const k of FIELD_KINDS) {
+      const sk = stackKind(k);
+      const slots = wide(sk) ? 2 : 1;
+      const ref = (cls: string): { c: Const } => ({ c: ['field', cls, `f${k}`, fieldDesc(k)] });
+      const inst = (cls: string, owner: string): Code => [
+        NEW, { c: ['class', cls] }, ASTORE, slots, ALOAD, slots, LOAD_OF[sk], 0, PUTFIELD, ref(owner), ALOAD, slots, GETFIELD, ref(owner), RET_OF[sk],
+      ];
+      methods.push({ name: `inst${k}`, desc: methodDesc([sk], sk), maxLocals: slots + 1, maxStack: 4, code: inst(f, f) });
+      methods.push({ name: `sub${k}`, desc: methodDesc([sk], sk), maxLocals: slots + 1, maxStack: 4, code: inst(g, g) });
+      methods.push({ name: `stat${k}`, desc: methodDesc([sk], sk), maxLocals: slots, maxStack: 4, code: [LOAD_OF[sk], 0, PUTSTATIC, ref(s), GETSTATIC, ref(s), RET_OF[sk]] });
+      methods.push({ name: `zero${k}`, desc: methodDesc([], sk), maxLocals: 0, maxStack: 2, code: [NEW, { c: ['class', f] }, GETFIELD, ref(f), RET_OF[sk]] });
+    }
+    const pair = defineBoth(methods);
+    for (const k of FIELD_KINDS) {
+      const sk = stackKind(k);
+      const desc = methodDesc([sk], sk);
+      quickensInBothModes(pair, `inst${k}`, desc, fieldValues(k, 40), [0, 9, 14]);
+      quickensInBothModes(pair, `sub${k}`, desc, fieldValues(k, 41), [0, 9, 14]);
+      quickensInBothModes(pair, `stat${k}`, desc, fieldValues(k, 42), [2, 5]);
+      const z = quickensInBothModes(pair, `zero${k}`, methodDesc([], sk), [[], []], [0, 3]);
+      expect(sameValue((z[0] as { value: JValue }).value, k === 'L' ? null : k === 'J' ? 0n : 0)).toBe(true);
+    }
+  });
+
+  it('a null receiver for every field instruction, and a static instruction on an instance field and back', () => {
+    const { f, s } = fieldClasses();
+    const methods: AsmMethod[] = [];
+    const zeroOf: Record<Kind, number> = { I: ICONST_0, J: LCONST_0, F: 0x0b, D: 0x0e, L: ACONST_NULL };
+    for (const k of FIELD_KINDS) {
+      const sk = stackKind(k);
+      const ref: { c: Const } = { c: ['field', f, `f${k}`, fieldDesc(k)] };
+      methods.push({ name: `get${k}`, desc: methodDesc([], sk), maxLocals: 0, code: [ACONST_NULL, GETFIELD, ref, RET_OF[sk]] });
+      methods.push({ name: `put${k}`, desc: '()V', maxLocals: 0, code: [ACONST_NULL, zeroOf[sk], PUTFIELD, ref, RETURN] });
+    }
+    methods.push({ name: 'staticAsInstance', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', f, 'fI', 'I'] }, IRETURN] });
+    methods.push({ name: 'instanceAsStatic', desc: '()I', maxLocals: 0, code: [ACONST_NULL, GETFIELD, { c: ['field', s, 'fI', 'I'] }, IRETURN] });
+    methods.push({ name: 'noField', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', s, 'missing', 'I'] }, IRETURN] });
+    const pair = defineBoth(methods);
+    for (const k of FIELD_KINDS) {
+      const sk = stackKind(k);
+      for (const [name, desc, pc] of [[`get${k}`, methodDesc([], sk), 1], [`put${k}`, '()V', 2]] as const) {
+        const [o] = sameInBothModes(pair, name, desc, [[], []]);
+        expect(o).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc });
+      }
+    }
+    expect(sameInBothModes(pair, 'staticAsInstance', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IncompatibleClassChangeError' });
+    expect(sameInBothModes(pair, 'instanceAsStatic', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IncompatibleClassChangeError' });
+    expect(sameInBothModes(pair, 'noField', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NoSuchFieldError' });
+  });
+
+  it('a static of a class not yet initialised: its initialiser runs once; one whose initialiser throws; new of such a class', () => {
+    const count = unique('d/Count');
+    const u = unique('d/U');
+    const w = unique('d/W');
+    const t = unique('d/T');
+    const bump: Code = [GETSTATIC, { c: ['field', count, 'n', 'I'] }, ICONST_0 + 1, IADD, PUTSTATIC, { c: ['field', count, 'n', 'I'] }];
+    defineBoth([], count, [['n', 'I']]);
+    defineBoth([{ name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, code: [...bump, BIPUSH, 42, PUTSTATIC, { c: ['field', u, 'v', 'I'] }, RETURN] }], u, [['v', 'I']]);
+    defineBoth([{ name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, code: [...bump, RETURN] }], w, [], undefined, { instanceFields: [['x', 'I']] });
+    defineBoth([{ name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, code: [ACONST_NULL, ATHROW] }], t, [['v', 'I']]);
+    const pair = defineBoth([
+      { name: 'u', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', u, 'v', 'I'] }, IRETURN] },
+      { name: 'w', desc: '()I', maxLocals: 0, code: [NEW, { c: ['class', w] }, GETFIELD, { c: ['field', w, 'x', 'I'] }, IRETURN] },
+      { name: 'n', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', count, 'n', 'I'] }, IRETURN] },
+      { name: 't', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', t, 'v', 'I'] }, IRETURN] },
+      { name: 'tput', desc: '()V', maxLocals: 0, code: [ICONST_0, PUTSTATIC, { c: ['field', t, 'v', 'I'] }, RETURN] },
+    ]);
+    expect(quickensInBothModes(pair, 'u', '()I', [[], [], []], [0]).map((o) => (o as { value: number }).value)).toEqual([42, 42, 42]);
+    expect(quickensInBothModes(pair, 'w', '()I', [[], []], [0, 3]).map((o) => (o as { value: number }).value)).toEqual([0, 0]);
+    expect(sameInBothModes(pair, 'n', '()I', [[]])).toEqual([{ kind: 'value', value: 2 }]);
+    const [first, second] = sameInBothModes(pair, 't', '()I', [[], []]);
+    expect(first).toMatchObject({ kind: 'throw', cls: 'java/lang/ExceptionInInitializerError', pc: 0 });
+    expect(second).toEqual({ kind: 'throw', cls: 'java/lang/NoClassDefFoundError', message: `Could not initialize class ${t.replace('/', '.')}`, pc: 0 });
+    expect(sameInBothModes(pair, 'tput', '()V', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NoClassDefFoundError', pc: 1 });
+    // a static access never initialised stays unquickened in the block
+    expect(blockWord(pair.nat.methods.get('t()I')!, 0).word).toBe(QUICK_NEEDS_INIT);
+  });
+
+  it('new of an interface or an abstract class, and of a class that does not exist', () => {
+    const i = unique('d/I');
+    const a = unique('d/A');
+    defineBoth([], i, [], undefined, { access: 0x0601 });
+    defineBoth([], a, [], undefined, { access: 0x0421 });
+    const pair = defineBoth([
+      { name: 'i', desc: '()I', maxLocals: 0, code: [NEW, { c: ['class', i] }, POP, ICONST_0, IRETURN] },
+      { name: 'a', desc: '()I', maxLocals: 0, code: [NEW, { c: ['class', a] }, POP, ICONST_0, IRETURN] },
+      { name: 'x', desc: '()I', maxLocals: 0, code: [NEW, { c: ['class', 'd/NoSuchClass'] }, POP, ICONST_0, IRETURN] },
+    ]);
+    expect(sameInBothModes(pair, 'i', '()I', [[]])[0]).toEqual({ kind: 'throw', cls: 'java/lang/InstantiationError', message: i.replace('/', '.'), pc: 0 });
+    expect(sameInBothModes(pair, 'a', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/InstantiationError', pc: 0 });
+    expect(sameInBothModes(pair, 'x', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NoClassDefFoundError', pc: 0 });
+  });
+});
+
+describe('arrays', () => {
+  /** Each array type: newarray's code (0 for Object[] through anewarray), the element kind, load and store opcodes. */
+  const TYPES = [
+    { t: 'Z', code: 4, k: 'I', load: 0x33, store: 0x54 },
+    { t: 'C', code: 5, k: 'I', load: 0x34, store: 0x55 },
+    { t: 'F', code: 6, k: 'F', load: 0x30, store: 0x51 },
+    { t: 'D', code: 7, k: 'D', load: 0x31, store: 0x52 },
+    { t: 'B', code: 8, k: 'I', load: 0x33, store: 0x54 },
+    { t: 'S', code: 9, k: 'I', load: 0x35, store: 0x56 },
+    { t: 'I', code: 10, k: 'I', load: 0x2e, store: 0x4f },
+    { t: 'J', code: 11, k: 'J', load: 0x2f, store: 0x50 },
+    { t: 'L', code: 0, k: 'L', load: AALOAD, store: AASTORE },
+  ] as const;
+  const make = (code: number): Code => (code === 0 ? [ANEWARRAY, { c: ['class', 'java/lang/Object'] }] : [NEWARRAY, code]);
+  const LENGTHS = [0, 1, 3, 1000, -1];
+  const INDEXES = [0, 1, 2, 999, 1000, -1, INT_MAX, INT_MIN];
+
+  it('every array type made, stored into and loaded from, values truncated as Java does, indexes in and out of range', () => {
+    const methods: AsmMethod[] = [];
+    for (const { t, code, k, load, store } of TYPES) {
+      const slots = wide(k) ? 2 : 1;
+      const arr = 2 + slots;
+      methods.push({
+        name: `rw${t}`, desc: methodDesc(['I', 'I', k], k), maxLocals: arr + 1, maxStack: 5,
+        code: [ILOAD, 0, ...make(code), ASTORE, arr, ALOAD, arr, ILOAD, 1, LOAD_OF[k], 2, store, ALOAD, arr, ILOAD, 1, load, RET_OF[k]],
+      });
+      methods.push({ name: `ld${t}`, desc: methodDesc(['I', 'I'], k), maxLocals: 2, maxStack: 3, code: [ILOAD, 0, ...make(code), ILOAD, 1, load, RET_OF[k]] });
+      methods.push({ name: `len${t}`, desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, ...make(code), ARRAYLENGTH, IRETURN] });
+    }
+    // an object of the mode's own made and stored (an object made by one Jvm is of a class the other does not have)
+    methods.push({
+      name: 'rwObject', desc: '(II)I', maxLocals: 3, maxStack: 5,
+      code: [ILOAD, 0, ...make(0), ASTORE, 2, ALOAD, 2, ILOAD, 1, NEW, { c: ['class', 'java/lang/Object'] }, AASTORE, ALOAD, 2, ILOAD, 1, AALOAD, INSTANCEOF, { c: ['class', 'java/lang/Object'] }, IRETURN],
+    });
+    const pair = defineBoth(methods);
+    for (const { t, code, k } of TYPES) {
+      const vs = k === 'L' ? [[null]] : [...tuples([k], 50 + code, 6), ...(k === 'I' ? [[0x1ff], [0x1ffff], [-129], [0x18000], [3]] : [])];
+      const rw: JValue[][] = [];
+      let i = 0;
+      for (const len of LENGTHS) for (const idx of INDEXES) rw.push([len, idx, vs[i++ % vs.length]![0]!]);
+      // and every value at a good index
+      for (const v of vs) rw.push([4, 3, v[0]!]);
+      quickensInBothModes(pair, `rw${t}`, methodDesc(['I', 'I', k], k), rw, [2]);
+      quickensInBothModes(pair, `ld${t}`, methodDesc(['I', 'I'], k), LENGTHS.flatMap((len) => INDEXES.map((idx) => [len, idx])), [2]);
+      const lens = quickensInBothModes(pair, `len${t}`, '(I)I', [...LENGTHS.map((l) => [l]), [100_000]], [2]);
+      expect(lens.slice(0, 4).map((o) => (o as { value: number }).value)).toEqual([0, 1, 3, 1000]);
+      expect(lens[4]).toEqual({ kind: 'throw', cls: 'java/lang/NegativeArraySizeException', message: null, pc: 2 });
+    }
+    const objs = quickensInBothModes(pair, 'rwObject', '(II)I', LENGTHS.flatMap((len) => INDEXES.map((idx) => [len, idx])), [2, 11, 20]);
+    expect(objs.filter((o) => o.kind === 'value' && o.value === 1).length).toBeGreaterThan(4);
+  });
+
+  it('a null array for every load, store and arraylength', () => {
+    const zeroOf: Record<Kind, number> = { I: ICONST_0, J: LCONST_0, F: 0x0b, D: 0x0e, L: ACONST_NULL };
+    const methods: AsmMethod[] = [{ name: 'len', desc: '()I', maxLocals: 0, code: [ACONST_NULL, ARRAYLENGTH, IRETURN] }];
+    for (const { t, k, load, store } of TYPES) {
+      methods.push({ name: `ld${t}`, desc: methodDesc([], k), maxLocals: 0, code: [ACONST_NULL, ICONST_0, load, RET_OF[k]] });
+      methods.push({ name: `st${t}`, desc: '()V', maxLocals: 0, code: [ACONST_NULL, ICONST_0, zeroOf[k], store, RETURN] });
+    }
+    const pair = defineBoth(methods);
+    expect(sameInBothModes(pair, 'len', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 1 });
+    for (const { t, k } of TYPES) {
+      expect(sameInBothModes(pair, `ld${t}`, methodDesc([], k), [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 2 });
+      expect(sameInBothModes(pair, `st${t}`, '()V', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 3 });
+    }
+  });
+
+  it('aastore: the wrong type, null, a subtype, into Object[], an interface array, int[][]', () => {
+    /** An array of `cls` with one element, then a store of what `value` pushes; returns 1 when it is stored. */
+    const store = (name: string, cls: string, value: Code): AsmMethod => ({
+      name, desc: '()I', maxLocals: 1, maxStack: 4,
+      code: [ICONST_0 + 1, ANEWARRAY, { c: ['class', cls] }, ASTORE, 0, ALOAD, 0, ICONST_0, ...value, AASTORE, ICONST_0 + 1, IRETURN],
+    });
+    const obj: Code = [NEW, { c: ['class', 'java/lang/Object'] }];
+    const str: Code = [LDC, { c1: ['string', 'a string'] }];
+    const methods = [
+      store('objIntoObjects', 'java/lang/Object', obj),
+      store('stringIntoObjects', 'java/lang/Object', str),
+      store('intsIntoObjects', 'java/lang/Object', [ICONST_0 + 2, NEWARRAY, 10]),
+      store('objIntoStrings', 'java/lang/String', obj),
+      store('nullIntoStrings', 'java/lang/String', [ACONST_NULL]),
+      store('stringIntoStrings', 'java/lang/String', str),
+      store('stringIntoComparables', 'java/lang/Comparable', str),
+      store('objIntoComparables', 'java/lang/Comparable', obj),
+      store('intsIntoIntArrays', '[I', [ICONST_0 + 2, NEWARRAY, 10]),
+      store('longsIntoIntArrays', '[I', [ICONST_0 + 2, NEWARRAY, 11]),
+      store('objIntoIntArrays', '[I', obj),
+      store('intArraysIntoCloneables', 'java/lang/Cloneable', [ICONST_0 + 2, NEWARRAY, 10]),
+      store('stringsIntoObjectArrays', '[Ljava/lang/Object;', [ICONST_0 + 1, ANEWARRAY, { c: ['class', 'java/lang/String'] }]),
+      store('objectsIntoStringArrays', '[Ljava/lang/String;', [ICONST_0 + 1, ANEWARRAY, { c: ['class', 'java/lang/Object'] }]),
+    ];
+    const pair = defineBoth(methods);
+    const got = Object.fromEntries(methods.map((m) => [m.name, quickensInBothModes(pair, m.name, m.desc, [[], []], [1])[0]!]));
+    for (const ok of ['objIntoObjects', 'stringIntoObjects', 'intsIntoObjects', 'nullIntoStrings', 'stringIntoStrings', 'stringIntoComparables', 'intsIntoIntArrays', 'intArraysIntoCloneables', 'stringsIntoObjectArrays']) {
+      expect(got[ok], ok).toEqual({ kind: 'value', value: 1 });
+    }
+    expect(got.objIntoStrings).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException', message: 'java.lang.Object' });
+    expect(got.objIntoComparables).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException', message: 'java.lang.Object' });
+    expect(got.longsIntoIntArrays).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException', message: '[J' });
+    expect(got.objIntoIntArrays).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException' });
+    expect(got.objectsIntoStringArrays).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException', message: '[Ljava.lang.Object;' });
+  });
+
+  it('a negative count is NegativeArraySizeException before the array class is made, as TypeScript orders it', () => {
+    // anewarray of a class whose array class does not exist yet: making it allocates tables, which here fail
+    defineBoth([], 'd/NeverArrayed');
+    const pair = defineBoth([{ name: 'neg', desc: '(I)I', maxLocals: 1, code: [ILOAD, 0, ANEWARRAY, { c: ['class', 'd/NeverArrayed'] }, ARRAYLENGTH, IRETURN] }]);
+    // the method's code is in the block first (codeFor allocates), so the next table allocation is the array class's
+    expect(codeFor(pair.nat.methods.get('neg(I)I')!)).not.toBe(0);
+    failTableAllocation(1);
+    try {
+      expect(sameInBothModes(pair, 'neg', '(I)I', [[-1]])[0]).toEqual({ kind: 'throw', cls: 'java/lang/NegativeArraySizeException', message: null, pc: 2 });
+    } finally {
+      failTableAllocation(undefined);
+    }
+    // newarray's primitive array classes exist from the start: the same order there is not visible
+    expect(sameInBothModes(pair, 'neg', '(I)I', [[3], [-2]]).map((o) => o.kind)).toEqual(['value', 'throw']);
+  });
+
+  it('multianewarray of three dimensions, counts zero and negative, always through TypeScript', () => {
+    const m3: Code = [ILOAD, 0, ILOAD, 1, ILOAD, 2, MULTIANEWARRAY, { c: ['class', '[[[I'] }, 3, ASTORE, 3];
+    const pair = defineBoth([
+      { name: 'outer', desc: '(III)I', maxLocals: 4, code: [...m3, ALOAD, 3, ARRAYLENGTH, IRETURN] },
+      { name: 'inner', desc: '(III)I', maxLocals: 4, code: [...m3, ALOAD, 3, ICONST_0, AALOAD, ICONST_0, AALOAD, ARRAYLENGTH, IRETURN] },
+      { name: 'two', desc: '(II)I', maxLocals: 4, code: [ILOAD, 0, ILOAD, 1, MULTIANEWARRAY, { c: ['class', '[[[J'] }, 2, ICONST_0, AALOAD, ARRAYLENGTH, IRETURN] },
+    ]);
+    const counts3 = [[2, 3, 4], [0, 3, 4], [2, 0, 4], [2, 3, 0], [-1, 3, 4], [2, -1, 4], [2, 3, -1], [0, -1, 4], [0, 0, 0]];
+    const outer = sameInBothModes(pair, 'outer', '(III)I', counts3);
+    expect(outer[0]).toEqual({ kind: 'value', value: 2 });
+    expect(outer[4]).toEqual({ kind: 'throw', cls: 'java/lang/NegativeArraySizeException', message: null, pc: 6 });
+    const inner = sameInBothModes(pair, 'inner', '(III)I', counts3);
+    expect(inner[0]).toEqual({ kind: 'value', value: 4 });
+    expect(sameInBothModes(pair, 'two', '(II)I', [[2, 5], [1, 0], [0, 1]])[0]).toEqual({ kind: 'value', value: 5 });
+  });
+});
+
+describe('type tests', () => {
+  it('checkcast and instanceof over a hierarchy with interfaces, arrays of arrays, primitive arrays and null', () => {
+    const iface = 'd/TIface';
+    const base = 'd/TBase';
+    const sub = 'd/TSub';
+    defineBoth([], iface, [], undefined, { access: 0x0601 });
+    defineBoth([], base);
+    defineBoth([], sub, [], base, { interfaces: [iface] });
+    const OBJECTS: Record<string, Code> = {
+      null: [ACONST_NULL],
+      object: [NEW, { c: ['class', 'java/lang/Object'] }],
+      string: [LDC, { c1: ['string', 'a string'] }],
+      ints: [ICONST_0 + 1, NEWARRAY, 10],
+      intArrays: [ICONST_0 + 1, ANEWARRAY, { c: ['class', '[I'] }],
+      strings: [ICONST_0 + 1, ANEWARRAY, { c: ['class', 'java/lang/String'] }],
+      objects: [ICONST_0 + 1, ANEWARRAY, { c: ['class', 'java/lang/Object'] }],
+      base: [NEW, { c: ['class', base] }],
+      sub: [NEW, { c: ['class', sub] }],
+      subs: [ICONST_0 + 1, ANEWARRAY, { c: ['class', sub] }],
+    };
+    const TARGETS = [
+      'java/lang/Object', 'java/lang/String', 'java/lang/Comparable', iface, base, sub, '[I', '[J', '[Ljava/lang/Object;', '[Ljava/lang/String;',
+      '[[I', 'java/lang/Cloneable', 'java/io/Serializable', `[L${iface};`, `[L${base};`,
+    ];
+    let yes = 0;
+    let casts = 0;
+    for (const [what, push] of Object.entries(OBJECTS)) {
+      const methods: AsmMethod[] = [];
+      TARGETS.forEach((target, i) => {
+        methods.push({ name: `is${i}`, desc: '()I', maxLocals: 0, code: [...push, INSTANCEOF, { c: ['class', target] }, IRETURN] });
+        methods.push({ name: `cast${i}`, desc: '()I', maxLocals: 0, code: [...push, CHECKCAST, { c: ['class', target] }, POP, ICONST_0 + 1, IRETURN] });
+      });
+      const pair = defineBoth(methods);
+      TARGETS.forEach((target, i) => {
+        const pcs = what === 'null' ? [] : [codeBytes(push)];
+        const [is] = quickensInBothModes(pair, `is${i}`, '()I', [[], []], pcs);
+        const [cast] = quickensInBothModes(pair, `cast${i}`, '()I', [[], []], pcs);
+        if ((is as { value: number }).value === 1) yes++;
+        if (cast!.kind === 'throw') {
+          casts++;
+          expect(cast!.cls, `${what} as ${target}`).toBe('java/lang/ClassCastException');
+        } else expect((is as { value: number }).value === 1 || what === 'null', `${what} as ${target}`).toBe(true);
+      });
+    }
+    // both answers happen, and null is an instance of nothing
+    expect(yes).toBeGreaterThan(20);
+    expect(casts).toBeGreaterThan(50);
+  });
+
+  it('the C answer of assignability equals recordIsAssignable over every pair of loaded classes', () => {
+    const ids: number[] = [0];
+    for (let id = 1, gap = 0; gap < 500; id++) {
+      if (classForId(id) !== undefined) {
+        ids.push(id);
+        gap = 0;
+      } else gap++;
+    }
+    // ids past the end, and one that never was
+    ids.push(ids[ids.length - 1]! + 1, 0xfffff, 0xffffffff);
+    // ids with no Java class: what statics objects and the tables are made of (both answers false, but each to itself
+    // when it has a live record)
+    const strange = new Set<number>([U32[HEAP_TABLE_CLASS >>> 2]!]);
+    for (const c of [nJvm.loader.loadBoot('java/lang/String')!, nJvm.loader.loadBoot('java/lang/Object')!, tsJvm.loader.loadBoot('java/lang/String')!]) {
+      if (c.statics !== 0) strange.add(U32[c.statics >>> 2]!);
+    }
+    for (const id of strange) expect(classForId(id), `id ${id}`).toBeUndefined();
+    ids.push(...strange);
+    let n = 0;
+    const wrong: string[] = [];
+    for (const a of ids) {
+      for (const b of ids) {
+        n++;
+        if (native.assignable(a, b) !== recordIsAssignable(a, b)) wrong.push(`${a} -> ${b}`);
+      }
+    }
+    expect(wrong.slice(0, 8), `${wrong.length} of ${n}`).toEqual([]);
+    expect(ids.length).toBeGreaterThan(100);
+    for (const a of strange) {
+      for (const b of ids) {
+        if (a === b) continue;
+        expect(native.assignable(a, b), `${a} -> ${b}`).toBe(false);
+        expect(native.assignable(b, a), `${b} -> ${a}`).toBe(false);
+      }
+    }
+    console.log(`assignability: ${ids.length} ids, ${strange.size} with no Java class`);
+  });
+});
+
+describe('constants by ldc', () => {
+  it('int, float, long and double constants at their extremes, by ldc, ldc_w and ldc2_w, then quick', () => {
+    const ints = INT_EXTREMES;
+    const floats = FLOAT_EXTREMES;
+    const methods: AsmMethod[] = [
+      ...ints.map((v, i) => ({ name: `i${i}`, desc: '()I', maxLocals: 0, code: [LDC, { c1: ['int', v] as Const }, IRETURN] })),
+      ...ints.map((v, i) => ({ name: `iw${i}`, desc: '()I', maxLocals: 0, code: [LDC_W, { c: ['int', v] as Const }, IRETURN] })),
+      ...floats.map((v, i) => ({ name: `f${i}`, desc: '()F', maxLocals: 0, code: [LDC, { c1: ['float', v] as Const }, FRETURN] })),
+    ];
+    const wides: AsmMethod[] = [
+      ...LONG_EXTREMES.map((v, i) => ({ name: `l${i}`, desc: '()J', maxLocals: 0, code: [LDC2_W, { c: ['long', v] as Const }, LRETURN] })),
+      ...DOUBLE_EXTREMES.map((v, i) => ({ name: `d${i}`, desc: '()D', maxLocals: 0, code: [LDC2_W, { c: ['double', v] as Const }, DRETURN] })),
+    ];
+    const pair = defineBoth(methods);
+    const wpair = defineBoth(wides);
+    ints.forEach((v, i) => {
+      expect(quickensInBothModes(pair, `i${i}`, '()I', [[], []], [0])).toEqual([{ kind: 'value', value: v }, { kind: 'value', value: v }]);
+      quickensInBothModes(pair, `iw${i}`, '()I', [[], []], [0]);
+    });
+    floats.forEach((_, i) => quickensInBothModes(pair, `f${i}`, '()F', [[], []], [0]));
+    LONG_EXTREMES.forEach((v, i) => expect(quickensInBothModes(wpair, `l${i}`, '()J', [[], []], [0])[1]).toEqual({ kind: 'value', value: v }));
+    DOUBLE_EXTREMES.forEach((_, i) => quickensInBothModes(wpair, `d${i}`, '()D', [[], []], [0]));
+  });
+
+  it('a String constant is one object across methods and classes, and is what String.intern gives an equal string', () => {
+    const text = 'shared by two classes';
+    const a = defineBoth([{ name: 's', desc: '()Ljava/lang/String;', maxLocals: 0, code: [LDC, { c1: ['string', text] }, ARETURN] }]);
+    const b = defineBoth([
+      { name: 's', desc: '()Ljava/lang/String;', maxLocals: 0, code: [LDC_W, { c: ['string', text] }, ARETURN] },
+      { name: 't', desc: '()Ljava/lang/String;', maxLocals: 0, code: [LDC, { c1: ['string', text] }, ARETURN] },
+    ]);
+    for (const [jvm, run, pa, pb] of [[nJvm, runNative, a.nat, b.nat], [tsJvm, runTs, a.ts, b.ts]] as const) {
+      const got = [pa.methods.get('s()Ljava/lang/String;')!, pb.methods.get('s()Ljava/lang/String;')!, pb.methods.get('t()Ljava/lang/String;')!]
+        .flatMap((m) => [run(m, []), run(m, [])])
+        .map((o) => (o as { value: number }).value);
+      expect(new Set(got).size).toBe(1);
+      // String.intern of a string made at run time with the same text
+      expect(jvm.heap.internObject(jvm.heap.newString(text))).toBe(got[0]);
+    }
+  });
+
+  it('a String constant is the same object each time, by ldc and ldc_w, and stays so across collections; a Class constant is the mirror', () => {
+    const pair = defineBoth([
+      { name: 'same', desc: '()I', maxLocals: 0, code: [LDC, { c1: ['string', 'kept by ldc'] }, LDC_W, { c: ['string', 'kept by ldc'] }, IF_ACMPEQ, 0, 5, ICONST_0, IRETURN, ICONST_0 + 1, IRETURN] },
+      { name: 'str', desc: '()Ljava/lang/String;', maxLocals: 0, code: [LDC, { c1: ['string', 'a constant for the collector'] }, ARETURN] },
+      { name: 'cls', desc: '()Ljava/lang/Class;', maxLocals: 0, code: [LDC, { c1: ['class', 'java/lang/String'] }, ARETURN] },
+    ]);
+    expect(quickensInBothModes(pair, 'same', '()I', [[], []], [0, 2])).toEqual([{ kind: 'value', value: 1 }, { kind: 'value', value: 1 }]);
+    const m = pair.nat.methods.get('str()Ljava/lang/String;')!;
+    const first = runNative(m, []) as { value: number };
+    expect(blockWord(m, 0).word).toBe(QUICK_LDC);
+    expect(U32[(codeFor(m) >>> 2) + 1]).toBe(first.value);
+    nJvm.collect();
+    nJvm.collect();
+    const again = runNative(m, []) as { value: number };
+    expect(again.value).toBe(first.value);
+    expect(nJvm.heap.jsString(again.value)).toBe('a constant for the collector');
+    const c = pair.nat.methods.get('cls()Ljava/lang/Class;')!;
+    expect(runNative(c, [])).toMatchObject({ value: nJvm.mirror(nJvm.loader.loadBoot('java/lang/String')!) });
+    nJvm.collect();
+    expect(runNative(c, [])).toMatchObject({ value: nJvm.mirror(nJvm.loader.loadBoot('java/lang/String')!) });
+    expect(runTs(pair.ts.methods.get('cls()Ljava/lang/Class;')!, [])).toMatchObject({ value: tsJvm.mirror(tsJvm.loader.loadBoot('java/lang/String')!) });
+  });
+});
+
+describe('quickening', () => {
+  it('rewrites an instruction only to a quick form of it, of its length and stack effect, and again to the same form', () => {
+    defineBoth([], 'd/QBox', [], undefined, { instanceFields: [['i', 'I'], ['j', 'J']] });
+    const pair = defineBoth([{
+      name: 'q', desc: '()I', maxLocals: 1, maxStack: 4,
+      code: [NEW, { c: ['class', 'd/QBox'] }, DUP, GETFIELD, { c: ['field', 'd/QBox', 'j', 'J'] }, 0x88, POP, CHECKCAST, { c: ['class', 'java/lang/Object'] }, GETFIELD, { c: ['field', 'd/QBox', 'i', 'I'] }, IRETURN],
+    }]);
+    const m = pair.nat.methods.get('q()I')!;
+    expect(codeFor(m)).not.toBe(0);
+    const words = (): number[] => Array.from({ length: m.code!.code.length }, (_, pc) => U32[(codeFor(m) >>> 2) + pc]!);
+    const before = words();
+    // another instruction's form, a field form of the wrong width, operands past the instruction, a pc outside
+    expect(() => quickenInBlock(m, 0, QUICK_CHECKCAST, [1])).toThrow(/not a quick form of opcode 0xbb/);
+    expect(() => quickenInBlock(m, 4, 0x110 + QUICK_KIND_INT, [24])).toThrow(/does not take the slots of a field of type J/);
+    expect(() => quickenInBlock(m, 12, 0x110 + QUICK_KIND_LONG, [16])).toThrow(/does not take the slots of a field of type I/);
+    expect(() => quickenInBlock(m, 0, QUICK_NEW, [1, 2, 3])).toThrow(/do not fit/);
+    expect(() => quickenInBlock(m, 0, QUICK_LDC2_W, [1, 2])).toThrow(/not a quick form/);
+    expect(() => quickenInBlock(m, 99, QUICK_NEW, [1, 2])).toThrow(/outside/);
+    expect(() => quickenInBlock(m, 9, QUICK_INSTANCEOF, [1])).toThrow(/not a quick form of opcode 0xc0/);
+    expect(words()).toEqual(before);
+    // the run rewrites each, once; a second rewrite to the same form is allowed and changes nothing more
+    expect(runNative(m, [])).toEqual({ kind: 'value', value: 0, used: 8 });
+    const after = words();
+    expect(after.length).toBe(before.length);
+    expect([0, 4, 9, 12].map((pc) => after[pc]! >= 0x100)).toEqual([true, true, true, true]);
+    quickenInBlock(m, 12, after[12]!, [after[13]!]);
+    expect(words()).toEqual(after);
+    expect(runNative(m, [])).toEqual({ kind: 'value', value: 0, used: 8 });
+  });
+});
+
+// --- calls the loop finishes itself --------------------------------------------------------------------------------
+
+describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
+  const STRING = 'java/lang/String';
+  const T_CHAR = 5, CALOAD_ = 0x34, CASTORE = 0x55, IALOAD = 0x2e, SWAP = 0x5f, IADD_ = 0x60;
+  const NEWARRAY_ = 0xbc, ANEWARRAY_ = 0xbd, ICONST_0_ = 0x03, IF_ACMPNE = 0xa6, IAND_ = 0x7e, GOTO_ = 0xa7;
+  /** The bytes `code` takes: a constant operand two. */
+  const bytesOf = (code: Code): number => code.reduce<number>((n, x) => n + (typeof x === 'number' ? 1 : 2), 0);
+  const m = (cls: string, name: string, desc: string): Const => ['method', cls, name, desc];
+  const MIN = m('java/lang/Math', 'min', '(II)I');
+  const MAX = m('java/lang/Math', 'max', '(II)I');
+  const ARRAYCOPY = m('java/lang/System', 'arraycopy', '(Ljava/lang/Object;ILjava/lang/Object;II)V');
+  const CHAR_AT = m(STRING, 'charAt', '(I)C');
+  const GET_CHARS = m(STRING, 'getChars', '(II[CI)V');
+  const INDEX_OF = m(STRING, 'indexOf', '(II)I');
+  const HASH = m(STRING, 'hashCode', '()I');
+  const EQUALS = m(STRING, 'equals', '(Ljava/lang/Object;)Z');
+  const STARTS_WITH = m(STRING, 'startsWith', '(Ljava/lang/String;I)Z');
+  const STRING_INIT = m(STRING, '<init>', '([C)V');
+  const SB = 'java/lang/StringBuilder';
+  const SBUF = 'java/lang/StringBuffer';
+  const GET_CLASS = m('java/lang/Object', 'getClass', '()Ljava/lang/Class;');
+  const EDGES = [0, 1, 2, 3, 5, 7, 8, -1, -2, INT_MIN, INT_MAX, INT_MIN + 1, INT_MAX - 1];
+  /** Strings as char codes: empty, plain, repeated, with a surrogate pair and lone surrogates, NUL and U+FFFF, long. */
+  const STRINGS: readonly (readonly number[])[] = [
+    [],
+    [0x61],
+    [0x61, 0x62, 0x63],
+    [0x61, 0x62, 0x63, 0x61, 0x62, 0x63],
+    [0xd83d, 0xde00, 0x78, 0xd800, 0xdc00, 0xdfff],
+    [0x00, 0xffff, 0xe9, 0x7f, 0x80],
+    [...Array.from({ length: 40 }, (_, i) => 0x41 + (i % 26)), 0x79],
+  ];
+
+  /** Code that leaves a new String of `codes` on the stack (its hash not yet cached). */
+  const str = (codes: readonly number[]): Code => {
+    const out: Code = [NEW, { c: ['class', STRING] }, DUP, SIPUSH, ...be2(codes.length), NEWARRAY_, T_CHAR];
+    codes.forEach((c, i) => out.push(DUP, SIPUSH, ...be2(i), SIPUSH, ...be2(c), CASTORE));
+    out.push(INVOKESPECIAL, { c: STRING_INIT });
+    return out;
+  };
+  /** Code that leaves Arrays.hashCode of the char[] in local `slot`. */
+  const hashChars = (slot: number): Code => [ALOAD, slot, INVOKESTATIC, { c: m('java/util/Arrays', 'hashCode', '([C)I') }];
+
+  /** Runs each tuple twice in both modes, and natively once more with the exits observed: whether any was EXIT_CALL. */
+  function callsIn(pair: Pair, name: string, desc: string, args: readonly JValue[]): boolean {
+    twice(pair, name, desc, [args]);
+    // the run's last exit is its return or throw, never a call: every exit counts
+    return exitsOf(pair.nat.methods.get(name + desc)!, args).includes(EXIT_CALL);
+  }
+
+  it('Math.min and Math.max on ints: every pair of edges, and no exit', () => {
+    const pair = defineBoth([
+      { name: 'min', desc: '(II)I', maxLocals: 2, maxStack: 2, code: [ILOAD, 0, ILOAD, 1, INVOKESTATIC, { c: MIN }, IRETURN] },
+      { name: 'max', desc: '(II)I', maxLocals: 2, maxStack: 2, code: [ILOAD, 0, ILOAD, 1, INVOKESTATIC, { c: MAX }, IRETURN] },
+    ], callName('CMath'));
+    const pairs = EDGES.flatMap((a) => EDGES.map((b) => [a, b]));
+    const mins = sameInBothModes(pair, 'min', '(II)I', pairs);
+    expect(mins.map((o) => (o as { value: number }).value)).toEqual(pairs.map(([a, b]) => Math.min(a!, b!)));
+    sameInBothModes(pair, 'max', '(II)I', pairs);
+    expect(callsIn(pair, 'min', '(II)I', [INT_MIN, 3])).toBe(false);
+    expect(callsIn(pair, 'max', '(II)I', [INT_MAX, -3])).toBe(false);
+  });
+
+  it('String.charAt, indexOf, hashCode, equals and startsWith over edge strings and indexes', () => {
+    const methods: AsmMethod[] = [];
+    STRINGS.forEach((s, k) => {
+      methods.push({ name: `at${k}`, desc: '(I)I', maxLocals: 1, maxStack: 8, code: [...str(s), ILOAD, 0, INVOKEVIRTUAL, { c: CHAR_AT }, IRETURN] });
+      methods.push({ name: `idx${k}`, desc: '(II)I', maxLocals: 2, maxStack: 8, code: [...str(s), ILOAD, 0, ILOAD, 1, INVOKEVIRTUAL, { c: INDEX_OF }, IRETURN] });
+      // twice: the second answers from the cached hash
+      methods.push({ name: `hash${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(s), DUP, INVOKEVIRTUAL, { c: HASH }, SWAP, INVOKEVIRTUAL, { c: HASH }, IADD_, IRETURN] });
+      methods.push({ name: `eqNull${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(s), ACONST_NULL, INVOKEVIRTUAL, { c: EQUALS }, IRETURN] });
+      methods.push({ name: `eqSelf${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(s), DUP, INVOKEVIRTUAL, { c: EQUALS }, IRETURN] });
+      methods.push({ name: `eqObject${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(s), ...make('java/lang/Object'), INVOKEVIRTUAL, { c: EQUALS }, IRETURN] });
+      methods.push({ name: `eqChars${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(s), ICONST_0_ + 2, NEWARRAY_, T_CHAR, INVOKEVIRTUAL, { c: EQUALS }, IRETURN] });
+      methods.push({ name: `swNull${k}`, desc: '(I)I', maxLocals: 1, maxStack: 8, code: [...str(s), ACONST_NULL, ILOAD, 0, INVOKEVIRTUAL, { c: STARTS_WITH }, IRETURN] });
+      STRINGS.forEach((t, j) => {
+        methods.push({ name: `eq${k}_${j}`, desc: '()I', maxLocals: 0, maxStack: 12, code: [...str(s), ...str(t), INVOKEVIRTUAL, { c: EQUALS }, IRETURN] });
+        methods.push({ name: `sw${k}_${j}`, desc: '(I)I', maxLocals: 1, maxStack: 12, code: [...str(s), ...str(t), ILOAD, 0, INVOKEVIRTUAL, { c: STARTS_WITH }, IRETURN] });
+      });
+    });
+    const pair = defineBoth(methods, callName('CStr'));
+    STRINGS.forEach((s, k) => {
+      const at = sameInBothModes(pair, `at${k}`, '(I)I', [...EDGES, s.length - 1, s.length, s.length + 1].map((i) => [i]));
+      at.forEach((o, i) => {
+        const idx = [...EDGES, s.length - 1, s.length, s.length + 1][i]!;
+        if (idx >= 0 && idx < s.length) expect(o).toEqual({ kind: 'value', value: s[idx] });
+        else expect(o).toMatchObject({ kind: 'throw', cls: 'java/lang/StringIndexOutOfBoundsException' });
+      });
+      const chs = [0x61, 0x62, 0x79, 0xd83d, 0xde00, 0xd800, 0xdfff, 0, 0xffff, 0x10000, 0x1f600, -1, INT_MIN];
+      const froms = [INT_MIN, -1, 0, 1, 3, s.length - 1, s.length, s.length + 1, INT_MAX];
+      sameInBothModes(pair, `idx${k}`, '(II)I', chs.flatMap((c) => froms.map((f) => [c, f])), [1, 3]);
+      const [h] = sameInBothModes(pair, `hash${k}`, '()I', [[]]);
+      let want = 0;
+      for (const c of s) want = (Math.imul(31, want) + c) | 0;
+      expect(h).toEqual({ kind: 'value', value: (2 * want) | 0 });
+      for (const name of ['eqNull', 'eqSelf', 'eqObject', 'eqChars']) {
+        expect(sameInBothModes(pair, `${name}${k}`, '()I', [[]])[0]).toEqual({ kind: 'value', value: name === 'eqSelf' ? 1 : 0 });
+      }
+      sameInBothModes(pair, `swNull${k}`, '(I)I', [[0], [-1]]);
+      STRINGS.forEach((t, j) => {
+        expect(sameInBothModes(pair, `eq${k}_${j}`, '()I', [[]])[0]).toEqual({ kind: 'value', value: k === j ? 1 : 0 });
+        sameInBothModes(pair, `sw${k}_${j}`, '(I)I', [...EDGES, s.length - t.length, s.length - t.length + 1].map((i) => [i]), j === k ? SLICES : []);
+      });
+    });
+    // the easy cases take no exit; an index outside the string is TypeScript's
+    expect(callsIn(pair, 'at2', '(I)I', [1])).toBe(false);
+    expect(callsIn(pair, 'at2', '(I)I', [3])).toBe(true);
+    expect(callsIn(pair, 'idx3', '(II)I', [0x63, 1])).toBe(false);
+    expect(callsIn(pair, 'idx4', '(II)I', [0x1f600, 0])).toBe(true);
+    expect(callsIn(pair, 'hash6', '()I', [])).toBe(false);
+    expect(callsIn(pair, 'eq3_3', '()I', [])).toBe(false);
+    expect(callsIn(pair, 'eqObject3', '()I', [])).toBe(false);
+    expect(callsIn(pair, 'sw3_2', '(I)I', [3])).toBe(false);
+    expect(callsIn(pair, 'swNull3', '(I)I', [0])).toBe(true);
+  });
+
+  it('String.getChars: bounds one past, overlapping no, null and short destinations', () => {
+    const methods: AsmMethod[] = [];
+    STRINGS.forEach((s, k) => {
+      // getChars(begin, end, new char[size], at), then the destination's hash
+      methods.push({
+        name: `gc${k}`, desc: '(IIII)I', maxLocals: 5, maxStack: 12,
+        code: [...str(s), ILOAD, 0, ILOAD, 1, ILOAD, 2, NEWARRAY_, T_CHAR, DUP, ASTORE, 4, ILOAD, 3, INVOKEVIRTUAL, { c: GET_CHARS }, ...hashChars(4), IRETURN],
+      });
+      methods.push({ name: `gcNull${k}`, desc: '()I', maxLocals: 0, maxStack: 12, code: [...str(s), ICONST_0_, ICONST_0_, ACONST_NULL, ICONST_0_, INVOKEVIRTUAL, { c: GET_CHARS }, ICONST_0_ + 1, IRETURN] });
+    });
+    const pair = defineBoth(methods, callName('CChars'));
+    STRINGS.forEach((s, k) => {
+      const n = s.length;
+      const tuples4: number[][] = [];
+      for (const begin of [0, 1, -1, n, n + 1]) {
+        for (const end of [0, n, n - 1, n + 1, 1]) for (const [size, at] of [[n, 0], [n + 3, 3], [n + 3, 4], [n, 1], [n + 1, -1], [0, 0], [n + 3, INT_MAX]]) tuples4.push([begin, end, size!, at!]);
+      }
+      sameInBothModes(pair, `gc${k}`, '(IIII)I', tuples4, k === 6 ? SLICES : [1]);
+      expect(sameInBothModes(pair, `gcNull${k}`, '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException' });
+    });
+    expect(callsIn(pair, 'gc6', '(IIII)I', [0, 41, 45, 4])).toBe(false);
+    expect(callsIn(pair, 'gc6', '(IIII)I', [0, 41, 44, 4])).toBe(true);
+  });
+
+  it('StringBuilder and StringBuffer append(String): below, exactly at and past capacity, null', () => {
+    const methods: AsmMethod[] = [];
+    for (const [tag, cls] of [['b', SB], ['f', SBUF]] as const) {
+      const APPEND = m(cls, 'append', `(Ljava/lang/String;)L${cls};`);
+      STRINGS.forEach((s, k) => {
+        STRINGS.forEach((t, j) => {
+          // new <cls>(capacity).append(s).append(t).toString().hashCode()
+          methods.push({
+            name: `${tag}${k}_${j}`, desc: '(I)I', maxLocals: 1, maxStack: 14,
+            code: [NEW, { c: ['class', cls] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(cls, '<init>', '(I)V') }, ...str(s), INVOKEVIRTUAL, { c: APPEND }, ...str(t), INVOKEVIRTUAL, { c: APPEND },
+              INVOKEVIRTUAL, { c: m(cls, 'toString', '()Ljava/lang/String;') }, INVOKEVIRTUAL, { c: HASH }, IRETURN],
+          });
+        });
+      });
+      methods.push({
+        name: `${tag}Null`, desc: '(I)I', maxLocals: 1, maxStack: 6,
+        code: [NEW, { c: ['class', cls] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(cls, '<init>', '(I)V') }, ACONST_NULL, INVOKEVIRTUAL, { c: APPEND },
+          INVOKEVIRTUAL, { c: m(cls, 'toString', '()Ljava/lang/String;') }, INVOKEVIRTUAL, { c: HASH }, IRETURN],
+      });
+    }
+    // the count after one append of `s` into a builder of capacity 1 + s's length: no other call
+    methods.push({
+      name: 'count', desc: '(I)I', maxLocals: 1, maxStack: 14,
+      code: [NEW, { c: ['class', SB] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(SB, '<init>', '(I)V') }, ...str(STRINGS[3]!), INVOKEVIRTUAL, { c: m(SB, 'append', `(Ljava/lang/String;)L${SB};`) },
+        INVOKEVIRTUAL, { c: m(SB, 'length', '()I') }, IRETURN],
+    });
+    const pair = defineBoth(methods, callName('CAppend'));
+    for (const tag of ['b', 'f']) {
+      STRINGS.forEach((s, k) => {
+        STRINGS.forEach((t, j) => {
+          const caps = [0, 1, s.length, s.length + t.length - 1, s.length + t.length, s.length + t.length + 1, -1];
+          const outs = sameInBothModes(pair, `${tag}${k}_${j}`, '(I)I', caps.map((c) => [c]), (k + j) % 3 === 0 ? SLICES : []);
+          outs.forEach((o, i) => expect(o, `${tag}${k}_${j}(${caps[i]})`).toMatchObject({ kind: caps[i]! >= 0 ? 'value' : 'throw' }));
+        });
+      });
+      sameInBothModes(pair, `${tag}Null`, '(I)I', [[0], [4], [5], [16]]);
+    }
+    // exactly at capacity: no exit; one short: the builder grows in TypeScript's intrinsic or the bytecode
+    expect(callsIn(pair, 'count', '(I)I', [6])).toBe(false);
+    expect(callsIn(pair, 'count', '(I)I', [5])).toBe(true);
+  });
+
+  /** Each array kind: newarray's code, or 0 for anewarray of `cls`, or -1 for a plain object. */
+  const KINDS = [
+    { t: 'I', code: 10 }, { t: 'C', code: 5 }, { t: 'S', code: 9 }, { t: 'B', code: 8 }, { t: 'Z', code: 4 },
+    { t: 'J', code: 11 }, { t: 'D', code: 7 }, { t: 'F', code: 6 },
+    { t: 'String', code: 0, cls: STRING }, { t: 'Object', code: 0, cls: 'java/lang/Object' }, { t: 'Comparable', code: 0, cls: 'java/lang/Comparable' },
+    { t: 'plain', code: -1 },
+  ] as const;
+  type ArrayKind = (typeof KINDS)[number];
+  const STORE_OF: Record<string, number> = { I: 0x4f, C: 0x55, S: 0x56, B: 0x54, Z: 0x54, J: 0x50, D: 0x52, F: 0x51 };
+  const descOfKind = (k: ArrayKind): string => (k.code > 0 ? `[${k.t}` : k.code === 0 ? '[Ljava/lang/Object;' : '');
+  /** Code that leaves an array of kind `k` with `n` elements on the stack, element i holding i * 7 + 1 (a String for references). */
+  const filled = (k: ArrayKind, n: number): Code => {
+    if (k.code < 0) return make('java/lang/Object');
+    const out: Code = [BIPUSH, n, ...(k.code > 0 ? [NEWARRAY_, k.code] : [ANEWARRAY_, { c: ['class', k.cls] } as const])];
+    for (let i = 0; i < n; i++) {
+      out.push(DUP, BIPUSH, i);
+      if (k.code === 0) out.push(...str([0x30 + ((i * 7 + 1) % 40)]), AASTORE);
+      else {
+        out.push(BIPUSH, (i * 7 + 1) & 0x7f);
+        if (k.t === 'J') out.push(I2L);
+        else if (k.t === 'D') out.push(0x87);
+        else if (k.t === 'F') out.push(0x86);
+        out.push(STORE_OF[k.t]!);
+      }
+    }
+    return out;
+  };
+  /** Code that leaves Arrays.hashCode of the array of kind `k` in local `slot` (1 for a plain object). */
+  const hashOf = (k: ArrayKind, slot: number): Code => (k.code < 0 ? [ICONST_0_ + 1] : [ALOAD, slot, INVOKESTATIC, { c: m('java/util/Arrays', 'hashCode', `(${descOfKind(k)})I`) }]);
+  /** arraycopy(src of kind s, sp, dst of kind d (or src itself), dp, len); then the destination's hash. */
+  const copyMethod = (name: string, s: ArrayKind, d: ArrayKind | 'same' | 'nullSrc' | 'nullDst'): AsmMethod => {
+    const src: Code = d === 'nullSrc' ? [ACONST_NULL] : filled(s, 10);
+    const dst: Code = d === 'same' ? [ALOAD, 3] : d === 'nullDst' ? [ACONST_NULL] : filled(d === 'nullSrc' ? s : d, 8);
+    const dk = d === 'same' || typeof d === 'string' ? s : d;
+    return {
+      name, desc: '(III)I', maxLocals: 5, maxStack: 14,
+      code: [...src, ASTORE, 3, ...dst, ASTORE, 4, ALOAD, 3, ILOAD, 0, ALOAD, 4, ILOAD, 1, ILOAD, 2, INVOKESTATIC, { c: ARRAYCOPY }, ...hashOf(dk, 4), IRETURN],
+    };
+  };
+  const BOUNDS: readonly (readonly number[])[] = [
+    [0, 0, 0], [0, 0, 8], [2, 0, 8], [3, 0, 8], [0, 1, 7], [0, 1, 8], [9, 7, 1], [10, 8, 0], [10, 8, 1], [11, 0, 0],
+    [-1, 0, 1], [0, -1, 1], [0, 0, -1], [INT_MAX, 0, 1], [1, 0, INT_MAX], [0, 1, INT_MAX], [INT_MIN, 0, 0], [5, 5, 0], [9, 0, 2],
+  ];
+  const SAME_BOUNDS: readonly (readonly number[])[] = [...BOUNDS, [0, 1, 9], [1, 0, 9], [0, 2, 8], [2, 0, 8], [3, 3, 7], [0, 0, 10], [1, 0, 10]];
+
+  it('System.arraycopy: every pair of kinds, the same array overlapping, nulls, bounds one past and wrapping', () => {
+    const methods: AsmMethod[] = [];
+    KINDS.forEach((s, a) => {
+      KINDS.forEach((d, b) => methods.push(copyMethod(`c${a}_${b}`, s, d)));
+      methods.push(copyMethod(`same${a}`, s, 'same'));
+      methods.push(copyMethod(`nullSrc${a}`, s, 'nullSrc'));
+      methods.push(copyMethod(`nullDst${a}`, s, 'nullDst'));
+    });
+    methods.push({
+      name: 'ints', desc: '(III)I', maxLocals: 5, maxStack: 8,
+      code: [BIPUSH, 10, NEWARRAY_, 10, ASTORE, 3, BIPUSH, 8, NEWARRAY_, 10, ASTORE, 4, ALOAD, 3, ILOAD, 0, ALOAD, 4, ILOAD, 1, ILOAD, 2, INVOKESTATIC, { c: ARRAYCOPY }, ALOAD, 4, ICONST_0_, IALOAD, IRETURN],
+    });
+    const pair = defineBoth(methods, callName('CCopy'));
+    const kinds: Record<string, number> = {};
+    KINDS.forEach((s, a) => {
+      KINDS.forEach((d, b) => {
+        const outs = sameInBothModes(pair, `c${a}_${b}`, '(III)I', a === b ? BOUNDS : BOUNDS.slice(0, 4), a === b ? SLICES : []);
+        for (const o of outs) kinds[o.kind === 'throw' ? o.cls : o.kind] = (kinds[o.kind === 'throw' ? o.cls : o.kind] ?? 0) + 1;
+      });
+      sameInBothModes(pair, `same${a}`, '(III)I', SAME_BOUNDS, s.code === -1 ? [] : SLICES);
+      sameInBothModes(pair, `nullSrc${a}`, '(III)I', [[0, 0, 0], [0, 0, 1]], []);
+      sameInBothModes(pair, `nullDst${a}`, '(III)I', [[0, 0, 0], [0, 0, 1]], []);
+    });
+    for (const k of ['value', 'java/lang/ArrayStoreException', 'java/lang/ArrayIndexOutOfBoundsException']) expect(kinds[k] ?? 0, k).toBeGreaterThan(0);
+    // the same kinds, and references needing no store check, take no exit; the rest are TypeScript's
+    expect(callsIn(pair, 'ints', '(III)I', [2, 0, 8])).toBe(false);
+    expect(callsIn(pair, 'ints', '(III)I', [3, 0, 8])).toBe(true);
+    const index = (t: string): number => KINDS.findIndex((k) => k.t === t);
+    expect(callsIn(pair, `c${index('C')}_${index('C')}`, '(III)I', [2, 0, 8])).toBe(false);
+    expect(callsIn(pair, `same${index('J')}`, '(III)I', [0, 1, 9])).toBe(false);
+    expect(callsIn(pair, `c${index('String')}_${index('Object')}`, '(III)I', [2, 0, 8])).toBe(false);
+    expect(callsIn(pair, `c${index('String')}_${index('String')}`, '(III)I', [2, 0, 8])).toBe(false);
+    expect(callsIn(pair, `c${index('Object')}_${index('String')}`, '(III)I', [2, 0, 8])).toBe(true);
+    expect(callsIn(pair, `c${index('String')}_${index('Comparable')}`, '(III)I', [2, 0, 8])).toBe(true);
+    expect(callsIn(pair, `c${index('C')}_${index('S')}`, '(III)I', [0, 0, 1])).toBe(true);
+  });
+
+  it('HashMap.hash and Object.getClass', () => {
+    const HASHMAP_HASH = m('java/util/HashMap', 'hash', '(Ljava/lang/Object;)I');
+    const methods: AsmMethod[] = [];
+    STRINGS.forEach((s, k) => {
+      methods.push({ name: `hm${k}`, desc: '()I', maxLocals: 0, maxStack: 10, code: [...str(s), DUP, INVOKESTATIC, { c: HASHMAP_HASH }, SWAP, INVOKESTATIC, { c: HASHMAP_HASH }, IADD_, IRETURN] });
+    });
+    methods.push({ name: 'hmNull', desc: '()I', maxLocals: 0, maxStack: 2, code: [ACONST_NULL, INVOKESTATIC, { c: HASHMAP_HASH }, IRETURN] });
+    methods.push({ name: 'hmObject', desc: '()I', maxLocals: 0, maxStack: 4, code: [...make('java/lang/Object'), INVOKESTATIC, { c: HASHMAP_HASH }, POP, ICONST_0_ + 1, IRETURN] });
+    methods.push({ name: 'hmLiteral', desc: '()I', maxLocals: 0, maxStack: 2, code: [LDC_W, { c: ['string', 'a literal'] }, INVOKESTATIC, { c: HASHMAP_HASH }, IRETURN] });
+    /** 1 when getClass of what `code` pushes is the class `cls` names. */
+    const isClass = (name: string, code: Code, cls: string): AsmMethod => ({
+      name, desc: '()I', maxLocals: 0, maxStack: 14,
+      code: [...code, INVOKEVIRTUAL, { c: GET_CLASS }, LDC_W, { c: ['class', cls] }, IF_ACMPNE, 0, 5, ICONST_0_ + 1, IRETURN, ICONST_0_, IRETURN],
+    });
+    methods.push(isClass('gcString', str(STRINGS[2]!), STRING));
+    methods.push(isClass('gcObject', make('java/lang/Object'), 'java/lang/Object'));
+    methods.push(isClass('gcInts', [ICONST_0_ + 2, NEWARRAY_, 10], '[I'));
+    // a class whose java.lang.Class object nothing has asked for yet
+    const fresh = callName('CFresh');
+    defineBoth([initMethod], fresh);
+    methods.push(isClass('gcFresh', make(fresh), fresh));
+    // HashMap.hash is package-private: the caller is in java/util
+    const pair = defineBoth(methods, `java/util/CHash${callClasses++}`);
+    STRINGS.forEach((s, k) => {
+      let h = 0;
+      for (const c of s) h = (Math.imul(31, h) + c) | 0;
+      expect(sameInBothModes(pair, `hm${k}`, '()I', [[]])[0]).toEqual({ kind: 'value', value: (2 * (h ^ (h >>> 16))) | 0 });
+    });
+    expect(sameInBothModes(pair, 'hmNull', '()I', [[]])[0]).toEqual({ kind: 'value', value: 0 });
+    sameInBothModes(pair, 'hmObject', '()I', [[]]);
+    sameInBothModes(pair, 'hmLiteral', '()I', [[]]);
+    for (const name of ['gcString', 'gcObject', 'gcInts', 'gcFresh']) expect(sameInBothModes(pair, name, '()I', [[]])[0], name).toEqual({ kind: 'value', value: 1 });
+    expect(callsIn(pair, 'hmNull', '()I', [])).toBe(false);
+    expect(callsIn(pair, 'hmLiteral', '()I', [])).toBe(false);
+    expect(callsIn(pair, 'hmObject', '()I', [])).toBe(true);
+    expect(callsIn(pair, 'gcObject', '()I', [])).toBe(false);
+  });
+
+  it('String(char[], int, int) and lastIndexOf: edge strings, offsets and counts, nulls; a copy of its own', () => {
+    const FROM_CHARS = m(STRING, '<init>', '([CII)V');
+    const LAST_INDEX_OF = m(STRING, 'lastIndexOf', '(II)I');
+    /** Code that leaves a char[] of `codes` on the stack. */
+    const charsOf = (codes: readonly number[]): Code => {
+      const out: Code = [SIPUSH, ...be2(codes.length), NEWARRAY_, T_CHAR];
+      codes.forEach((c, i) => out.push(DUP, SIPUSH, ...be2(i), SIPUSH, ...be2(c), CASTORE));
+      return out;
+    };
+    const methods: AsmMethod[] = [];
+    STRINGS.forEach((s, k) => {
+      // new String(chars, offset, count): its hash, and after a change to the chars the string's hash again (a copy)
+      methods.push({
+        name: `fc${k}`, desc: '(II)I', maxLocals: 3, maxStack: 12,
+        code: [...charsOf(s), ASTORE, 2, NEW, { c: ['class', STRING] }, DUP, ALOAD, 2, ILOAD, 0, ILOAD, 1, INVOKESPECIAL, { c: FROM_CHARS },
+          DUP, INVOKEVIRTUAL, { c: m(STRING, 'length', '()I') }, SWAP, ALOAD, 2, ARRAYLENGTH, IFEQ, ...be2(10),
+          ALOAD, 2, ICONST_0_, SIPUSH, ...be2(0x7a), CASTORE, INVOKEVIRTUAL, { c: HASH }, IADD_, IRETURN],
+      });
+      methods.push({ name: `li${k}`, desc: '(II)I', maxLocals: 2, maxStack: 8, code: [...str(s), ILOAD, 0, ILOAD, 1, INVOKEVIRTUAL, { c: LAST_INDEX_OF }, IRETURN] });
+    });
+    methods.push({ name: 'fcNull', desc: '(II)I', maxLocals: 2, maxStack: 8, code: [NEW, { c: ['class', STRING] }, DUP, ACONST_NULL, ILOAD, 0, ILOAD, 1, INVOKESPECIAL, { c: FROM_CHARS }, POP, ICONST_0_ + 1, IRETURN] });
+    const pair = defineBoth(methods, callName('CFromChars'));
+    STRINGS.forEach((s, k) => {
+      const n = s.length;
+      const tuples: number[][] = [];
+      for (const offset of [0, 1, n - 1, n, n + 1, -1, INT_MIN, INT_MAX]) for (const count of [0, 1, n, n - 1, n + 1, -1, INT_MAX, INT_MIN]) tuples.push([offset, count]);
+      const outs = sameInBothModes(pair, `fc${k}`, '(II)I', tuples, k === 6 ? SLICES : [1, 7]);
+      outs.forEach((o, i) => expect(o.kind, `fc${k}(${tuples[i]})`).toMatch(/value|throw/));
+      const chs = [0x61, 0x62, 0x79, 0xd83d, 0xde00, 0xd800, 0xdfff, 0, 0xffff, 0x10000, 0x1f600, -1, INT_MIN];
+      const froms = [INT_MIN, -1, 0, 1, 3, n - 1, n, n + 1, INT_MAX];
+      sameInBothModes(pair, `li${k}`, '(II)I', chs.flatMap((c) => froms.map((f) => [c, f])), k === 3 ? [1, 3] : []);
+    });
+    expect(sameInBothModes(pair, 'fcNull', '(II)I', [[0, 1], [0, 0], [-1, 1]]).map((o) => o.kind)).toEqual(['throw', 'throw', 'throw']);
+    // the easy cases take no exit once Math and Arrays are initialised; an empty or out-of-range count is TypeScript's
+    expect(callsIn(pair, 'fc6', '(II)I', [2, 30])).toBe(false);
+    expect(callsIn(pair, 'fc6', '(II)I', [2, 0])).toBe(true);
+    expect(callsIn(pair, 'fc2', '(II)I', [2, 2])).toBe(true);
+    expect(callsIn(pair, 'li3', '(II)I', [0x61, 5])).toBe(false);
+    expect(callsIn(pair, 'li4', '(II)I', [0x1f600, 5])).toBe(true);
+  });
+
+  // Each method reads Unsafe's private theUnsafe itself, as only Unsafe may: what is under test is what Unsafe's
+  // natives and the loop's calls do with what they are handed, so the Jvms make no access check (off). Under on the
+  // read is IllegalAccessError, as the next test asserts.
+  it('Unsafe getObject, putObject and compareAndSwapObject on reference arrays, and on what is not one', () => withVerify('off', () => {
+    const UNSAFE = 'sun/misc/Unsafe';
+    const THE_UNSAFE: Const = ['field', UNSAFE, 'theUnsafe', `L${UNSAFE};`];
+    const GET = m(UNSAFE, 'getObject', '(Ljava/lang/Object;J)Ljava/lang/Object;');
+    const GET_V = m(UNSAFE, 'getObjectVolatile', '(Ljava/lang/Object;J)Ljava/lang/Object;');
+    const PUT = m(UNSAFE, 'putObject', '(Ljava/lang/Object;JLjava/lang/Object;)V');
+    const PUT_V = m(UNSAFE, 'putObjectVolatile', '(Ljava/lang/Object;JLjava/lang/Object;)V');
+    const PUT_O = m(UNSAFE, 'putOrderedObject', '(Ljava/lang/Object;JLjava/lang/Object;)V');
+    const CAS = m(UNSAFE, 'compareAndSwapObject', '(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z');
+    const N = 6;
+    /** A String[] (or an Object[]) of N one-char strings in local `slot`. */
+    const arrayIn = (cls: string, slot: number): Code => {
+      const out: Code = [BIPUSH, N, ANEWARRAY_, { c: ['class', cls] }];
+      for (let i = 0; i < N; i++) out.push(DUP, BIPUSH, i, ...str([0x41 + i]), AASTORE);
+      out.push(ASTORE, slot);
+      return out;
+    };
+    /** The hash of the String the stack holds, or 7 for null. */
+    const hashOrSeven: Code = [DUP, IFNULL, ...be2(7), INVOKEVIRTUAL, { c: HASH }, IRETURN, POP, BIPUSH, 7, IRETURN];
+    const methods: AsmMethod[] = [];
+    for (const [tag, cls] of [['s', STRING], ['o', 'java/lang/Object']] as const) {
+      for (const [g, get] of [['g', GET], ['gv', GET_V]] as const) {
+        methods.push({ name: `${g}${tag}`, desc: '(I)I', maxLocals: 2, maxStack: 10, code: [...arrayIn(cls, 1), GETSTATIC, { c: THE_UNSAFE }, ALOAD, 1, ILOAD, 0, I2L, INVOKEVIRTUAL, { c: get }, ...hashOrSeven] });
+      }
+      for (const [p, put] of [['p', PUT], ['pv', PUT_V], ['po', PUT_O]] as const) {
+        // put a new string, or null with an odd index, then read the element back with aaload
+        methods.push({
+          name: `${p}${tag}`, desc: '(I)I', maxLocals: 2, maxStack: 12,
+          code: [...arrayIn(cls, 1), GETSTATIC, { c: THE_UNSAFE }, ALOAD, 1, ILOAD, 0, I2L, ILOAD, 0, ICONST_0_ + 1, IAND_, IFEQ, ...be2(7), ACONST_NULL, GOTO_, ...be2(3 + bytesOf(str([0x7a, 0x7a]))), ...str([0x7a, 0x7a]),
+            INVOKEVIRTUAL, { c: put }, ALOAD, 1, ILOAD, 0, AALOAD, ...hashOrSeven],
+        });
+      }
+      // compareAndSwap with the element itself (it swaps) or another string (it does not): the answer times 1000 plus the element's hash
+      methods.push({
+        name: `cas${tag}`, desc: '(II)I', maxLocals: 3, maxStack: 14,
+        code: [...arrayIn(cls, 2), GETSTATIC, { c: THE_UNSAFE }, ALOAD, 2, ILOAD, 0, I2L, ALOAD, 2, ILOAD, 1, AALOAD, ...str([0x79]),
+          INVOKEVIRTUAL, { c: CAS }, SIPUSH, ...be2(1000), IMUL, ALOAD, 2, ILOAD, 0, AALOAD, INVOKEVIRTUAL, { c: HASH }, IADD_, IRETURN],
+      });
+    }
+    // not a reference array: a String's field by its slot (its value), TypeScript's
+    methods.push({ name: 'gField', desc: '()I', maxLocals: 2, maxStack: 10, code: [GETSTATIC, { c: THE_UNSAFE }, ...str([0x61]), LCONST_0, INVOKEVIRTUAL, { c: GET }, IFNULL, ...be2(5), ICONST_0_ + 1, IRETURN, ICONST_0_, IRETURN] });
+    const pair = defineBoth(methods, modeName('CUnsafe'));
+    const indexes = Array.from({ length: N }, (_, i) => [i]);
+    for (const tag of ['s', 'o']) {
+      for (const g of ['g', 'gv']) {
+        const outs = sameInBothModes(pair, `${g}${tag}`, '(I)I', indexes);
+        outs.forEach((o, i) => expect(o).toEqual({ kind: 'value', value: 0x41 + i }));
+      }
+      for (const p of ['p', 'pv', 'po']) sameInBothModes(pair, `${p}${tag}`, '(I)I', indexes);
+      const casOuts = sameInBothModes(pair, `cas${tag}`, '(II)I', indexes.flatMap(([i]) => [[i!, i!], [i!, (i! + 1) % N]]));
+      casOuts.forEach((o, k) => expect((o as { value: number }).value >= 1000, `cas${tag} ${k}`).toBe(k % 2 === 0));
+    }
+    expect(sameInBothModes(pair, 'gField', '()I', [[]])[0]).toEqual({ kind: 'value', value: 1 });
+    expect(callsIn(pair, 'gs', '(I)I', [3])).toBe(false);
+    // the stress mode leaves put and compare-and-swap to TypeScript, whose native checks the reference it stores
+    expect(callsIn(pair, 'pvo', '(I)I', [2])).toBe(STRESS);
+    expect(callsIn(pair, 'cass', '(II)I', [1, 1])).toBe(STRESS);
+    expect(callsIn(pair, 'gField', '()I', [])).toBe(true);
+  }));
+
+  it('under on, a class of the library other than Unsafe reading Unsafe\'s private theUnsafe is IllegalAccessError, in both interpreters', () => withVerify('on', () => {
+    const UNSAFE = 'sun/misc/Unsafe';
+    const pair = defineBoth([
+      { name: 'read', desc: '()I', maxLocals: 1, maxStack: 2, code: [GETSTATIC, { c: ['field', UNSAFE, 'theUnsafe', `L${UNSAFE};`] }, POP, ICONST_0_, IRETURN] },
+    ], modeName('CUnsafeOn'));
+    expect(sameInBothModes(pair, 'read', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IllegalAccessError', pc: 0 });
+  }));
+
+  // As above: the methods read theUnsafe themselves, so the Jvms make no access check (off).
+  it('Unsafe refuses an offset outside the object it names, or of the wrong kind, with InternalError, leaving the next object as it was', () => withVerify('off', () => {
+    const UNSAFE = 'sun/misc/Unsafe';
+    const THE_UNSAFE: Const = ['field', UNSAFE, 'theUnsafe', `L${UNSAFE};`];
+    const um = (name: string, desc: string): Const => m(UNSAFE, name, desc);
+    const OBJ_ = 'Ljava/lang/Object;';
+    const T_BYTE = 8, T_INT = 10, POP2 = 0x58;
+    const N = 4;
+    /** Array A (or another base) in local 2, made first, then B, its neighbour, an Object[N] of one-char strings, in local 3. */
+    const arrays = (a: Code): Code => {
+      const out: Code = [...a, ASTORE, 2, BIPUSH, N, ANEWARRAY_, { c: ['class', 'java/lang/Object'] }, ASTORE, 3];
+      for (let i = 0; i < N; i++) out.push(ALOAD, 3, BIPUSH, i, ...str([0x41 + i]), AASTORE);
+      return out;
+    };
+    /** The sum of B's strings' hashes: 266 while B is as it was made. */
+    const sumB: Code = [ICONST_0_];
+    for (let i = 0; i < N; i++) sumB.push(ALOAD, 3, BIPUSH, i, AALOAD, INVOKEVIRTUAL, { c: HASH }, IADD_);
+    const B_SUM = 0x41 + 0x42 + 0x43 + 0x44;
+    /**
+     * A method of the offset (a long): makes its base and B, calls Unsafe on the base at the offset, and answers B's sum,
+     * or B's sum plus 1000 when the call threw InternalError.
+     */
+    const probe = (name: string, base: Code, call: Code): AsmMethod => {
+      const pre = arrays(base);
+      const body: Code = [GETSTATIC, { c: THE_UNSAFE }, ALOAD, 2, LLOAD, 0, ...call];
+      const start = codeBytes(pre);
+      const end = start + codeBytes(body);
+      const normal: Code = [...sumB, IRETURN];
+      return {
+        name, desc: '(J)I', maxLocals: 4, maxStack: 14,
+        code: [...pre, ...body, ...normal, POP, ...sumB, SIPUSH, ...be2(1000), IADD_, IRETURN],
+        handlers: [[start, end, end + codeBytes(normal), 'java/lang/InternalError']],
+      };
+    };
+    const objects: Code = [BIPUSH, N, ANEWARRAY_, { c: ['class', 'java/lang/Object'] }];
+    const ints: Code = [BIPUSH, N, NEWARRAY_, T_INT];
+    const bytes16: Code = [BIPUSH, 16, NEWARRAY_, T_BYTE];
+    const aString: Code = str([0x61]);
+    const zz = str([0x7a, 0x7a]);
+    const methods: AsmMethod[] = [
+      // reference arrays: the C loop's calls, which leave what they refuse to TypeScript
+      probe('getO', objects, [INVOKEVIRTUAL, { c: um('getObject', `(${OBJ_}J)${OBJ_}`) }, POP]),
+      probe('getOV', objects, [INVOKEVIRTUAL, { c: um('getObjectVolatile', `(${OBJ_}J)${OBJ_}`) }, POP]),
+      probe('putO', objects, [...zz, INVOKEVIRTUAL, { c: um('putObject', `(${OBJ_}J${OBJ_})V`) }]),
+      probe('putOO', objects, [...zz, INVOKEVIRTUAL, { c: um('putOrderedObject', `(${OBJ_}J${OBJ_})V`) }]),
+      probe('casO', objects, [ACONST_NULL, ...zz, INVOKEVIRTUAL, { c: um('compareAndSwapObject', `(${OBJ_}J${OBJ_}${OBJ_})Z`) }, POP]),
+      // primitive arrays, and the wrong kind of access, TypeScript's in both modes
+      probe('getI', ints, [INVOKEVIRTUAL, { c: um('getInt', `(${OBJ_}J)I`) }, POP]),
+      probe('putI', ints, [SIPUSH, ...be2(0x1234), INVOKEVIRTUAL, { c: um('putInt', `(${OBJ_}JI)V`) }]),
+      probe('casI', ints, [ICONST_0_, SIPUSH, ...be2(0x1234), INVOKEVIRTUAL, { c: um('compareAndSwapInt', `(${OBJ_}JII)Z`) }, POP]),
+      probe('getOofI', ints, [INVOKEVIRTUAL, { c: um('getObject', `(${OBJ_}J)${OBJ_}`) }, POP]),
+      probe('putIofO', objects, [SIPUSH, ...be2(0x1234), INVOKEVIRTUAL, { c: um('putInt', `(${OBJ_}JI)V`) }]),
+      probe('getJB', bytes16, [INVOKEVIRTUAL, { c: um('getLong', `(${OBJ_}J)J`) }, POP2]),
+      probe('putJB', bytes16, [LCONST_0, INVOKEVIRTUAL, { c: um('putLong', `(${OBJ_}JJ)V`) }]),
+      // an object's fields by slot, and memory off the heap
+      probe('getOF', aString, [INVOKEVIRTUAL, { c: um('getObject', `(${OBJ_}J)${OBJ_}`) }, POP]),
+      probe('putOF', aString, [...zz, INVOKEVIRTUAL, { c: um('putObject', `(${OBJ_}J${OBJ_})V`) }]),
+      probe('getIF', aString, [INVOKEVIRTUAL, { c: um('getInt', `(${OBJ_}J)I`) }, POP]),
+      probe('getJN', [ACONST_NULL], [INVOKEVIRTUAL, { c: um('getLong', `(${OBJ_}J)J`) }, POP2]),
+    ];
+    const pair = defineBoth(methods, modeName('CUnsafeBounds'));
+    const outside = [-1n, -4n, BigInt(N), BigInt(N + 1), BigInt(N + 3), BigInt(N + 6), 1n << 32n, (1n << 32n) + 1n, LONG_MIN, LONG_MAX];
+    const run = (name: string, offsets: readonly bigint[]): number[] =>
+      sameInBothModes(pair, name, '(J)I', offsets.map((o) => [o])).map((o) => {
+        expect(o.kind, `${name}: ${show(o)}`).toBe('value');
+        return (o as { value: number }).value;
+      });
+    const refusedEach = (n: number): number[] => Array<number>(n).fill(B_SUM + 1000);
+    const acceptedEach = (n: number): number[] => Array<number>(n).fill(B_SUM);
+    for (const name of ['getO', 'getOV', 'putO', 'putOO', 'casO', 'getI', 'putI', 'casI']) {
+      expect(run(name, outside), name).toEqual(refusedEach(outside.length));
+      expect(run(name, [0n, BigInt(N - 1)]), name).toEqual(acceptedEach(2));
+    }
+    // a reference read from an int[], an int written into an Object[]: inside the array, of the wrong kind
+    expect(run('getOofI', [0n, 1n])).toEqual(refusedEach(2));
+    expect(run('putIofO', [0n, 1n])).toEqual(refusedEach(2));
+    // a long of a byte[16] fits at 0 to 8
+    expect(run('getJB', [0n, 8n])).toEqual(acceptedEach(2));
+    expect(run('putJB', [0n, 8n])).toEqual(acceptedEach(2));
+    expect(run('getJB', [9n, 15n, 16n, -1n, 1n << 32n])).toEqual(refusedEach(5));
+    expect(run('putJB', [9n, 15n, 16n, -1n, 1n << 32n])).toEqual(refusedEach(5));
+    // a String's fields: its char[] by slot; past its fields, or its char[] read as an int, refused
+    const value = BigInt(tsJvm.loader.loadBoot('java/lang/String')!.findField('value', '[C')!.slot);
+    const fields = BigInt(tsJvm.loader.loadBoot('java/lang/String')!.instanceFields.length);
+    expect(run('getOF', [value])).toEqual(acceptedEach(1));
+    expect(run('getOF', [-1n, fields, fields + 10n, 1n << 32n])).toEqual(refusedEach(4));
+    expect(run('putOF', [-1n, fields, fields + 10n, 1n << 32n])).toEqual(refusedEach(4));
+    expect(run('getIF', [value])).toEqual(refusedEach(1));
+    // no memory was allocated off the heap
+    expect(run('getJN', [0n, 1n, -8n, 1n << 62n])).toEqual(refusedEach(4));
+  }));
+
+  it('Object.hashCode once given, and Float.intBitsToFloat and floatToRawIntBits but for NaNs', () => {
+    const OBJECT_HASH = m('java/lang/Object', 'hashCode', '()I');
+    const methods: AsmMethod[] = [
+      // the hash twice: 1 when both are the same (the first gives it, in TypeScript)
+      { name: 'oh', desc: '()I', maxLocals: 0, maxStack: 6, code: [...make('java/lang/Object'), DUP, INVOKEVIRTUAL, { c: OBJECT_HASH }, SWAP, INVOKEVIRTUAL, { c: OBJECT_HASH }, ISUB, IFEQ, ...be2(5), ICONST_0_, IRETURN, ICONST_0_ + 1, IRETURN] },
+      {
+        name: 'bits', desc: '(I)I', maxLocals: 1, maxStack: 2,
+        code: [ILOAD, 0, INVOKESTATIC, { c: m('java/lang/Float', 'intBitsToFloat', '(I)F') }, INVOKESTATIC, { c: m('java/lang/Float', 'floatToRawIntBits', '(F)I') }, IRETURN],
+      },
+    ];
+    const pair = defineBoth(methods, callName('CBits'));
+    expect(sameInBothModes(pair, 'oh', '()I', [[], []])).toEqual([{ kind: 'value', value: 1 }, { kind: 'value', value: 1 }]);
+    const bits = [...EDGES, 0x3f800000, 0x7f800000, 0xff800000 | 0, 0x80000000 | 0, 0x00000001, 0x007fffff, 0x7f7fffff, 0x7fc00000, 0x7f800001, 0xffc00001 | 0, 0x7fffffff];
+    const outs = sameInBothModes(pair, 'bits', '(I)I', bits.map((b) => [b]));
+    outs.forEach((o, i) => {
+      const b = bits[i]!;
+      const nan = (b & 0x7f800000) === 0x7f800000 && (b & 0x7fffff) !== 0;
+      if (!nan) expect(o, `bits ${b}`).toEqual({ kind: 'value', value: b });
+    });
+    // the second hash is C's; a NaN's bits are TypeScript's
+    expect(exitsOf(pair.nat.methods.get('oh()I')!, []).filter((e) => e === EXIT_CALL)).toHaveLength(1);
+    expect(callsIn(pair, 'bits', '(I)I', [0x3f800000])).toBe(false);
+    expect(callsIn(pair, 'bits', '(I)I', [0x7fc00000])).toBe(true);
+  });
+
+  it('a call that touches n elements takes n / 8 instructions more, and a slice of any size still ends', () => {
+    // a 4000-char copy in slices of 1: it is finished whole, and the slice after it ends at once
+    const pair = defineBoth([
+      { name: 'big', desc: '(I)I', maxLocals: 3, maxStack: 8, code: [
+        SIPUSH, ...be2(4000), NEWARRAY_, T_CHAR, ASTORE, 1, SIPUSH, ...be2(4000), NEWARRAY_, T_CHAR, ASTORE, 2,
+        ALOAD, 1, ICONST_0_, ALOAD, 2, ICONST_0_, ILOAD, 0, INVOKESTATIC, { c: ARRAYCOPY }, ICONST_0_ + 1, IRETURN,
+      ] },
+    ], callName('CBudget'));
+    const nm = pair.nat.methods.get('big(I)I')!;
+    expect(sameInBothModes(pair, 'big', '(I)I', [[4000], [0]])).toEqual([{ kind: 'value', value: 1 }, { kind: 'value', value: 1 }]);
+    const used = (n: number): number => (runNative(nm, [n]) as { used: number }).used;
+    expect(used(4000) - used(0)).toBe(500);
+    expect(used(7) - used(0)).toBe(0);
+    expect(used(8) - used(0)).toBe(1);
+    // with less budget left than the work: done, the budget spent, the run going on in the next slice
+    for (const slice of [1, 2, 3, 7, 100]) expect(runNative(nm, [4000], 1e9, slice)).toMatchObject({ kind: 'value', value: 1 });
+  });
+
+  it('random arguments, valid and not, seeded, in both modes', () => {
+    const r = rng(0xc0ca11);
+    const pick = (): number => {
+      const k = r() % 4;
+      return k === 0 ? EDGES[r() % EDGES.length]! : k === 1 ? (r() % 24) - 4 : k === 2 ? (r() | 0) : r() % 0x20000;
+    };
+    const methods: AsmMethod[] = [
+      { name: 'min', desc: '(II)I', maxLocals: 2, maxStack: 2, code: [ILOAD, 0, ILOAD, 1, INVOKESTATIC, { c: MIN }, IRETURN] },
+      { name: 'max', desc: '(II)I', maxLocals: 2, maxStack: 2, code: [ILOAD, 0, ILOAD, 1, INVOKESTATIC, { c: MAX }, IRETURN] },
+      { name: 'at', desc: '(I)I', maxLocals: 1, maxStack: 8, code: [...str(STRINGS[6]!), ILOAD, 0, INVOKEVIRTUAL, { c: CHAR_AT }, IRETURN] },
+      { name: 'idx', desc: '(II)I', maxLocals: 2, maxStack: 8, code: [...str(STRINGS[6]!), ILOAD, 0, ILOAD, 1, INVOKEVIRTUAL, { c: INDEX_OF }, IRETURN] },
+      { name: 'sw', desc: '(I)I', maxLocals: 1, maxStack: 12, code: [...str(STRINGS[6]!), ...str(STRINGS[1]!), ILOAD, 0, INVOKEVIRTUAL, { c: STARTS_WITH }, IRETURN] },
+      {
+        name: 'gc', desc: '(IIII)I', maxLocals: 5, maxStack: 12,
+        code: [...str(STRINGS[6]!), ILOAD, 0, ILOAD, 1, ILOAD, 2, NEWARRAY_, T_CHAR, DUP, ASTORE, 4, ILOAD, 3, INVOKEVIRTUAL, { c: GET_CHARS }, ...hashChars(4), IRETURN],
+      },
+      {
+        name: 'ap', desc: '(I)I', maxLocals: 1, maxStack: 14,
+        code: [NEW, { c: ['class', SB] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(SB, '<init>', '(I)V') }, ...str(STRINGS[6]!), INVOKEVIRTUAL, { c: m(SB, 'append', `(Ljava/lang/String;)L${SB};`) },
+          INVOKEVIRTUAL, { c: m(SB, 'toString', '()Ljava/lang/String;') }, INVOKEVIRTUAL, { c: HASH }, IRETURN],
+      },
+      copyMethod('copyInts', KINDS[0], KINDS[0]),
+      copyMethod('copySame', KINDS[1], 'same'),
+      copyMethod('copyStrings', KINDS[8], KINDS[9]),
+    ];
+    const pair = defineBoth(methods, callName('CRandom'));
+    const random = (n: number): number[][] => Array.from({ length: 150 }, () => Array.from({ length: n }, pick));
+    // small values often enough that many calls are the easy case
+    const small = (n: number): number[][] => Array.from({ length: 150 }, () => Array.from({ length: n }, () => r() % 12));
+    for (const [name, desc, n] of [['min', '(II)I', 2], ['max', '(II)I', 2], ['at', '(I)I', 1], ['idx', '(II)I', 2], ['sw', '(I)I', 1], ['gc', '(IIII)I', 4], ['ap', '(I)I', 1],
+      ['copyInts', '(III)I', 3], ['copySame', '(III)I', 3], ['copyStrings', '(III)I', 3]] as const) {
+      sameInBothModes(pair, name, desc, [...random(n), ...small(n)].map((t) => (name === 'gc' ? [t[0]!, t[1]!, Math.min(Math.abs(t[2]!), 200), t[3]!] : name === 'ap' ? [Math.min(t[0]!, 300)] : t)), [1, 7]);
+    }
+  });
+
+  it('a method of a class another loader defines, with the name and descriptor of one the loop finishes, is never given the C form', () => {
+    const boot = nJvm.loader.loadBoot('java/lang/System')!.methods.get('arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V')!;
+    expect(U32[(methodRecordAt(boot.id) + METHOD_C_CALL) >>> 2]).toBe(C_CALL_ARRAYCOPY);
+    // a loader object of its own, whose name space has java/lang/Object already
+    const loaderObj = nJvm.heap.newObject(nJvm.loader.loadBoot('java/lang/Object')!);
+    keepAlive(nJvm).keep(loaderObj);
+    (nJvm.loader as unknown as { record(l: number, n: string, c: JClass): void }).record(loaderObj, 'java/lang/Object', nJvm.loader.loadBoot('java/lang/Object')!);
+    const bytes = assembleClass('java/lang/System', [
+      { name: 'arraycopy', desc: '(Ljava/lang/Object;ILjava/lang/Object;II)V' },
+      { name: 'charAt', desc: '(I)C', access: 0x0001, maxLocals: 2, maxStack: 1, code: [ICONST_0_, IRETURN] },
+    ]);
+    const cls = nJvm.loader.define('java/lang/System', bytes, loaderObj, null);
+    expect(cls.loader).toBe(loaderObj);
+    for (const method of cls.methods.values()) expect(U32[(methodRecordAt(method.id) + METHOD_C_CALL) >>> 2], method.name).toBe(0);
+  });
+});
+
+// Last in the file. Neighbouring free spans are not merged, so once these loops have filled the heap with objects of
+// one size, an allocation of another size may find no room until the heap is made again: every class and every
+// method's code the tests below need is made first, while there is room, and the tests only run them.
+describe('allocation', () => {
+  /** The methods below, by name, in both modes. */
+  const made = new Map<string, Pair>();
+  let newAt = 0;
+
+  beforeAll(() => {
+    // <clinit>: a = new int[1]; a[0] = 42; 25,000 times new int[1024]; v = a[0]
+    const cls = 'd/KeepsLocal';
+    const clinit = asm([
+      ICONST_0 + 1, NEWARRAY, 10, ASTORE, 0, ALOAD, 0, ICONST_0, BIPUSH, 42, 0x4f,
+      ICONST_0, ISTORE, 1,
+      { at: 'top' }, ILOAD, 1, SIPUSH, ...be2(25_000), { jump: IF_ICMPGE, to: 'end' },
+      SIPUSH, 4, 0, NEWARRAY, 10, POP, IINC, 1, 1, { jump: GOTO, to: 'top' },
+      { at: 'end' }, ALOAD, 0, ICONST_0, 0x2e, 0xff, 0xff, 0xff, RETURN,
+    ]);
+    // the three placeholder bytes before the return are putstatic
+    const code: Code = [...clinit.slice(0, clinit.length - 4), PUTSTATIC, { c: ['field', cls, 'v', 'I'] }, RETURN];
+    defineBoth([{ name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 2, maxStack: 4, code }], cls, [['v', 'I']]);
+    made.set('v', defineBoth([{ name: 'v', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', cls, 'v', 'I'] }, IRETURN] }]));
+
+    // for (i = 0; i < n; i++) { a = new int[1024]; a[0] = i; s += a[0]; } return s
+    made.set('churn', defineBoth([{ name: 'churn', desc: '(I)I', maxLocals: 3, maxStack: 4, code: asm([
+      ICONST_0, ISTORE, 1, ICONST_0, ISTORE, 2,
+      { at: 'top' }, ILOAD, 2, ILOAD, 0, { jump: IF_ICMPGE, to: 'end' },
+      SIPUSH, 4, 0, NEWARRAY, 10, DUP, ICONST_0, ILOAD, 2, 0x4f, ICONST_0, 0x2e, ILOAD, 1, IADD, ISTORE, 1,
+      IINC, 2, 1, { jump: GOTO, to: 'top' },
+      { at: 'end' }, ILOAD, 1, IRETURN,
+    ]) }]));
+
+    // a = null; for (;;) { b = new Object[2]; b[0] = a; b[1] = new int[1 << 20]; a = b; }
+    made.set('hog', defineBoth([{ name: 'hog', desc: '()I', maxLocals: 2, maxStack: 4, code: [
+      ACONST_NULL, ASTORE, 0,
+      ICONST_0 + 2, ANEWARRAY, { c: ['class', 'java/lang/Object'] }, ASTORE, 1,
+      ALOAD, 1, ICONST_0, ALOAD, 0, AASTORE,
+      ALOAD, 1, ICONST_0 + 1, LDC_W, { c: ['int', 1 << 20] }, NEWARRAY, 10, AASTORE,
+      ALOAD, 1, ASTORE, 0, GOTO, ...be2(3 - 28),
+    ] }]));
+    made.set('k', defineBoth([{ name: 'k', desc: '()I', maxLocals: 0, code: [SIPUSH, 4, 0, NEWARRAY, 10, ARRAYLENGTH, IRETURN] }]));
+
+    // objects of 16 + 61 * 8 = 504 bytes, past the C allocator's size classes: made and dropped, then made and kept
+    const big = 'd/Big';
+    defineBoth([], big, [], undefined, { instanceFields: [...Array.from({ length: 60 }, (_, i) => [`l${i}`, 'J'] as [string, string]), ['next', OBJ]] });
+    // what the error is made of
+    for (const jvm of [tsJvm, nJvm]) for (const name of ['java/lang/String', 'java/lang/OutOfMemoryError', '[I', '[Ljava/lang/Object;']) jvm.loader.loadBoot(name);
+    const churn = asm([
+      ICONST_0, ISTORE, 1,
+      { at: 'top' }, ILOAD, 1, ILOAD, 0, { jump: IF_ICMPGE, to: 'end' },
+      NEW, 0xfe, 0xfe, POP, IINC, 1, 1, { jump: GOTO, to: 'top' },
+      { at: 'end' }, ILOAD, 1, IRETURN,
+    ]);
+    newAt = churn.indexOf(NEW);
+    const churnCode: Code = [...churn.slice(0, newAt), NEW, { c: ['class', big] }, ...churn.slice(newAt + 3)];
+    // a = null; for (;;) { b = new Big; b.next = a; a = b; }
+    const keepCode: Code = [ACONST_NULL, ASTORE, 0, NEW, { c: ['class', big] }, DUP, ALOAD, 0, PUTFIELD, { c: ['field', big, 'next', OBJ] }, ASTORE, 0, GOTO, ...be2(3 - 14)];
+    made.set('objects', defineBoth([
+      { name: 'churn', desc: '(I)I', maxLocals: 2, maxStack: 3, code: churnCode },
+      { name: 'keep', desc: '()I', maxLocals: 1, maxStack: 3, code: keepCode },
+    ]));
+    for (const pair of made.values()) for (const m of pair.nat.methods.values()) if (m.code !== null && m.cls.loader === null) codeFor(m);
+  });
+
+  it('an initialiser that allocates past the heap keeps what its own locals hold across the collections', () => {
+    expect(sameInBothModes(made.get('v')!, 'v', '()I', [[], []])).toEqual([{ kind: 'value', value: 42 }, { kind: 'value', value: 42 }]);
+  });
+
+  it('a loop that allocates far more than the heap holds: no room, a collection, the instruction again', () => {
+    const pair = made.get('churn')!;
+    const n = 100_000;
+    const want = { kind: 'value', value: ((n * (n - 1)) / 2) | 0 };
+    // 400 MB of arrays through a heap that starts at 32: collections run in each mode
+    let before = collectionCount();
+    expect(runTs(pair.ts.methods.get('churn(I)I')!, [n])).toEqual(want);
+    const tsCollections = collectionCount() - before;
+    before = collectionCount();
+    expect(runNative(pair.nat.methods.get('churn(I)I')!, [n])).toMatchObject(want);
+    const cCollections = collectionCount() - before;
+    console.log(`allocation loop: ${tsCollections} collections in TypeScript, ${cCollections} in C`);
+    expect(tsCollections).toBeGreaterThanOrEqual(2);
+    expect(cCollections).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a loop that keeps all it allocates ends in OutOfMemoryError in both modes, at the same instruction', () => {
+    // whole runs only: each run fills the heap with arrays of 4 MiB
+    const [o] = sameInBothModes(made.get('hog')!, 'hog', '()I', [[]], []);
+    expect(o).toEqual({ kind: 'throw', cls: 'java/lang/OutOfMemoryError', message: 'Java heap space', pc: 21 });
+    // and the heap is usable after: what the loop kept is garbage now
+    tsJvm.collect();
+    expect(sameInBothModes(made.get('k')!, 'k', '()I', [[]])[0]).toEqual({ kind: 'value', value: 1024 });
+  });
+
+  it('objects by new: a loop through no room, a collection and the instruction again; one that keeps them ends in OutOfMemoryError', () => {
+    tsJvm.collect();
+    const pair = made.get('objects')!;
+    const n = 800_000;
+    let before = collectionCount();
+    expect(runTs(pair.ts.methods.get('churn(I)I')!, [n])).toEqual({ kind: 'value', value: n });
+    const tsCollections = collectionCount() - before;
+    before = collectionCount();
+    expect(runNative(pair.nat.methods.get('churn(I)I')!, [n])).toMatchObject({ kind: 'value', value: n });
+    const cCollections = collectionCount() - before;
+    console.log(`object allocation loop: ${tsCollections} collections in TypeScript, ${cCollections} in C`);
+    expect(tsCollections).toBeGreaterThanOrEqual(2);
+    expect(cCollections).toBeGreaterThanOrEqual(2);
+    expect(blockWord(pair.nat.methods.get('churn(I)I')!, newAt).word).toBe(QUICK_NEW);
+    // whole runs only, as for the arrays above
+    expect(sameInBothModes(pair, 'keep', '()I', [[]], [])[0]).toEqual({ kind: 'throw', cls: 'java/lang/OutOfMemoryError', message: 'Java heap space', pc: 3 });
+  });
+});
+
+
