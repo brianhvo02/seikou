@@ -19,11 +19,13 @@
 #                       did link them), or the script fails; it is left out of what is written.
 #   oracle.sh discs     the classes the verifier refused in the library copies: each line of
 #                       $BDJ_LIBRARY_DIR/verify-refused.tsv (written by npm run bdj-library:verify: disc id, class hash,
-#                       reasons) judged under java -Xverify:all with that disc's jars on its loader's path (Oracle.java
+#                       reasons; one line per context a class was judged in) judged under java -Xverify:all with that
+#                       disc's jars on its loader's path, in the verifier's order (Oracle.java
 #                       --disc), the class library's java.* from the JDK and libbluray's jars on the boot class path as
 #                       for `library`. The copies are mounted read-only; it prints only `hash<TAB>verdict<TAB>our
 #                       reasons` lines and counts, never a name, and writes nothing. A control rides along: the corpus's
 #                       int-as-reference class in a jar of its own must come back VerifyError through the same path.
+#                       A HotSpot run that fails twice for a disc, or a class left with no verdict of its own, fails it.
 # Run from the host (npm run bdj-verify:oracle) it builds the class library's image and runs itself there with no
 # network; pack.sh, already inside the image, runs it with ORACLE_IN_IMAGE=1.
 set -euo pipefail
@@ -89,30 +91,49 @@ print(f"{h:016x}")' "$V/corpus/int-as-reference.class" > "$T/control.hash"
   timeout 300 java $JOPTS $BOOT -cp "$T/classes" Oracle --disc "$T/control.hash" "$T/control.jar" > "$T/control.out"
   grep -q "	java.lang.VerifyError$" "$T/control.out" || { echo "oracle: the control class was not refused with VerifyError" >&2; exit 1; }
   : > "$T/verdicts"
+  export LC_ALL=C
   for disc in $(cut -f1 /library/verify-refused.tsv | sort -u); do
     case "$disc" in *[!0-9a-f]*|'') echo "oracle: a disc id that is not hex" >&2; exit 1 ;; esac
     awk -F'\t' -v d="$disc" '$1 == d { print $2 }' /library/verify-refused.tsv > "$T/hashes"
-    # the disc's jars in path order (as the verifier's run takes them), BACKUP included
-    find "/library/discs/$disc" -type f -iname '*.jar' -print0 | sort -z > "$T/jars"
-    xargs -0 timeout 900 java $JOPTS $BOOT -cp "$T/classes" Oracle --disc "$T/hashes" < "$T/jars" >> "$T/verdicts" 2> /dev/null || true
+    # the disc's jars in the order npm run bdj-library:verify takes them (verify-all.ts jarsUnder): each folder's
+    # entries sorted by name, a folder's jars where the folder comes, BACKUP included
+    python3 -I - "/library/discs/$disc" > "$T/jars" <<'PY'
+import os, sys
+def under(d):
+    for e in sorted(os.listdir(d)):
+        p = os.path.join(d, e)
+        if os.path.isdir(p): yield from under(p)
+        elif e.lower().endswith('.jar'): yield p
+sys.stdout.write(''.join(p + '\0' for p in under(sys.argv[1])))
+PY
+    # a run that dies (HotSpot under emulation sometimes crashes in libzip on mapped memory) is run once more without
+    # mapped zip directories; a second failure stops the oracle. Its stderr is never shown: it may name the disc's classes
+    ok=""
+    for extra in "" "-Dsun.zip.disableMemoryMapping=true"; do
+      if xargs -0 timeout 900 java $JOPTS $extra $BOOT -cp "$T/classes" Oracle --disc "$T/hashes" < "$T/jars" > "$T/one" 2> "$T/err"; then ok=1; break; fi
+    done
+    [ -n "$ok" ] || { echo "oracle: HotSpot failed twice on disc $disc" >&2; exit 1; }
+    awk -v d="$disc" '{ print d "\t" $0 }' "$T/one" >> "$T/verdicts"
   done
   python3 -I - /library/verify-refused.tsv "$T/verdicts" <<'PY'
 import sys, collections
-ours = {}
+ours = []
 for line in open(sys.argv[1]):
     disc, h, reasons = line.rstrip('\n').split('\t')
-    ours[h] = reasons
+    ours.append((disc, h, reasons))
 got = {}
 for line in open(sys.argv[2]):
-    h, v = line.rstrip('\n').split('\t')
-    if all(c in '0123456789abcdef' for c in h) and len(h) == 16: got.setdefault(h, v)
+    disc, h, v = line.rstrip('\n').split('\t')
+    if len(h) == 16 and all(c in '0123456789abcdef' for c in h): got.setdefault((disc, h), v)
 pairs = collections.Counter()
-for h, reasons in sorted(ours.items()):
-    v = got.get(h, 'no-answer')
+for disc, h, reasons in ours:
+    v = got.get((disc, h), 'no-answer')
     print(f'{h}\t{v}\t{reasons}')
     pairs[(reasons, v)] += 1
 for (reasons, v), n in sorted(pairs.items()):
     print(f'oracle: ours {reasons}, HotSpot {v}: {n} classes', file=sys.stderr)
+bad = sum(n for (r, v), n in pairs.items() if v in ('no-answer', 'not-on-disc', 'not-found', 'other-bytes'))
+if bad: sys.exit(f'oracle: {bad} classes got no verdict of their own')
 PY
   exit 0
 fi

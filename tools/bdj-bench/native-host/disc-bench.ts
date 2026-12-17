@@ -229,7 +229,7 @@ const discJarsOpened = (): ZipArchive[] =>
  * loader a name its jars cannot give is opaque, as `jarFacts` answers it when the class library is verified at build
  * time; for any other loader it is `unloaded`, and that method's verdict is `load`.
  */
-function liveFacts(jvm: Jvm, loader: JObject | null): ClassFacts & { readMs: number; read: number } {
+function liveFacts(jvm: Jvm, loader: JObject | null): ClassFacts & { readMs: number; read: number; bothHold: number; shadows: Set<string> } {
   const infos = new Map<JClass, ClassInfo>();
   const classes = new Map<ClassInfo, JClass>();
   const fromFiles = new Map<string, ClassInfo | null>();
@@ -249,9 +249,17 @@ function liveFacts(jvm: Jvm, loader: JObject | null): ClassFacts & { readMs: num
   const facts = {
     readMs: 0,
     read: 0,
+    /** Names read for a disc's loader that both the boot jars and the disc's jars hold: where parent-first matters. */
+    bothHold: 0,
+    /** Names a disc's loader has of its own while the bootstrap loader has another class of the name: child-first. */
+    shadows: new Set<string>(),
     lookup(name: string): ClassInfo | 'unloaded' {
       const c = live(name);
-      if (c !== null) return info(c);
+      if (c !== null) {
+        const b = loader === null ? null : jvm.loader.findLoaded(null, name);
+        if (b !== null && b !== c) facts.shadows.add(name);
+        return info(c);
+      }
       const had = fromFiles.get(name);
       if (had !== undefined) return had ?? 'unloaded';
       const t0 = performance.now();
@@ -259,7 +267,10 @@ function liveFacts(jvm: Jvm, loader: JObject | null): ClassFacts & { readMs: num
       fromFiles.set(name, null); // a chain that comes back to itself ends here
       let answer: ClassInfo | null = null;
       try {
-        const bytes = jvm.loader.bootPath.find(`${name}.class`) ?? (loader === null ? null : discJarsOpened().map((z) => z.read(`${name}.class`)).find((b) => b !== null) ?? null);
+        const boot = jvm.loader.bootPath.find(`${name}.class`);
+        const disc = loader === null ? null : (discJarsOpened().map((z) => z.read(`${name}.class`)).find((b) => b !== null) ?? null);
+        if (boot !== null && disc !== null) facts.bothHold++;
+        const bytes = boot ?? disc;
         const file = bytes === null ? null : parseClassFile(bytes);
         if (file !== null && file.name === name) {
           const isInterface = (file.access & 0x0200) !== 0;
@@ -305,10 +316,12 @@ function liveFacts(jvm: Jvm, loader: JObject | null): ClassFacts & { readMs: num
 
 /**
  * The verifier once over each method of `methods`, timed as a whole less the reading of class files not yet loaded
- * (`readMs`, `classFilesRead`), with the verdicts counted by kind (a reflection accessor's or an anonymous class's
+ * (`readMs`, `classFilesRead`; `bothHold`, how many of those names the disc's jars hold as well as the boot jars, and
+ * `shadows`, how many names a disc's loader has a class of its own of beside the bootstrap loader's), with the verdicts
+ * counted by kind (a reflection accessor's or an anonymous class's
  * apart; a refusal with its reason and the opcode refused).
  */
-function verifyAll(jvm: Jvm, methods: readonly JMethod[]): { methods: number; bytes: number; ms: number; verdicts: Record<string, number>; classFilesRead: number; readMs: number } {
+function verifyAll(jvm: Jvm, methods: readonly JMethod[]): { methods: number; bytes: number; ms: number; verdicts: Record<string, number>; classFilesRead: number; readMs: number; bothHold: number; shadows: number } {
   const facts = new Map<JObject | null, ReturnType<typeof liveFacts>>();
   const inputs = methods.map((m) => {
     let f = facts.get(m.cls.loader);
@@ -322,6 +335,8 @@ function verifyAll(jvm: Jvm, methods: readonly JMethod[]): { methods: number; by
   // what reading class files not yet loaded took is the load's, not the verifier's
   const readMs = [...facts.values()].reduce((n, f) => n + f.readMs, 0);
   const read = [...facts.values()].reduce((n, f) => n + f.read, 0);
+  const bothHold = [...facts.values()].reduce((n, f) => n + f.bothHold, 0);
+  const shadows = [...facts.values()].reduce((n, f) => n + f.shadows.size, 0);
   const ms = performance.now() - t0 - readMs;
   answers.forEach((v, i) => {
     const m = methods[i]!;
@@ -329,7 +344,7 @@ function verifyAll(jvm: Jvm, methods: readonly JMethod[]): { methods: number; by
     const a = kind + (v.ok === true ? 'accepted' : v.ok === 'load' ? 'load' : `${v.reason} at an opcode 0x${m.code!.code[v.pc]?.toString(16)}`);
     verdicts[a] = (verdicts[a] ?? 0) + 1;
   });
-  return { methods: methods.length, bytes: methods.reduce((n, m) => n + m.code!.code.length, 0), ms, verdicts, classFilesRead: read, readMs };
+  return { methods: methods.length, bytes: methods.reduce((n, m) => n + m.code!.code.length, 0), ms, verdicts, classFilesRead: read, readMs, bothHold, shadows };
 }
 
 /** With `verify`, after the run: the verifier over the methods kept at the first selectPlaylist. */

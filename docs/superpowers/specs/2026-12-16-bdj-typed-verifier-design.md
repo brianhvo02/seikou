@@ -157,8 +157,11 @@ three times slower than the Mac host, as in the earlier designs; nothing here wa
 
 **Measured once built** (section 13, "The verifier over the library, and its cost"): the TypeScript verifier takes
 0.69 and 0.60 µs a byte over the disc and generated code a start-up runs (70 ms for 102 KB on BDJ_DISC_A, 60 ms for
-100 KB on BDJ_DISC_B, Mac host, JIT off), about 2.5 times the structural check, not 5 to 10; trusting the class
-library saves 118 and 105 ms of structural check. The C port's entry condition is not met.
+100 KB on BDJ_DISC_B, Mac host, JIT off), 2.6 to 3.1 times the structural check a byte, not 5 to 10. On its own that
+is over 2% of start-up on both discs. The C port's entry condition, which counts the structural check the C loop
+would stop running for the class library (118 and 105 ms, a saving not yet built and found only on the C loop), is
+not met; on the TypeScript interpreter, which runs no structural check and which every browser runs today, the
+verifier is all added cost.
 
 ## 5. Constraints
 
@@ -758,9 +761,18 @@ Each ends with every BD-J suite passing in both modes and its figures written in
   order would behave differently; the library check is where that would show.
 - **The budget.** The estimates may be wrong in either direction. The decision between TypeScript and C waits for stage
   1's measurement, and the C port is one more stage if it goes against TypeScript. Measured (section 13): the
-  verifier's time over the disc code a start-up runs is less than the structural check it saves on the class
-  library, on both local discs, so the C port does not run. The verifier alone over the disc code (70 and 60 ms) is
-  more than 2% of start-up; the budget holds only with the class library trusted.
+  verifier alone over the disc code a start-up runs (70.4 and 59.5 ms on the Mac host, JIT off) is over 2% of
+  start-up (48 and 37 ms) on both local discs. The C port's entry condition is not met only because it counts a
+  saving that is projected, not built: the C loop's structural check of the class library's methods (117.6 and
+  104.7 ms), which nothing skips yet (`codeFor` checks every method it writes; the trust flag that lets it skip
+  the boot jars' comes with the verifier's entry into the interpreters). That saving exists only where the C loop
+  runs. The TypeScript interpreter runs no structural check (`quicken` copies the code as it is), so there the
+  verifier is all added cost and the budget is missed on both discs; every browser runs the TypeScript interpreter
+  today (`bdj-worker-entry.ts` gives the worker no `nativeModule`; turning the C loop on in browsers is the last task
+  of the C loop's stage-2 plan, not done on this branch). On the C loop, once the saving is built, what is left of
+  the budget must also hold the checked return path (7.1a, estimated 30 to 80 ms) and the reading of class files
+  the verifier makes its loader load earlier (3.7 and 5.4 ms, excluded from the timings): BDJ_DISC_A keeps 11.6 to
+  61.6 ms in hand, BDJ_DISC_B between 3.0 ms over and 47.0 ms in hand.
 - **The sandbox.** Disc code under libbluray's security manager may not call `setAccessible` on a private member of
   the class library, nor even look one up. Measured on 2026-12-16 with a probe Xlet (`tests/bdj/xlets/probe.jar`,
   source in `tests/bdj/xlets/src/bdjweb/probe/`) on a disc of its own: under the harness (libbluray on HotSpot),
@@ -1267,11 +1279,17 @@ On 2026-12-16.
 
 - `npm run bdj-library:verify` (`tools/bdj-library/verify-all.ts`) runs `verifyCode` over every method with code of
   every class file of the library copies, each class's names resolved among its own jar first, then its disc's other
-  jars, then the class library (`jarFacts`); a class met again (by hash) keeps its first verdicts. It writes
-  `$BDJ_LIBRARY_DIR/verify.md` (counts, reasons, class hashes, disc ids) and `verify-refused.tsv` (disc id, class
-  hash, reasons). A method whose verification is answered a class the jars cannot give (`jarFacts`'s opaque class) is
-  counted as `missing-class`, apart from the verifier's reasons: at run time the loader decides it. The whole run
-  takes 16 s in Node.
+  jars, then the class library (`jarFacts`). A class met again (by hash) is verified again on any disc whose jars
+  answer one of the questions its verification asked otherwise (the shape of each class looked up and each
+  protected-member answer), so every verdict is the one its own disc's jars give, whatever order the discs come in:
+  176 discs give 59,553 contexts for 59,516 class files. It writes `$BDJ_LIBRARY_DIR/verify.md` (counts, reasons,
+  class hashes, disc ids) and `verify-refused.tsv` (for each class refused on some disc, a line for each context it
+  was judged in, with the first disc that gives it). A method whose verification is answered a class the jars cannot
+  give (`jarFacts`'s opaque class) is counted as `missing-class`, apart from the verifier's reasons, with the
+  verifier's own verdict kept beside it: at run time the loader decides it. The whole run takes 16 to 17 s in Node.
+  Putting the class library before the disc's jars (as a parent-first loader resolves) changes no verdict on any of
+  the 679,523 methods counted disc by disc, though one local disc carries 71 class files under names the class
+  library holds.
 - **The library copies** (176 discs, 59,516 distinct class files, **518,804 distinct methods**): 518,402 accepted;
   **no method refused for any of the verifier's reasons**: `structure`, `wrong-type`, `not-assignable`,
   `uninitialised`, `constructor`, `handler-type`, `protected`, `stack-*`, `return-*` 0; the subroutine rules
@@ -1281,24 +1299,36 @@ On 2026-12-16.
 - **Missing classes**: 402 methods of 207 classes on 68 discs. 214 methods (59 classes, 21 discs) are of a class
   whose superclass chain or interfaces the jars cannot give, so the class never links and the methods never run; 187
   (148 classes, 66 discs) need a class that neither the disc's jars nor the class library hold, and 1 a class the
-  library holds and cannot link. Of the names missing, 14 are in the platform's packages (classes the trimmed
-  library leaves out) and 6 elsewhere.
+  library holds and cannot link. The verifier itself accepts all 402 with the missing classes taken as having no
+  instances: none hides a refusal of its own. 17 of them, all in one class, are accepted on another disc whose
+  jars hold the class it needs (counted by context since the first build of the tool, which verified a class once
+  on the first disc that had it and so made these counts depend on the discs' order; the distinct counts above did
+  not move). Of the names missing, 14 are in the platform's packages (classes the trimmed library leaves out) and 6
+  elsewhere (counted by a probe that printed counts only).
 - **HotSpot on every class with a refused method** (`tools/bdj-classlib/oracle.sh discs`: each class linked under
-  `-Xverify:all` in a loader over its disc's jars, its own first, with the JDK and libbluray's jars below; the
-  copies mounted read-only; hashes and verdicts printed, nothing else; a control class must come back `VerifyError`
-  through the same path): 193 accepted, 14 `NoClassDefFoundError`, the same on two runs. Every class HotSpot accepts
+  `-Xverify:all` in a loader over its disc's jars in the tool's order, its own first, with the JDK and libbluray's
+  jars below, once for each context it was judged in; the copies mounted read-only; hashes and verdicts printed,
+  nothing else; a control class must come back `VerifyError` through the same path, and a HotSpot run that fails
+  twice or a class left without a verdict fails the run): 208 lines, 193 accepted where ours counts a missing class,
+  14 `NoClassDefFoundError`, and the one context where ours accepts the class of the 17 methods above, accepted; the
+  same on two runs. Every class HotSpot accepts
   needs only platform classes the full JDK holds and our jars do not (144 of the 148 that need an absent class, 47 of
   59 whose own superclass chain is missing there, and 2 whose missing link is an interface or deeper); every class
   that needs a missing class outside the platform's packages is refused by HotSpot as well. **No verifier bug found**:
   nothing to fix in `flow.ts`, no corpus case added.
-- The local discs, with the same facts: BDJ_DISC_A 5,285 methods, 25 `missing-class` (20 of a class that cannot
-  link), no other refusal, 8 `jsr` methods accepted; BDJ_DISC_B 7,973 methods, 6 `missing-class`, 13 `jsr` methods
-  accepted.
+- The local discs, every jar under `BDMV` (BACKUP included), through `verifyDisc` from a probe that printed counts
+  only: BDJ_DISC_A 5,285 methods, 25 `missing-class` (20 of a class that cannot link), no other refusal, 8 `jsr`
+  methods accepted; BDJ_DISC_B 7,973 methods, 6 `missing-class`, 13 `jsr` methods accepted (its BACKUP jar is not
+  its `JAR` jar: 6,996 methods, 5 `missing-class`, 8 `jsr` in `BDMV/JAR` alone). The verifier's own verdict is an
+  accept for all 31.
 - **Timed** (`ENGINE=c PROFILE=verify sh tools/bdj-bench/native-host/run.sh disc <alias>`: the Mac host, JavaScriptCore
   with the JIT off, the C loop; the methods that had run by Java's first `selectPlaylist`, verified once each after the
   run with facts answered from the classes their loaders hold, a class not yet loaded read from its file and that
   reading timed apart; five runs of each disc alternating, medians, spread between runs at most 2% (15% for the
-  3.7 ms of reading)):
+  3.7 ms of reading)). Names already loaded are answered with the class the disc's loader has (what it resolved,
+  whatever its delegation); a name not yet loaded is read from the boot jars before the disc's (parent-first). On
+  both discs no name read so is held by both, and the disc's loader holds no class of its own under a name the
+  bootstrap loader also has, so a child-first loader would change no verdict:
 
   | | BDJ_DISC_A | BDJ_DISC_B |
   |---|---|---|
@@ -1307,16 +1337,25 @@ On 2026-12-16.
   | Verifier over them (`disc.ms`) | 70.4 ms (0.69 µs a byte) | 59.5 ms (0.60 µs a byte) |
   | Structural check over the same (`structuralDiscMs`, paid today) | 25.0 ms | 22.5 ms |
   | Class library methods run / bytes | 7,019 / 450,476 | 6,602 / 418,816 |
-  | Verifier over them (`boot.ms`, not paid: trusted) | 357.6 ms (0.79 µs a byte) | 324.6 ms (0.78 µs a byte) |
-  | Structural check over them (`structuralBootMs`: the saving) | 117.6 ms (0.26 µs a byte) | 104.7 ms (0.25 µs a byte) |
+  | Verifier over them (`boot.ms`; not to be paid once the boot jars' classes are trusted) | 357.6 ms (0.79 µs a byte) | 324.6 ms (0.78 µs a byte) |
+  | Structural check over them (`structuralBootMs`: the projected saving, C loop only) | 117.6 ms (0.26 µs a byte) | 104.7 ms (0.25 µs a byte) |
   | `disc.ms` less the saving | −47.3 ms | −45.4 ms |
+  | Class files read for names not yet loaded (excluded above) | 28, 3.7 ms | 38, 5.4 ms |
   | Budget, 2% of start-up | 48 ms | 37 ms |
 
-  The verifier costs about 2.5 times the structural check a byte, not the 5 to 10 times estimated (section 4).
-  **The C port's entry condition is not met** on either disc: the verifier's time over the disc code less the
-  saving is below zero. The verifier alone over the disc code is above 2% of start-up on both (70.4 against 48 ms,
-  59.5 against 37 ms), and handing it the structural check's answer would take off the 25 and 22.5 ms run twice;
-  the budget holds because the class library's structural check goes. The methods are the ones `PROFILE=link`
+  The verifier costs 2.6 to 3.1 times the structural check a byte (2.8 and 2.6 on the disc code, 3.0 and 3.1 on the
+  class library's), not the 5 to 10 times estimated (section 4). **The C port's entry condition is not met** on
+  either disc: the verifier's time over the disc code less the saving is below zero. That rests on a saving that is
+  projected, not built: `codeFor` still runs the structural check on every method the C loop writes, the boot
+  jars' included, until the trust flag the verifier's entry into the interpreters adds lets it skip them; and the
+  saving exists only on the C loop. **On the TypeScript interpreter**, which runs no structural check and which
+  every browser runs today (`bdj-worker-entry.ts` gives no `nativeModule`; the C loop's stage-2 plan turns it on in
+  browsers in its last task, not done here), the verifier is all added cost: 70.4 against 48 ms and 59.5 against
+  37 ms, over the budget on both discs on this host (with a browser's JIT, section 7.9's budget is "no slower than
+  the spread", not measured here). On the C loop, with the saving built, the budget left must also hold the
+  checked return path (estimated 30 to 80 ms, 7.1a) and the reading above: BDJ_DISC_A then keeps 11.6 to 61.6 ms,
+  BDJ_DISC_B between 3.0 ms over and 47.0 ms in hand. Handing `verifyCode` the structural check's answer would
+  take off the 25 and 22.5 ms run twice. The methods are the ones `PROFILE=link`
   counted in section 4 (7,998 and 7,456, class library and disc together); its 177 and 158 ms for the structural
   check include its wrapper's cost, where these (142.6 and 127.2 ms together) are timed in one loop.
 - **Refused among what a start-up runs**: on each disc one method, `uninitialised` at an `invokespecial`: a
