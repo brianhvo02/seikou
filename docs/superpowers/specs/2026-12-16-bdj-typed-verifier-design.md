@@ -899,26 +899,39 @@ On 2026-12-16.
   member's descriptor; a signature-polymorphic method takes none), and as a class links, for every pair of a method
   the interpreters may select on an instance of it and a method a call may have resolved to, declared by classes of
   two loaders (each class name of the resolved method's descriptor). The pairs come from `selections` (loader.ts),
-  which asks the code the interpreters select with: for each instance method of every superclass, the class's vtable
-  entry at its index (invokevirtual); for each instance method of the class and every superclass, `findMethod` of
-  its name (invokespecial from a subclass); for each method of every superinterface, inherited ones included,
-  `selectMethod`'s choice (invokeinterface, invokevirtual of an interface's method, the C loop's interface tables,
-  reflection). Every declaration up the hierarchy is paired with what the new class selects for it, so a default
+  which asks the code the interpreters select with (the vtable for invokevirtual, `findMethod` for invokespecial from
+  a subclass, `selectMethod`'s choice for invokeinterface, invokevirtual of an interface's method, the C loop's
+  interface tables and reflection), and pairs only what the new class changes from its superclass, which linked
+  first: each vtable entry it replaces with the superclass's entry there; each method it declares with the nearest
+  instance method of the name a superclass declares; for each name it declares, or an interface new to it declares,
+  the choice with every superinterface's method of the name. The constraints being an equivalence per class name,
+  these chains bind every declaration up the hierarchy to what runs, so a default
   method taking the place of an inherited interface's method, a superclass's method satisfying a new interface, and
   an override two levels up with a class of a third loader between are all constrained; an abstract class is checked
-  again at each subclass, and an interface, never a receiver's class, records none. `I.super.m()` is an invokespecial
+  again at each subclass, and an interface, never a receiver's class, records none. A link's work is linear in the
+  hierarchy for each method the class declares or takes on with a new interface (counted in `selectionWork`, and held
+  to that bound by a test): a hierarchy of 3.9 MiB of class files (a chain of 900 classes of 50 methods, then 3000
+  interfaces with defaults of 20 shared names taken on by one class) links that class in 10 to 26 ms under `count` and
+  `on` (2 ms for the measure itself); the former derivation took 1.8 s for a tenth of it. The C tables take 9 to 11 s
+  for that class in the C loop, with the switch off too: theirs, not this. `I.super.m()` is an invokespecial
   resolved to the default itself, so the resolution's constraint covers it. The check runs after the class is made
   and before anything but its loader's class list has it; a refusal forgets it, and a link failing after the record
   undoes the record. Checked then, and whenever a loader of a set comes to give the name a class: at a definition
   and when a Java loader's `loadClass` answers. Refusals: `loading-constraint/field-reference`, `method-reference`,
   `override`, `class-defined`, `class-loaded`, `initiated-twice`; LinkageError under `on`. A refused resolution is not
   cached and records nothing.
-- **A second answer for a name.** Two loads of one name by one loader can be in flight at once (another thread, or a
-  `loadClass` that loads the name through itself, for `resolveIn` and `Class.forName` look for a recorded answer only
-  before a load starts). When the later one ends first and is recorded, code resolved since holds its class, so a
-  different answer from the earlier load is refused (`initiated-twice`) and the first record kept; under `count` it is
-  counted and, as under `off`, replaces the record. A loader defining a name twice is LinkageError in every mode
-  (5.3.5); `findLoadedClass` reads the same record.
+- **A loader's class of a name never changes.** Under `on`, once a loader's table gives a name a class it keeps it
+  (`Loader.record`, the table's one writer, says so and checks it). Two ways could change it, each refused
+  (`initiated-twice`, LinkageError), the first record kept, counted under `count` and replacing the record as under
+  `off`: a second load of the name in flight beside the first (another thread, or a `loadClass` that loads the name
+  through itself, for `resolveIn` and `Class.forName` look for a recorded answer only before a load starts) whose
+  different answer comes last; and a loader given another loader's class of the name (it delegated) then defining
+  its own (5.3.5's first step: the loader is already an initiating loader of the name). Defining a name twice is
+  LinkageError in every mode; `findLoadedClass` and every array class of the name read the same record. Nothing
+  between the checks and the record runs Java code: a class load a link waits for is thrown out and the definition
+  made again from its start.
+- A class made and then refused (an override, a definition) leaves the class list, and its class id and its statics
+  object's are released once a collection finds no object with them: a loop of refused definitions keeps nothing.
 - **The class library's missing names (way 1 of 7.4).** The bootstrap loader's side of a constraint is decided as it
   joins one: the class it has, else the class it loads from the jars then (defined and linked, never initialised, no
   Java code asked), else "none can ever be loaded" when the jars lack the name or its class cannot link (the jars are
@@ -948,6 +961,10 @@ On 2026-12-16.
   a class under a name the trimmed jars lack or cannot link and links to a library member whose descriptor mentions
   it, including passing only null or ignoring the return value, and loaders linked transitively. The owner is
   deciding the policy.
+- An over-refusal (the reviewer's P10): a disc class declaring a method of the name and
+  descriptor of a package-private method of a library superclass in another package, which it does not override, is
+  still constrained against it (the pair comes from `findMethod`, which invokespecial from a subclass would select).
+  Sound, and a refusal only for a disc that also has its own class of a name in that descriptor.
 - **Open route until the verifier runs in the interpreters:** `handlerFor` (interpreter.ts) decides an exception
   handler's catch type by its name, not by resolving it in the catching class's loader. A class of loader 2 thrown
   into loader 1's code is caught by a handler naming that class, and once loader 1 defines its own class of the name

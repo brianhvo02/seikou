@@ -17,7 +17,7 @@ import type { Jvm } from './jvm';
 import { Invoke, ThrowResult, andThen } from './interpreter';
 import type { NativeResult, Tiny } from './interpreter';
 import { classOf, declareStatic, nativeData, setStatic } from './object';
-import { STRESS, allocateStatics, registerClass } from './store';
+import { STRESS, allocateStatics, registerClass, releaseClassIds } from './store';
 import type { NativeFn } from './natives/index';
 import type { IntrinsicFn, LoopHook } from './natives/intrinsics/index';
 import { HOOKED_GOTO, codeChecksum, guardedHook } from './natives/intrinsics/common';
@@ -648,7 +648,7 @@ export class JClass {
 }
 
 /** The one non-abstract candidate that no other candidate overrides; else, when allowed, any abstract candidate. */
-function maximallySpecific(ifaces: ReadonlySet<JClass>, key: string, allowAbstract: boolean): JMethod | null {
+function maximallySpecific(ifaces: ReadonlySet<JClass>, key: string, allowAbstract: boolean, work?: SelectionWork): JMethod | null {
   const found: JMethod[] = [];
   let abstract: JMethod | null = null;
   for (const i of ifaces) {
@@ -657,9 +657,17 @@ function maximallySpecific(ifaces: ReadonlySet<JClass>, key: string, allowAbstra
     if (m.isAbstract) abstract ??= m;
     else found.push(m);
   }
+  if (work !== undefined) work.units += ifaces.size + 2 * found.length;
+  if (found.length === 0) return allowAbstract ? abstract : null;
+  // the one maximally specific method, when there is one, is the one every other's interface is a superinterface of:
+  // the scan ends at it, and the check that follows says whether it is that
+  let best = found[0]!;
+  for (const n of found) if (n !== best && n.cls.isSubclassOf(best.cls)) best = n;
+  if (found.every((m) => m === best || best.cls.isSubclassOf(m.cls))) return best;
+  if (!allowAbstract) return null;
+  // two or more: resolution takes the first of them
   const specific = found.filter((m) => !found.some((n) => n !== m && n.cls.isSubclassOf(m.cls)));
-  if (specific.length === 1) return specific[0]!;
-  return allowAbstract ? (specific[0] ?? abstract) : null;
+  return specific[0] ?? abstract;
 }
 
 /**
@@ -677,45 +685,81 @@ export function selectMethod(receiver: JClass, resolved: JMethod): JMethod | nul
 
 /** selectMethod's choice, made afresh and not cached. */
 function selectUncached(receiver: JClass, resolved: JMethod): JMethod | null {
-  const key = resolved.name + resolved.desc;
+  return selectByKey(receiver, resolved.name + resolved.desc);
+}
+
+/** selectMethod's choice for a method of name and descriptor `key`, counting its steps in `work`. */
+function selectByKey(receiver: JClass, key: string, work?: SelectionWork): JMethod | null {
   let selected: JMethod | null = null;
   for (let c: JClass | null = receiver; c && !selected; c = c.superClass) {
+    if (work !== undefined) work.units++;
     const m = c.methods.get(key);
     if (m && !m.isStatic) selected = m;
   }
-  return selected ?? maximallySpecific(receiver.allInterfaces(), key, false);
+  return selected ?? maximallySpecific(receiver.allInterfaces(), key, false, work);
+}
+
+/** The steps `selections` has taken, for a bound on them. */
+export interface SelectionWork {
+  units: number;
 }
 
 /**
- * Every pair of a method the interpreters may run for a call on an instance of `cls` and the method the call was
- * resolved to, where the two differ: what each way of selecting answers, asked of the same code the interpreters ask.
- * invokevirtual of a class's method `d` runs `cls.vtable[d.vtableIndex]`; invokeinterface, and invokevirtual of a
- * method an interface declares, run selectMethod's choice; invokespecial of a superclass's method from a subclass of
- * `cls` runs `cls.findMethod` (the subclass's superclass being `cls`). So the pairs are: for each instance method of
- * every superclass, the vtable's entry at its index; for each instance method of `cls` and every superclass,
- * findMethod's answer for its name and descriptor; for each method of every superinterface, selectMethod's choice. An
- * interface is never a receiver's class and gives none. (§5.3.4's constraints for overriding, taken from what runs.)
+ * The pairs of a method the interpreters may run for a call on an instance of `cls` and a method the call may have
+ * resolved to, where the two differ and `cls`'s superclass, linked before it, did not already give the pair, asked of
+ * the code the interpreters select with. invokevirtual of a class's method runs the vtable's entry at its index;
+ * invokespecial from a subclass runs `findMethod`'s answer; invokeinterface, invokevirtual of an interface's method,
+ * the C loop's interface tables and reflection run selectMethod's choice. So:
+ * - for each index of the superclass's vtable whose entry `cls` replaces: the new entry with the superclass's (which
+ *   was paired, as the superclass linked, with every earlier declaration at that index);
+ * - for each method `cls` declares: it with the nearest instance method of its name and descriptor a superclass
+ *   declares (paired in turn with the next one up as its own class linked);
+ * - for each name and descriptor `cls` declares, or an interface new to `cls` (not one of the superclass's) declares:
+ *   selectMethod's choice with every superinterface's method of it. Any other's choice and declarations are the
+ *   superclass's, paired as it linked.
+ * The loading constraints are an equivalence per class name, so pairs chained this way bind every declaration up the
+ * hierarchy to what runs. An interface is never a receiver's class and gives none. `work`, when given, counts the
+ * steps: the superclass's vtable, plus for each method `cls` declares the superclasses walked, plus for each name and
+ * descriptor looked at the superclasses walked and twice the superinterfaces, so linear in the hierarchy for each.
  */
-export function selections(cls: JClass): [selected: JMethod, resolved: JMethod][] {
+export function selections(cls: JClass, work?: SelectionWork): [selected: JMethod, resolved: JMethod][] {
   const pairs: [JMethod, JMethod][] = [];
   if (cls.isInterface || cls.isPrimitive || cls.componentType !== null) return pairs;
   const instance = (m: JMethod): boolean => !m.isStatic && (m.access & ACC_PRIVATE) === 0 && m.name !== '<init>' && m.name !== '<clinit>';
-  for (let c: JClass | null = cls; c !== null; c = c.superClass) {
-    for (const d of c.methods.values()) {
-      if (!instance(d)) continue;
-      if (c !== cls && d.vtableIndex >= 0) {
-        const v = cls.vtable[d.vtableIndex];
-        if (v !== undefined && v !== d) pairs.push([v, d]);
+  const sup = cls.superClass;
+  const inherited = sup?.vtable ?? [];
+  if (work !== undefined) work.units += inherited.length;
+  for (let i = 0; i < inherited.length; i++) {
+    const v = cls.vtable[i];
+    if (v !== undefined && v !== inherited[i]) pairs.push([v, inherited[i]!]);
+  }
+  const keys = new Set<string>();
+  for (const m of cls.methods.values()) {
+    if (m.name === '<init>' || m.name === '<clinit>') continue;
+    const key = m.name + m.desc;
+    keys.add(key);
+    for (let c = sup; c !== null; c = c.superClass) {
+      if (work !== undefined) work.units++;
+      const d = c.methods.get(key);
+      if (d !== undefined && instance(d)) {
+        pairs.push([m, d]);
+        break;
       }
-      const s = cls.findMethod(d.name, d.desc);
-      if (s !== null && s !== d) pairs.push([s, d]);
     }
   }
-  for (const i of cls.allInterfaces()) {
-    for (const im of i.methods.values()) {
-      if (im.isStatic || (im.access & ACC_PRIVATE) !== 0 || im.name === '<clinit>') continue;
-      const s = selectUncached(cls, im);
-      if (s !== null && s !== im) pairs.push([s, im]);
+  const all = cls.allInterfaces();
+  const before = sup?.allInterfaces();
+  for (const i of all) {
+    if (before?.has(i) === true) continue;
+    for (const im of i.methods.values()) if (im.name !== '<clinit>') keys.add(im.name + im.desc);
+  }
+  for (const key of keys) {
+    const s = selectByKey(cls, key, work);
+    if (s === null) continue;
+    if (work !== undefined) work.units += all.size;
+    for (const i of all) {
+      const im = i.methods.get(key);
+      if (im !== undefined && im !== s && !im.isStatic && (im.access & ACC_PRIVATE) === 0) pairs.push([s, im]);
     }
   }
   return pairs;
@@ -796,6 +840,8 @@ export class Loader {
   readonly constraints: LoadingConstraints;
   /** The names the bootstrap loader has been found never to load (bootAnswer): the boot jars are fixed. */
   private readonly bootNever = new Set<string>();
+  /** The steps every `selections` of this loader's links has taken (a bound tests hold it to). */
+  readonly selectionWork: SelectionWork = { units: 0 };
 
   constructor(
     private readonly jvm: Jvm,
@@ -968,9 +1014,18 @@ export class Loader {
     );
   }
 
+  /**
+   * Records `c` as the class `loader` gives `name`. The one writer of a Java loader's table, called by loadVia's
+   * completion and by a definition (defineFrom), each of which refuses a different class for a name the loader has
+   * (`initiated-twice`), synchronously before it calls this. So when the JVM verifies (`on`) an entry once recorded
+   * never changes: code resolved through it, and every array class of it, keep meaning that class. Under `count` and
+   * `off` the second class replaces the first, as before.
+   */
   private record(loader: JObject, name: string, c: JClass): void {
     let map = this.byLoader.get(loader);
     if (!map) this.byLoader.set(loader, (map = new Map()));
+    const before = map.get(name);
+    if (before !== undefined && before !== c && this.jvm.verify === 'on') throw new Error(`the class loader's ${name} would change`);
     map.set(name, c);
   }
 
@@ -1038,6 +1093,14 @@ export class Loader {
     if (file.name !== name) throw this.error('java/lang/NoClassDefFoundError', `${name} (wrong name: ${file.name})`);
     if (this.findDefined(loader, name)) throw this.error('java/lang/LinkageError', `duplicate class definition for name: "${name}"`);
     const hash = this.hashFor(bytes, fromBootJars);
+    // a loader already given another loader's class of the name (it delegated, then defines): §5.3.5's first step,
+    // the loader already being an initiating loader of the name, is LinkageError. Nothing between this and the record
+    // below runs Java code (a class load link waits for is thrown out, and the definition made again from its start).
+    if (loader !== null && this.jvm.verify !== 'off' && this.byLoader.get(loader)?.has(name) === true) {
+      if (this.jvm.refuse({ kind: 'loading-constraint', reason: 'initiated-twice', classHash: hash ?? NO_HASH })) {
+        throw this.error('java/lang/LinkageError', `loader constraint violated: the class loader was already given another class named ${externalName(name)}`);
+      }
+    }
     if (!fromBootJars) this.checkFormat(file, hash);
     const cls = this.link(file, loader, protectionDomain, file.name, origin, null, hash);
     if (fromBootJars) cls.hashBytes = () => this.bootPath.find(`${name}.class`);
@@ -1325,7 +1388,7 @@ export class Loader {
     const taken = named ? this.constraints.defined(cls.name, cls.loader, null) : null;
     if (taken !== null) refuse('class-defined', taken);
     const pairs: [string, JObject | null, JObject | null][] = [];
-    for (const [selected, resolved] of selections(cls)) {
+    for (const [selected, resolved] of selections(cls, this.selectionWork)) {
       const a = selected.cls.loader;
       const b = resolved.cls.loader;
       if (a !== b) for (const n of descriptorNames(resolved.desc)) pairs.push([n, a, b]);
@@ -1355,14 +1418,22 @@ export class Loader {
   }
 
   /**
-   * A class that failed to link for want of room (its statics or its tables) is not one of the loader's: it leaves
-   * the class list, so nothing roots its loader or protection domain and code over the block never meets a class
-   * with no record. Nothing else holds it, since the link threw before any cache or table took it; its ids stay in
-   * the JVM's list until the JVM is disposed.
+   * Takes back a class made and never seen (refused, or with no room for its statics or tables): it leaves the class
+   * list, so nothing roots its loader or protection domain and code over the block never meets a class with no
+   * record. Nothing else holds it, since the link threw before any cache or table took it. Its class id and its
+   * statics object's leave the JVM's list and are released once a collection finds no object with them (the statics
+   * object, held only by the class, is freed by that collection), so refused definitions repeated in a loop keep
+   * nothing.
    */
   private forget(cls: JClass): void {
     const i = this.classById.lastIndexOf(cls);
     if (i >= 0) this.classById.splice(i, 1);
+    const ids = cls.staticsId !== 0 ? [cls.classId, cls.staticsId] : [cls.classId];
+    for (const id of ids) {
+      const at = this.ids.lastIndexOf(id);
+      if (at >= 0) this.ids.splice(at, 1);
+    }
+    releaseClassIds(ids);
   }
 
   /** `linked`, for a class whose tables find no room: OutOfMemoryError. */

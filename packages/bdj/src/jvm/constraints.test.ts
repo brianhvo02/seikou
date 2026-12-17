@@ -17,7 +17,8 @@ import { LoadingConstraints, descriptorNames, type BootAnswer } from './constrai
 import type { Jvm, JvmOptions, Refusal, VerifyMode } from './jvm';
 import { Invoke, andThen, type NativeResult } from './interpreter';
 import type { JClass } from './loader';
-import type { JObject } from './values';
+import { JavaThrowable, type JObject } from './values';
+import { classIdsInUse, collectNow } from './store';
 import { Vfs } from './vfs';
 import { ZipArchive } from './zip';
 import { assembleClass, storedZip } from '../../../../tests/helpers/jvm-asm';
@@ -235,7 +236,7 @@ type Step = readonly ['define', 1 | 2 | 3, Uint8Array] | readonly ['call', 1 | 2
  * loader 1 either another such (`delegating` false) or a zz/Deleg asking loader 2 (until an `other` step says another)
  * for every class it has not defined itself. Answers what the last step came to, or the exception that stopped it.
  */
-function scenario(jvm: Jvm, steps: readonly Step[], delegating = false): Promise<string> {
+function scenario(jvm: Jvm, steps: readonly Step[], delegating = false, loaders?: JObject[]): Promise<string> {
   return runOnThread(jvm, (t) =>
     newClassLoader(jvm, null, (l2) => newClassLoader(jvm, null, (l3) => {
       const withL1 = (k: (l1: JObject) => NativeResult): NativeResult => {
@@ -245,6 +246,7 @@ function scenario(jvm: Jvm, steps: readonly Step[], delegating = false): Promise
         return new Invoke(d.methods.get(`<init>(L${CL};)V`)!, [l1, l2], () => k(l1));
       };
       return withL1((l1) => {
+        loaders?.push(l1, l2, l3);
         const loader = (n: 1 | 2 | 3): JObject => (n === 1 ? l1 : n === 2 ? l2 : l3);
         const from = (i: number, last: NativeResult): NativeResult => {
           if (i === steps.length) return last;
@@ -330,6 +332,19 @@ function twoLoadsInFlight(jvm: Jvm, tag: string): Promise<string> {
     ),
   );
 }
+
+/** y/Shared with an Object field set to itself, and one with an int field. */
+const sharedObject = assembleClass('y/Shared', [{ name: '<init>', desc: '()V', access: ACC_PUBLIC, code: [ALOAD_0, INVOKESPECIAL, m('java/lang/Object', '<init>', '()V'), ALOAD_0, ALOAD_0, PUTFIELD, f('y/Shared', 'o', 'Ljava/lang/Object;'), RETURN] }], [], 'java/lang/Object', { instanceFields: [['o', 'Ljava/lang/Object;']] });
+const sharedInt = assembleClass('y/Shared', [init()], [], 'java/lang/Object', { instanceFields: [['v', 'I']] });
+/** x/R<tag>.prep: a new y/Shared kept in s; x/Q<tag>.go: s's int field v. */
+const keeper = (tag: string): Uint8Array =>
+  assembleClass(`x/R${tag}`, [{ name: 'prep', desc: '()I', code: [NEW, c(['class', 'y/Shared']), DUP, INVOKESPECIAL, m('y/Shared', '<init>', '()V'), PUTSTATIC, f(`x/R${tag}`, 's', 'Ly/Shared;'), ICONST_1, IRETURN] }], [['s', 'Ly/Shared;']]);
+const reader = (tag: string): Uint8Array =>
+  assembleClass(`x/Q${tag}`, [{ name: 'go', desc: '()I', code: [GETSTATIC, f(`x/R${tag}`, 's', 'Ly/Shared;'), GETFIELD, f('y/Shared', 'v', 'I'), IRETURN] }]);
+/** Loader 1 is given loader 2's y/Shared (by delegation) and makes one, then defines its own y/Shared and reads the int field of its class's from that instance. */
+const givenThenDefines = (t: string): readonly Step[] => [
+  ['define', 2, sharedObject], ['define', 1, keeper(t)], ['call', 1, `x/R${t}`, 'prep'], ['define', 1, sharedInt], ['define', 1, reader(t)], ['call', 1, `x/Q${t}`, 'go'],
+];
 
 interface Case {
   readonly name: string;
@@ -611,6 +626,119 @@ for (const mode of MODES) {
           }
           expect(refusals.map((r) => `${r.kind}/${r.reason}`)).toEqual(['loading-constraint/initiated-twice']);
           expect(outcome).toBe(verify === 'on' ? LE : 'ok 7');
+        }, 60_000);
+
+        it('keeps the class a loader was given for a name: once recorded it never changes', async () => {
+          refusals.length = 0;
+          const loaders: JObject[] = [];
+          const outcome = await scenario(jvm, givenThenDefines('keep'), true, loaders);
+          const [l1, l2] = loaders as [JObject, JObject];
+          const shared = jvm.loader.findLoaded(l1, 'y/Shared')!;
+          if (verify === 'off') {
+            // what goes wrong without the rule: loader 1's name now means its own class, and the instance made of loader
+            // 2's is read as one of it
+            expect(refusals).toEqual([]);
+            expect(shared.loader).toBe(l1);
+            expect(outcome).toMatch(/^ok /);
+            return;
+          }
+          expect(refusals.map((r) => `${r.kind}/${r.reason}`)).toEqual(['loading-constraint/initiated-twice']);
+          if (verify === 'on') {
+            expect(outcome).toBe(LE);
+            expect(shared.loader).toBe(l2);
+          } else expect(shared.loader).toBe(l1);
+        }, 60_000);
+
+        it('frees what a refused definition made: a loop of them keeps no class id', async () => {
+          if (verify !== 'on') return; // only `on` refuses a definition
+          refusals.length = 0;
+          const TRIES = 200;
+          // an override of zz/Base.take(zz/Shared) by a loader with its own zz/Shared, with a static of its own
+          const refusedBytes = assembleClass('x/ELoop', [init('zz/Base'), { name: 'take', desc: '(Lzz/Shared;)I', access: ACC_PUBLIC, code: returns(3) }], [['s', 'Ljava/lang/Object;']], 'zz/Base');
+          let loader: JObject | null = null;
+          let refused = 0;
+          /** TRIES refused definitions, a collection between runs (as the scheduler collects), a new class: the ids in use then. */
+          const round = async (mark: string): Promise<number> => {
+            let tries = 0;
+            const outcome = await runOnThread(jvm, () => {
+              const go = (l: JObject): NativeResult =>
+                javaErrors(() => {
+                  // made again from the start after each class load it waits for, so each step only once
+                  if (jvm.loader.findLoaded(l, 'zz/Shared') === null) jvm.loader.define('zz/Shared', own('zz/Shared', 'loop'), l, null);
+                  loader = l;
+                  for (; tries < TRIES; tries++) {
+                    try {
+                      jvm.loader.define('x/ELoop', refusedBytes, l, null);
+                    } catch (e) {
+                      if (!(e instanceof JavaThrowable)) throw e;
+                      refused++;
+                    }
+                  }
+                  return undefined;
+                });
+              return loader === null ? newClassLoader(jvm, null, go) : go(loader);
+            });
+            expect(outcome).toBe('ok undefined');
+            collectNow();
+            const marked = await runOnThread(jvm, () =>
+              javaErrors(() => {
+                jvm.loader.define(mark, one(mark), loader!, null);
+                return undefined;
+              }),
+            );
+            expect(marked).toBe('ok undefined');
+            return classIdsInUse();
+          };
+          const first = await round('x/MarkA');
+          const second = await round('x/MarkB');
+          expect(refused).toBe(2 * TRIES);
+          expect(refusals.map((r) => `${r.kind}/${r.reason}`)).toEqual(['loading-constraint/override']);
+          // a round keeps the id of its mark and nothing of its TRIES refused classes (each a class and its statics)
+          expect(second - first).toBe(1);
+        }, 60_000);
+
+        it('selects for a hostile hierarchy in work linear in its size, at each link', async () => {
+          // a chain of DEPTH classes of METHODS methods each, IFACES interfaces each with defaults of the same KEYS
+          // names, and a class at the chain's end taking every interface on: what made each link cubic in them
+          const DEPTH = 60, METHODS = 10, IFACES = 80, KEYS = 6;
+          const obj = '()Ljava/lang/Object;';
+          const defs: [string, Uint8Array][] = [];
+          for (let d = 0; d < DEPTH; d++) {
+            const ms = Array.from({ length: METHODS }, (_, k) => ({ name: `m${d}_${k}`, desc: obj, access: ACC_PUBLIC, code: [ACONST_NULL, ARETURN] }));
+            defs.push([`w/C${d}`, assembleClass(`w/C${d}`, ms, [], d === 0 ? 'java/lang/Object' : `w/C${d - 1}`)]);
+          }
+          for (let i = 0; i < IFACES; i++) {
+            const ms = Array.from({ length: KEYS }, (_, k) => ({ name: `k${k}`, desc: obj, access: ACC_PUBLIC, code: [ACONST_NULL, ARETURN] }));
+            defs.push([`w/I${i}`, assembleClass(`w/I${i}`, ms, [], 'java/lang/Object', { access: 0x0601 })]);
+          }
+          defs.push(['w/Z', assembleClass('w/Z', [], [], `w/C${DEPTH - 1}`, { interfaces: Array.from({ length: IFACES }, (_, i) => `w/I${i}`) })]);
+          const work = new Map<string, number>();
+          const outcome = await runOnThread(jvm, () =>
+            newClassLoader(jvm, null, (l) =>
+              javaErrors(() => {
+                for (const [n, b] of defs) {
+                  const before = jvm.loader.selectionWork.units;
+                  jvm.loader.define(n, b, l, null);
+                  work.set(n, jvm.loader.selectionWork.units - before);
+                }
+                return undefined;
+              }),
+            ),
+          );
+          expect(outcome).toBe('ok undefined');
+          if (verify === 'off') {
+            expect([...work.values()].every((n) => n === 0)).toBe(true);
+            return;
+          }
+          // the chain's last link: its superclass's vtable, then each own method's walk up the chain (DEPTH + Object)
+          // and its selection (the same walk and no interfaces)
+          const vtable = (DEPTH - 1) * METHODS + 11; // java/lang/Object's instance methods, generously
+          expect(work.get(`w/C${DEPTH - 1}`)).toBeLessThanOrEqual(vtable + METHODS * 2 * (DEPTH + 1));
+          // w/Z: the vtable, then the KEYS names its new interfaces declare, each a walk up the chain and a few passes
+          // over the interfaces; cubic it was KEYS × IFACES × IFACES² steps
+          const z = work.get('w/Z')!;
+          expect(z).toBeLessThanOrEqual(vtable + METHODS + KEYS * (DEPTH + 2 + 4 * IFACES));
+          expect(z).toBeLessThan(KEYS * IFACES * IFACES);
         }, 60_000);
 
         it('counts a refused resolution once and refuses it every time it is tried', async () => {
