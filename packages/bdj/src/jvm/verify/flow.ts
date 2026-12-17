@@ -1612,6 +1612,10 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     if (!isReturnWord(w)) return fail('return-address', `local ${i} holds no return address a ret may go through`);
     const sub = wordPayload(w);
     spent.work += subs.length / LW;
+    // a second guard, never met: every usable return address in a frame names a subroutine of that frame's list. A
+    // jsr adds its subroutine to the list as it pushes the address; a return by ret, and a merge that drops a
+    // subroutine from the list, make that subroutine's addresses dead; a merge of lists in opposite orders is refused;
+    // and the list does not change between a frame and the ret. So the test above refuses first
     if (subroutineAt(subs, LW, sub) < 0) return fail('return-address', `local ${i} holds the return address of a subroutine this code is not inside`);
     const had = retOf[sub]!;
     if (had !== 0 && had !== at + 1) return fail('subroutine', `the subroutine at pc ${sub} has more than one ret (pc ${had - 1} and pc ${at})`);

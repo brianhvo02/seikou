@@ -1680,31 +1680,33 @@ On 2026-12-16.
   it does now, in both interpreters. The one is `ret` through an int in the TypeScript interpreter, a JS error
   (`Invalid array length`) there and VerifyError now: the `ret` change recorded above. The handler search's
   by-name match, the other, changes nothing under `off`.
-- `tests/bdj/verify-fuzz.test.ts`, with the generator in `tests/helpers/verified-methods.ts`: 20,000 seeded methods
+- `tests/bdj/verify-fuzz.test.ts`, with the generator in `tests/helpers/verified-methods.ts`: 10,000 seeded methods by default (20,000 through
+  `BDJ_VERIFY_FUZZ_METHODS`)
   over a world of stand-in classes (two classes, a subclass, a sibling, an interface and an exception; reference and
   int arrays; instance and static fields of each kind; every invoke kind; natives that read through the reference
   they are handed; handlers; bounded loops; switches; `jsr`/`ret` in version 49 classes; wide forms; longs and
   doubles; returns of every kind). Seven in ten are well typed, built to use what a weak verifier would get wrong:
   a local stored different classes on two arms and used at their merge, an uninitialised object alive across a
   branch, a local stored another type in a loop's body and under a handler. Two in ten are near misses, ill typed
-  by exactly one rule, the sixteen kinds taken in turn (`NEAR_MISSES`, each with the reasons that name its rule):
+  by exactly one rule, the seventeen kinds taken in turn (`NEAR_MISSES`, each with the reasons that name its rule):
   the merge used as one arm's class, a handler reading a local stored another kind inside its range, an
-  uninitialised object used across a branch or handed to a native, two `new`s met in one stack slot, a back edge
+  uninitialised object used across a branch or handed to a native, two `new`s met in one stack slot, a
+  constructor of another class called on a `new` object, a back edge
   bringing another class to a loop's head, `areturn`, `putfield`, `putstatic`, `invokestatic` and `invokevirtual`
   arguments, a receiver and a native's argument of a sibling class, `aastore` into an `int[]`, the interface used as
   a class, a long read from its second half. One in ten has instructions chosen with no regard to type (one step in
   eight), and a second run of 12,000 more of those (one step in three) looks for accepted methods that hold one.
-- Figures (seed 385472): 14,311 accepted of 20,000 (71.6%): every one of the 14,000 well-typed methods, 311 of the
-  2,000 wild ones (70 holding a wild step), none of the 4,000 near misses (each kind 219 to 281, all refused for
-  their rule). Each refused method ended in VerifyError with no native called. Every accepted method ran twice in
+- Figures (seed 385472) at 10,000: 7,137 accepted (71.4%): every one of the 7,000 well-typed methods, 137 of the
+  1,000 wild ones (27 holding a wild step), none of the 2,000 near misses (each kind 101 to 133, all refused for
+  their rule). At 20,000, before the seventeenth kind: 14,311 accepted (71.6%), the near misses 219 to 281 a kind. Each refused method ended in VerifyError with no native called. Every accepted method ran twice in
   both interpreters. The first run checks that no reference reachable from the arguments, the world's statics or
   the value returned is anything but null or a live object of its declared class (an interface's slot: any live
   object of a class), and that every native was handed only such references. The second run hashes every object of
   the heap with a class (and every class's statics) not reachable from the arguments, before the call and after it,
-  after a collection, holding them across it: 46.3 million compared, none changed; and each slot of the 69,560
+  after a collection, holding them across it: 18.5 million compared at 10,000, none changed; and each slot of the 34,613
   objects the calls made holds null or a live object of its declared class. The wild-heavy run: 621 accepted of
-  12,000, 233 holding a wild step. Times: TypeScript 57 s and 2.6 s, C loop 119 s and 3.8 s; under
-  `BDJ_GC_STRESS=1` 60 s and 2.8 s, 146 s and 4.7 s. Asserted: every well-typed method accepted, every near miss
+  12,000, 233 holding a wild step. Times at 10,000: TypeScript 24 s and 2.6 s, C loop 43 s and 3.8 s;
+  under `BDJ_GC_STRESS=1` 26 s and 2.8 s, 61 s and 4.7 s (at 20,000 the main run takes 57 s and 119 s). Asserted: every well-typed method accepted, every near miss
   refused (at least 100 of each kind), at least 50 accepted methods with each feature, more than a hundred objects
   compared per method, at least 100 accepted wild-heavy methods holding a wild step. Internal tables (objects with
   no class) are not hashed: they are the JVM's own, changed by any call.

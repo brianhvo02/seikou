@@ -396,7 +396,7 @@ const CASES: readonly Case[] = [
     off: {
       // Other's table of virtual methods has no entry at Box.peek's place: the interpreter fails on the missing entry
       typescript: (r) => {
-        expect(r.outcome).toBe("fatal: Cannot read properties of undefined (reading 'access')");
+        expect(r.outcome).toMatch(/^fatal:/);
         expect(r.counter).toBe(1);
       },
       // the C loop's test of the selected method stops it

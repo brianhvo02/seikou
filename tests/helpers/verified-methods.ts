@@ -163,7 +163,7 @@ export type Feature =
 export type NearMiss =
   | 'merged-at-arm-class' | 'handler-store-kind' | 'new-split' | 'uninit-to-native' | 'back-edge-retype' | 'areturn-sibling'
   | 'putfield-sibling' | 'putstatic-sibling' | 'aastore-int-array' | 'invokestatic-arg-sibling' | 'invokevirtual-arg-sibling'
-  | 'receiver-sibling' | 'interface-as-class' | 'long-half' | 'native-sibling' | 'two-news-merged';
+  | 'receiver-sibling' | 'interface-as-class' | 'long-half' | 'native-sibling' | 'two-news-merged' | 'init-other-class';
 
 /** Each near miss, with the refusal reasons that name the rule it breaks. */
 export const NEAR_MISSES: Readonly<Record<NearMiss, readonly string[]>> = {
@@ -176,6 +176,8 @@ export const NEAR_MISSES: Readonly<Record<NearMiss, readonly string[]>> = {
   'uninit-to-native': ['uninitialised'],
   // a new on each arm, the two met in one stack slot (which no type can hold) and a constructor called on what they made
   'two-news-merged': ['stack-merge'],
+  // new VA, then a constructor of VB called on it
+  'init-other-class': ['uninitialised'],
   // a loop whose back edge brings a VA where the loop's head uses a VB
   'back-edge-retype': ['not-assignable'],
   // a VA returned from a method that returns a VB
@@ -772,6 +774,10 @@ export function makeVerifiedMethod(r: (n: number) => number, name: string, kind:
       case 'handler-store-kind': return handlerRetype(true);
       case 'back-edge-retype': return loopRetype(true);
       case 'new-split': uninitBranch(true); return true;
+      case 'init-other-class':
+        emit(0xbb, cls(VA), 0x59, 0xb7, mref(VB, '<init>', '()V'));
+        push(L(VA));
+        return true;
       case 'two-news-merged': {
         const otherwise = label(), end = label();
         branchOn(otherwise);

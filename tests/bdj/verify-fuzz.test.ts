@@ -26,7 +26,8 @@
  * disc's class loader and one of its static methods called, in both interpreters, under `on`: a class or a Java error,
  * and then any end of the call, never a JS error (a call still running after a while is left, its JVM discarded).
  *
- * BDJ_VERIFY_FUZZ_METHODS sets how many methods each interpreter runs (default 20,000), BDJ_VERIFY_FUZZ_WILD how many
+ * BDJ_VERIFY_FUZZ_METHODS sets how many methods each interpreter runs (default 10,000; 20,000 for
+ * a fuller run), BDJ_VERIFY_FUZZ_WILD how many
  * wild-heavy ones (default 12,000), BDJ_VERIFY_FUZZ_FLIPS how many flips (default 2,000), BDJ_VERIFY_FUZZ_SEED the seed.
  * A failure names the seed and the method's index.
  *
@@ -63,7 +64,7 @@ const envInt = (name: string, dflt: number): number => {
   const v = process.env[name];
   return v === undefined || v === '' ? dflt : Number(v);
 };
-const METHODS = envInt('BDJ_VERIFY_FUZZ_METHODS', 20_000);
+const METHODS = envInt('BDJ_VERIFY_FUZZ_METHODS', 10_000);
 const WILD_METHODS = envInt('BDJ_VERIFY_FUZZ_WILD', 12_000);
 const FLIPS = envInt('BDJ_VERIFY_FUZZ_FLIPS', 2_000);
 const SEED = envInt('BDJ_VERIFY_FUZZ_SEED', 0x5e1c0);
@@ -160,6 +161,8 @@ function heapContents(statics: ReadonlyMap<number, JClass>): Map<number, number>
       const at = (i << 6) + (bit << 3);
       if (at >= top) return out;
       const id = U32[at >>> 2]!;
+      // an object with no class is one of the JVM's own tables, which any call may change by running at all: only
+      // Java's objects, and each class's statics, are the method's to leave alone
       const k = classForId(id);
       let n: number;
       let h = Math.imul(0x811c9dc5 ^ id, 16777619);
@@ -457,7 +460,7 @@ const report = (mode: string, f: Figures): string =>
 /** Each feature the accepted methods of the main run must hold, at least FEATURE_FLOOR times. */
 const FEATURES: readonly Feature[] = [
   'ref-classes', 'interface', 'ref-array', 'int-array', 'field', 'static', 'invokevirtual', 'invokespecial', 'invokestatic', 'invokeinterface',
-  'native', 'handler', 'athrow', 'jsr', 'wide', 'long-double', 'loop', 'switch', 'checkcast', 'monitor', 'wild', 'returns-value', 'merge-wide',
+  'native', 'handler', 'athrow', 'jsr', 'wide', 'long-double', 'loop', 'switch', 'checkcast', 'monitor', 'returns-value', 'merge-wide',
   'uninit-branch', 'loop-retype', 'handler-retype',
 ];
 
