@@ -3698,11 +3698,19 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
         code: [...fill, ...loop, ILOAD, 0, ...(nullArray ? [ACONST_NULL] : [ALOAD_, 5]), ILOAD, 1, ILOAD, 2, INVOKESTATIC, { c: call }, IRETURN],
       };
     };
+    /** A method of (crc) over the nine ASCII bytes "123456789" (CRC-32: 0xcbf43926). */
+    const asciiMethod = (name: string, call: Const): AsmMethod => {
+      const code: Code = [BIPUSH, 9, NEWARRAY_, T_BYTE_, ASTORE, 1];
+      for (let i = 0; i < 9; i++) code.push(ALOAD_, 1, BIPUSH, i, BIPUSH, 0x31 + i, BASTORE);
+      code.push(ILOAD, 0, ALOAD_, 1, ICONST_0_, BIPUSH, 9, INVOKESTATIC, { c: call }, IRETURN);
+      return { name, desc: '(I)I', maxLocals: 2, maxStack: 8, code };
+    };
     let made: Pair | undefined;
     /** The callers, defined on first use in the pair the test runs in (updateBytes is private to CRC32: only verify off lets a caller reach it). */
     const crcPair = (): Pair => (made ??= defineBoth([
       crcMethod('std', CRC32_UPDATE), crcMethod('png', PNG_UPDATE),
       crcMethod('stdNull', CRC32_UPDATE, true), crcMethod('pngNull', PNG_UPDATE, true),
+      asciiMethod('asciiStd', CRC32_UPDATE), asciiMethod('asciiPng', PNG_UPDATE),
     ], modeName('CCrc')));
     const LENGTHS = [0, 1, 7, 8, 9, 4096];
     const CRCS = [0, -1, 0x12345678, INT_MIN, INT_MAX];
@@ -3719,7 +3727,12 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     }));
 
     it('known values: the standard CRC-32, and the raw register form without inversions', () => withVerify('off', () => {
-      // "123456789" is 0xcbf43926; bytes from the fill are checked against both forms by their relation
+      // the check value of CRC-32: "123456789" is 0xcbf43926 from 0; the raw register of the PNG form, started from
+      // 0xffffffff and not inverted at the end, is its complement
+      expect(sameInBothModes(crcPair(), 'asciiStd', '(I)I', [[0]])[0]).toEqual({ kind: 'value', value: 0xcbf43926 | 0 });
+      expect(sameInBothModes(crcPair(), 'asciiPng', '(I)I', [[-1]])[0]).toEqual({ kind: 'value', value: ~0xcbf43926 });
+      expect(callsIn(crcPair(), 'asciiStd', '(I)I', [0])).toBe(false);
+      expect(callsIn(crcPair(), 'asciiPng', '(I)I', [-1])).toBe(false);
       const std = sameInBothModes(crcPair(), 'std', '(IIIII)I', [[0, 0, 4096, 4096, 5]]);
       const png = sameInBothModes(crcPair(), 'png', '(IIIII)I', [[-1, 0, 4096, 4096, 5]]);
       expect((png[0] as { value: number }).value).toBe(~(std[0] as { value: number }).value);

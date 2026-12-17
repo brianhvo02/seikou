@@ -656,7 +656,12 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t args, u
     }
     case BDJ_C_CALL_CRC32_UPDATE_BYTES:
     case BDJ_C_CALL_PNG_UPDATE_CRC: {
-      /* (crc, b, off, len): the array and range tested by the kernels' own check, which reads nothing past the top */
+      /*
+       * (crc, b, off, len): the array and range tested by the kernels' own check, which reads nothing past the top.
+       * The PNG form is the raw register, zlib's crc32 inverted on the way in and out. The standard CRC-32 is
+       * computed: PNGImageDecoder's own crc_table is not read here, whereas the TypeScript twin tests that table and
+       * runs it when it is not the standard one; the two differ only if that private table has been altered.
+       */
       uint32_t crc = C_ARG(0), sum;
       int32_t len = as_i32(C_ARG(3));
       if (bdj_crc32_of(which == BDJ_C_CALL_PNG_UPDATE_CRC ? ~crc : crc, C_ARG(1), as_i32(C_ARG(2)), len, &sum) != BDJ_KERNEL_OK) return BDJ_C_LEAVE;

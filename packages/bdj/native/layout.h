@@ -1228,7 +1228,9 @@
 /*
  * sun/awt/image/PNGImageDecoder.update_crc(I[BII)I (the intrinsic): the same arguments tested as
  * C_CALL_CRC32_UPDATE_BYTES, the running register form PNG decoders use (no inversion on entry or exit) over the bytes,
- * the length in work. Anything else is TypeScript's.
+ * the length in work. The C call computes the standard CRC-32 (zlib's, inverted around it) and does not read the
+ * class's own crc_table; the TypeScript twin tests that table and falls back to it when it is not the standard one, so
+ * the two differ only if that private table of a boot class has been altered. Anything else is TypeScript's.
  */
 #define BDJ_C_CALL_PNG_UPDATE_CRC 22
 
