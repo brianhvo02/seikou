@@ -24,8 +24,9 @@ import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { linkCallSite, resolveConstant, signaturePolymorphic } from './natives/invoke';
 import { DECLINE } from './natives/intrinsics/common';
+import { hookLocalDescs, wrongArgument, wrongHookLocal, wrongReturn } from './boundary';
 import { CLASSES, F32, F64, I16, I32, I64, I8, STRESS, U16, U32, allocate, allocateObject, check, collectionCount, enterMonitor, exitMonitor, hold, setHolder } from './store';
-import { getStatic, getValue, setStatic, setValue } from './object';
+import { getStatic, getValue, putStatic, putValue } from './object';
 
 /**
  * A method's frame (JVM Specification, Java SE 8, §2.6): its local variables and operand stack, a long or double
@@ -228,6 +229,13 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
     if (r instanceof Invoke) {
       const inv = r;
       const m = inv.method;
+      // each reference argument of its declared class, whoever made the Invoke, before anything of the call is made
+      const wrong = wrongArgument(jvm, m, inv.args);
+      if (wrong !== null) {
+        const e = jvm.throwNew('java/lang/VerifyError', wrong).exception;
+        r = inv.onThrow ? inv.onThrow(e) : new ThrowResult(e);
+        continue;
+      }
       if (m.isNative) {
         if (jvm.threads.preempted) {
           jvm.threads.later(t, inv);
@@ -421,6 +429,11 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
       else checkResult(m, r);
     }
     if (held.length > mark) held.length = mark;
+    if (!(r instanceof ThrowResult)) {
+      // the checked return path: a reference of the method's declared return class, or VerifyError from the call
+      const wrong = wrongReturn(jvm, m, r);
+      if (wrong !== null) return jvm.throwNew('java/lang/VerifyError', wrong);
+    }
     return r;
   }
   // the scope stays open until the chain's final result: it is the scopes' entry at `at`, (mark, the caller's depth)
@@ -432,7 +445,8 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
     (v) => {
       if (STRESS) checkResult(m, v);
       closeScope(t, at);
-      return v;
+      const wrong = wrongReturn(jvm, m, v);
+      return wrong === null ? v : jvm.throwNew('java/lang/VerifyError', wrong);
     },
     (e) => {
       if (STRESS) check(e);
@@ -965,6 +979,8 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
     t.quiet--;
     if (v !== DECLINE) {
       if (STRESS) checkResult(m, v);
+      const wrong = wrongReturn(jvm, m, v);
+      if (wrong !== null) throw new PendingThrow('java/lang/VerifyError', wrong);
       f.sp = base;
       if (v !== undefined) {
         stack[base] = v;
@@ -2044,7 +2060,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             }
             if (fld.cls.state === 'initialized') quickenStatic(code, pc, Q_PUTSTATIC + fieldKind(fld.desc), fld);
             sp -= fld.wide ? 2 : 1;
-            setStatic(fld.cls, fld, stack[sp]!);
+            putStatic(fld.cls, fld, stack[sp]!);
             pc += 3;
             break;
           }
@@ -2072,7 +2088,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const v = stack[sp]!;
             const o = stack[--sp] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            setValue(o, fld, v);
+            putValue(o, fld, v);
             pc += 3;
             break;
           }
@@ -2343,10 +2359,20 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             // a hook takes the locals as an array of their own; hooks are rare and each stands for a whole loop
             const n = f.method.frameLocals!;
             const locals = stack.slice(lb, lb + n);
-            // the locals written back are not checked as references: a hook only stores values it read from this frame
+            const hook = f.method.loopHooks!.get(pc)!;
             t.quiet++;
-            const next = f.method.loopHooks!.get(pc)!.fn(jvm, t, f.method, locals);
+            const next = hook.fn(jvm, t, f.method, locals);
             t.quiet--;
+            // a reference local the hook changed must be of its declared class (the checked return path), or VerifyError
+            // from the goto with nothing written back
+            if (jvm.verify !== 'off') {
+              const descs = hookLocalDescs(f.method, hook);
+              for (let i = 0; i < n; i++) {
+                if (locals[i] === stack[lb + i]) continue;
+                const wrong = wrongHookLocal(jvm, f.method, i, descs[i] ?? 'I', locals[i]);
+                if (wrong !== null) throw new PendingThrow('java/lang/VerifyError', wrong);
+              }
+            }
             for (let i = 0; i < n; i++) stack[lb + i] = locals[i]!;
             pc = next === DECLINE ? pc + ((((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16) : next;
             break;

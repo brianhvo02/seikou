@@ -15,13 +15,13 @@ import { fileURLToPath } from 'node:url';
 import { crc32 as nodeCrc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
-import type { JClass } from '@seikou/bdj/jvm/loader';
+import { fnv64Hex, type JClass } from '@seikou/bdj/jvm/loader';
 import { bytes, floats as floatsOf, ints } from '@seikou/bdj/jvm/object';
 import { I32, U32, U8, collectDue, resetHeap } from '@seikou/bdj/jvm/store';
 import { ZipArchive, adler32, crc32, inflateAll } from '@seikou/bdj/jvm/zip';
 import { DataFormat, ZInflater } from '@seikou/bdj/jvm/natives/zip';
 import {
-  kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, kernelPixelsDirect, kernelPixelsIndexed, kernelPngRow, planeRowsCopy, resetKernelCounts, resultWord,
+  kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, kernelFnv64, kernelPixelsDirect, kernelPixelsIndexed, kernelPngRow, planeRowsCopy, resetKernelCounts, resultWord,
 } from '@seikou/bdj/jvm/native/kernels';
 import { GraphicsPlaneWriter, PLANE_HEIGHT, PLANE_LAYOUT, PLANE_WIDTH, createGraphicsPlane } from '@seikou/bdj/graphics-plane';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
@@ -143,6 +143,26 @@ describe('CRC-32 and Adler-32', () => {
     expect(kernelCounts().refused.crc32).toBe(0);
   });
 
+  it('kernelFnv64 equals loader.ts fnv64Hex over random bytes and every edge length, and is counted', () => {
+    resetKernelCounts();
+    const all = cases();
+    for (const [k, c] of all.entries()) {
+      expect(kernelFnv64(m, c.a, c.off, c.len), `case ${k}`).toBe(fnv64Hex(c.data.subarray(c.off, c.off + c.len)));
+    }
+    // lengths about each limb and word boundary, and bytes that are all 0 or all 0xff
+    const r = rng(11);
+    let edges = 0;
+    for (const fill of [-1, 0, 0xff]) {
+      for (let len = 0; len <= 40; len++) {
+        const data = fill < 0 ? randomBytes(r, len) : new Uint8Array(len).fill(fill);
+        expect(kernelFnv64(m, byteArray(data), 0, len), `fill ${fill} length ${len}`).toBe(fnv64Hex(data));
+        edges++;
+      }
+    }
+    expect(kernelCounts().handled.fnv64).toBe(all.length + edges);
+    expect(kernelCounts().refused.fnv64).toBe(0);
+  });
+
   it('kernelAdler32 equals zip.ts adler32, and is counted', () => {
     resetKernelCounts();
     const all = cases();
@@ -210,6 +230,7 @@ describe('forged arguments', () => {
     for (const [what, a, off, len, code] of table_) {
       expect(m.crc32(0x12345678, a, off, len), `crc32: ${what}`).toBe(code);
       expect(m.adler32(1, a, off, len), `adler32: ${what}`).toBe(code);
+      expect(m.fnv64(a, off, len), `fnv64: ${what}`).toBe(code);
       expect(kernelCrc32(m, 0, a, off, len), `kernelCrc32: ${what}`).toBeNull();
       expect(area(), `the result area after ${what}`).toEqual(sentinel);
     }

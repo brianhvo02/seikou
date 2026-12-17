@@ -33,6 +33,7 @@ BDJ_EXPORT("bdj_fmodf") float bdj_fmodf(float x, float y);
 BDJ_EXPORT("bdj_collect") uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_count);
 BDJ_EXPORT("bdj_crc32") int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len);
 BDJ_EXPORT("bdj_adler32") int32_t bdj_adler32(uint32_t adler, uint32_t arr, int32_t off, int32_t len);
+BDJ_EXPORT("bdj_fnv64") int32_t bdj_fnv64(uint32_t arr, int32_t off, int32_t len);
 BDJ_EXPORT("bdj_inflate_open") int32_t bdj_inflate_open(uint32_t handle, uint32_t window, uint32_t nowrap);
 BDJ_EXPORT("bdj_inflate") int32_t bdj_inflate(uint32_t handle, uint32_t in, int32_t in_off, int32_t in_len, uint32_t out, int32_t out_off, int32_t out_len);
 BDJ_EXPORT("bdj_inflate_reset") int32_t bdj_inflate_reset(uint32_t handle);

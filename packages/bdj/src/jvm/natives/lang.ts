@@ -15,6 +15,7 @@ import type { Jvm, StackTrace } from '../jvm';
 import { arrayLength, bytes as byteView, classOf, elements, monitorOf, nativeData, refAt, setNativeData, setRefAt, setStatic as writeStatic } from '../object';
 import { JThread } from '../threads';
 import { frameCount, frameMethod, framePc } from '../native/frames';
+import { kernelFnv64 } from '../native/kernels';
 import { JavaThrowable } from '../values';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
@@ -170,11 +171,27 @@ function throwCnfe(jvm: Jvm, name: string): NativeResult {
   return e;
 }
 
+/**
+ * A copy of the class file in `arr[off, off + len)` (a byte[], the range checked by the caller), the bytes a class is
+ * defined from: Java cannot change them after. When the JVM verifies anything and has its C module, the copy's hash
+ * (what refusals name the class by) is taken in C over the same bytes now and given to the loader with it
+ * (Loader.knownHashes), sparing the loader its TypeScript hash.
+ */
+export function classFileBytes(jvm: Jvm, arr: JArray, off: number, len: number): Uint8Array {
+  const data = byteView(arr);
+  const bytes = new Uint8Array(data.buffer, data.byteOffset + off, len).slice();
+  if (jvm.verify !== 'off' && jvm.module !== undefined) {
+    const hash = kernelFnv64(jvm.module, arr, off, len);
+    if (hash !== null) jvm.loader.knownHashes.set(bytes, hash);
+  }
+  return bytes;
+}
+
 function defineClass(jvm: Jvm, loader: JObject | null, name: JValue, b: JValue, off: number, len: number, pd: JValue): NativeResult {
   if (b === null) return jvm.throwNew('java/lang/NullPointerException');
   const data = byteView(b as JArray);
   if (off < 0 || len < 0 || off + len > data.length) return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
-  const bytes = new Uint8Array(data.buffer, data.byteOffset + off, len).slice();
+  const bytes = classFileBytes(jvm, b as JArray, off, len);
   let internal: string;
   if (name !== null) internal = internalName(jsStr(jvm, name));
   else {

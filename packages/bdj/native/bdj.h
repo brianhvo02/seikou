@@ -234,6 +234,13 @@ int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len);
 int32_t bdj_adler32(uint32_t adler, uint32_t arr, int32_t off, int32_t len);
 
 /*
+ * FNV-1a, 64 bits, over the `len` bytes from index `off` of the byte[] at `arr` (the hash a class file is named by
+ * where its name may not be, loader.ts fnv64Hex): its low word into the result area's RESULT_SUM and its high word into
+ * RESULT_COUNT, KERNEL_OK; or a refusal, writing nothing, as bdj_crc32's.
+ */
+int32_t bdj_fnv64(uint32_t arr, int32_t off, int32_t len);
+
+/*
  * Opens inflate stream `handle` (not open; streams.c), raw when `nowrap` is 1, zlib-wrapped when it is 0, by zlib's
  * inflateInit2 with -15 or 15 window bits. In WebAssembly the handle is a slot of the header's STREAM_ARENA (1 to
  * HEAP_STREAM_SLOTS), where the stream's state is kept, and `window` a byte[] of exactly INFLATE_WINDOW_BYTES that

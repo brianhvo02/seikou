@@ -13,11 +13,12 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { Invoke, andThen, type NativeResult } from '@seikou/bdj/jvm/interpreter';
+import { Invoke, PendingThrow, andThen, type NativeResult } from '@seikou/bdj/jvm/interpreter';
+import { loadFailure } from '@seikou/bdj/jvm/verify/verified';
 import type { Jvm, VerifyMode } from '@seikou/bdj/jvm/jvm';
 import { externalName, type JClass } from '@seikou/bdj/jvm/loader';
 import { classOf, getStatic } from '@seikou/bdj/jvm/object';
-import type { JObject } from '@seikou/bdj/jvm/values';
+import { JavaThrowable, type JObject } from '@seikou/bdj/jvm/values';
 import { callWithDefaults, javaErrors, jvmInMode, newClassLoader, runOnThread } from '../helpers/bdj-modes';
 import { assembleClass, type AsmMethod, type Const } from '../helpers/jvm-asm';
 
@@ -488,9 +489,10 @@ const ACCESSOR_FILES = ((): Uint8Array[] => {
 
 /**
  * Defines x/V (a handler for x/Fake over a nop; answers 1) in a class loader of its own, zz/Prim, that answers int's
- * Class for the name x.Fake and asks the bootstrap loader for any other; then calls x/V.go.
+ * Class for the name x.Fake and asks the bootstrap loader for any other; then calls x/V.go. With `forName`, x/V.go
+ * asks Class.forName for x.Fake through its own loader instead.
  */
-async function primitiveAnswer(mode: 'typescript' | 'loop', verify: VerifyMode): Promise<{ outcome: string; refusals: Map<string, number> }> {
+async function primitiveAnswer(mode: 'typescript' | 'loop', verify: VerifyMode, forName = false): Promise<{ outcome: string; refusals: Map<string, number> }> {
   const CL = 'java/lang/ClassLoader';
   const prim = assembleClass('zz/Prim', [
     { name: '<init>', desc: '()V', access: 1, code: [ALOAD_0, ACONST_NULL, INVOKESPECIAL, m(CL, '<init>', `(L${CL};)V`), RETURN] },
@@ -500,7 +502,12 @@ async function primitiveAnswer(mode: 'typescript' | 'loop', verify: VerifyMode):
       { l: 'other' }, ALOAD_0, 0x2b, INVOKESPECIAL, m(CL, 'loadClass', '(Ljava/lang/String;)Ljava/lang/Class;'), ARETURN,
     ], [], 0x0001),
   ], [], CL);
-  const v = assembleClass('x/V', [method('go', '()I', [{ l: 's' }, NOP, { l: 'e' }, ICONST_1, IRETURN, { l: 'h' }, POP, ICONST_2, IRETURN], [['s', 'e', 'h', 'x/Fake']])]);
+  const v = forName
+    ? assembleClass('x/V', [method('go', '()I', [
+      LDC_W, c(['string', 'x.Fake']), ICONST_0, LDC_W, cls('x/V'), INVOKEVIRTUAL_, m('java/lang/Class', 'getClassLoader', `()L${CL};`),
+      INVOKESTATIC, m('java/lang/Class', 'forName', `(Ljava/lang/String;ZL${CL};)Ljava/lang/Class;`), POP, ICONST_1, IRETURN,
+    ])])
+    : assembleClass('x/V', [method('go', '()I', [{ l: 's' }, NOP, { l: 'e' }, ICONST_1, IRETURN, { l: 'h' }, POP, ICONST_2, IRETURN], [['s', 'e', 'h', 'x/Fake']])]);
   const jvm = jvmInMode(mode, {
     bootJars: [...LIBRARY, (await import('../helpers/jvm-asm')).storedZip([['zz/Prim.class', prim]])],
     nowMs: () => Date.now(),
@@ -564,6 +571,37 @@ for (const mode of ['typescript', 'loop'] as const) {
         expect(outcome).toBe(verify === 'on' ? 'java.lang.NoClassDefFoundError' : 'ok 1');
         if (verify === 'count') expect([...refusals]).toEqual([['verify:missing-class', 1]]);
       }, 60_000);
+
+      it(`Class.forName answered a class of another name is ClassNotFoundException (as when none is found), under ${verify}`, async () => {
+        const { outcome, refusals } = await primitiveAnswer(mode, verify, true);
+        expect(outcome).toBe('java.lang.ClassNotFoundException');
+        expect(refusals.size).toBe(0);
+      }, 60_000);
     }
   });
 }
+
+describe('what a failed load or resolution under count is counted as', () => {
+  it('each kind of failure by its own reason, an access refusal by none (its rule counted it)', async () => {
+    const jvm = jvmInMode('typescript', { bootJars: LIBRARY, nowMs: () => 0, setTimer: () => () => {}, stdout: () => {}, stderr: () => {}, verify: 'count' });
+    try {
+      await jvm.boot();
+      const of = (cls: string, message = ''): string | null => loadFailure(jvm, new PendingThrow(cls, message));
+      expect(of('java/lang/NoClassDefFoundError')).toBe('missing-class');
+      expect(of('java/lang/ClassFormatError', 'constant 7 is not a Class')).toBe('catch-type-not-class');
+      expect(of('java/lang/ClassFormatError', 'Truncated class file')).toBe('class-format');
+      expect(of('java/lang/UnsupportedClassVersionError')).toBe('class-format');
+      expect(of('java/lang/ClassCircularityError')).toBe('class-circularity');
+      expect(of('java/lang/IncompatibleClassChangeError')).toBe('class-change');
+      expect(of('java/lang/AbstractMethodError')).toBe('class-change');
+      expect(of('java/lang/VerifyError')).toBe('linkage');
+      expect(of('java/lang/LinkageError')).toBe('linkage');
+      expect(of('java/lang/IllegalAccessError')).toBeNull();
+      expect(of('java/lang/OutOfMemoryError')).toBe('load-failed');
+      const thrown = jvm.throwNew('java/lang/ClassCircularityError', 'x/A').exception;
+      expect(loadFailure(jvm, new JavaThrowable(thrown))).toBe('class-circularity');
+    } finally {
+      jvm.dispose();
+    }
+  }, 60_000);
+});

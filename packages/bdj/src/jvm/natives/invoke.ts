@@ -13,7 +13,8 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import { Invoke, PendingThrow, Suspend, ThrowResult, andThen } from '../interpreter';
+import { Invoke, PendingThrow, Suspend, ThrowResult, andThen, refused, resolveClass, resolveField, resolveMethod } from '../interpreter';
+import { foreignCaller, isLibraryClass } from '../boundary';
 import type { NativeResult } from '../interpreter';
 import { ACC_PRIVATE, bootGeneratedName, externalName, parseMethodDescriptor, retrying, selectMethod } from '../loader';
 import type { JClass, JField, JMethod } from '../loader';
@@ -396,8 +397,24 @@ function interpret(ctx: NativeContext, form: JObject, args: readonly JValue[]): 
   return run(0);
 }
 
+/**
+ * The caller test of the method-handle internals (docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md,
+ * 7.7): null when the caller of `what` is the class library's (boundary.ts foreignCaller), or under `count` (counted);
+ * else the IllegalAccessError it throws when the JVM verifies. Resolution already keeps them to java.lang.invoke's
+ * names; a class defined there by other means than the class library's own is refused here.
+ */
+function internalsCaller(ctx: NativeContext, what: string): NativeResult | null {
+  const jvm = ctx.jvm;
+  if (jvm.verify === 'off') return null;
+  const caller = foreignCaller(jvm, ctx.thread);
+  if (caller === null || !refused(jvm, 'access', 'handle-internals-caller', caller)) return null;
+  return jvm.throwNew('java/lang/IllegalAccessError', `${what} called from ${externalName(caller.name)}, a class outside the class library`);
+}
+
 /** MethodHandle.invokeBasic: runs the handle's form, the handle first (Doppio src/opcodes.ts invokebasic). */
 function invokeBasic(ctx: NativeContext, handle: JObject | null, args: readonly JValue[]): NativeResult {
+  const outside = internalsCaller(ctx, 'invokeBasic');
+  if (outside !== null) return outside;
   if (handle === null) return npe(ctx.jvm);
   // a LambdaForm's own argument may be any slot the call site typed as it chose: a MethodHandle, or VerifyError
   if (!objectOf(ctx.jvm, handle, MH)) return forged(ctx.jvm, handle, 'invokeBasic given as its handle');
@@ -406,6 +423,8 @@ function invokeBasic(ctx: NativeContext, handle: JObject | null, args: readonly 
 
 /** MethodHandle.linkTo*: the trailing MemberName names the target (Doppio src/opcodes.ts linktospecial, linktovirtual). */
 function linkTo(ctx: NativeContext, refKind: number, args: readonly JValue[]): NativeResult {
+  const outside = internalsCaller(ctx, 'linkTo*');
+  if (outside !== null) return outside;
   const mn = args[args.length - 1] as JObject | null;
   if (mn === null) return npe(ctx.jvm);
   // the trailing argument is a reference by position, not by the call site's descriptor: a MemberName, or VerifyError
@@ -424,7 +443,7 @@ function invokeLinked(ctx: NativeContext, mn: JObject, args: readonly JValue[]):
 }
 
 /** A native method object standing for a signature-polymorphic call or a call site, typed by the call's descriptor. */
-function syntheticMethod(cls: JClass, name: string, desc: string, isStatic: boolean, fn: NativeFn): JMethod {
+function syntheticMethod(cls: JClass, name: string, desc: string, isStatic: boolean, fn: NativeFn, siteLoader: JObject | null): JMethod {
   const { args, ret } = parseMethodDescriptor(desc);
   let argSlots = isStatic ? 0 : 1;
   for (const a of args) argSlots += isWide(a) ? 2 : 1;
@@ -452,6 +471,7 @@ function syntheticMethod(cls: JClass, name: string, desc: string, isStatic: bool
     tiny: undefined,
     quick: undefined,
     refs: undefined,
+    siteLoader,
     id: 0,
   };
 }
@@ -503,6 +523,10 @@ function methodHandleConstant(jvm: Jvm, t: JThread, cls: JClass, index: number):
   if (owner?.tag !== 'class') return jvm.throwNew('java/lang/ClassFormatError', `bad MethodHandle constant ${index}`);
   const { name, desc } = cpNat(cls, ref.nat);
   return retrying(() => {
+    // §5.4.3.5: the field or method reference is resolved first, as an instruction's would be (its class's access, the
+    // member's, and the loading constraints of its descriptor), when the JVM verifies anything
+    const failed = verifiedReference(jvm, cls, e.ref, ref.tag === 'fieldref');
+    if (failed !== null) return failed;
     const defc = jvm.loader.resolveClass(cls, cpUtf8(cls, owner.name));
     const type = ref.tag === 'fieldref' ? jvm.mirror(typeOf(jvm, cls, desc)) : methodType(jvm, t, cls, desc);
     return andThen(type, (ty) =>
@@ -515,6 +539,25 @@ function methodHandleConstant(jvm: Jvm, t: JThread, cls: JClass, index: number):
       ]),
     );
   });
+}
+
+/**
+ * The rules of the class, field or method constant `index` of `cls` resolved as an instruction resolves it
+ * (interpreter.ts resolveClass, resolveField, resolveMethod: §5.4.4's access and §5.3.4's loading constraints), when
+ * the JVM verifies anything: null when it passes (or under `off`, where nothing is checked), else the error it throws
+ * as a result. A load through a Java class loader still throws LoadPending, for the caller's `retrying`.
+ */
+function verifiedReference(jvm: Jvm, cls: JClass, index: number, field: boolean | 'class'): ThrowResult | null {
+  if (jvm.verify === 'off') return null;
+  try {
+    if (field === 'class') resolveClass(jvm, cls, index);
+    else if (field) resolveField(jvm, cls, index);
+    else resolveMethod(jvm, cls, index);
+    return null;
+  } catch (e) {
+    if (e instanceof PendingThrow) return jvm.throwNew(e.cls, e.message);
+    throw e;
+  }
 }
 
 /**
@@ -549,7 +592,8 @@ function staticArgument(jvm: Jvm, t: JThread, cls: JClass, index: number): Nativ
     case 'string':
       return jvm.heap.intern(cpUtf8(cls, e.utf8));
     case 'class':
-      return retrying(() => jvm.mirror(jvm.loader.resolveClass(cls, cpUtf8(cls, e.name))));
+      // as ldc of the class would resolve it: its access checked when the JVM verifies anything
+      return retrying(() => verifiedReference(jvm, cls, index, 'class') ?? jvm.mirror(jvm.loader.resolveClass(cls, cpUtf8(cls, e.name))));
     case 'mtype':
     case 'mhandle': {
       const hit = cls.resolved[index];
@@ -611,6 +655,7 @@ export function linkCallSite(jvm: Jvm, t: JThread, m: JMethod, pc: number, index
             const { ret } = parseMethodDescriptor(desc);
             const site = syntheticMethod(jvm.bootClass(MH), 'invokeExact', desc, true, (ctx, ...args) =>
               typed(ret, invokeLinked(ctx, linker, extra === null ? args : [...args, extra])),
+              cls.loader,
             );
             m.callSites ??= new Map();
             if (!m.callSites.has(pc)) m.callSites.set(pc, site);
@@ -642,10 +687,10 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
   const { ret } = parseMethodDescriptor(desc);
   const cls = generic.cls;
   if (name === 'invokeBasic') {
-    return syntheticMethod(cls, name, desc, false, (ctx, handle, ...args) => typed(ret, invokeBasic(ctx, handle as JObject | null, args)));
+    return syntheticMethod(cls, name, desc, false, (ctx, handle, ...args) => typed(ret, invokeBasic(ctx, handle as JObject | null, args)), caller.loader);
   }
   const link = LINKERS[name];
-  if (link !== undefined) return syntheticMethod(cls, name, desc, true, (ctx, ...args) => typed(ret, linkTo(ctx, link, args)));
+  if (link !== undefined) return syntheticMethod(cls, name, desc, true, (ctx, ...args) => typed(ret, linkTo(ctx, link, args)), caller.loader);
   let linker: JObject | null = null;
   let extra: JObject | null = null;
   const run = (ctx: NativeContext, args: readonly JValue[]): NativeResult =>
@@ -676,7 +721,7 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
         },
       ),
     );
-  });
+  }, caller.loader);
 }
 
 /**
@@ -703,8 +748,14 @@ function formDescriptor(jvm: Jvm, form: JObject): string {
   return `(${Array.from({ length: arity }, (_, i) => char(refAt(names, i) as JObject)).join('')})${result < 0 ? 'V' : char(refAt(names, result) as JObject)}`;
 }
 
-/** Resolves a MemberName's method or field (MethodHandleNatives.resolve's contract), written from the JVM specification. */
-function resolve(ctx: NativeContext, self: JValue): NativeResult {
+/** The lookup classes for which a member of Unsafe resolves (with isLibraryClass): java.lang.invoke's and sun.misc's own. */
+const UNSAFE_LOOKUP = /^(java\/lang\/invoke|sun\/misc)\/[^/]+(\/\d+)?$/;
+
+/**
+ * Resolves a MemberName's method or field (MethodHandleNatives.resolve's contract), written from the JVM
+ * specification, for lookup class `lookup` (null for none).
+ */
+function resolve(ctx: NativeContext, self: JValue, lookup: JValue): NativeResult {
   const jvm = ctx.jvm;
   const mn = self as JObject;
   const clazz = get(jvm, mn, MN, 'clazz', 'Ljava/lang/Class;') as JObject | null;
@@ -712,6 +763,16 @@ function resolve(ctx: NativeContext, self: JValue): NativeResult {
   const type = get(jvm, mn, MN, 'type', 'Ljava/lang/Object;') as JObject | null;
   if (clazz === null || nameObj === null || type === null) return jvm.throwNew('java/lang/IllegalArgumentException', 'nothing to resolve');
   const defc = mirroredClass(clazz);
+  // a handle reaches a native through a lambda form, whose frame passes Unsafe's caller test: the test is made here,
+  // where the handle's member is resolved for its lookup class. No lookup class at all is the class library's own
+  // resolution (MemberName.Factory, package-private in java.lang.invoke, which a Lookup never calls with none): the
+  // library resolves Unsafe's accessors so for its field handles
+  if (lookup !== null && defc.name === 'sun/misc/Unsafe' && defc.fromBootJars && jvm.verify !== 'off') {
+    const from = mirroredClass(lookup);
+    if (!(isLibraryClass(from) && UNSAFE_LOOKUP.test(from.name)) && refused(jvm, 'access', 'unsafe-member', from)) {
+      return jvm.throwNew('java/lang/IllegalAccessError', `a member of sun.misc.Unsafe resolved for ${externalName(from.name)}`);
+    }
+  }
   const name = jsStr(jvm, nameObj);
   const desc = typeDescriptor(jvm, type);
   const flags = mnFlags(jvm, mn);
@@ -853,8 +914,8 @@ export function registerInvokeNatives(table: NativeTable): void {
       if (get(jvm, mn, MN, 'type', 'Ljava/lang/Object;') === null) set(jvm, mn, MN, 'type', 'Ljava/lang/Object;', jvm.heap.intern(member.desc));
       return undefined;
     },
-    'java/lang/invoke/MethodHandleNatives.resolve(Ljava/lang/invoke/MemberName;Ljava/lang/Class;)Ljava/lang/invoke/MemberName;': (ctx, self) =>
-      retrying(() => resolve(ctx, self)),
+    'java/lang/invoke/MethodHandleNatives.resolve(Ljava/lang/invoke/MemberName;Ljava/lang/Class;)Ljava/lang/invoke/MemberName;': (ctx, self, lookup) =>
+      retrying(() => resolve(ctx, self, lookup)),
     'java/lang/invoke/MethodHandleNatives.getMembers(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Class;I[Ljava/lang/invoke/MemberName;)I':
       getMembers,
     // Field offsets are slots, as for Unsafe (Doppio src/natives/java_lang.ts objectFieldOffset, staticFieldOffset, staticFieldBase).

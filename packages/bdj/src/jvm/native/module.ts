@@ -32,6 +32,7 @@ export interface NativeExports {
   bdj_collect(rootsAt: number, exactCount: number, maybeCount: number): number;
   bdj_crc32(crc: number, arr: number, off: number, len: number): number;
   bdj_adler32(adler: number, arr: number, off: number, len: number): number;
+  bdj_fnv64(arr: number, off: number, len: number): number;
   bdj_inflate_open(handle: number, window: number, nowrap: number): number;
   bdj_inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
   bdj_inflate_reset(handle: number): number;
@@ -44,7 +45,7 @@ export interface NativeExports {
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row'];
+const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_fnv64', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row'];
 
 /**
  * The plane copy a native host offers (packages/bdj/native/plane.c, bdj_plane_copy over the graphics plane the host
@@ -154,6 +155,12 @@ export interface NativeModule {
   crc32(crc: number, arr: number, off: number, len: number): number;
   /** The C module's Adler-32 (zlib's adler32) continuing from `adler`, over a byte[]'s range as `crc32`, with its answers. */
   adler32(adler: number, arr: number, off: number, len: number): number;
+  /**
+   * The C module's FNV-1a 64 over a byte[]'s range, its low word in the result area's RESULT_SUM and its high word in
+   * RESULT_COUNT, with `crc32`'s answers: the hash a class file defined at run time is named by (kernels.ts
+   * kernelFnv64).
+   */
+  fnv64(arr: number, off: number, len: number): number;
   /**
    * Opens the C module's inflate stream `handle` (packages/bdj/native/streams.c), raw when `nowrap` is 1,
    * zlib-wrapped when 0. On a WebAssembly module the handle is a slot of the header's STREAM_ARENA (1 to
@@ -326,6 +333,7 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     collect: (rootsAt: number, exactCount: number, maybeCount: number) => e.bdj_collect(rootsAt, exactCount, maybeCount) >>> 0,
     crc32: (crc: number, arr: number, off: number, len: number) => e.bdj_crc32(crc, arr, off, len),
     adler32: (adler: number, arr: number, off: number, len: number) => e.bdj_adler32(adler, arr, off, len),
+    fnv64: (arr: number, off: number, len: number) => e.bdj_fnv64(arr, off, len),
     inflateOpen: (handle: number, window: number, nowrap: number) => e.bdj_inflate_open(handle, window, nowrap),
     // called once an Inflater.inflateBytes, so without a wrapper of its own
     inflate: e.bdj_inflate,

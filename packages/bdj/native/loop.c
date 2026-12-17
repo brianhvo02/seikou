@@ -354,13 +354,24 @@ static inline int string_hash(uint32_t first, uint32_t top, uint32_t s, uint32_t
 }
 
 /*
- * The call whose C call number is `which`, of the method whose live record is `cm`, with its argument slots' low
+ * Whether `v`, a value a reference array whose class record is `arr_rec` is to hold, is null or a live object whose class
+ * is assignable to the array's component class, as aastore tests it.
+ */
+static inline int storable_in(uint32_t first, uint32_t top, uint32_t arr_rec, uint32_t v) {
+  if (v == 0) return 1;
+  if (object_class(first, top, v) == 0) return 0;
+  return bdj_is_assignable(bdj_u32(v + BDJ_OBJECT_CLASS), bdj_u32(arr_rec + BDJ_CLASS_COMPONENT));
+}
+
+/*
+ * The call whose C call number is `which`, of the method whose live record is `cm`, made by a method whose live record
+ * is `caller`, with its argument slots' low
  * words in `a` and high words in `ah` (the receiver first; a long's high word is its first slot's): 1 when finished,
  * its result (if it has one) in *out and the elements it touched in *work; 0, having changed nothing, when it is
  * TypeScript's. A call that allocates does so through bdj_alloc, last but for its stores, so that one finding no
  * room changes nothing.
  */
-static int c_call(uint32_t which, uint32_t cm, const uint32_t *a, const uint32_t *ah, uint32_t first, uint32_t top, uint32_t *out, uint32_t *work) {
+static int c_call(uint32_t which, uint32_t cm, uint32_t caller, const uint32_t *a, const uint32_t *ah, uint32_t first, uint32_t top, uint32_t *out, uint32_t *work) {
   switch (which) {
     case BDJ_C_CALL_MATH_MIN_INT:
       *out = as_i32(a[0]) < as_i32(a[1]) ? a[0] : a[1];
@@ -579,9 +590,17 @@ static int c_call(uint32_t which, uint32_t cm, const uint32_t *a, const uint32_t
       uint32_t o = a[1];
       uint32_t table = bdj_u32(BDJ_HEAP_TABLE_CLASS);
       uint32_t n;
+      /* a caller outside the class library: TypeScript's, whose natives test it */
+      uint32_t cr = caller == 0 ? 0 : bdj_live_class(bdj_u32(caller + BDJ_METHOD_CLASS));
+      if (cr == 0 || (bdj_u32(cr + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_LIBRARY) == 0) return 0;
       if (o == 0 || !array_of(first, top, o, BDJ_CLASS_IS_REF_ARRAY, 4, &n)) return 0;
       if (table != 0 && bdj_u32(o + BDJ_OBJECT_CLASS) == table) return 0;
       if (ah[2] != 0 || a[2] >= n) return 0;
+      /* a value of another class than the component's: TypeScript's, whose native tests it as the verifier types it */
+      if (which != BDJ_C_CALL_UNSAFE_GET_OBJECT) {
+        uint32_t v = which == BDJ_C_CALL_UNSAFE_PUT_OBJECT ? a[4] : a[5];
+        if (!storable_in(first, top, bdj_live_class(bdj_u32(o + BDJ_OBJECT_CLASS)), v)) return 0;
+      }
       uint32_t e = o + BDJ_OBJECT_HEADER_BYTES + 4u * a[2];
       if (which == BDJ_C_CALL_UNSAFE_GET_OBJECT) {
         *out = bdj_u32(e);
@@ -633,6 +652,20 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
   uint32_t frames_cap = bdj_thread_frames_capacity(t);
   uint32_t vals_off = bdj_thread_values(t);
   uint32_t vals_limit = bdj_thread_values_limit(t);
+  /*
+   * The values area as the thread's record names it, before any slot is read through it: 8-aligned (a slot is read as
+   * 64 bits), and lying wholly among the block's objects, where the thread's own table object holds it, never longer
+   * than THREAD_MAX_SLOTS. A record a forged store has rewritten (a long's words over them) exits as an empty one does.
+   */
+  {
+    uint32_t lo = bdj_u32(BDJ_HEAP_MARKS) + bdj_u32(BDJ_HEAP_MARKS_BYTES);
+    uint64_t end = (uint64_t)vals_off + (uint64_t)vals_limit * BDJ_SLOT_BYTES;
+    if ((vals_off & 7u) != 0 || vals_limit > BDJ_THREAD_MAX_SLOTS || vals_off < lo || end > bdj_u32(BDJ_HEAP_TOP)) {
+      bdj_set_i32(t + BDJ_THREAD_BUDGET, budget);
+      bdj_thread_exit(t, BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0);
+      return BDJ_EXIT_UNSUPPORTED;
+    }
+  }
   uint32_t f = frames_off + (depth - 1) * BDJ_FRAME_RECORD_BYTES;
   uint32_t pc = bdj_frame_pc(f);
   uint32_t sp = bdj_frame_sp(f);
@@ -1845,7 +1878,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
           ah[i] = (uint32_t)(v >> 32);
         }
         uint32_t out = 0, work = 0;
-        if (c_call(which, cm, a, ah, first, top, &out, &work)) {
+        if (c_call(which, cm, m, a, ah, first, top, &out, &work)) {
           /* a call may have allocated */
           top = bdj_u32(BDJ_HEAP_TOP);
           sp -= nargs;

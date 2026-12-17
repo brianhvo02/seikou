@@ -17,9 +17,9 @@ import { HEAP_RESULT, KERNEL_OK, PIXELS_BYTES, RESULT_COUNT, RESULT_SUM } from '
 import type { NativeModule } from './module';
 
 /** The kernels, by the name their counts are kept under. */
-export type KernelName = 'crc32' | 'adler32' | 'inflateOpen' | 'inflate' | 'jar' | 'blend' | 'fill' | 'pixels' | 'pngRow' | 'planeCopy';
+export type KernelName = 'crc32' | 'adler32' | 'fnv64' | 'inflateOpen' | 'inflate' | 'jar' | 'blend' | 'fill' | 'pixels' | 'pngRow' | 'planeCopy';
 
-const NAMES: readonly KernelName[] = ['crc32', 'adler32', 'inflateOpen', 'inflate', 'jar', 'blend', 'fill', 'pixels', 'pngRow', 'planeCopy'];
+const NAMES: readonly KernelName[] = ['crc32', 'adler32', 'fnv64', 'inflateOpen', 'inflate', 'jar', 'blend', 'fill', 'pixels', 'pngRow', 'planeCopy'];
 
 const zeroCounts = (): Record<KernelName, number> => Object.fromEntries(NAMES.map((n) => [n, 0])) as Record<KernelName, number>;
 
@@ -68,6 +68,21 @@ export function kernelCrc32(m: NativeModule, crc: number, arr: JArray, off: numb
   }
   handled.crc32++;
   return U32[(HEAP_RESULT + RESULT_SUM) >>> 2]!;
+}
+
+/**
+ * The FNV-1a 64 hash of `arr[off, off + len)` (a byte[]) in C, as loader.ts fnv64Hex writes it (sixteen hex digits,
+ * high first); null when C refuses the array or the range, having written nothing.
+ */
+export function kernelFnv64(m: NativeModule, arr: JArray, off: number, len: number): string | null {
+  checkOn(m);
+  if (m.fnv64(arr, off, len) !== KERNEL_OK) {
+    refused.fnv64++;
+    return null;
+  }
+  handled.fnv64++;
+  const hex = (n: number): string => (n >>> 0).toString(16).padStart(8, '0');
+  return hex(U32[(HEAP_RESULT + RESULT_COUNT) >>> 2]!) + hex(U32[(HEAP_RESULT + RESULT_SUM) >>> 2]!);
 }
 
 /** Adler-32 continuing from `adler` over `arr[off, off + len)` in C (zlib's adler32), as kernelCrc32: the sum or null. */

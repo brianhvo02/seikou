@@ -332,13 +332,21 @@ completed against the code:
   `missing-catch-type-then-caught`: the method never runs, even when nothing is thrown or a later handler would
   catch), so a by-name entry is not met there. Under `off` and `count` the match by name stays: under `count` a
   method whose verification could not load a class (a catch type, or one the flow needed) runs exactly as under
-  `off`, counted once as a `verify` refusal of reason `missing-class`, and its later handlers still catch.
+  `off`, counted once as a `verify` refusal, and its later handlers still catch. The reason is the failure's own
+  (`loadFailure`, by the class of what the load threw, its superclasses walked): `missing-class` for
+  NoClassDefFoundError, `class-circularity`, `class-format`, `class-change` (IncompatibleClassChangeError),
+  `linkage` for any other LinkageError, `catch-type-not-class` for a catch type that is no `Class` constant, and
+  `load-failed` for anything else; an IllegalAccessError is an access refusal already counted by its own check.
 - Reflection's accessors (`JClass.reflectionAccessor`) are trusted, not verified, but their catch types are
   resolved before they first run under `count` and `on`, so that their handlers are found by class (a serialization
-  constructor's accessor wraps what the constructor throws in InvocationTargetException, as under `off`).
+  constructor's accessor wraps what the constructor throws in InvocationTargetException, as under `off`). A load
+  that resolution waits for is taken and the call made again, as for a verified method; under `count` a failure there
+  is counted as above and the accessor runs as under `off`.
 - A Java class loader's answer to `loadClass(name)` is a class of that name or none: any other class (a primitive
-  class included) is NoClassDefFoundError for the name (§5.3.2: the loader must return a class of the name asked;
-  checked in `Loader.loadVia`), so the verifier never meets a name it loaded and still lacks.
+  class included) is NoClassDefFoundError for the name when a constant is being resolved, and ClassNotFoundException
+  when `Class.forName` asked, as HotSpot answers each (§5.3.2: the loader must return a class of the name asked;
+  checked in `Loader.loadVia`), so the verifier never meets a name it loaded and still lacks. This check is made in
+  every mode, and `Class.forName`'s answer is the one place where `off` changed: it was NoClassDefFoundError there too.
 - `codeFor` runs the structural check for no class of the boot jars (their code was verified when the library was
   built), except a test's stand-in for one (`Loader.defineLibraryClass`, `JClass.libraryStandIn`), whose code no
   build verified; a method the verifier accepted takes its ret targets from the verdict and is not checked again.
@@ -367,6 +375,39 @@ declared class.** Verified code trusts its inputs: parameters (proved by the cal
 - `Unsafe` and method handles, section 7.7.
 
 The audit of each list is stage 4's, and its result is written into this document.
+
+As built (`jvm/boundary.ts`; `tests/bdj/verify-boundary.test.ts` drives each case through both interpreters under
+`on`, `count` and `off`), the list completed against the code. Every test below is counted under `count`
+(`Jvm.refuse`) and thrown only under `on`; under `off` none is made, and a method's tests are made once
+(`JMethod.boundary`, at its first test):
+
+- **The checked return path.** A method's declared result class is resolved once, in the defining loader of its class
+  (for a method standing for a signature-polymorphic call site, the caller's: `JMethod.siteLoader`). No test is made
+  for a primitive, `void`, `Object`, an interface, or an array whose element class is an interface (any array of
+  references as deep passes). A class its loader has not loaded is tested by name against the object's class, its
+  superclasses and interfaces; a class of the bootstrap loader that the boot jars lack has no instance, so only null
+  is of it. No test loads or makes a class (an interface not yet loaded is known from its class file's flags in the
+  boot jars, an array class not yet made is tested by name): loading can collect, when a class's tables find no room
+  in the C loop's block, and the values being tested are held by nothing yet (found by the stress run of the
+  media-time tests on the C loop). The test is made, `VerifyError` from the call under `on` (reason `wrong-return`), where the result is put
+  on a Java stack: by the TypeScript interpreter for a native's or an intrinsic's value and an `Invoke`'s
+  continuation's, and by the C loop's driver for the same three. A loop hook writes locals, not a result: each
+  reference it writes is tested against the local's descriptor (the method's own for its arguments, the hook's `refs`
+  for the rest), reason `wrong-hook-local`.
+- **What TypeScript stores.** Under stress mode, `object.ts`'s `setRef`, `setValue`, `setRefAt` and `setStatic` test
+  the reference against the field's or the array's declared class, by name as above (`checkStored`), and throw an
+  `Error` naming both. Three writers are not TypeScript's choice and use the unchecked `putValue`, `putStatic` and
+  `putRefAt`: bytecode's `putfield` and `putstatic` (what the verifier proved, and `aastore`'s own run-time test) in
+  both interpreters, and `Unsafe`, which makes its own test first (below). Every other caller is checked: 23 calls
+  in 11 files of `packages/bdj/src` (`jvm.ts`, `loader.ts`, the natives of `lang`, `invoke`, `reflect`, `fonts`, `net`,
+  `libbluray` and `util`, and two intrinsics); the class library's intrinsics make none. The whole BD-J suite passes in stress mode with the tests in place.
+- **An `Invoke`'s arguments.** Every `Invoke`, whoever made it, has its receiver (an instance method's, not
+  `Object`'s or an interface's) and each reference argument tested against the method's parameter classes before the
+  frame is made, reason `wrong-argument`: in `complete()` and in the driver's `completeNative`, beside the tests of
+  null and of a reference's validity the driver already made. Bytecode's own invoke instructions are not tested
+  again: the verifier proved them.
+- **Reflection** keeps its argument and receiver tests, which were already made against the parameter types with
+  `IllegalArgumentException`.
 
 **(c) A name means one class on both sides of every link**: loading constraints, section 7.5.
 
@@ -652,6 +693,63 @@ record's values offset and limit at entry (gap 8), which is two comparisons a ru
 separately measured stage are the driver's test of every reference argument at each exit, which is where the cost
 is, and the hooks' guards.
 
+**As built.** The audit, completed against the code:
+
+- *Natives, intrinsics and loop hooks with a parameter whose declared type is an interface or `Object`*, listed from
+  the live tables of a JVM with the runtime's natives and the class library's intrinsics (502 natives, 58 intrinsics,
+  9 hooks; 95 natives, 3 intrinsics and 1 hook have such a parameter), each with the test it makes before reading
+  through it:
+  - `Unsafe` (48: every get, put, compare-and-swap, `copyMemory`, `setMemory`, the monitors and `unpark`): the caller
+    test, then the offset's own test of the object (a field slot of its class, an element of an array of the right
+    kind, a static of its class) before any read or write; `putObject`, `putObjectVolatile`, `putOrderedObject` and
+    `compareAndSwapObject` also test the value against the field's or the array's type (`storeFits`; `VerifyError`,
+    reason `unsafe-store-class`, under `on`).
+  - `java/lang/reflect/Array` (19): `checkArray` and `element` test that the object is an array and of the kind asked;
+    `set` tests the value against the component type (`IllegalArgumentException`).
+  - `System.arraycopy`: both objects tested as arrays of compatible kinds, and each element against the destination's
+    component type unless the source's is a subclass of it, as before.
+  - `sun/reflect/ConstantPool` (14): **found open by the audit**. Java code may make a `ConstantPool` of its own
+    (its constructor is public) whose pool is null or any object, and the natives read through it as a `Class`: with
+    a null pool the virtual machine failed with a fatal error. Now the pool must be a `Class` mirror (`poolClass`),
+    else `VerifyError` under `on`, counted under `count` (reason `wrong-argument`); under `count` and `off` the read
+    goes ahead as before, fatal error included, by the owner's rule that those modes do not change. Whether a disc
+    can name `sun.reflect.ConstantPool` under libbluray's security manager was not measured.
+  - `NativeMethodAccessorImpl.invoke0`: reflection's receiver and argument tests.
+  - `MethodHandleNatives.init`: dispatches on the object's class (`Method`, `Constructor`, `Field`, else
+    `InternalError`).
+  - `AccessController.doPrivileged` (4): finds `run()` in the object's own class (`AbstractMethodError` when none),
+    as HotSpot does; the method found is the receiver's own, so the `Invoke`'s receiver test passes.
+  - `Class.isInstance`, `System.identityHashCode`, `Thread.holdsLock`: read only the object's header, valid for any
+    object.
+  - `Thread.stop0`: hands the object on as the thread's pending throw; its one caller is `Thread.stop(Throwable)`,
+    typed, and the native is private.
+  - `Compiler.command`, `AWTEvent.nativeSetSource`, `PlainSocketImpl.socketSetOption0`: do not read the object.
+  - Intrinsics: `String.equals` compares the other object's class with `String`'s before reading it; `HashMap.hash`
+    reads only null or a `String` (the class flag) and declines anything else to the bytecode; `BDGraphicsBase.drawImageN`
+    does not read its `ImageObserver`. The hook on `DataInputStream.readUTF` reads only its two array locals, whose
+    descriptors (`[B`, `[C`) its guard and the hook-local test check.
+- *The C loop's `Unsafe` calls* (`C_CALL_UNSAFE_GET_OBJECT`, `PUT_OBJECT`, `CAS_OBJECT`) answer only when the calling
+  method's class carries `CLASS_IS_LIBRARY` (set from `isLibraryClass` when its record is written), and a put or a
+  compare-and-swap only when the value is null or assignable to the array's component (`bdj_is_assignable`); anything
+  else is left to the TypeScript native, which makes the tests above. `native-check.c` runs a stranger's call and a
+  value of another class through each and requires the call to be left alone.
+- *The C loop's values area* (gap 8): `bdj_run` gives its bad-thread exit (the exit of a run at depth 0) when the
+  thread record's values offset is not 8-aligned, its limit is above `THREAD_MAX_SLOTS`, or the area does not lie
+  within the block between the mark bitmap and `HEAP_TOP`, before it reads a value; `native-check.c` and
+  `tests/bdj/native-arguments.test.ts` forge six records each and require the block unchanged.
+- *The caller tests.* `isLibraryClass` is: from the boot jars; or an anonymous class whose host is; or, beyond what
+  the list above says, a class the class library spins into the bootstrap loader with no host under a name only it
+  gives (`BoundMethodHandle$Species_*`, `bootGeneratedName`), whose code calls `invokeBasic`. Defining either of the
+  last two takes `Unsafe`, whose natives refuse every other caller. A refused caller gets `IllegalAccessError` (reasons
+  `unsafe-caller`, `handle-internals-caller`). `MethodHandleNatives.resolve` refuses a member of `Unsafe` (reason
+  `unsafe-member`, `IllegalAccessException` through `Lookup`) unless its lookup class is null or is a library class in
+  `java.lang.invoke` or `sun.misc`: the class library resolves the members its lambda forms call with no lookup class
+  (the conformance suite's method-handle programs, `Lambdas` and `Concurrent` included, give HotSpot's output under
+  `on`).
+- *Constants a verifier never sees resolved*: a method handle constant (`ldc` of a `MethodHandle`) and a bootstrap
+  method's `Class` argument now resolve their class, field or method as `ldc` of a class and the invoke instructions
+  do, with the access checks and the loading constraints recorded (7.5, 7.6); under `off` nothing changes.
+
 ### 7.8 A rejection
 
 A method the verifier refuses throws `java.lang.VerifyError` in the calling thread, from the invoke that would have
@@ -825,6 +923,16 @@ Each ends with every BD-J suite passing in both modes and its figures written in
   configuration 1 and one application (control code 1, an organisation of its own, initial class
   `bdjweb.probe.AccessProbeXlet`); run `tools/bdj-trace/run.sh <folder> --seconds 15` and read the probe's `logN`
   lines on stderr, and `replayBdj(<folder>, { log })` (`tests/bdj/replay.ts`) with and without `BDJ_NATIVE=1` for ours.
+- **ReflectionFactory.** `sun.reflect.ReflectionFactory` hands out accessors that skip access checks and
+  constructors that skip a class's own. Probed on 2026-12-16 in ours (`tests/bdj/verify-boundary.test.ts`, under
+  libbluray's `BDJSecurityManager`, a disc class of its own loader with a protection domain of no permissions, under
+  `on` and `count`, both interpreters): naming it in the disc's code and calling `getReflectionFactory` is
+  `AccessControlException` (`RuntimePermission "reflectionFactoryAccess"`, its own check); `Class.forName` gives the
+  disc its `Class` (libbluray's package rules allow it), but finding `getReflectionFactory` by reflection, through
+  that `Class` or one the class library hands over, fails earlier with NoClassDefFoundError for
+  `java/io/OptionalDataException`, which the trimmed class library leaves out and which listing the class's methods
+  needs. So a disc reaches neither the factory nor its accessors, by name or by reflection. The probe was not run
+  under HotSpot, whose full class library holds `OptionalDataException`.
 - **Subroutines.** The rules of 7.3 are stricter than the specification's text where it is silent. Real methods
   they refuse stop working once the verifier is on; stage 1 counts them before that. Counted (section 13): none of
   the 421 distinct methods with a `jsr` in the library copies is refused.
@@ -1460,3 +1568,43 @@ On 2026-12-16.
   section 7.9 and the stage-1 figures said. `disc-bdj` is within the spread (cold 236 against 236 and 219).
   `sh tools/bdj-bench/run-jsc.sh` (JavaScriptCore, JIT off, the conformance programs): cold 665 ms against 663 under
   `count` and 419 under `off`; warm 1,348 against 1,345 and 1,340: no slower than `count` beyond the spread.
+
+**What the verifier cannot see** (2026-12-16).
+
+- Built as 7.1a (b) and 7.7 record: the checked return path, the class test of every `Invoke`'s arguments, the hook
+  locals' test, stress mode's test of every reference TypeScript stores, the caller tests of `Unsafe` and the
+  method-handle internals, `MethodHandleNatives.resolve`'s refusal of `Unsafe` members, `Unsafe`'s test of a stored
+  reference's class, the C loop's `CLASS_IS_LIBRARY` gate and its check of the values area, method handle constants
+  and bootstrap `Class` arguments resolved with access checks and loading constraints, and the class test the
+  audit added to `sun/reflect/ConstantPool`'s natives. The hash of a class file defined at run time is taken in C when
+  the module is present (`bdj_fnv64`, equal to `fnv64Hex` over random buffers and every length from 0 to 40, tested),
+  on the bytes as defined; without the module TypeScript hashes as before.
+- **Timed on the Mac host** (`ENGINE=c sh tools/bdj-bench/native-host/run.sh disc <alias>`, `startup.javaMs`, three
+  runs alternating with the commit before, medians, range in brackets; a video call was running on the host
+  throughout, so the spreads are wider than before):
+
+  | | BDJ_DISC_A | BDJ_DISC_B |
+  |---|---|---|
+  | Commit before, `count` | 2,669 ms (2,614–2,695) | 2,019 ms (2,011–2,108) |
+  | This commit, `count` | 2,716 ms (2,670–2,729) | 2,019 ms (1,981–2,025) |
+  | Net of this work | +48 ms | −1 ms |
+  | This commit, `off` | 2,444 ms (2,423–2,593) | 1,830 ms (1,813–1,848) |
+  | `count` over `off`, this commit | +273 ms | +189 ms |
+  | Return-path tests by the first `selectPlaylist` (`PROFILE=boundary`) | 33,633 | 26,854 |
+  | `Invoke` argument tests by then | 5,968 | 4,729 |
+  | Class files hashed in C by then: files, bytes, ms | 283, 868,656, 1.4 ms | 315, 1,044,362, 1.0 ms |
+  | The same bytes hashed by `fnv64Hex` (best of three) | 45 ms | 51 ms |
+  | Saving of the C hash | 44 ms | 50 ms |
+  | Budget, 2% of start-up | 48 ms | 37 ms |
+
+  **BDJ_DISC_A's net is +48 ms, above 40 ms**, though inside the spread of either commit's three runs. With the C
+  hash's 44 ms saving taken out, the tests themselves come to about 90 ms on BDJ_DISC_A and 50 ms on BDJ_DISC_B,
+  by difference of noisy medians: on 39,601 and 31,583 tests that would be 1.3 to 2.3 µs a test, well above the
+  0.1 to 0.3 µs estimated (7.1a), so most of it is likely the spread rather than the tests. Where a test's time goes:
+  a method's declared classes are made once (`boundaryOf`); after that a return test is one comparison of class ids
+  for a final class, else a walk of superclasses, and an argument test the same per reference argument. Not timed
+  apart: a switch that turns the tests off for a measurement was not added.
+- Found and fixed while building: a test that loads a class can collect when that class's tables find no room in
+  the C loop's block, while the values under test are held by nothing (the media-time tests on the C loop under
+  stress freed a listener so). No boundary test loads or makes a class now.
+- Under `on`, the six tests that fail at the commit before still fail, and no other does.

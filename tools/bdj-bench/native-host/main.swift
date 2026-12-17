@@ -250,6 +250,10 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
     ("adler32", { c, _, _, n, a, _ in
         JSValueMakeNumber(c, Double(bdj_adler32(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), Int32(bitPattern: u32(arg(c, n, a, 2))), Int32(bitPattern: u32(arg(c, n, a, 3))))))
     }),
+    // FNV-1a 64 over a byte[]'s range (streams.c), a class file's hash where the loader takes it at definition
+    ("fnv64", { c, _, _, n, a, _ in
+        JSValueMakeNumber(c, Double(bdj_fnv64(u32(arg(c, n, a, 0)), Int32(bitPattern: u32(arg(c, n, a, 1))), Int32(bitPattern: u32(arg(c, n, a, 2))))))
+    }),
     // inflate streams (streams.c), their state in memory the host gives (bdj_stream_memory, below)
     ("inflate_open", { c, _, _, n, a, _ in
         JSValueMakeNumber(c, Double(bdj_inflate_open(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), u32(arg(c, n, a, 2)))))

@@ -31,13 +31,14 @@
  * A class the verification needs and its loader cannot give (the load fails, at once or once the loader's Java code
  * has run): under `on`, what the load threw, at this call and at the next, which tries again (HotSpot answers
  * NoClassDefFoundError when it links such a class, catch types included). Under `count`, the method runs exactly as
- * under `off` from then on, its handlers found by name as there, and the method is counted once as a refusal of
- * reason `missing-class`.
+ * under `off` from then on, its handlers found by name as there, and the method is counted once as a refusal of kind
+ * `verify` whose reason names what failed (loadFailure): `missing-class`, `class-format`, `class-circularity`,
+ * `class-change`, `linkage`, `catch-type-not-class` or `load-failed`; an access refusal is counted by its own rule.
  */
 
 import { PendingThrow, andThen, resolveClass } from '../interpreter';
 import type { Jvm } from '../jvm';
-import { LoadPending, classHash, externalName, type JClass, type JMethod } from '../loader';
+import { LoadPending, classHash, externalName, type JClass, type JMethod, type LoadFailure } from '../loader';
 import { checkStructure } from '../native/code-check';
 import { tableHandlerResolved } from '../native/tables';
 import { classOf } from '../object';
@@ -93,8 +94,14 @@ export function verified(jvm: Jvm, m: JMethod): void {
   const cls = m.cls;
   if (cls.file === null && m.code !== null) throw new Error(`${m.nativeKey} has code but its class no class file`);
   if (cls.reflectionAccessor && m.code !== null && jvm.verify !== 'off') {
-    // trusted, but its handlers are found by class as a verified method's are: its catch types resolved first
-    resolveCatchTypes(jvm, m);
+    // trusted, but its handlers are found by class as a verified method's are: its catch types resolved first, a
+    // failure handled as a verified method's is
+    try {
+      resolveCatchTypes(jvm, m);
+    } catch (e) {
+      if (!failedUnderCount(jvm, m, e, true)) throw e;
+      return;
+    }
     m.verdict = true;
     return;
   }
@@ -131,17 +138,67 @@ function resolveCatchTypes(jvm: Jvm, m: JMethod): void {
   });
 }
 
-/** Under `count`: `m` needs a class its loader cannot give, and runs as under `off` from now on, counted once. */
-function missingClass(jvm: Jvm, m: JMethod): void {
+/**
+ * Under `count`: `m` needs a class its loader cannot give, or a catch type that cannot be resolved, and runs as under
+ * `off` from now on, counted once with `reason` (null: counted already, by the access rule that refused it).
+ */
+function loadFailed(jvm: Jvm, m: JMethod, reason: LoadFailure | null): void {
   pending.delete(m);
-  m.verdict = 'missing-class';
-  jvm.refuse({ kind: 'verify', reason: 'missing-class', classHash: classHash(m.cls) });
+  if (reason === null) {
+    m.verdict = true;
+    return;
+  }
+  m.verdict = reason;
+  jvm.refuse({ kind: 'verify', reason, classHash: classHash(m.cls) });
 }
 
-/** Whether `e` says a class could not be had (NoClassDefFoundError or a subclass). */
-function noClass(e: JavaThrowable | PendingThrow): boolean {
-  if (e instanceof PendingThrow) return e.cls === 'java/lang/NoClassDefFoundError';
-  for (let c: JClass | null = classOf(e.obj); c !== null; c = c.superClass) if (c.name === 'java/lang/NoClassDefFoundError') return true;
+/** The error classes a failed load or resolution is counted by, most particular first, with their reasons. */
+const LOAD_FAILURES: readonly (readonly [string, LoadFailure | null])[] = [
+  ['java/lang/NoClassDefFoundError', 'missing-class'],
+  ['java/lang/ClassCircularityError', 'class-circularity'],
+  ['java/lang/ClassFormatError', 'class-format'],
+  ['java/lang/IllegalAccessError', null],
+  ['java/lang/IncompatibleClassChangeError', 'class-change'],
+  ['java/lang/LinkageError', 'linkage'],
+];
+
+/**
+ * The reason a failed load or resolution `e` is counted by under `count`: by its error's class (its own, or its
+ * nearest superclass on LOAD_FAILURES), `catch-type-not-class` for a catch type that is no Class constant, and
+ * `load-failed` for anything else; null for an access refusal, which its own rule counted.
+ *
+ * @internal
+ */
+export function loadFailure(jvm: Jvm, e: JavaThrowable | PendingThrow): LoadFailure | null {
+  let start: JClass | null;
+  if (e instanceof PendingThrow) {
+    if (e.cls === 'java/lang/ClassFormatError' && (e.message ?? '').includes('is not a Class')) return 'catch-type-not-class';
+    start = jvm.loader.loadBoot(e.cls);
+    if (start === null) return LOAD_FAILURES.find(([n]) => n === e.cls)?.[1] ?? 'load-failed';
+  } else start = classOf(e.obj);
+  for (let c: JClass | null = start; c !== null; c = c.superClass) {
+    const hit = LOAD_FAILURES.find(([n]) => n === c!.name);
+    if (hit !== undefined) return hit[1];
+  }
+  return 'load-failed';
+}
+
+/**
+ * What a failure `e` of `m`'s verification (or of an accessor's catch types, `trusted`) comes to under `count`: a
+ * load the loader has to run Java code for is rethrown, counted by loadFailure if it then fails; a load or resolution
+ * that failed is counted, and the method runs as under `off`. Answers false when the caller must rethrow `e` (under
+ * `on`, or an error that is no failed load).
+ */
+function failedUnderCount(jvm: Jvm, m: JMethod, e: unknown, trusted: boolean): boolean {
+  if (jvm.verify !== 'count') return false;
+  if (e instanceof LoadPending) {
+    // the load completes either way, and the call made again finds the verdict
+    throw new LoadPending(andThen(e.work, () => undefined, (exc) => (loadFailed(jvm, m, trusted ? null : loadFailure(jvm, new JavaThrowable(exc))), undefined)));
+  }
+  if (e instanceof JavaThrowable || e instanceof PendingThrow) {
+    loadFailed(jvm, m, trusted ? null : loadFailure(jvm, e));
+    return true;
+  }
   return false;
 }
 
@@ -202,24 +259,11 @@ function run(jvm: Jvm, m: JMethod): void {
       return;
     }
   } catch (e) {
-    if (e instanceof LoadPending) {
-      if (jvm.verify === 'on') throw e;
-      // under `count` a load the loader fails once its Java code has run is a class the method cannot have: the load
-      // completes either way, and the call made again finds the verdict
-      throw new LoadPending(andThen(e.work, () => undefined, () => (missingClass(jvm, m), undefined)));
-    }
-    if (e instanceof JavaThrowable || e instanceof PendingThrow) {
-      // a class that cannot be loaded, or a catch type's resolution refused: under `on`, what it threw and no verdict,
-      // so that the next call tries again; under `count` the method runs as under `off` from now on, counted when a
-      // class could not be had (any other error, a catch type that is no Class constant, is what `off` meets too,
-      // at the handler search, and is not a verifier's refusal)
-      pending.delete(m);
-      if (jvm.verify === 'count') {
-        if (noClass(e)) missingClass(jvm, m);
-        else m.verdict = true;
-        return;
-      }
-    }
+    // a class that cannot be loaded, or a catch type's resolution refused: under `on`, what it threw and no verdict,
+    // so that the next call tries again; under `count` the method runs as under `off` from now on, each kind of
+    // failure counted by its own reason (what `on` would have thrown)
+    if (e instanceof JavaThrowable || e instanceof PendingThrow) pending.delete(m);
+    if (failedUnderCount(jvm, m, e, false)) return;
     throw e;
   }
 }

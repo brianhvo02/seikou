@@ -88,13 +88,59 @@ export function setLong(o: Ref, slot: number, v: bigint): void {
   I64[(o + 16 + 8 * slot) >>> 3] = v;
 }
 
-/** Writes a reference field by slot. */
+/**
+ * Writes a reference field by slot. In stress mode the value must also be of the field's declared class
+ * (checkStored), when the slot is an instance field of the object's class.
+ */
 export function setRef(o: Ref, slot: number, v: Ref | null): void {
+  if (STRESS && v !== null) {
+    check(o);
+    const f = classOf(o).instanceFields[slot];
+    if (f !== undefined) checkStored(f.desc, v);
+  }
+  writeRef(o, slot, v);
+}
+
+/** Writes a reference field by slot, its value tested in stress mode only for life, not class: bytecode's own stores. */
+function writeRef(o: Ref, slot: number, v: Ref | null): void {
   if (STRESS) {
     check(o);
     if (v !== null) check(v);
   }
   U32[(o + 16 + 8 * slot) >>> 2] = v === null ? 0 : v;
+}
+
+/**
+ * Stress mode: throws unless reference `v`, stored where descriptor `desc` is declared (a field, or an array's
+ * elements), is of that class as verified code would have it: by name, against the object's class, its superclasses
+ * and interfaces, an interface (or a name no loaded class but interfaces has, or none has) taking any reference, as
+ * the verifier treats one. What TypeScript stores reaches verified code, which trusts the declared class
+ * (docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md, 7.1a (b)); bytecode's own stores are the
+ * verifier's to prove (putValue).
+ */
+export function checkStored(desc: string, v: Ref): void {
+  check(v);
+  const c = classOf(v);
+  if (!storable(c, desc)) throw new Error(`a reference of class ${c.name} stored where ${desc} is declared`);
+}
+
+/** Whether an object of class `c` may be stored where `desc` is declared (checkStored). */
+function storable(c: JClass, desc: string): boolean {
+  let a = c;
+  let i = 0;
+  while (desc.charCodeAt(i) === 0x5b) {
+    if (a.componentType === null) return false;
+    a = a.componentType;
+    i++;
+    if (a.isPrimitive) return desc.length === i + 1 && a.descriptor === desc[i];
+  }
+  if (desc.charCodeAt(i) !== 0x4c) return false;
+  const name = desc.slice(i + 1, -1);
+  if (name === 'java/lang/Object') return true;
+  for (let s: JClass | null = a; s !== null; s = s.superClass) if (s.name === name) return true;
+  for (const x of a.allInterfaces()) if (x.name === name) return true;
+  for (const k of CLASSES) if (k !== undefined && k.name === name && !k.isInterface) return false;
+  return true;
 }
 
 /** Reads an instance field as a `JValue`, by the kind its descriptor names. */
@@ -109,14 +155,23 @@ export function getValue(o: Ref, f: JField): JValue {
   }
 }
 
-/** Writes an instance field from a `JValue`, by the kind its descriptor names. */
+/**
+ * Writes an instance field from a `JValue`, by the kind its descriptor names; in stress mode a reference must be of
+ * the field's declared class (checkStored).
+ */
 export function setValue(o: Ref, f: JField, v: JValue): void {
+  if (STRESS && v !== null && (f.desc.charCodeAt(0) === 0x4c || f.desc.charCodeAt(0) === 0x5b)) checkStored(f.desc, v as Ref);
+  putValue(o, f, v);
+}
+
+/** Writes an instance field from a `JValue` as setValue does, but with no test of a reference's class: bytecode's putfield and putstatic, which the verifier proves. */
+export function putValue(o: Ref, f: JField, v: JValue): void {
   switch (f.desc.charCodeAt(0)) {
     case 0x4a: setLong(o, f.slot, v as bigint); break; // J
     case 0x46: setFloat(o, f.slot, v as number); break; // F
     case 0x44: setDouble(o, f.slot, v as number); break; // D
     case 0x4c: // L
-    case 0x5b: setRef(o, f.slot, v as Ref | null); break; // [
+    case 0x5b: writeRef(o, f.slot, v as Ref | null); break; // [
     default: setInt(o, f.slot, v as number);
   }
 }
@@ -219,11 +274,23 @@ export function refAt(a: Ref, i: number): Ref | null {
   return v === 0 ? null : (v as Ref);
 }
 
-/** Sets the element of a reference array at an index. */
-export function setRefAt(a: Ref, i: number, v: Ref | null): void {
+/**
+ * Writes an element of a reference array as setRefAt does, with no test of the value's class: a store Java asked for
+ * whose class its own rule has tested (Unsafe's put, which counts or refuses one of another class itself).
+ */
+export function putRefAt(a: Ref, i: number, v: Ref | null): void {
   if (STRESS) {
     check(a);
     if (v !== null) check(v);
+  }
+  U32[((a + 16) >>> 2) + i] = v === null ? 0 : v;
+}
+
+/** Sets the element of a reference array at an index; in stress mode the value must be of the array's component class (checkStored). */
+export function setRefAt(a: Ref, i: number, v: Ref | null): void {
+  if (STRESS) {
+    check(a);
+    if (v !== null) checkStored(classOf(a).componentType!.descriptor, v);
   }
   U32[((a + 16) >>> 2) + i] = v === null ? 0 : v;
 }
@@ -234,9 +301,14 @@ export function getStatic(c: JClass, f: JField): JValue {
   return getValue(s, f);
 }
 
-/** Writes a static field of a class from a `JValue`. */
+/** Writes a static field of a class from a `JValue`; in stress mode a reference must be of its declared class (checkStored). */
 export function setStatic(c: JClass, f: JField, v: JValue): void {
   setValue(c.statics as Ref, f, v);
+}
+
+/** Writes a static field as setStatic does, with no test of a reference's class: bytecode's putstatic (putValue). */
+export function putStatic(c: JClass, f: JField, v: JValue): void {
+  putValue(c.statics as Ref, f, v);
 }
 
 /**

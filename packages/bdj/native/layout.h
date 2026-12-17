@@ -468,6 +468,14 @@
 #define BDJ_CLASS_IS_STRING 1024
 
 /*
+ * Flag: the class library's own class for the caller tests of Unsafe (boundary.ts isLibraryClass): a class of the boot
+ * jars, an anonymous class one of them hosts, or a class the library spins into java.lang.invoke. The loop's Unsafe
+ * call forms (C_CALL_UNSAFE_) run only for a caller whose class has it, and leave every other caller's call to
+ * TypeScript, whose natives test it.
+ */
+#define BDJ_CLASS_IS_LIBRARY 4096
+
+/*
  * method record: A method's record, by method id (a number the tables give each method a class declares when they keep
  * the class's record, unique among live records). 0 is no method id: a method made while Java runs (a call site's, a
  * method handle's) has id 0 and no record, and its call is handed to TypeScript; no vtable or method table holds such a
@@ -1175,22 +1183,25 @@
 #define BDJ_C_CALL_STRING_LAST_INDEX_OF 14
 
 /*
- * sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object; and getObjectVolatile (the natives): the object a
- * reference array (CLASS_IS_REF_ARRAY, not a table object) and the offset, a long, an index inside it (the scheme
- * natives/unsafe.ts gives arrays): the element. Any other object, and an offset outside, is TypeScript's.
+ * sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object; and getObjectVolatile (the natives): called from a
+ * method whose class is CLASS_IS_LIBRARY, the object a reference array (CLASS_IS_REF_ARRAY, not a table object) and the
+ * offset, a long, an index inside it (the scheme natives/unsafe.ts gives arrays): the element. Any other caller, any
+ * other object, and an offset outside, is TypeScript's.
  */
 #define BDJ_C_CALL_UNSAFE_GET_OBJECT 15
 
 /*
  * sun/misc/Unsafe.putObject(Ljava/lang/Object;JLjava/lang/Object;)V, putObjectVolatile and putOrderedObject (the
- * natives): as C_CALL_UNSAFE_GET_OBJECT, the value stored at the index with no store check, as TypeScript's native
- * stores it.
+ * natives): as C_CALL_UNSAFE_GET_OBJECT, the value null or a live object assignable to the array's component class (as
+ * aastore tests it), stored at the index. A value of another class is TypeScript's, whose native tests it as the
+ * verifier types it.
  */
 #define BDJ_C_CALL_UNSAFE_PUT_OBJECT 16
 
 /*
  * sun/misc/Unsafe.compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z (the native): as
- * C_CALL_UNSAFE_GET_OBJECT; the new value stored when the element is the expected reference, answering 1, else 0.
+ * C_CALL_UNSAFE_PUT_OBJECT for the new value; it is stored when the element is the expected reference, answering 1,
+ * else 0.
  */
 #define BDJ_C_CALL_UNSAFE_CAS_OBJECT 17
 
@@ -1529,7 +1540,7 @@
 
 /*
  * The offset of a 4-byte field of the kernel result: A CRC-32 or an Adler-32 (unsigned): bdj_crc32's and bdj_adler32's
- * answer, and an inflate stream's running Adler-32.
+ * answer, and an inflate stream's running Adler-32; bdj_fnv64's low word.
  */
 #define BDJ_RESULT_SUM 8
 
@@ -1545,7 +1556,7 @@
 
 /*
  * The offset of a 4-byte field of the kernel result: The plane copy's change in the count of opaque pixels, a signed
- * word.
+ * word; bdj_fnv64's high word.
  */
 #define BDJ_RESULT_COUNT 20
 
@@ -1674,6 +1685,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xad863c4eu
+#define BDJ_LAYOUT_VERSION 0x73afb7e0u
 
 #endif

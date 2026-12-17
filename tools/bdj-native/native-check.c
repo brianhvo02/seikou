@@ -108,6 +108,16 @@ static void check_records(uint32_t first) {
   memset(block + directory, 0, 12);
 }
 
+/* FNV-1a 64 over the block's bytes [from, to): whether a run changed anything there. */
+static uint64_t fnv_block(uint32_t from, uint32_t to) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (uint32_t i = from; i < to; i++) {
+    h ^= block[i];
+    h *= 0x100000001b3ull;
+  }
+  return h;
+}
+
 /*
  * The slot accessors of threads.h over a thread record and a values area laid out by hand at `first`: bdj_slot_check
  * writes every kind of value and reads it back through the getters, and the bytes it leaves are the layout's
@@ -197,6 +207,9 @@ static void check_loop(uint32_t first) {
   set_word(rec + BDJ_THREAD_FRAMES, frames);
   set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
   set_word(rec + BDJ_THREAD_DEPTH, 1);
+  /* the values among the block's objects, below its top, as a heap thread's are */
+  uint32_t top_was = word(BDJ_HEAP_TOP);
+  set_word(BDJ_HEAP_TOP, end);
   set_word(frames + BDJ_FRAME_METHOD, 1);
   set_word(frames + BDJ_FRAME_SP, 3);
   set_word(frames + BDJ_FRAME_END, 6);
@@ -219,6 +232,39 @@ static void check_loop(uint32_t first) {
     fail("the return's exit is not recorded", word(frames + BDJ_FRAME_PC));
   }
   printf("native-check: the loop summed %u iterations in %u runs (%llu instructions): %u\n", n, runs + 1, (unsigned long long)used, want);
+  /*
+   * A thread record whose values offset or limit a forged store has rewritten: misaligned, before the block's objects,
+   * reaching past its top, or longer than THREAD_MAX_SLOTS. Each run exits as an empty thread does, before any slot
+   * is read or written, and the block (but the record's exit words) is as it was.
+   */
+  {
+    const uint32_t forged[][2] = {{values + 4, 64}, {8, 64}, {values, 0x40000000u},
+                                  {values, BDJ_THREAD_MAX_SLOTS + 1}, {end - 8, 2}, {0, 64}};
+    for (unsigned k = 0; k < sizeof forged / sizeof forged[0]; k++) {
+      set_word(rec + BDJ_THREAD_DEPTH, 1);
+      set_word(frames + BDJ_FRAME_PC, 0);
+      set_word(frames + BDJ_FRAME_SP, 3);
+      set_word(rec + BDJ_THREAD_VALUES, forged[k][0]);
+      set_word(rec + BDJ_THREAD_VALUES_LIMIT, forged[k][1]);
+      set_word(rec + BDJ_THREAD_EXIT_KIND, 0);
+      set_word(rec + BDJ_THREAD_EXIT_A, 0);
+      set_word(rec + BDJ_THREAD_EXIT_B, 0);
+      set_word(rec + BDJ_THREAD_BUDGET, 1000);
+      uint64_t before = fnv_block(first, end);
+      int32_t got = bdj_run(rec, 1000);
+      if (got != BDJ_EXIT_UNSUPPORTED || word(rec + BDJ_THREAD_EXIT_KIND) != BDJ_EXIT_UNSUPPORTED ||
+          word(rec + BDJ_THREAD_EXIT_A) != BDJ_NO_OPCODE) {
+        fail("a forged values area ran", k);
+      }
+      set_word(rec + BDJ_THREAD_EXIT_KIND, 0);
+      set_word(rec + BDJ_THREAD_EXIT_A, 0);
+      if (fnv_block(first, end) != before) fail("a forged values area changed the block", k);
+      set_word(rec + BDJ_THREAD_VALUES, values);
+      set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+    }
+    printf("native-check: %u forged values areas refused at entry\n", (unsigned)(sizeof forged / sizeof forged[0]));
+  }
+  set_word(BDJ_HEAP_TOP, top_was);
   set_word(BDJ_HEAP_METHOD_DIRECTORY, 0);
   set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 0);
   memset(block + first, 0, end - first);
@@ -698,9 +744,9 @@ enum { FINISHED, FINISHED_ANY, LEFT };
 
 /* One run of check_more_c_calls: its call, its six locals (a long as two words, low first, in the slot of its first),
  * an object word forged for the run (a stand-in and an offset, with the value), the room before a collection, the
- * table class, and its end. */
+ * table class, its end, and whether its caller's class is outside the class library (no CLASS_IS_LIBRARY). */
 typedef struct {
-  uint32_t k, local[6], local_hi[6], forge_obj, forge_off, forge_value, room, table, end, want;
+  uint32_t k, local[6], local_hi[6], forge_obj, forge_off, forge_value, room, table, end, want, stranger;
 } c_run;
 
 /*
@@ -710,11 +756,12 @@ typedef struct {
  * unfinished ones it leaves to TypeScript (EXIT_CALL at the callee, the objects and the top as they were): an index
  * past the array, a long index of more than 32 bits, an object that is no reference array or no String, a length past
  * the top, a reference past the top, misaligned or below the objects, a table object, a count of 0 or past the chars,
- * a negative offset, no room for the copy, a supplementary char, no identity hash yet, a NaN. No access of any run is
- * made at or past the top. The block is left as it was.
+ * a negative offset, no room for the copy, a supplementary char, no identity hash yet, a NaN; and Unsafe's, called
+ * from a class outside the class library or storing a value the array's component class does not take. No access of
+ * any run is made at or past the top. The block is left as it was.
  */
 __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
-  const uint32_t REFS_ID = 3, STRING_ID = 4, CHARS_ID = 5, PLAIN_ID = 6, CHAR_ID = 9;
+  const uint32_t REFS_ID = 3, STRING_ID = 4, CHARS_ID = 5, PLAIN_ID = 6, LIBRARY_ID = 7, CHAR_ID = 9;
   enum { I = 0x15, L = 0x16 };
   static const c_case cases[] = {
     /* 0 */ {BDJ_C_CALL_UNSAFE_GET_OBJECT, 3, {{I, 0}, {I, 1}, {L, 2}}, 1, 1},
@@ -727,59 +774,65 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
     /* 7 */ {BDJ_C_CALL_FLOAT_TO_RAW_INT_BITS, 1, {{I, 0}}, 0, 1},
   };
   static const c_run runs[] = {
-    {0, {T_PLAIN, T_REFS, 2}, {0}, 0, 0, 0, 0, 0, FINISHED, T_S},
-    {0, {T_PLAIN, T_REFS, 0}, {0}, 0, 0, 0, 0, 0, FINISHED, 0},
-    {0, {T_PLAIN, T_REFS, 4}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {0, {T_PLAIN, T_REFS, 0}, {0, 0, 1}, 0, 0, 0, 0, 0, LEFT, 0},
-    {0, {T_PLAIN, T_S, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {0, {T_PLAIN, T_PLAIN, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {0, {T_PLAIN, T_REFS, 1}, {0}, T_REFS, BDJ_OBJECT_LENGTH, 0x7fffffffu, 0, 0, LEFT, 0},
-    {0, {T_PLAIN, T_TOP_8, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {0, {T_PLAIN, T_REFS_4, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {0, {T_PLAIN, T_LOW, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {0, {T_PLAIN, T_REFS, 2}, {0}, 0, 0, 0, 0, 1, LEFT, 0},
-    {0, {T_PLAIN, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {1, {T_PLAIN, T_REFS, 1, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 0, FINISHED_ANY, 0},
-    {1, {T_PLAIN, T_REFS, 4, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {1, {T_PLAIN, T_REFS, 0, 0, T_PLAIN}, {0, 0, 0x80000000u}, 0, 0, 0, 0, 0, LEFT, 0},
-    {1, {T_PLAIN, T_REFS, 1, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 1, LEFT, 0},
-    {2, {T_PLAIN, T_REFS, 2, 0, T_S, T_PLAIN}, {0}, 0, 0, 0, 0, 0, FINISHED, 1},
-    {2, {T_PLAIN, T_REFS, 3, 0, T_S, T_PLAIN}, {0}, 0, 0, 0, 0, 0, FINISHED, 0},
-    {2, {T_PLAIN, T_REFS, 5, 0, T_S, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {2, {T_PLAIN, T_CHARS, 0, 0, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {3, {T_S, T_CHARS, 1, 3}, {0}, 0, 0, 0, 0, 0, FINISHED_ANY, 0},
-    {3, {T_S, T_CHARS, 1, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {3, {T_S, T_CHARS, 3, 3}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {3, {T_S, T_CHARS, 0xffffffffu, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {3, {T_S, T_CHARS, 0, 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {3, {T_S, T_CHARS, 0x7fffffffu, 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {3, {T_S, T_CHARS, 0, 2}, {0}, T_CHARS, BDJ_OBJECT_LENGTH, 0x40000000u, 0, 0, LEFT, 0},
-    {3, {T_PLAIN, T_CHARS, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {3, {T_TAIL, T_CHARS, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {3, {T_S, T_REFS, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {3, {T_S, 0, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {3, {T_S, T_CHARS, 0, 2}, {0}, 0, 0, 0, 8, 0, LEFT, 0},
-    {4, {T_S, 'l', 10}, {0}, 0, 0, 0, 0, 0, FINISHED, 3},
-    {4, {T_S, 'l', 2}, {0}, 0, 0, 0, 0, 0, FINISHED, 2},
-    {4, {T_S, 'z', 4}, {0}, 0, 0, 0, 0, 0, FINISHED, 0xffffffffu},
-    {4, {T_S, 'h', 0xffffffffu}, {0}, 0, 0, 0, 0, 0, FINISHED, 0xffffffffu},
-    {4, {T_S, 'h', 0x80000000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0xffffffffu},
-    {4, {T_S, 'h', 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, FINISHED, 0},
-    {4, {T_S, 0x10000, 4}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {4, {T_S, 'l', 4}, {0}, T_CHARS, BDJ_OBJECT_LENGTH, 0x7fffffffu, 0, 0, LEFT, 0},
-    {4, {T_S, 'l', 4}, {0}, T_S, 16, T_TOP_8, 0, 0, LEFT, 0},
-    {4, {T_TAIL, 'l', 4}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_HASH, 0x1234, 0, 0, FINISHED, 0x1234},
-    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_HASH, 0x80000005u, 0, 0, FINISHED, 5},
-    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_HASH, 0x80000000u, 0, 0, LEFT, 0},
-    {5, {T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {5, {T_TOP_8}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_CLASS, 77, 0, 0, LEFT, 0},
-    {6, {0x3f800000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x3f800000u},
-    {6, {0x7f800000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x7f800000u},
-    {6, {0x7fc00000u}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
-    {7, {0x80000000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x80000000u},
-    {7, {0xff800001u}, {0}, 0, 0, 0, 0, 0, LEFT, 0},
+    {0, {T_PLAIN, T_REFS, 2}, {0}, 0, 0, 0, 0, 0, FINISHED, T_S, 0},
+    {0, {T_PLAIN, T_REFS, 0}, {0}, 0, 0, 0, 0, 0, FINISHED, 0, 0},
+    {0, {T_PLAIN, T_REFS, 4}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {0, {T_PLAIN, T_REFS, 0}, {0, 0, 1}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {0, {T_PLAIN, T_S, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {0, {T_PLAIN, T_PLAIN, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {0, {T_PLAIN, T_REFS, 1}, {0}, T_REFS, BDJ_OBJECT_LENGTH, 0x7fffffffu, 0, 0, LEFT, 0, 0},
+    {0, {T_PLAIN, T_TOP_8, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {0, {T_PLAIN, T_REFS_4, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {0, {T_PLAIN, T_LOW, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {0, {T_PLAIN, T_REFS, 2}, {0}, 0, 0, 0, 0, 1, LEFT, 0, 0},
+    {0, {T_PLAIN, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {0, {T_PLAIN, T_REFS, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 1},
+    {1, {T_PLAIN, T_REFS, 1, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 0, FINISHED_ANY, 0, 0},
+    {1, {T_PLAIN, T_REFS, 4, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {1, {T_PLAIN, T_REFS, 0, 0, T_PLAIN}, {0, 0, 0x80000000u}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {1, {T_PLAIN, T_REFS, 1, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 1, LEFT, 0, 0},
+    {1, {T_PLAIN, T_REFS, 1, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 1},
+    {1, {T_PLAIN, T_REFS, 1, 0, T_CHARS}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {1, {T_PLAIN, T_REFS, 1, 0, T_TOP_8}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {2, {T_PLAIN, T_REFS, 2, 0, T_S, T_PLAIN}, {0}, 0, 0, 0, 0, 0, FINISHED, 1, 0},
+    {2, {T_PLAIN, T_REFS, 3, 0, T_S, T_PLAIN}, {0}, 0, 0, 0, 0, 0, FINISHED, 0, 0},
+    {2, {T_PLAIN, T_REFS, 5, 0, T_S, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {2, {T_PLAIN, T_CHARS, 0, 0, 0, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {2, {T_PLAIN, T_REFS, 2, 0, T_S, T_CHARS}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {2, {T_PLAIN, T_REFS, 2, 0, T_S, T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 1},
+    {3, {T_S, T_CHARS, 1, 3}, {0}, 0, 0, 0, 0, 0, FINISHED_ANY, 0, 0},
+    {3, {T_S, T_CHARS, 1, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {3, {T_S, T_CHARS, 3, 3}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {3, {T_S, T_CHARS, 0xffffffffu, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {3, {T_S, T_CHARS, 0, 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {3, {T_S, T_CHARS, 0x7fffffffu, 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {3, {T_S, T_CHARS, 0, 2}, {0}, T_CHARS, BDJ_OBJECT_LENGTH, 0x40000000u, 0, 0, LEFT, 0, 0},
+    {3, {T_PLAIN, T_CHARS, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {3, {T_TAIL, T_CHARS, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {3, {T_S, T_REFS, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {3, {T_S, 0, 0, 2}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {3, {T_S, T_CHARS, 0, 2}, {0}, 0, 0, 0, 8, 0, LEFT, 0, 0},
+    {4, {T_S, 'l', 10}, {0}, 0, 0, 0, 0, 0, FINISHED, 3, 0},
+    {4, {T_S, 'l', 2}, {0}, 0, 0, 0, 0, 0, FINISHED, 2, 0},
+    {4, {T_S, 'z', 4}, {0}, 0, 0, 0, 0, 0, FINISHED, 0xffffffffu, 0},
+    {4, {T_S, 'h', 0xffffffffu}, {0}, 0, 0, 0, 0, 0, FINISHED, 0xffffffffu, 0},
+    {4, {T_S, 'h', 0x80000000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0xffffffffu, 0},
+    {4, {T_S, 'h', 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, FINISHED, 0, 0},
+    {4, {T_S, 0x10000, 4}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {4, {T_S, 'l', 4}, {0}, T_CHARS, BDJ_OBJECT_LENGTH, 0x7fffffffu, 0, 0, LEFT, 0, 0},
+    {4, {T_S, 'l', 4}, {0}, T_S, 16, T_TOP_8, 0, 0, LEFT, 0, 0},
+    {4, {T_TAIL, 'l', 4}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_HASH, 0x1234, 0, 0, FINISHED, 0x1234, 0},
+    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_HASH, 0x80000005u, 0, 0, FINISHED, 5, 0},
+    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_HASH, 0x80000000u, 0, 0, LEFT, 0, 0},
+    {5, {T_PLAIN}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {5, {T_TOP_8}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {5, {T_PLAIN}, {0}, T_PLAIN, BDJ_OBJECT_CLASS, 77, 0, 0, LEFT, 0, 0},
+    {6, {0x3f800000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x3f800000u, 0},
+    {6, {0x7f800000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x7f800000u, 0},
+    {6, {0x7fc00000u}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {7, {0x80000000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x80000000u, 0},
+    {7, {0xff800001u}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
   };
   uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
   uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
@@ -793,6 +846,9 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
   uint32_t refs_c = bdj_class_record(REFS_ID), string_c = bdj_class_record(STRING_ID), chars_c = bdj_class_record(CHARS_ID);
   set_word(refs_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_REF_ARRAY);
   set_word(refs_c + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(refs_c + BDJ_CLASS_COMPONENT, PLAIN_ID);
+  /* the callers' class: the class library's, as the Unsafe calls require, but where a run says not */
+  set_word(bdj_class_record(LIBRARY_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_LIBRARY);
   set_word(string_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_STRING);
   set_word(string_c + BDJ_CLASS_STRING_FIELDS, 16u | (24u << 16));
   set_word(chars_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_CHAR_ARRAY);
@@ -851,6 +907,7 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
     set_word(code + 4 * nc++, 0);
     set_word(code + 4 * nc++, c->answers ? 0xac : 0xb1);
     set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+    set_word(mc + BDJ_METHOD_CLASS, run->stranger ? PLAIN_ID : LIBRARY_ID);
     set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | (c->answers ? 0 : BDJ_METHOD_RETURNS_VOID));
     set_word(mc + BDJ_METHOD_SHAPE, 6 | (c->answers << 16));
     set_word(callee + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_HAS_INTRINSIC | (c->instance ? 0 : BDJ_METHOD_IS_STATIC) |
@@ -921,7 +978,7 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
 #undef RESOLVE
   }
   if (passed == nruns) {
-    printf("native-check: String(char[], int, int), lastIndexOf, Unsafe's object accessors, Object.hashCode and the Float bits finished in C; forged indexes, lengths, references, a table object, no room and NaNs left to TypeScript, no access at or past the top\n");
+    printf("native-check: String(char[], int, int), lastIndexOf, Unsafe's object accessors, Object.hashCode and the Float bits finished in C; forged indexes, lengths, references, a table object, no room, NaNs, Unsafe from outside the class library and stores of another class left to TypeScript, no access at or past the top\n");
   } else {
     fail("not every run of the further C calls passed", passed);
   }
@@ -1445,6 +1502,8 @@ static void reach_child(int which) {
   set_word(frames + BDJ_FRAME_SP, 1);
   set_word(frames + BDJ_FRAME_END, 2);
   if (which == 2) set_word(frames + BDJ_FRAME_PC, 0x40000000u);
+  /* the thread's values among the block's objects, as the loop requires at entry */
+  set_word(BDJ_HEAP_TOP, frames + 4 * BDJ_FRAME_RECORD_BYTES);
   if (which >= 3) {
     /* an object whose monitor is entry 1 of a table whose address is forged: near 4 GiB, or wrapping to the header */
     uint32_t obj = frames + 4 * BDJ_FRAME_RECORD_BYTES;
@@ -1470,7 +1529,9 @@ static void reach_child(int which) {
     _exit(r.result == BDJ_COLLECT_DONE && q.result == BDJ_COLLECT_DONE ? 0 : 8);
   }
   int32_t exit = bdj_run(rec, 1000);
-  /* for 0, 1 and 3, not faulting is the failure: the run read or wrote where it should have trapped */
+  /* for 0 and 3, not faulting is the failure: the run read or wrote where it should have trapped */
+  /* for 1, values near 4 GiB are refused at entry, before any slot is read: the exit an empty thread has */
+  if (which == 1) _exit(exit == BDJ_EXIT_UNSUPPORTED && word(rec + BDJ_THREAD_EXIT_A) == BDJ_NO_OPCODE ? 0 : 9);
   if (which == 4) _exit(exit == BDJ_EXIT_MONITOR && word(rec + BDJ_THREAD_EXIT_A) == BDJ_MONITOR_ENTER ? 0 : 7);
   _exit(which == 2 && exit == BDJ_EXIT_RETURNED ? 0 : 6);
 }
@@ -1495,9 +1556,10 @@ static void check_reach(void) {
       printf("native-check: no 4 GiB reservation could be made: the reach check is the traced offsets only\n");
       break;
     }
-    if (which == 2 || which == 4 || which == 5) {
+    if (which == 1 || which == 2 || which == 4 || which == 5) {
       if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        fail(which == 2 ? "a pc of 2^30 did not wrap to the code's start"
+        fail(which == 1 ? "a values address near 4 GiB was not refused at entry"
+             : which == 2 ? "a pc of 2^30 did not wrap to the code's start"
              : which == 4 ? "a monitor table address that wraps to the header was not refused"
              : "a collection over a thread whose areas lie near 4 GiB faulted or failed", (unsigned)status);
       } else ran++;
@@ -1506,7 +1568,7 @@ static void check_reach(void) {
     } else ran++;
   }
   if (ran == 6) {
-    printf("native-check: a forged code address, values address and monitor table address each fault in the reservation behind the block; a pc of 2^30 wraps to the code's start, a monitor table address that wraps to the header is refused, and a collection over a thread whose areas lie near 4 GiB reads none of the reservation\n");
+    printf("native-check: a forged code address and monitor table address each fault in the reservation behind the block, a forged values address is refused at entry; a pc of 2^30 wraps to the code's start, a monitor table address that wraps to the header is refused, and a collection over a thread whose areas lie near 4 GiB reads none of the reservation\n");
   }
   printf("native-check: the largest offset any access was made at: %u (of 4294967295)\n", bdj_trace_max);
 }
@@ -1529,7 +1591,7 @@ static uint32_t bitwise_crc32(uint32_t crc, const uint8_t *p, uint32_t n) {
 }
 
 /*
- * The kernel exports (bdj_crc32 and bdj_adler32) over arrays laid out by hand at `first` with a class directory of
+ * The kernel exports (bdj_crc32, bdj_adler32 and bdj_fnv64) over arrays laid out by hand at `first` with a class directory of
  * their own: on a byte[] and a range inside it they answer the sums; handed a forged reference or range they answer
  * its KERNEL_ code with the block from the end of its header to HEAP_TOP and the result area as they were, and no
  * access of any call is made at or past the top. The block is left as it was.
@@ -1593,6 +1655,16 @@ __attribute__((noinline)) static void check_kernels(uint32_t first) {
     b = (b + a) % 65521u;
   }
   if (bdj_adler32(1, arr, 0, 256) != BDJ_KERNEL_OK || word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != (b << 16 | a)) bad++;
+  /* FNV-1a 64, its low word in RESULT_SUM and its high in RESULT_COUNT; over nothing, the offset basis */
+  const struct { int32_t off, len; } spans[] = {{0, 256}, {10, 100}, {255, 1}, {256, 0}};
+  for (unsigned k = 0; k < sizeof spans / sizeof spans[0]; k++) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int32_t i = 0; i < spans[k].len; i++) h = (h ^ block[arr + 16 + spans[k].off + i]) * 0x100000001b3ull;
+    if (bdj_fnv64(arr, spans[k].off, spans[k].len) != BDJ_KERNEL_OK || word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != (uint32_t)h ||
+        word(BDJ_HEAP_RESULT + BDJ_RESULT_COUNT) != (uint32_t)(h >> 32)) {
+      bad++;
+    }
+  }
   if (bad != 0) fail("a kernel's sum is wrong", bad);
 
   /* the forged arguments */
@@ -1632,14 +1704,15 @@ __attribute__((noinline)) static void check_kernels(uint32_t first) {
     bdj_trace_max = 0;
     int32_t c = bdj_crc32(0x12345678u, cases[k].arr, cases[k].off, cases[k].len);
     int32_t d = bdj_adler32(1, cases[k].arr, cases[k].off, cases[k].len);
+    int32_t e = bdj_fnv64(cases[k].arr, cases[k].off, cases[k].len);
     if (bdj_trace_max >= top) fail("a kernel read or wrote at or past the top", k);
-    if (c != cases[k].code || d != cases[k].code) fail("a kernel handed a forged argument answered the wrong code", k);
+    if (c != cases[k].code || d != cases[k].code || e != cases[k].code) fail("a kernel handed a forged argument answered the wrong code", k);
     else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused kernel wrote the result area", k);
     else refused++;
   }
   if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused kernel changed the block", 0);
   if (bad == 0 && refused == CASES) {
-    printf("native-check: CRC-32 and Adler-32 over a byte[] right; %u forged arrays and ranges refused with their codes, the block unchanged, no access at or past the top\n", (unsigned)CASES);
+    printf("native-check: CRC-32, Adler-32 and FNV-1a 64 over a byte[] right; %u forged arrays and ranges refused with their codes, the block unchanged, no access at or past the top\n", (unsigned)CASES);
   }
   memcpy(block, header, sizeof header);
   memset(block + first, 0, top - first);

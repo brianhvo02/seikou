@@ -33,7 +33,10 @@
  * selectPlaylist, kept then and verified once each after the run, with facts answered from the classes their loaders
  * have, never loading one: `verify.boot` and `verify.disc` (the class library's methods, from the boot jars, and the
  * rest) with their methods, bytes of code, milliseconds and verdicts by kind, and `verify.structuralBootMs`, the
- * structural check over the same class-library methods: what trusting the class library saves). The results are one
+ * structural check over the same class-library methods: what trusting the class library saves), or `boundary` (the tests
+ * of what natives, intrinsics, hooks and continuations hand Java, counted by kind at the first selectPlaylist and at the
+ * end; and the class files the C module hashed, with its time and the TypeScript hash's over as many bytes, timed after
+ * the run: what hashing in C saves). The results are one
  * JSON line after `RESULT `.
  */
 import { createRing, renderQuantum, ringViews } from '@seikou/engine/audio/ring';
@@ -63,6 +66,8 @@ import { parseClassFile } from '@seikou/bdj/jvm/classfile';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import { verifyCode } from '@seikou/bdj/jvm/verify/flow';
 import { verifiedProfile } from '@seikou/bdj/jvm/verify/verified';
+import { boundaryStats } from '@seikou/bdj/jvm/boundary';
+import { fnv64Hex } from '@seikou/bdj/jvm/loader';
 import type { ClassFacts, ClassInfo, VerifyInput, VerifyVerdict } from '@seikou/bdj/jvm/verify/types';
 import { fakeVideoCodecApi } from '../../../tests/helpers/fake-video-decoder';
 import { hostModule, hostNative, sessionPlane } from './native-module';
@@ -79,6 +84,21 @@ const keyList = keyArg.split(',').map((k) => k.trim()).filter((k) => k !== '');
 const say = (s: string): void => print(s);
 const n = hostNative();
 if (n === undefined) throw new Error('disc-bench runs only in the native host');
+// with `boundary`: the tests counted, and the C module's hashes of class files timed (a wrapper's cost included)
+const hashed = { calls: 0, bytes: 0, cMs: 0 };
+if (profile === 'boundary') {
+  boundaryStats.counting = true;
+  const fnv64 = n.fnv64;
+  n.fnv64 = (arr: number, off: number, len: number): number => {
+    const t = performance.now();
+    const r = fnv64(arr, off, len);
+    hashed.cMs += performance.now() - t;
+    hashed.calls++;
+    hashed.bytes += len;
+    return r;
+  };
+}
+let boundaryAtPlaylist: unknown = null;
 // nothing the disc prints or logs is shown: the runtime's console lines go nowhere
 const quiet = (): void => undefined;
 (globalThis as { console: unknown }).console = { log: quiet, warn: quiet, error: quiet, info: quiet, debug: quiet };
@@ -439,6 +459,7 @@ const onFromBdj = (m: FromBdj): void => {
     nativesAtPlaylist = [...nativeTime].map(([k, v]) => ({ key: k, ...v })).sort((x, y) => y.ms - x.ms);
     if (bytecodes) bytecodesAtPlaylist = [...bytecodes.bytecodes.values()].reduce((x, y) => x + y, 0);
     if (profile === 'verify') runAtPlaylist = methodsRun();
+    if (profile === 'boundary') boundaryAtPlaylist = { ...boundaryStats, hashed: { ...hashed } };
   }
 };
 const onBoot = (m: Extract<ToBdj, { type: 'boot' }>): void => {
@@ -557,6 +578,19 @@ for (;;) {
 if (bytecodes) setBytecodeProfile(null);
 points['end'] = snapshot();
 const verifyResult = profile === 'verify' ? verifyProfile() : null;
+/** With `boundary`: the counts, and TypeScript's FNV-1a 64 timed over as many bytes as C hashed (best of three). */
+function boundaryProfile(): unknown {
+  const bytes = new Uint8Array(hashed.bytes);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 2654435761) >>> 24;
+  let tsMs = Infinity;
+  for (let round = 0; round < 3; round++) {
+    const t = performance.now();
+    fnv64Hex(bytes);
+    tsMs = Math.min(tsMs, performance.now() - t);
+  }
+  return { playlist: boundaryAtPlaylist, end: { ...boundaryStats, hashed: { ...hashed } }, tsHashMs: tsMs };
+}
+const boundaryResult = profile === 'boundary' ? boundaryProfile() : null;
 
 // ---- naming what the exits were about, from the live JVM ----
 
@@ -629,6 +663,7 @@ const result = {
   natives: profile === 'natives' ? { playlist: nativesAtPlaylist, end: [...nativeTime].map(([k, v]) => ({ key: k, ...v })).sort((x, y) => y.ms - x.ms) } : null,
   link: profile === 'link' ? { playlist: linkAtPlaylist, end: linkTimes() } : null,
   verify: verifyResult,
+  boundary: boundaryResult,
   bytecodes: bytecodes ? { playlist: bytecodesAtPlaylist, end: [...bytecodes.bytecodes.values()].reduce((x, y) => x + y, 0) } : null,
   planeHashes,
   planeCopies: kernelCounts().handled.planeCopy,

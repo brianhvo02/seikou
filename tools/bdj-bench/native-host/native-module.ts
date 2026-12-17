@@ -51,6 +51,8 @@ export interface HostNative {
   crc32(crc: number, arr: number, off: number, len: number): number;
   /** bdj_adler32: Adler-32 over a byte[]'s range, as crc32. */
   adler32(adler: number, arr: number, off: number, len: number): number;
+  /** bdj_fnv64: FNV-1a 64 over a byte[]'s range, its words in the result area, as crc32. */
+  fnv64(arr: number, off: number, len: number): number;
   /** bdj_inflate_open: opens an inflate stream, its state and window from the host's memory (`window` 0); a KERNEL_ code. */
   inflate_open(handle: number, window: number, nowrap: number): number;
   /** bdj_inflate: inflates between two byte[] ranges, the answers in the result area; a KERNEL_ code. */
@@ -140,6 +142,7 @@ export function hostModule(n: HostNative, sizes: HeapSizes = configuredHeapSizes
       bdj_collect: n.collect,
       bdj_crc32: n.crc32,
       bdj_adler32: n.adler32,
+      bdj_fnv64: n.fnv64,
       bdj_inflate_open: n.inflate_open,
       bdj_inflate: n.inflate,
       bdj_inflate_reset: n.inflate_reset,

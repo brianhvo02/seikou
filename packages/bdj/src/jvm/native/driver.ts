@@ -96,11 +96,12 @@ import {
 } from '../interpreter';
 import type { Jvm } from '../jvm';
 import { ACC_ABSTRACT, JClass, LoadPending, externalName, selectMethod, type JMethod } from '../loader';
-import { classOf, getStatic, setStatic } from '../object';
+import { classOf, getStatic, putStatic } from '../object';
 import { CLASSES, F32, F64, I32, I64, STRESS, U32, allocate, isObject, allocateObject, atSafePoint, check, classForId, collectNow, hold, instanceBytes, setHolder } from '../store';
 import { JThread, prune } from '../threads';
 import { JavaThrowable, type JObject, type JValue, type Ref } from '../values';
-import { DECLINE, type LoopHook } from '../natives/intrinsics/common';
+import { DECLINE } from '../natives/intrinsics/common';
+import { hookLocalDescs, wrongArgument, wrongHookLocal, wrongReturn } from '../boundary';
 import { linkCallSite } from '../natives/invoke';
 import { OPCODE_LENGTH, RETURN_NAMES, returnOpcode } from './code-check';
 import type { NativeModule } from './module';
@@ -691,6 +692,13 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
         r = inv.onThrow ? inv.onThrow(e) : new ThrowResult(e);
         continue;
       }
+      // each reference argument of its declared class, as complete() tests it
+      const wrong = wrongArgument(jvm, m, inv.args);
+      if (wrong !== null) {
+        const e = jvm.throwNew('java/lang/VerifyError', wrong).exception;
+        r = inv.onThrow ? inv.onThrow(e) : new ThrowResult(e);
+        continue;
+      }
       if (m.isNative) {
         if (jvm.threads.preempted) {
           jvm.threads.later(t, inv);
@@ -1188,7 +1196,7 @@ function runHook(jvm: Jvm, t: JThread, pc: number): void {
   // the receiver and the reference parameters, which the method's caller chose: each null or an object, or VerifyError
   // from the goto (the hook never runs)
   checkReferences(t, m, referenceSlotsOf(m), base);
-  const descs = hookLocalsOf(m, hook);
+  const descs = hookLocalDescs(m, hook);
   const count = descs.length;
   const locals: JValue[] = [];
   for (let i = 0; i < count; i++) {
@@ -1203,6 +1211,16 @@ function runHook(jvm: Jvm, t: JThread, pc: number): void {
   } finally {
     t.quiet--;
   }
+  // a reference local the hook changed must be of its declared class (the checked return path), or VerifyError from
+  // the goto with nothing written back
+  if (jvm.verify !== 'off') {
+    for (let i = 0; i < count; i++) {
+      const d = descs[i]!;
+      if (d === null || Object.is(locals[i], before[i])) continue;
+      const wrong = wrongHookLocal(jvm, m, i, d, locals[i]);
+      if (wrong !== null) throw new PendingThrow('java/lang/VerifyError', wrong);
+    }
+  }
   for (let i = 0; i < count; i++) {
     const d = descs[i]!;
     if (d !== null && !Object.is(locals[i], before[i])) writeSlot(t, base + i, d, locals[i]!);
@@ -1210,29 +1228,6 @@ function runHook(jvm: Jvm, t: JThread, pc: number): void {
   const bytes = m.code!.code;
   const to = next === DECLINE ? pc + ((((bytes[pc + 1]! << 8) | bytes[pc + 2]!) << 16) >> 16) : next;
   setNativeFramePc(t, to, to);
-}
-
-/** The local variables' descriptors each loop hook reads (hookLocalsOf), made once per hook. */
-const hookLocals = new WeakMap<LoopHook, readonly (string | null)[]>();
-
-/**
- * The descriptor of each of `m`'s local variables as its loop hook `hook` reads them: the receiver's, the arguments'
- * (a long's or a double's second slot null), then for the rest of its max locals the descriptor `hook.refs` gives a
- * reference, and int for any other. Made once per hook and kept.
- */
-function hookLocalsOf(m: JMethod, hook: LoopHook): readonly (string | null)[] {
-  const known = hookLocals.get(hook);
-  if (known !== undefined) return known;
-  const count = Math.max(m.code!.maxLocals, m.argSlots);
-  const descs: (string | null)[] = [];
-  if (!m.isStatic) descs.push('L');
-  for (const a of m.argTypes) {
-    descs.push(a);
-    if (slotsOf(a) === 2) descs.push(null);
-  }
-  while (descs.length < count) descs.push(hook.refs?.[descs.length] ?? 'I');
-  hookLocals.set(hook, descs);
-  return descs;
 }
 
 // --- calls ---------------------------------------------------------------------------------------------------------
@@ -1503,6 +1498,8 @@ function callIntrinsic(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBase: nu
     return;
   }
   if (STRESS) checkResult(m, v);
+  const wrong = wrongReturn(jvm, m, v);
+  if (wrong !== null) throw new PendingThrow('java/lang/VerifyError', wrong);
   // through the views as they are now: the intrinsic may have allocated, and the block grown
   const top = v === undefined ? argsBase : argsBase + info.retSlots;
   if (top > U32[(f + FRAME_END) >>> 2]!) throw new RangeError(`sp ${top} outside the top frame`);
@@ -1576,6 +1573,7 @@ function callNativeFromLoop(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBas
     if (!(e instanceof JavaThrowable)) throw e;
     r = new ThrowResult(e.obj);
   }
+  r = checkedReturn(jvm, m, r);
   // the native may have allocated, and the block grown: the views as they are now
   u32 = U32;
   if (n.live && u32[(at + THREAD_DEPTH) >>> 2] === depth) {
@@ -1611,7 +1609,7 @@ function callNativeFromLoop(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBas
     completeNative(jvm, t, r);
     return;
   }
-  completeNative(jvm, t, nativeResult(t, m, r, mark));
+  completeNative(jvm, t, nativeResult(jvm, t, m, r, mark));
 }
 
 /** Scratch words a native's value is taken to bits through, for bdj_native_done. */
@@ -1694,6 +1692,7 @@ function nativeAtMarker(jvm: Jvm, t: JThread, id: number, depth: number, marker:
     if (!(e instanceof JavaThrowable)) throw e;
     r = new ThrowResult(e.obj);
   }
+  r = checkedReturn(jvm, m, r);
   if (n.live && U32[(at + THREAD_DEPTH) >>> 2] === depth) {
     if (typeof r !== 'object' || r === null) {
       if (STRESS) checkResult(m, r);
@@ -1744,7 +1743,7 @@ function nativeAtMarker(jvm: Jvm, t: JThread, id: number, depth: number, marker:
     completeNative(jvm, t, r);
     return;
   }
-  completeNative(jvm, t, nativeResult(t, m, r, mark));
+  completeNative(jvm, t, nativeResult(jvm, t, m, r, mark));
 }
 
 /**
@@ -1856,6 +1855,8 @@ function callMethod(jvm: Jvm, t: JThread, m: JMethod, pc: number, nextPc: number
     }
     if (v !== DECLINE) {
       if (STRESS) checkResult(m, v);
+      const wrong = wrongReturn(jvm, m, v);
+      if (wrong !== null) throw new PendingThrow('java/lang/VerifyError', wrong);
       setNativeSp(t, argsBase);
       if (v !== undefined) {
         writeSlot(t, argsBase, m.returnType, m.returnType === 'J' ? BigInt.asIntN(64, v as bigint) : v);
@@ -1971,9 +1972,19 @@ function runNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], ho
   if (typeof r !== 'object' || r === null) {
     if (STRESS) checkResult(m, r);
     if (held.length > mark) held.length = mark;
-    return r;
+    return checkedReturn(jvm, m, r);
   }
-  return nativeResult(t, m, r, mark);
+  return nativeResult(jvm, t, m, r, mark);
+}
+
+/**
+ * The checked return path for a native's result `r`: a value (or null) of `m`'s declared return class as it is,
+ * anything else as is; a reference of another class VerifyError from the call when the JVM verifies (boundary.ts).
+ */
+function checkedReturn(jvm: Jvm, m: JMethod, r: NativeResult): NativeResult {
+  if (typeof r === 'object' && r !== null) return r;
+  const wrong = wrongReturn(jvm, m, r);
+  return wrong === null ? r : jvm.throwNew('java/lang/VerifyError', wrong);
 }
 
 /**
@@ -1981,7 +1992,7 @@ function runNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], ho
  * popped: a ThrowResult is final, what the native allocated let go (the thread's holds back to `mark`); otherwise the
  * native's scope stays open until the chain's final result, as the TypeScript interpreter's callNative keeps it.
  */
-function nativeResult(t: JThread, m: JMethod, r: Exclude<NativeResult, JValue | undefined>, mark: number): NativeResult {
+function nativeResult(jvm: Jvm, t: JThread, m: JMethod, r: Exclude<NativeResult, JValue | undefined>, mark: number): NativeResult {
   const n = t.native!;
   const held = t.held;
   if (r instanceof ThrowResult) {
@@ -2003,7 +2014,8 @@ function nativeResult(t: JThread, m: JMethod, r: Exclude<NativeResult, JValue | 
     (v) => {
       if (STRESS) checkResult(m, v);
       close();
-      return v;
+      const wrong = wrongReturn(jvm, m, v);
+      return wrong === null ? v : jvm.throwNew('java/lang/VerifyError', wrong);
     },
     (e) => {
       if (STRESS) check(e);
@@ -2355,7 +2367,7 @@ function initThenQuicken(jvm: Jvm, t: JThread, m: JMethod, pc: number, id: numbe
       writeSlot(t, sp, fld.desc, getStatic(c, fld));
       setNativeSp(t, sp + slots);
     } else {
-      setStatic(c, fld, readSlot(t, sp - slots, fld.desc));
+      putStatic(c, fld, readSlot(t, sp - slots, fld.desc));
       setNativeSp(t, sp - slots);
     }
     setNativeFramePc(t, pc + 3, pc + 3);

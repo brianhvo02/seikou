@@ -39,6 +39,7 @@
  * replace them.
  */
 
+import { isLibraryClass } from '../boundary';
 import { JClass, selectMethod, type JMethod } from '../loader';
 import { wordCode } from '../interpreter';
 import { I32, I8, STRESS, U32, addHeapRoots, allocate, atSafePoint, classForId, collectNow, heapGeneration, inEmergency, instanceBytes, registerClass } from '../store';
@@ -58,6 +59,7 @@ import {
   CLASS_IS_CHAR_ARRAY,
   CLASS_IS_INT_ARRAY,
   CLASS_IS_STRING,
+  CLASS_IS_LIBRARY,
   CLASS_IS_DEAD,
   CLASS_IS_INITIALISED,
   CLASS_IS_INTERFACE,
@@ -577,6 +579,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
   if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'I') flags |= CLASS_IS_INT_ARRAY;
   const stringFields = stringFieldsOf(cls);
   if (stringFields !== 0 && cls.name === 'java/lang/String') flags |= CLASS_IS_STRING;
+  if (!array && !cls.isPrimitive && isLibraryClass(cls)) flags |= CLASS_IS_LIBRARY;
   writeRecord(classRecordAt(cls.classId), CLASS_RECORD_BYTES, [
     CLASS_FLAGS, flags,
     CLASS_SUPER, cls.superClass?.classId ?? 0,

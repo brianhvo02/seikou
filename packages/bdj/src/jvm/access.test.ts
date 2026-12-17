@@ -227,10 +227,12 @@ describe('access control over the interpreter stack (Ruling R20)', () => {
       vfs: new Vfs({ disc: null, jdkLib: ZipArchive.open(RT), nowMs: () => Date.now() }),
     });
     await jvm.boot();
-    jvm.loader.define('AccessProbe', PROBE, null, null);
-    jvm.loader.define('TrustedAction', TRUSTED_ACTION, null, null);
-    jvm.loader.define('TrustedNest', TRUSTED_NEST, null, null);
-    jvm.loader.define('ThrowingAction', THROWING_ACTION, null, null);
+    // the probe stands for the class library's code, which alone may call Unsafe (defineClass below),
+    jvm.loader.defineLibraryClass('AccessProbe', PROBE);
+    // and so do the actions it names: a library class's constants never resolve to a class defined at run time
+    jvm.loader.defineLibraryClass('TrustedAction', TRUSTED_ACTION);
+    jvm.loader.defineLibraryClass('TrustedNest', TRUSTED_NEST);
+    jvm.loader.defineLibraryClass('ThrowingAction', THROWING_ACTION);
     jvm.loader.define('Reader', READER, null, null);
     const loader = (await jvm.callStatic('java/lang/ClassLoader', 'getSystemClassLoader', '()Ljava/lang/ClassLoader;')) as JObject;
     const domain = (await jvm.callStatic('AccessProbe', 'domain', '()Ljava/security/ProtectionDomain;')) as JObject;

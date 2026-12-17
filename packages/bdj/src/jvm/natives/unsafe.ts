@@ -11,16 +11,17 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import { ThrowResult } from '../interpreter';
+import { ThrowResult, refused as refusedBy } from '../interpreter';
+import { foreignCaller, storeFits } from '../boundary';
 import type { NativeResult } from '../interpreter';
 import { externalName, retrying } from '../loader';
 import type { JClass, JField } from '../loader';
 import type { Jvm } from '../jvm';
-import { arrayLength, bytes as byteArrayView, elements, getStatic, getValue, monitorOf, nativeData, refAt, setNativeData, setRefAt, setStatic, setValue, classOf } from '../object';
+import { arrayLength, bytes as byteArrayView, elements, getStatic, getValue, monitorOf, nativeData, putRefAt, putStatic, putValue, refAt, setNativeData, classOf } from '../object';
 import { JThread } from '../threads';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
-import { mirroredClass } from './lang';
+import { classFileBytes, mirroredClass } from './lang';
 import { internalName, jsStr, none, withMonitor } from './util';
 
 /** The nativeData of a staticFieldBase object. */
@@ -185,6 +186,17 @@ function get(jvm: Jvm, o: JValue, offset: bigint, k: Kind): JValue | ThrowResult
   return at.statics !== null ? getStatic(at.statics, at.f) : getValue(obj, at.f);
 }
 
+/**
+ * Whether reference `v` may be stored where `desc` is declared (a field of `holder`'s), or into an array of
+ * `component`: the value's class tested as verified code would have it (boundary.ts storeFits). A value of another
+ * class is a refusal, VerifyError when the JVM verifies; under `count` it is counted and stored, as under `off`.
+ */
+function wrongStore(jvm: Jvm, holder: JClass, desc: string | null, component: JClass | null, v: JValue): ThrowResult | null {
+  if (jvm.verify === 'off' || storeFits(jvm, holder.loader, desc, component, v)) return null;
+  if (!refusedBy(jvm, 'verify', 'unsafe-store-class', holder)) return null;
+  return jvm.throwNew('java/lang/VerifyError', `Unsafe: a reference of another class stored into ${component !== null ? `an array of ${component.name}` : `a field of type ${desc}`}`);
+}
+
 function put(jvm: Jvm, o: JValue, offset: bigint, k: Kind, v: JValue): undefined | ThrowResult {
   if (o === null) {
     const b = typeof offset === 'bigint' ? offHeap(jvm, offset, SIZES[k]) : null;
@@ -200,7 +212,10 @@ function put(jvm: Jvm, o: JValue, offset: bigint, k: Kind, v: JValue): undefined
     const i = arrayIndex(a, cls.componentType, offset, k);
     if (i < 0) return refused(jvm, 'offset', offset);
     if (k === 'L') {
-      setRefAt(a, i, v as JObject | null);
+      const wrong = wrongStore(jvm, cls, null, cls.componentType, v);
+      if (wrong !== null) return wrong;
+      // its class tested above, as this rule has it: the store's own test of class is not made again
+      putRefAt(a, i, v as JObject | null);
       return undefined;
     }
     const d = elements(a);
@@ -210,8 +225,13 @@ function put(jvm: Jvm, o: JValue, offset: bigint, k: Kind, v: JValue): undefined
   }
   const at = fieldAt(obj, cls, Number(offset), k);
   if (at === undefined) return refused(jvm, 'offset', offset);
-  if (at.statics !== null) setStatic(at.statics, at.f, v);
-  else setValue(obj, at.f, v);
+  if (k === 'L') {
+    const wrong = wrongStore(jvm, at.f.cls, at.f.desc, null, v);
+    if (wrong !== null) return wrong;
+  }
+  // a reference's class tested above, as this rule has it
+  if (at.statics !== null) putStatic(at.statics, at.f, v);
+  else putValue(obj, at.f, v);
   return undefined;
 }
 
@@ -262,8 +282,8 @@ function accessors(): Record<string, (ctx: NativeContext, ...a: JValue[]) => Nat
  * definition and allocation, on the addressing scheme above.
  */
 export function registerUnsafeNatives(table: NativeTable): void {
-  table.register(accessors());
-  table.register({
+  table.register(callerTested(accessors()));
+  table.register(callerTested({
     'sun/misc/Unsafe.registerNatives()V': none,
     'sun/misc/Unsafe.getAddress(J)J': (ctx, _self, addr) => get(ctx.jvm, null, addr as bigint, 'J'),
     'sun/misc/Unsafe.putAddress(JJ)V': (ctx, _self, addr, v) => put(ctx.jvm, null, addr as bigint, 'J', v),
@@ -357,14 +377,13 @@ export function registerUnsafeNatives(table: NativeTable): void {
       if (!inRange(start, data.length + 1) || !inRange(count, data.length - start + 1)) {
         return ctx.jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException', `Unsafe: bad offset ${start} or length ${count}`);
       }
-      const bytes = new Uint8Array(data.buffer, data.byteOffset + start, count).slice();
+      const bytes = classFileBytes(ctx.jvm, b as JArray, start, count);
       const internal = name === null ? ctx.jvm.loader.className(bytes) : internalName(jsStr(ctx.jvm, name));
       return retrying(() => ctx.jvm.mirror(ctx.jvm.loader.defineAtRunTime(internal, bytes, loader as JObject | null, pd as JObject | null, true)));
     },
     'sun/misc/Unsafe.defineAnonymousClass(Ljava/lang/Class;[B[Ljava/lang/Object;)Ljava/lang/Class;': (ctx, _self, host, b, patches) => {
       if (host === null || b === null) return ctx.jvm.throwNew('java/lang/NullPointerException');
-      const data = byteArrayView(b as JArray);
-      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.length).slice();
+      const bytes = classFileBytes(ctx.jvm, b as JArray, 0, arrayLength(b as JArray));
       const p = patches === null ? null : Array.from({ length: arrayLength(patches as JArray) }, (_, i) => refAt(patches as JArray, i));
       return retrying(() => ctx.jvm.mirror(ctx.jvm.loader.defineAnonymous(mirroredClass(host), bytes, p)));
     },
@@ -391,5 +410,30 @@ export function registerUnsafeNatives(table: NativeTable): void {
     'sun/misc/Unsafe.fullFence()V': none,
     'sun/misc/Unsafe.loadFence()V': none,
     'sun/misc/Unsafe.storeFence()V': none,
-  });
+  }));
+}
+
+type UnsafeNative = (ctx: NativeContext, ...a: JValue[]) => NativeResult;
+
+/**
+ * Each of `natives` behind the caller test (docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md, 7.7):
+ * Unsafe reaches memory with no test of class, so a caller that is not the class library's (boundary.ts
+ * foreignCaller: reflection passed over) is a refusal of kind `access`, IllegalAccessError when the JVM verifies, and
+ * counted only under `count`. Under `off` no test is made.
+ */
+function callerTested(natives: Record<string, UnsafeNative>): Record<string, UnsafeNative> {
+  const out: Record<string, UnsafeNative> = {};
+  for (const [key, fn] of Object.entries(natives)) {
+    out[key] = (ctx, a0, a1, a2, a3, a4, a5, a6) => {
+      const jvm = ctx.jvm;
+      if (jvm.verify !== 'off') {
+        const caller = foreignCaller(jvm, ctx.thread);
+        if (caller !== null && refusedBy(jvm, 'access', 'unsafe-caller', caller)) {
+          return jvm.throwNew('java/lang/IllegalAccessError', `Unsafe called from ${externalName(caller.name)}, a class outside the class library`);
+        }
+      }
+      return fn(ctx, a0!, a1!, a2!, a3!, a4!, a5!, a6!);
+    };
+  }
+  return out;
 }

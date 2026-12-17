@@ -59,6 +59,21 @@ int32_t bdj_adler32(uint32_t adler, uint32_t arr, int32_t off, int32_t len) {
   return BDJ_KERNEL_OK;
 }
 
+int32_t bdj_fnv64(uint32_t arr, int32_t off, int32_t len) {
+  uint32_t at;
+  uint32_t code = bdj_array_span(arr, 1, off, len, &at);
+  if (code != BDJ_KERNEL_OK) return (int32_t)code;
+  const uint8_t *p = (const uint8_t *)bdj_addr(at);
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (int32_t i = 0; i < len; i++) {
+    h ^= p[i];
+    h *= 0x100000001b3ull;
+  }
+  bdj_result(BDJ_RESULT_SUM, (uint32_t)h);
+  bdj_result(BDJ_RESULT_COUNT, (uint32_t)(h >> 32));
+  return BDJ_KERNEL_OK;
+}
+
 /* A stream's record, at the start of its slot. */
 struct bdj_stream {
   /* the handle the slot belongs to; 0 when free */

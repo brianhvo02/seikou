@@ -117,7 +117,8 @@
         { "name": "CLASS_IS_BOOLEAN_ARRAY", "value": 256, "doc": "Flag: boolean[], whose bastore keeps only the low bit of the value (byte[] keeps its low 8)." },
         { "name": "CLASS_IS_CHAR_ARRAY", "value": 512, "doc": "Flag: char[] (a short[] has the same element bytes and no such flag)." },
         { "name": "CLASS_IS_INT_ARRAY", "value": 2048, "doc": "Flag: int[] (a float[] has the same element bytes and no such flag)." },
-        { "name": "CLASS_IS_STRING", "value": 1024, "doc": "Flag: java/lang/String as the class loader itself defines it (no other loader's class of that name), with CLASS_STRING_FIELDS set." }
+        { "name": "CLASS_IS_STRING", "value": 1024, "doc": "Flag: java/lang/String as the class loader itself defines it (no other loader's class of that name), with CLASS_STRING_FIELDS set." },
+        { "name": "CLASS_IS_LIBRARY", "value": 4096, "doc": "Flag: the class library's own class for the caller tests of Unsafe (boundary.ts isLibraryClass): a class of the boot jars, an anonymous class one of them hosts, or a class the library spins into java.lang.invoke. The loop's Unsafe call forms (C_CALL_UNSAFE_) run only for a caller whose class has it, and leave every other caller's call to TypeScript, whose natives test it." }
       ]
     },
     {
@@ -294,9 +295,9 @@
         { "name": "C_CALL_GET_CLASS", "value": 12, "doc": "java/lang/Object.getClass()Ljava/lang/Class; (the native): the receiver's class record has its java.lang.Class object (CLASS_MIRROR not 0)." },
         { "name": "C_CALL_STRING_FROM_CHARS", "value": 13, "doc": "java/lang/String.<init>([CII)V: given only once java/lang/Math and java/util/Arrays of the method's virtual machine are initialised (as TypeScript's intrinsic requires; until then METHOD_C_CALL is 0). The receiver a CLASS_IS_STRING instance, the chars a char[] (CLASS_IS_CHAR_ARRAY), the count above 0 and offset to offset + count inside it: a new array of the chars' class allocated through bdj_alloc (its header written as newarray writes one), the chars copied into it and it stored in the receiver's value field. When bdj_alloc finds no room, TypeScript's, with nothing changed." },
         { "name": "C_CALL_STRING_LAST_INDEX_OF", "value": 14, "doc": "java/lang/String.lastIndexOf(II)I: given only once java/lang/Math is initialised, as C_CALL_STRING_FROM_CHARS. The receiver's value a char[] and the char below 0x10000: the last index at or below the start (clamped to the last char) holding it, or -1." },
-        { "name": "C_CALL_UNSAFE_GET_OBJECT", "value": 15, "doc": "sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object; and getObjectVolatile (the natives): the object a reference array (CLASS_IS_REF_ARRAY, not a table object) and the offset, a long, an index inside it (the scheme natives/unsafe.ts gives arrays): the element. Any other object, and an offset outside, is TypeScript's." },
-        { "name": "C_CALL_UNSAFE_PUT_OBJECT", "value": 16, "doc": "sun/misc/Unsafe.putObject(Ljava/lang/Object;JLjava/lang/Object;)V, putObjectVolatile and putOrderedObject (the natives): as C_CALL_UNSAFE_GET_OBJECT, the value stored at the index with no store check, as TypeScript's native stores it." },
-        { "name": "C_CALL_UNSAFE_CAS_OBJECT", "value": 17, "doc": "sun/misc/Unsafe.compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z (the native): as C_CALL_UNSAFE_GET_OBJECT; the new value stored when the element is the expected reference, answering 1, else 0." },
+        { "name": "C_CALL_UNSAFE_GET_OBJECT", "value": 15, "doc": "sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object; and getObjectVolatile (the natives): called from a method whose class is CLASS_IS_LIBRARY, the object a reference array (CLASS_IS_REF_ARRAY, not a table object) and the offset, a long, an index inside it (the scheme natives/unsafe.ts gives arrays): the element. Any other caller, any other object, and an offset outside, is TypeScript's." },
+        { "name": "C_CALL_UNSAFE_PUT_OBJECT", "value": 16, "doc": "sun/misc/Unsafe.putObject(Ljava/lang/Object;JLjava/lang/Object;)V, putObjectVolatile and putOrderedObject (the natives): as C_CALL_UNSAFE_GET_OBJECT, the value null or a live object assignable to the array's component class (as aastore tests it), stored at the index. A value of another class is TypeScript's, whose native tests it as the verifier types it." },
+        { "name": "C_CALL_UNSAFE_CAS_OBJECT", "value": 17, "doc": "sun/misc/Unsafe.compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z (the native): as C_CALL_UNSAFE_PUT_OBJECT for the new value; it is stored when the element is the expected reference, answering 1, else 0." },
         { "name": "C_CALL_OBJECT_HASH_CODE", "value": 18, "doc": "java/lang/Object.hashCode()I (the native): the receiver's identity hash once it has one (OBJECT_HASH's low 31 bits not 0). Giving one is TypeScript's, whose generator it is." },
         { "name": "C_CALL_INT_BITS_TO_FLOAT", "value": 19, "doc": "java/lang/Float.intBitsToFloat(I)F (the native): bits that are no NaN, as they are. A NaN's bits are TypeScript's." },
         { "name": "C_CALL_FLOAT_TO_RAW_INT_BITS", "value": 20, "doc": "java/lang/Float.floatToRawIntBits(F)I (the native): a float that is no NaN, its bits. A NaN is TypeScript's." }
@@ -372,10 +373,10 @@
       "entries": [
         { "name": "RESULT_IN", "offset": 0, "bytes": 4, "doc": "The input bytes an inflate call consumed." },
         { "name": "RESULT_OUT", "offset": 4, "bytes": 4, "doc": "The output bytes an inflate call wrote." },
-        { "name": "RESULT_SUM", "offset": 8, "bytes": 4, "doc": "A CRC-32 or an Adler-32 (unsigned): bdj_crc32's and bdj_adler32's answer, and an inflate stream's running Adler-32." },
+        { "name": "RESULT_SUM", "offset": 8, "bytes": 4, "doc": "A CRC-32 or an Adler-32 (unsigned): bdj_crc32's and bdj_adler32's answer, and an inflate stream's running Adler-32; bdj_fnv64's low word." },
         { "name": "RESULT_ZLIB", "offset": 12, "bytes": 4, "doc": "zlib's return code of an inflate call, a signed word." },
         { "name": "RESULT_MESSAGE", "offset": 16, "bytes": 4, "doc": "Which of zlib's messages an inflate call ended with: 0 for none, 1 to INFLATE_MESSAGE_OTHER - 1 for the messages in the order packages/bdj/native/streams.c lists them, INFLATE_MESSAGE_OTHER for a text not on the list." },
-        { "name": "RESULT_COUNT", "offset": 20, "bytes": 4, "doc": "The plane copy's change in the count of opaque pixels, a signed word." },
+        { "name": "RESULT_COUNT", "offset": 20, "bytes": 4, "doc": "The plane copy's change in the count of opaque pixels, a signed word; bdj_fnv64's high word." },
         { "name": "RESULT_BYTES", "value": 24, "doc": "The bytes of the result area." }
       ]
     },

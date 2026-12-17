@@ -68,6 +68,13 @@ export interface JField {
   readonly wide: boolean;
 }
 
+/**
+ * Why a verification under `count` could not be made (verify/verified.ts loadFailure): a class its loader cannot give,
+ * a class file it refused, a circular superclass, a class of the wrong kind, another linkage error, a catch type that
+ * is no Class constant, or any other failure of a load.
+ */
+export type LoadFailure = 'missing-class' | 'class-format' | 'class-circularity' | 'class-change' | 'linkage' | 'catch-type-not-class' | 'load-failed';
+
 /** A method of a linked class (§4.6), with what the interpreter caches on it. */
 export interface JMethod {
   /** The class that declares it. */
@@ -134,14 +141,26 @@ export interface JMethod {
   /**
    * What verification (verify/verified.ts) decided, once it has: true for a method it accepted, or one it need not
    * verify (the JVM verifies nothing, the class library's own code, a method without code); else the reason it
-   * refused, or `missing-class` under `count` for a method whose verification needed a class its loader cannot give. Undefined until then, and after a verification that a class load interrupted or failed.
+   * refused, or under `count` the reason a load or resolution its verification needed failed (verified.ts
+   * loadFailure: `missing-class` for a class its loader cannot give, and the others). Undefined until then, and after
+   * a verification that a class load interrupted or failed.
    */
-  verdict?: true | VerifyReason | 'missing-class' | undefined;
+  verdict?: true | VerifyReason | LoadFailure | undefined;
   /**
    * The ret targets bitmap (the pcs after its jsr and jsr_w; null for none) of a method whose code the bytecode
    * verifier accepted; undefined for any other. Set only by verification: codeFor takes it as the sign of that.
    */
   retTargets?: Uint32Array | null | undefined;
+  /**
+   * The classes the references crossing into or out of the method from outside verified bytecode are tested against
+   * (boundary.ts boundaryOf), made at the first test; undefined until then.
+   */
+  boundary?: object | undefined;
+  /**
+   * For a method no class declares that stands for a call site (natives/invoke.ts), the defining loader of the class
+   * whose code made the call: its descriptor's classes are that loader's. Undefined for every other method.
+   */
+  siteLoader?: JObject | null | undefined;
   /**
    * The method's id in the block's method records (native/tables.ts), given when its class is linked in a JVM that
    * keeps them; 0 in one that does not, and for a method no class declares.
@@ -994,7 +1013,9 @@ export class Loader {
 
   /**
    * Asks a Java class loader for a class (`loader.loadClass(name)`) and records the loader as an initiating loader of
-   * the result. For resolution, a ClassNotFoundException becomes NoClassDefFoundError, as in HotSpot.
+   * the result. For resolution, a ClassNotFoundException becomes NoClassDefFoundError, as in HotSpot; a class of
+   * another name given back is NoClassDefFoundError for resolution and ClassNotFoundException otherwise
+   * (Class.forName), whatever the verification switch.
    */
   loadVia(loader: JObject, name: string, forResolution: boolean): NativeResult {
     const base = this.loadBoot('java/lang/ClassLoader')!.methods.get('loadClass(Ljava/lang/String;)Ljava/lang/Class;')!;
@@ -1006,8 +1027,12 @@ export class Loader {
         if (ret === null || ret === undefined) return this.jvm.throwNew('java/lang/NoClassDefFoundError', name);
         const c = nativeData(ret as JObject) as JClass;
         // the class a loader gives for a name is the class of that name (§5.3.2): any other, a primitive class
-        // included, is no answer, as HotSpot treats it
-        if (c.name !== name) return this.jvm.throwNew('java/lang/NoClassDefFoundError', `${name} (the class loader gave ${externalName(c.name)})`);
+        // included, is no answer, as HotSpot treats it: for resolution NoClassDefFoundError, and for Class.forName a
+        // class not found (ClassNotFoundException), as when the loader finds none
+        if (c.name !== name) {
+          const why = `${forResolution ? name : externalName(name)} (the class loader gave ${externalName(c.name)})`;
+          return this.jvm.throwNew(forResolution ? 'java/lang/NoClassDefFoundError' : 'java/lang/ClassNotFoundException', why);
+        }
         if (this.jvm.verify !== 'off') {
           // a second load of the name by this loader, in flight beside the first (another thread, or a loadClass that
           // loads the name through itself), ended first and was recorded: code resolved since holds its class, so the
@@ -1079,7 +1104,7 @@ export class Loader {
     const delegating = byUnsafe && loader !== null ? this.boot.get('sun/reflect/DelegatingClassLoader') : undefined;
     const accessor = delegating !== undefined && delegating.fromBootJars && classOf(loader!) === delegating && REFLECTION_ACCESSOR.test(name);
     if (this.jvm.verify !== 'off') {
-      const hash = (): string => fnv64Hex(bytes);
+      const hash = (): string => this.knownHashes.get(bytes) ?? fnv64Hex(bytes);
       if (loader === null) {
         const held = this.bootPath.find(`${name}.class`) !== null;
         if (held || !bootGeneratedName(name, null)) {
@@ -1142,10 +1167,19 @@ export class Loader {
     return cls;
   }
 
-  /** The hash a class's refusals carry: computed now for bytes that came from anywhere but the boot jars, when the JVM verifies anything. */
+  /**
+   * The hash a class's refusals carry: for bytes that came from anywhere but the boot jars, when the JVM verifies
+   * anything, the one taken in C as Java handed them over (knownHashes), or computed now.
+   */
   private hashFor(bytes: Uint8Array, fromBootJars: boolean): string | undefined {
-    return fromBootJars || this.jvm.verify === 'off' ? undefined : fnv64Hex(bytes);
+    return fromBootJars || this.jvm.verify === 'off' ? undefined : (this.knownHashes.get(bytes) ?? fnv64Hex(bytes));
   }
+
+  /**
+   * Hashes of class files (fnv64Hex's), taken by the C module as a native copied them from Java's array
+   * (natives/lang.ts classFileBytes), by the copy: the loader's hash of a class defined from that copy.
+   */
+  readonly knownHashes = new WeakMap<Uint8Array, string>();
 
   /**
    * What the class-file parser leaves (§4.3, §4.5, §4.6), for a class from anywhere but the boot jars when the JVM

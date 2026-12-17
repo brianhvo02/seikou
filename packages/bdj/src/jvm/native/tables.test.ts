@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+import { isLibraryClass } from '../boundary';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -44,6 +45,7 @@ import {
   CLASS_IS_CHAR_ARRAY,
   CLASS_IS_INT_ARRAY,
   CLASS_IS_STRING,
+  CLASS_IS_LIBRARY,
   CLASS_STRING_FIELDS,
   C_CALL_APPEND_STRING,
   C_CALL_ARRAYCOPY,
@@ -280,6 +282,8 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
     if (c.componentType?.isPrimitive && c.componentType.descriptor === 'C') flags |= CLASS_IS_CHAR_ARRAY;
     if (c.componentType?.isPrimitive && c.componentType.descriptor === 'I') flags |= CLASS_IS_INT_ARRAY;
     if (c.name === 'java/lang/String' && c.loader === null) flags |= CLASS_IS_STRING;
+    // the class library's own classes, which alone the loop's Unsafe calls answer
+    if (!c.componentType && !c.isPrimitive && isLibraryClass(c)) flags |= CLASS_IS_LIBRARY;
     const supers: number[] = [];
     for (let s = c.superClass; s; s = s.superClass) supers.unshift(s.classId);
     const plain = !c.componentType && !c.isInterface && !c.isPrimitive;

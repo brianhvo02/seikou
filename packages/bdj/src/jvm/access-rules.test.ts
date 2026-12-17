@@ -398,6 +398,8 @@ const CASES: readonly Case[] = [
     name: 'a native method of a disc\'s class, named as one of the library\'s natives',
     run: (jvm) => runCorpusCase(jvm, [NATIVE_TWIN], 'call'),
     on: { outcome: 'java.lang.UnsatisfiedLinkError', kinds: ['access'], reasons: ['access/native-outside-library'] },
+    // under count the native is bound and runs, and Unsafe's caller test counts its caller, the disc's own class
+    countReasons: ['access/native-outside-library', 'access/unsafe-caller'],
   },
   {
     // a catch type that is no Class constant: ClassFormatError under off, and so under count (when the handler search
@@ -405,6 +407,8 @@ const CASES: readonly Case[] = [
     name: 'a handler whose catch type is no Class constant',
     run: (jvm) => runCorpusCase(jvm, [BAD_CATCH], 'call'),
     on: { outcome: 'java.lang.ClassFormatError', kinds: [], reasons: [] },
+    // under count the method runs as under off, the failure counted by its own reason (what on throws)
+    countReasons: ['verify/catch-type-not-class'],
   },
   {
     name: 'a class of another loader in a boot package\'s name calls a protected method of the boot class on another receiver',

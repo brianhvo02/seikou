@@ -1003,14 +1003,14 @@ describe('what the loop leaves to the driver', () => {
     const t = new JThread(nextId++, null);
     const n = createNativeThread(nJvm, t)!;
     expect(pushNativeFrame(t, m, 0)).toBe('pushed');
-    // the values area moved past the end of the memory
-    const word = (n.at + THREAD_VALUES) >>> 2;
-    const values = U32[word]!;
+    // the frames area moved past the end of the memory (a values area there is refused at entry, before any read)
+    const word = (n.at + THREAD_FRAMES) >>> 2;
+    const frames = U32[word]!;
     U32[word] = 0xfffffff0;
     try {
       expect(() => executeNative(nJvm, t, 100)).toThrow(/^fatal: the C loop trapped/);
     } finally {
-      U32[word] = values;
+      U32[word] = frames;
       n.finish();
     }
     // the virtual machine runs on

@@ -32,7 +32,8 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NATIVE_AREA, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH, THREAD_ENTRY_DEPTH,
+  EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NATIVE_AREA, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
 import { createNativeThread, nativeRecord, pushNativeFrame, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
@@ -460,6 +461,51 @@ describe('a reference argument the C loop hands TypeScript', () => {
         expect(calls['s']?.length ?? 0).toBe(n);
         // the marker taken off: VerifyError is thrown from the caller, at the call
         expect(U32[(t.native!.at + THREAD_DEPTH) >>> 2]).toBe(1);
+      } finally {
+        t.native!.finish();
+      }
+    }
+  });
+});
+
+describe('a thread record whose values area a forged store has rewritten', () => {
+  it('runs nothing: the loop gives an empty thread\'s exit at entry, and the block is as it was', async () => {
+    const cls = jvm.loader.loadBoot(ARGS)!;
+    const c = caller(ARGS, 's', '(JLjava/lang/Object;)V', 'static');
+    expect(await run(ARGS, c.name, c.desc, [5n, 0])).toBe('returned undefined');
+    const m = cls.methods.get(c.name + c.desc)! as JMethod;
+    let id = 9_200_000;
+    // misaligned, inside the header, past the top, reaching past the top, longer than any thread's, near 4 GiB
+    const forgeries: readonly ((values: number, limit: number) => [number, number])[] = [
+      (v, l) => [v + 4, l],
+      () => [HEAP_RESULT, 8],
+      () => [(top() + 8) & ~7, 8],
+      (v) => [v, (top() - v) / 8 + 1],
+      (v) => [v, THREAD_MAX_SLOTS + 1],
+      (_v, l) => [0xffffff00, l],
+    ];
+    for (const [k, forge] of forgeries.entries()) {
+      const t = new JThread(id++, null);
+      expect(createNativeThread(jvm, t)).not.toBeNull();
+      try {
+        expect(pushNativeFrame(t, m, 0)).toBe('pushed');
+        writeSlot(t, 0, 'J', 5n);
+        writeSlot(t, 2, 'I', 0);
+        const rec = t.native!.at;
+        U32[(rec + THREAD_ENTRY_DEPTH) >>> 2] = 1;
+        const values = U32[(rec + THREAD_VALUES) >>> 2]!;
+        const limit = U32[(rec + THREAD_VALUES_LIMIT) >>> 2]!;
+        const [fv, fl] = forge(values, limit);
+        U32[(rec + THREAD_VALUES) >>> 2] = fv;
+        U32[(rec + THREAD_VALUES_LIMIT) >>> 2] = fl;
+        const objects: [number, number][] = [[first(), rec], [rec + THREAD_BUDGET + 4, top()]];
+        const before = hash([...header(), ...objects]);
+        const exit = jvm.tables!.native.run(rec, 100);
+        expect(exit, `forgery ${k}`).toBe(EXIT_UNSUPPORTED);
+        expect(U32[(rec + THREAD_EXIT_A) >>> 2], `forgery ${k}`).toBe(NO_OPCODE);
+        expect(hash([...header(), ...objects]), `forgery ${k}`).toBe(before);
+        U32[(rec + THREAD_VALUES) >>> 2] = values;
+        U32[(rec + THREAD_VALUES_LIMIT) >>> 2] = limit;
       } finally {
         t.native!.finish();
       }
