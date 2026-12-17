@@ -1629,4 +1629,20 @@ On 2026-12-16.
 - Found and fixed while building: a test that loads a class can collect when that class's tables find no room in
   the C loop's block, while the values under test are held by nothing (the media-time tests on the C loop under
   stress freed a listener so). No boundary test loads or makes a class now.
+- **Timed again after the review's fixes** (a lambda form's calls marked the library's, `Unsafe` members tested where a
+  handle's member is made, the C loop's check of the values table), on a quiet host, the same way (three runs
+  alternating, medians, range in brackets):
+
+  | | BDJ_DISC_A | BDJ_DISC_B |
+  |---|---|---|
+  | Commit before the verifier's boundary, `count` | 2,621 ms (2,620–2,668) | 2,001 ms (1,990–2,008) |
+  | With the fixes, `count` | 2,693 ms (2,667–2,706) | 2,017 ms (1,996–2,021) |
+  | Net of this work | +72 ms | +16 ms |
+  | With the fixes, `off` | 2,489 ms (2,479–2,490) | 1,811 ms (1,805–1,832) |
+  | `count` over `off` | +204 ms | +206 ms |
+
+  **BDJ_DISC_A's net, +72 ms, is above its 48 ms budget** and outside both commits' ranges here, so it is not the
+  spread alone; BDJ_DISC_B's +16 ms is within its 37 ms. The fixes add no work on the paths these runs take besides
+  one flag passed with each native call an `Invoke` makes and a few loads at each entry to the C loop; where the
+  rest of BDJ_DISC_A's time goes was not measured apart.
 - Under `on`, the six tests that fail at the commit before still fail, and no other does.
