@@ -767,6 +767,16 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
     the design allowed; the owner set that budget aside on 2026-12-16, to be measured
     again after the Apple TV app's call work, with a C port of the verifier or a verdict cache on the device as the
     ways to bring it down. The figures are in the spec's last section.
+  - **A disc built to be slow can stall its own start-up at link time.** The loading-constraint check's worst case
+    is per name: in the worst case measured, a 74-byte class beside the largest classes a disc may define cost about
+    270 ms to link under `on`, and a disc may hold many such classes under different names. Nothing but that disc's own start is slowed, and no disc
+    in the library comes near it. *Revisit if* a real disc links slowly: bound the selections a link may make.
+  - **A deep recursion of very large frames stops the TypeScript interpreter with a JavaScript `RangeError`**
+    where Java says `StackOverflowError`: a method with `max_locals` and `max_stack` of 65,535 that calls itself
+    grows the thread's value array past JavaScript's array limit before the 4,000-frame limit is reached. It was so
+    before the verifier and is so with it `off`; the C loop throws `StackOverflowError`. The disc's Java stops and
+    nothing outside its own objects is read or written. *Revisit when* the interpreter is next touched: bound the
+    value array's growth and throw `StackOverflowError` there.
   - **A method that names a class nobody holds throws `NoClassDefFoundError` when it is reached**, as on HotSpot,
     since its verification needs the class. The static count over the library copies found 402 such methods on 68
     discs; none was reached by the library check.
