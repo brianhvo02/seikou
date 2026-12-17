@@ -148,13 +148,15 @@ function Panel({ owner, disc, title, onDone }: PanelProps): ReactElement {
   const addSeason = (t: TitleSummary, choice: SeasonChoice): void =>
     addRow({ titleId: choice.titleId, titleName: displayName(t), season: choice.season, seasonLabel: choice.label, what: { kind: 'whole' }, found: null, counted: false, own: false });
 
-  /** Looks the words up on AniList, and TMDB where the NAS has a key, for a title the library holds no disc of. */
+  /** Looks the words up on AniList, then TMDB where the NAS has a key, for a title the library holds no disc of. */
   const lookUp = (): void => {
     setBusy(true);
     setFailed(null);
-    Promise.all([nas.admin.lookup(q, 'anilist'), owner.tmdb ? nas.admin.lookup(q, 'tmdb') : Promise.resolve([])]).then(
-      (lists) => {
-        setLooked(lists.flat());
+    // one source after the other: the NAS refuses a device's second lookup while its first is in flight
+    const both = async (): Promise<TitleSummary[]> => [...(await nas.admin.lookup(q, 'anilist')), ...(owner.tmdb ? await nas.admin.lookup(q, 'tmdb') : [])];
+    both().then(
+      (found) => {
+        setLooked(found);
         setBusy(false);
       },
       (err: unknown) => {

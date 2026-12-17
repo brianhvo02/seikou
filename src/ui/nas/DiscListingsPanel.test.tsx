@@ -24,9 +24,11 @@ interface Fakes {
   readonly current?: { id: string; name: string; season: number | null; seasonLabel: string | null };
   readonly seasons?: readonly SeasonDetail[];
   readonly library?: readonly TitleSummary[];
+  readonly tmdb?: boolean;
+  readonly lookup?: (q: string, source: string) => Promise<TitleSummary[]>;
 }
 
-function setup({ held, answer, current = { id: 'anilist:10', name: 'Lantern Road', season: 1, seasonLabel: 'Season 1' }, seasons, library }: Fakes) {
+function setup({ held, answer, current = { id: 'anilist:10', name: 'Lantern Road', season: 1, seasonLabel: 'Season 1' }, seasons, library, tmdb = false, lookup }: Fakes) {
   const setDiscListings = vi.fn(async (_id: string, listings: readonly DiscListing[]) => (answer ? answer(listings) : (held as DiscListings)));
   const onChanged = vi.fn();
   const nas = {
@@ -36,13 +38,13 @@ function setup({ held, answer, current = { id: 'anilist:10', name: 'Lantern Road
         return held;
       },
       setDiscListings,
-      lookup: async () => [summary('anilist:9', 'Paper Kite: The Feast', 'movie')],
+      lookup: lookup ?? (async () => [summary('anilist:9', 'Paper Kite: The Feast', 'movie')]),
       anilistSeasons: async () => 'not-found',
     },
     titles: async () => library ?? [summary('anilist:1', 'Paper Kite: The Vow', 'movie'), summary('anilist:2', 'Paper Kite: The Oath', 'movie'), TIDE_POOL],
     title: async (id: string) => ({ title: TIDE_POOL, seasons: seasons ?? (id === 'tmdb:tv:5' ? [season('s1', 1, 'tmdb:tv:5'), season('s2', 2, 'tmdb:tv:5')] : []) }) as unknown as TitleDetail,
   };
-  const owner = { nas, tmdb: false, onChanged } as unknown as OwnerFiling;
+  const owner = { nas, tmdb, onChanged } as unknown as OwnerFiling;
   render(<DiscListingsPanel owner={owner} disc={DISC} title={current} label="Lantern Road Vol.5" />);
   fireEvent.click(screen.getByRole('button', { name: 'Where Lantern Road Vol.5 is listed' }));
   return { setDiscListings, onChanged };
@@ -205,6 +207,23 @@ describe('where a disc is listed', () => {
   it('says an older NAS needs an update', async () => {
     setup({ held: new NasHttpError(404, null) });
     expect(await screen.findByText('The NAS needs an update to list a disc in more than one place.')).toBeTruthy();
+  });
+
+  it('asks the NAS for one source at a time, as it allows one lookup a device', async () => {
+    const held: DiscListings = { own: { titleId: 'anilist:1', season: null, label: null, titleName: 'Paper Kite: The Vow', fromMatch: false }, listings: [], playlists: PLAYLISTS };
+    let inFlight = 0;
+    const lookup = async (_q: string, source: string): Promise<TitleSummary[]> => {
+      if (inFlight > 0) throw new Error('The NAS answered 429 (lookup-busy).');
+      inFlight++;
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return source === 'anilist' ? [summary('anilist:9', 'Paper Kite: The Feast', 'movie')] : [summary('tmdb:movie:7', 'Ember Blade: The Feast', 'movie')];
+    };
+    setup({ held, current: { id: 'anilist:1', name: 'Paper Kite: The Vow', season: null, seasonLabel: null }, tmdb: true, lookup });
+    fireEvent.change(await screen.findByTestId('listing-search'), { target: { value: 'feast' } });
+    fireEvent.click(screen.getByTestId('listing-lookup'));
+    expect(await screen.findByTestId('listing-pick-anilist:9')).toBeTruthy();
+    expect(await screen.findByTestId('listing-pick-tmdb:movie:7')).toBeTruthy();
   });
 
   it('offers a film disc its playlists, never episodes, adds a film from AniList, and clears the places', async () => {
