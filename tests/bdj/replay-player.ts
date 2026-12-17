@@ -6,6 +6,7 @@ import { runBdjWorker, type BdjPort, type BdjWorkerHandle, type BdjWorkerOptions
 import { GraphicsPlaneReader, GraphicsPlaneWriter, planeHash } from '@seikou/bdj/graphics-plane';
 import type { TraceEntry } from '@seikou/bdj/host';
 import type { ClassLibrarySource } from '@seikou/bdj/runtime';
+import type { VerifyMode } from '@seikou/bdj/jvm/jvm';
 import { seikouBdjProvider } from '@seikou/bdj/provider';
 import { MemoryBdjStore, type BdjStore } from '@seikou/bdj/store/bdj-store';
 import type { WorkerLike } from '@seikou/bdj/session';
@@ -83,6 +84,46 @@ export interface PlayerBdjReplay {
   readonly steps: readonly SettledStep[];
   /** With a script: how many calls had been traced when each step ran (steps[i] ran after trace[0..stepCalls[i]]). */
   readonly stepCalls: readonly number[];
+  /** What the run's BD-J JVMs verified and refused, summed over every worker it started. */
+  readonly verify: ReplayVerify;
+}
+
+/** What a replay's JVMs verified and refused (Jvm.verifyStats, summed over its workers). */
+export interface ReplayVerify {
+  /** The verification switch of the JVMs (the environment's BDJ_VERIFY, else the default). */
+  readonly mode: VerifyMode | null;
+  readonly verified: number;
+  readonly refused: number;
+  /** Refusals by `kind:reason`. */
+  readonly byReason: Readonly<Record<string, number>>;
+}
+
+/**
+ * Throws unless the replay's JVMs refused nothing; where they verify at all (`count`, the default, and `on`), also
+ * unless they verified some of the disc's methods. A committed fixture disc's code is code the verifier must accept.
+ */
+export function expectNothingRefused(run: PlayerBdjReplay, disc: string): void {
+  const v = run.verify;
+  if (v.refused !== 0) throw new Error(`${disc}: the verifier refused ${v.refused} (${JSON.stringify(v.byReason)})`);
+  if (v.mode !== 'off' && v.verified === 0) throw new Error(`${disc}: nothing verified under ${v.mode}`);
+}
+
+/** Sums verifyStats over the workers' JVMs. */
+function verifyOf(workers: readonly BdjWorkerHandle[]): ReplayVerify {
+  let mode: VerifyMode | null = null;
+  let verified = 0;
+  let refused = 0;
+  const byReason: Record<string, number> = {};
+  for (const w of workers) {
+    const jvm = w.runtime?.jvm;
+    if (jvm === undefined) continue;
+    mode = jvm.verify;
+    const s = jvm.verifyStats();
+    verified += s.verified;
+    refused += s.refused;
+    for (const [k, n] of s.byReason) byReason[k] = (byReason[k] ?? 0) + n;
+  }
+  return { mode, verified, refused, byReason };
 }
 
 /** Records the plane's hash at every flush of every GraphicsPlaneWriter (the BD-J worker runs in process) until undone. */
@@ -414,6 +455,7 @@ export async function replayPlayerBdj(
       flushes: [...flushes],
       steps: [...steps],
       stepCalls: [...stepCalls],
+      verify: verifyOf(workers),
     };
   } finally {
     await player.handle({ type: 'close' });

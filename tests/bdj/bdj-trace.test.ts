@@ -5,7 +5,7 @@ import { parseBdjTrace, traceThrough } from './format';
 import type { BdjHost, RecordingHost, TraceEntry } from '@seikou/bdj/host';
 import { RegisterFile } from '@seikou/engine/hdmv/registers';
 import { applyHarnessSettings, replayBdj } from './replay';
-import { replayPlayerBdj, traceEntryOf } from './replay-player';
+import { expectNothingRefused, replayPlayerBdj, traceEntryOf } from './replay-player';
 
 /** libbluray's control calls on disc-bdj through TitleXlet's second playlist selection. */
 const fullGolden = (): TraceEntry[] => parseBdjTrace(readFileSync(new URL('./golden/disc-bdj.jsonl', import.meta.url), 'utf8'));
@@ -16,7 +16,9 @@ describe('BD-J trace parity', () => {
   it('disc-bdj makes the control calls libbluray makes, through the playlist selected when the first one ends', async () => {
     const golden = fullGolden();
     expect(golden.filter((e) => e.call === 'selectPlaylistN')).toHaveLength(2);
-    const { trace, firstPlaylistMs, untilMs, virtualMs } = await replayPlayerBdj('fixtures/synthetic/disc-bdj', { until: 'selectPlaylistN', occurrence: 2 });
+    const run = await replayPlayerBdj('fixtures/synthetic/disc-bdj', { until: 'selectPlaylistN', occurrence: 2 });
+    const { trace, firstPlaylistMs, untilMs, virtualMs } = run;
+    expectNothingRefused(run, 'disc-bdj');
     console.log(`disc-bdj player replay: first playlist ${firstPlaylistMs.toFixed(0)} ms, until selectPlaylistN#2 ${untilMs.toFixed(0)} ms (virtual ${virtualMs.toFixed(0)} ms)`);
     compareBdjTraces(golden, trace);
   }, 120_000);
@@ -26,7 +28,9 @@ describe('BD-J trace parity', () => {
     // First Play's TitleContext.start of HDMV title 1 (BDJLoader → selectHdmvTitle), then title 2's playlist 00001
     expect(golden.filter((e) => e.call === 'selectTitleN').map((e) => e.args)).toEqual([[1]]);
     expect(golden.filter((e) => e.call === 'selectPlaylistN').map((e) => e.args[0])).toEqual([1]);
-    const { trace, events } = await replayPlayerBdj('fixtures/synthetic/disc-bdj-mixed', { until: 'selectPlaylistN' });
+    const run = await replayPlayerBdj('fixtures/synthetic/disc-bdj-mixed', { until: 'selectPlaylistN' });
+    const { trace, events } = run;
+    expectNothingRefused(run, 'disc-bdj-mixed');
     compareBdjTraces(golden, trace);
     // BD-J, then the HDMV title on the navigator (playlist 00000 from its PlayPL), then BD-J again for title 2
     expect(events.flatMap((e) => (e.type === 'bdjActive' ? [e.active] : []))).toEqual([true, false, true]);

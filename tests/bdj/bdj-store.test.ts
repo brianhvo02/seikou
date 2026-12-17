@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryBdjStore } from '@seikou/bdj/store/bdj-store';
+import { expectNothingRefused } from './replay-player';
 import { replaySettled } from './settled';
 
 const DISC = new URL('../../fixtures/synthetic/disc-bdj-store', import.meta.url);
@@ -27,7 +28,8 @@ describe('saved data across openings against libbluray (disc-bdj-store)', () => 
     const store = new MemoryBdjStore();
     const hashes: string[] = [];
     for (const n of [1, 2, 3]) {
-      const { golden } = await replaySettled(DISC, new URL(`./golden/disc-bdj-store.open.${n}.jsonl`, import.meta.url), SCRIPT, { store });
+      const { golden, run } = await replaySettled(DISC, new URL(`./golden/disc-bdj-store.open.${n}.jsonl`, import.meta.url), SCRIPT, { store });
+      expectNothingRefused(run, 'disc-bdj-store');
       hashes.push(golden.endHash!);
       await savedCount(store, String(n));
     }

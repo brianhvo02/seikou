@@ -1646,3 +1646,56 @@ On 2026-12-16.
   one flag passed with each native call an `Invoke` makes and a few loads at each entry to the C loop; where the
   rest of BDJ_DISC_A's time goes was not measured apart.
 - Under `on`, the six tests that fail at the commit before still fail, and no other does.
+
+**Reproductions and fuzz properties** (2026-12-17).
+
+- `tests/bdj/verify-reproductions.test.ts`: thirteen faults, each the method of a class from a disc-like class loader
+  (the class library's side, a class with an invariant its constructor sets and a native reading it, as test
+  stand-ins), run under `off` and `on` in the TypeScript interpreter and on the C loop. Under `on` every one ends in
+  VerifyError with the offending method's first-instruction counter at 0 and the native never called, each counted
+  under its own reason. Under `off` they show what such code does with no verifier:
+
+  | Fault | `off` | `on` reason |
+  |---|---|---|
+  | An int passed to a native as a reference | the native is handed a live String (the int happened to be its address) | `wrong-type` |
+  | The same stored by putfield, putstatic | the same, read back from the field | `wrong-type` |
+  | The same stored by aastore | ArrayStoreException (the run-time store check) | `wrong-type` |
+  | A long stored through an int over a thread record | TypeScript: the long lands in the Thread's slot; under stress the heap check ends the JVM; C loop: the return value is read from the moved values area and lost | `wrong-type` |
+  | A String as getfield's receiver | the char[] reference read as the int | `not-assignable` |
+  | A String as a final method's receiver | `String.length()` runs from the same vtable slot | `not-assignable` |
+  | An int[] as aaload's array | the native is handed the String whose address the element holds | `not-assignable` |
+  | athrow of a String | the String is thrown | `not-assignable` |
+  | ret through an int | VerifyError from the run-time ret check, counter 1, in both interpreters | `return-address` |
+  | An object before its constructor | the native is handed a Box whose invariant is unset | `uninitialised` |
+  | A constructor with no super() | the same, the subclass's constructor having run | `constructor` |
+  | ireturn from a method returning a Box | TypeScript: the native is handed a String; C loop: VerifyError from its return check, counter 1 | `return-kind` |
+
+  Nothing else differs between `off` and the commits before the verifier: no case showed otherwise.
+- `tests/bdj/verify-fuzz.test.ts`, with the generator in `tests/helpers/verified-methods.ts`: 20,000 seeded methods
+  over a world of stand-in classes (two classes, a subclass, an interface and an exception; reference and int
+  arrays; instance and static fields of each kind; every invoke kind; natives that read through the reference they
+  are handed; handlers; bounded loops; switches; `jsr`/`ret` in version 49 classes; wide forms; longs and doubles),
+  one in five with instructions chosen with no regard to type. 13,732 accepted (68.7%; 495 of the 4,000 wild ones),
+  every accepted one run in both interpreters: no reference reachable from the arguments or the world's statics was
+  other than null or a live object of its declared class, every native was handed only such references, and no
+  bystander changed. Every refused method ended in VerifyError without running. 1.7 s in TypeScript, 1.8 s on the C
+  loop; under `BDJ_GC_STRESS=1` 3.2 s and 24.5 s, so the full count runs by default. With the verifier off, the
+  same check over 2,000 methods finds forged references at natives and in arguments, and JS errors out of the
+  interpreter, so it does see what it is there to see.
+- Byte flips: 2,000 seeded flips of one byte in the classes of `tests/bdj/conformance.jar`, half of them inside a
+  method's code. 1,470 classes parsed, 526 ended in ClassFormatError and 4 in UnsupportedClassVersionError; verifyCode
+  gave a verdict for each of the 3,894 methods of the parsed classes (2,783 accepted, 1,111 refused), the slowest in
+  2.3 ms; each parsed class defined by a class loader of its own ended in a class (913), NoClassDefFoundError (546)
+  or ClassFormatError (11), never a JS error.
+- Every committed fixture disc the BD-J replays open (`disc-bdj`, `disc-bdj-mixed`, `disc-bdj-menu`, `disc-bdj-store` and
+  `disc-bdj-background`) has `verifyStats().refused` 0 and at least one method verified, under the default `count` and
+  under `on` (`expectNothingRefused` in `tests/bdj/replay-player.ts`).
+- The six tests that failed under `on` are settled: the virtual-call test's cross-class `invokespecial` on null
+  becomes the class's own private method, with twins that state `off` (NullPointerException) and `on`
+  (IllegalAccessError); the two `Unsafe` tests whose methods read `Unsafe`'s private field state `off`, with a twin
+  under `on` (IllegalAccessError); the class and method records test, whose method no verifier passes on purpose,
+  states `off`; the halt test's class is a `java/lang` stand-in, as the class library's own path to halt is.
+- Loading constraints recorded for a method handle constant, a field handle constant and a bootstrap method's
+  static argument are tested (`constraints.test.ts`) against JVMS 5.3.4: the corpus cannot express them, its cases
+  running in one loader. A resolution failure in an `invokedynamic` bootstrap's arguments is thrown as it is, not
+  wrapped in BootstrapMethodError as JVMS 6.5 says, in every mode, as before the verifier.

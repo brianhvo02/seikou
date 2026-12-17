@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { memoryBacking } from '../block';
 import { JClass, selectMethod, type JMethod } from '../loader';
-import { Jvm } from '../jvm';
+import { Jvm, type VerifyMode } from '../jvm';
 import { wordCode } from '../interpreter';
 import {
   CLASSES,
@@ -164,9 +164,10 @@ async function moduleHeap(): Promise<NativeModule> {
   return native;
 }
 
-function newJvm(native?: NativeModule, collectEvery?: number): Jvm {
+function newJvm(native?: NativeModule, collectEvery?: number, verify?: VerifyMode): Jvm {
   const clock = new VirtualClock();
   return new Jvm({
+    ...(verify ? { verify } : {}),
     bootJars: BOOT,
     nowMs: clock.nowMs,
     setTimer: clock.setTimer,
@@ -510,7 +511,10 @@ describe('class and method records in the block', () => {
   beforeAll(async () => {
     native = await moduleHeap();
     setInitialTableChunks(1);
-    jvm = newJvm(native, 1);
+    // t/A.s's exception table sends both its entries to the method's own ireturn, which is also reached by falling
+    // through: a table of that shape is what the records must keep word for word, and no verifier passes the method,
+    // so this Jvm runs code no verifier passed (off), whatever BDJ_VERIFY asks
+    jvm = newJvm(native, 1, 'off');
     defineHierarchy(jvm);
     expect(word(HEAP_CLASS_DIRECTORY_CAPACITY)).toBe(1);
     early = jvm.loader.classById.map((cls) => ({ cls, at: classRecordAt(cls.classId) }));

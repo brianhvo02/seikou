@@ -19,7 +19,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { memoryBacking } from '@seikou/bdj/jvm/block';
-import { Jvm } from '@seikou/bdj/jvm/jvm';
+import { Jvm, type VerifyMode } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, complete, execute, setBytecodeProfile, setUnwindObserver, type BytecodeProfile, type Frame } from '@seikou/bdj/jvm/interpreter';
 import { classOf, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
@@ -238,9 +238,39 @@ let nextId = 2_000_000;
 let objA: number;
 let objB: number;
 
-function newJvm(module?: NativeModule): Jvm {
+function newJvm(module?: NativeModule, verify?: VerifyMode): Jvm {
   const clock = new VirtualClock();
-  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native: module ?? null });
+  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native: module ?? null, ...(verify ? { verify } : {}) });
+}
+
+/** Pairs of Jvms (with the native thread) of a stated verification mode, made on the file's heap when first asked for. */
+const modePairs = new Map<VerifyMode, { readonly ts: Jvm; readonly n: Jvm; readonly thread: JThread }>();
+
+/**
+ * Runs `fn` with tsJvm, nJvm and nThread standing for a pair of Jvms whose verification mode is `verify`, whatever
+ * the environment asks of the file's own pair: for a test whose methods break a rule on purpose, so that what it
+ * asserts does not depend on BDJ_VERIFY.
+ */
+function withVerify<T>(verify: VerifyMode, fn: () => T): T {
+  let p = modePairs.get(verify);
+  if (p === undefined) {
+    const thread = new JThread(nextId++, null);
+    const n = newJvm(native, verify);
+    expect(createNativeThread(n, thread)).not.toBeNull();
+    p = { ts: newJvm(undefined, verify), n, thread };
+    modePairs.set(verify, p);
+  }
+  const saved = { ts: tsJvm, n: nJvm, thread: nThread };
+  tsJvm = p.ts;
+  nJvm = p.n;
+  nThread = p.thread;
+  try {
+    return fn();
+  } finally {
+    tsJvm = saved.ts;
+    nJvm = saved.n;
+    nThread = saved.thread;
+  }
 }
 
 /** The same class in both Jvms. */
@@ -410,6 +440,11 @@ afterAll(() => {
   nThread.state = 'terminated';
   tsJvm.dispose();
   nJvm.dispose();
+  for (const p of modePairs.values()) {
+    p.thread.state = 'terminated';
+    p.ts.dispose();
+    p.n.dispose();
+  }
   resetHeap();
   console.log(`native differential: ${counts.methods} methods, ${counts.tuples} operand tuples`);
 });
@@ -1212,6 +1247,8 @@ const callName = (base: string): string => {
   callClassNames.push(name);
   return name;
 };
+/** A name for a class defined only in a pair of a stated mode (withVerify), left out of the selection check. */
+const modeName = (base: string): string => `c/${base}${callClasses++}`;
 
 /** The code that folds arguments of `kinds` (a static method's) into one long: acc = acc * 31 + arg as a long. */
 function foldArgs(kinds: readonly Kind[]): number[] {
@@ -1291,11 +1328,13 @@ describe('calls, returns and exceptions', () => {
 
   it('virtual calls: overridden three levels down, final, through an abstract class, private and super calls by invokespecial, constructors', () => {
     const a = callName('A'), b = callName('B'), c = callName('C'), x = callName('X'), y = callName('Y');
-    defineBoth([initMethod,
+    const aPair = defineBoth([initMethod,
       { name: 'f', desc: '(I)I', access: ACC_PUBLIC, maxLocals: 2, code: [ILOAD, 1, ICONST_1, IADD, IRETURN_] },
       { name: 'fin', desc: '()I', access: ACC_PUBLIC | 0x0010, maxLocals: 1, code: [BIPUSH, 40, IRETURN_] },
       { name: 'p', desc: '()I', access: 0x0002, maxLocals: 1, code: [BIPUSH, 9, IRETURN_] },
       { name: 'callP', desc: '()I', access: ACC_PUBLIC, maxLocals: 1, maxStack: 2, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', a, 'p', '()I'] }, IRETURN_] },
+      // invokespecial of its own private method on null
+      { name: 'nullS', desc: '()I', maxLocals: 1, maxStack: 4, code: [ACONST_NULL, INVOKESPECIAL, { c: ['method', a, 'p', '()I'] }, IRETURN_] },
     ], a);
     defineBoth([{ ...initMethod, code: [ALOAD, 0, INVOKESPECIAL, { c: ['method', a, '<init>', '()V'] }, RETURN] },
       { name: 'f', desc: '(I)I', access: ACC_PUBLIC, maxLocals: 2, code: [ILOAD, 1, BIPUSH, 2, IADD, IRETURN_] },
@@ -1326,7 +1365,6 @@ describe('calls, returns and exceptions', () => {
       { name: 'priv', desc: '()I', maxLocals: 1, maxStack: 4, code: [...make(c), INVOKEVIRTUAL, { c: ['method', a, 'callP', '()I'] }, IRETURN_] },
       { name: 'ctor', desc: '(IJ)J', maxLocals: 4, maxStack: 6, code: [NEW, { c: ['class', k] }, DUP, ILOAD, 0, LLOAD, 1, INVOKESPECIAL, { c: ['method', k, '<init>', '(IJ)V'] }, ASTORE, 3, ALOAD, 3, GETFIELD, { c: ['field', k, 'w', 'J'] }, ALOAD, 3, GETFIELD, { c: ['field', k, 'v', 'I'] }, I2L_, LADD, LRETURN] },
       { name: 'nullV', desc: '()I', maxLocals: 1, maxStack: 4, code: [ACONST_NULL, ICONST_1, INVOKEVIRTUAL, { c: ['method', a, 'f', '(I)I'] }, IRETURN_] },
-      { name: 'nullS', desc: '()I', maxLocals: 1, maxStack: 4, code: [ACONST_NULL, INVOKESPECIAL, { c: ['method', a, 'p', '()I'] }, IRETURN_] },
     ], callName('V'));
     for (const n of ['onA', 'onB', 'onC']) twice(pair, n, '(I)I', [[1], [-5]]);
     twice(pair, 'fin', '()I');
@@ -1336,7 +1374,19 @@ describe('calls, returns and exceptions', () => {
     twice(pair, 'priv', '()I');
     twice(pair, 'ctor', '(IJ)J', [[4, 5n], [-1, LONG_MAX]]);
     expect(twice(pair, 'nullV', '()I')[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 2 });
-    expect(twice(pair, 'nullS', '()I')[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 1 });
+    expect(twice(aPair, 'nullS', '()I')[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 1 });
+    // A's private method by invokespecial from another class, on null: no access check lets it resolve, so the null
+    // receiver is met only where none is made (off), and under on the call is IllegalAccessError before it
+    const otherNullS = (): Outcome[] => {
+      const owner = modeName('PA');
+      defineBoth([initMethod, { name: 'p', desc: '()I', access: 0x0002, maxLocals: 1, code: [BIPUSH, 9, IRETURN_] }], owner);
+      const caller = defineBoth([
+        { name: 'nullS', desc: '()I', maxLocals: 1, maxStack: 4, code: [ACONST_NULL, INVOKESPECIAL, { c: ['method', owner, 'p', '()I'] }, IRETURN_] },
+      ], modeName('PV'));
+      return twice(caller, 'nullS', '()I');
+    };
+    expect(withVerify('off', otherNullS)[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 1 });
+    expect(withVerify('on', otherNullS)[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IllegalAccessError', pc: 1 });
   });
 
   it('interface calls: two interfaces with one method, implemented by a superclass, a missing method, a method that is not public, a receiver that does not implement it, null', () => {
@@ -3407,7 +3457,10 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     expect(callsIn(pair, 'li4', '(II)I', [0x1f600, 5])).toBe(true);
   });
 
-  it('Unsafe getObject, putObject and compareAndSwapObject on reference arrays, and on what is not one', () => {
+  // Each method reads Unsafe's private theUnsafe itself, as only Unsafe may: what is under test is what Unsafe's
+  // natives and the loop's calls do with what they are handed, so the Jvms make no access check (off). Under on the
+  // read is IllegalAccessError, as the next test asserts.
+  it('Unsafe getObject, putObject and compareAndSwapObject on reference arrays, and on what is not one', () => withVerify('off', () => {
     const UNSAFE = 'sun/misc/Unsafe';
     const THE_UNSAFE: Const = ['field', UNSAFE, 'theUnsafe', `L${UNSAFE};`];
     const GET = m(UNSAFE, 'getObject', '(Ljava/lang/Object;J)Ljava/lang/Object;');
@@ -3448,7 +3501,7 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     }
     // not a reference array: a String's field by its slot (its value), TypeScript's
     methods.push({ name: 'gField', desc: '()I', maxLocals: 2, maxStack: 10, code: [GETSTATIC, { c: THE_UNSAFE }, ...str([0x61]), LCONST_0, INVOKEVIRTUAL, { c: GET }, IFNULL, ...be2(5), ICONST_0_ + 1, IRETURN, ICONST_0_, IRETURN] });
-    const pair = defineBoth(methods, callName('CUnsafe'));
+    const pair = defineBoth(methods, modeName('CUnsafe'));
     const indexes = Array.from({ length: N }, (_, i) => [i]);
     for (const tag of ['s', 'o']) {
       for (const g of ['g', 'gv']) {
@@ -3465,9 +3518,18 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     expect(callsIn(pair, 'pvo', '(I)I', [2])).toBe(STRESS);
     expect(callsIn(pair, 'cass', '(II)I', [1, 1])).toBe(STRESS);
     expect(callsIn(pair, 'gField', '()I', [])).toBe(true);
-  });
+  }));
 
-  it('Unsafe refuses an offset outside the object it names, or of the wrong kind, with InternalError, leaving the next object as it was', () => {
+  it('under on, a class of the library other than Unsafe reading Unsafe\'s private theUnsafe is IllegalAccessError, in both interpreters', () => withVerify('on', () => {
+    const UNSAFE = 'sun/misc/Unsafe';
+    const pair = defineBoth([
+      { name: 'read', desc: '()I', maxLocals: 1, maxStack: 2, code: [GETSTATIC, { c: ['field', UNSAFE, 'theUnsafe', `L${UNSAFE};`] }, POP, ICONST_0_, IRETURN] },
+    ], modeName('CUnsafeOn'));
+    expect(sameInBothModes(pair, 'read', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IllegalAccessError', pc: 0 });
+  }));
+
+  // As above: the methods read theUnsafe themselves, so the Jvms make no access check (off).
+  it('Unsafe refuses an offset outside the object it names, or of the wrong kind, with InternalError, leaving the next object as it was', () => withVerify('off', () => {
     const UNSAFE = 'sun/misc/Unsafe';
     const THE_UNSAFE: Const = ['field', UNSAFE, 'theUnsafe', `L${UNSAFE};`];
     const um = (name: string, desc: string): Const => m(UNSAFE, name, desc);
@@ -3526,7 +3588,7 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       probe('getIF', aString, [INVOKEVIRTUAL, { c: um('getInt', `(${OBJ_}J)I`) }, POP]),
       probe('getJN', [ACONST_NULL], [INVOKEVIRTUAL, { c: um('getLong', `(${OBJ_}J)J`) }, POP2]),
     ];
-    const pair = defineBoth(methods, callName('CUnsafeBounds'));
+    const pair = defineBoth(methods, modeName('CUnsafeBounds'));
     const outside = [-1n, -4n, BigInt(N), BigInt(N + 1), BigInt(N + 3), BigInt(N + 6), 1n << 32n, (1n << 32n) + 1n, LONG_MIN, LONG_MAX];
     const run = (name: string, offsets: readonly bigint[]): number[] =>
       sameInBothModes(pair, name, '(J)I', offsets.map((o) => [o])).map((o) => {
@@ -3556,7 +3618,7 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     expect(run('getIF', [value])).toEqual(refusedEach(1));
     // no memory was allocated off the heap
     expect(run('getJN', [0n, 1n, -8n, 1n << 62n])).toEqual(refusedEach(4));
-  });
+  }));
 
   it('Object.hashCode once given, and Float.intBitsToFloat and floatToRawIntBits but for NaNs', () => {
     const OBJECT_HASH = m('java/lang/Object', 'hashCode', '()I');

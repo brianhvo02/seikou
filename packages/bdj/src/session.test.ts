@@ -160,14 +160,13 @@ describe('BdjSession with the in-process BD-J worker on disc-bdj', () => {
     h.session.start(FIRST_PLAY);
     await until(() => h.calls.some((c) => c.name === 'selectPlaylist'));
     const rt = w.handle.runtime!;
-    const cls = rt.jvm.loader.define('bdjweb/Halt', assembleClass('bdjweb/Halt', [{
+    // the class library's own path to a halt: Shutdown.halt, below Runtime.halt's security check (BDJSecurityManager
+    // denies exit to xlets). Shutdown is package-private, so the caller is a stand-in for a class of java.lang
+    const cls = rt.jvm.loader.defineLibraryClass('java/lang/HaltStandIn', assembleClass('java/lang/HaltStandIn', [{
       name: 'go',
       desc: '()V',
-      code: [
-        // Shutdown.halt, below Runtime.halt's security check (BDJSecurityManager denies exit to xlets)
-        ICONST_3, INVOKESTATIC, { c: ['method', 'java/lang/Shutdown', 'halt', '(I)V'] }, RETURN,
-      ],
-    }]), null, null);
+      code: [ICONST_3, INVOKESTATIC, { c: ['method', 'java/lang/Shutdown', 'halt', '(I)V'] }, RETURN],
+    }]));
     rt.jvm.threads.spawn(rt.jvm.mainThread, cls.methods.get('go()V')!, []);
     h.session.event(BdjEvent.PSR102, 1);
     await until(() => h.failures.length > 0);

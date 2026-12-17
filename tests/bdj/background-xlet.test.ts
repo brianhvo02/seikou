@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { ShownStill } from '@seikou/bdj/background';
 import type { CompositorLike } from '@seikou/engine/render/compositor';
-import { replayPlayerBdj } from './replay-player';
+import { expectNothingRefused, replayPlayerBdj } from './replay-player';
 
 const DISC = new URL('../../fixtures/synthetic/disc-bdj-background', import.meta.url);
 /** The still BackgroundXlet packs into its jar and shows (tests/bdj/xlets/src/bdjweb/background). */
@@ -43,6 +43,7 @@ describe('BD-J background stills (disc-bdj-background)', () => {
       untilPlane: () => framesOverStill >= 3,
     });
 
+    expectNothingRefused(run, 'disc-bdj-background');
     // the bytes the xlet's HBackgroundImage("bg.png") names, read from the jar's mount
     expect(decoded).toEqual([STILL]);
     // displayImage is not in libbluray's trace; the xlet goes on to play its playlist over the still

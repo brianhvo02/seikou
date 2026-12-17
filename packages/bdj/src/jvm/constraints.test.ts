@@ -198,6 +198,29 @@ const caller = (tag: string, owner: string, shared: string): Uint8Array =>
     { name: 'broken', desc: '()I', code: [ACONST_NULL, INVOKESTATIC, m('zz/Lib', 'takeBroken', '(Lzz/Broken;)I'), IRETURN] },
     { name: 'name', desc: '()I', code: [LDC_W, c(['class', shared]), POP, ICONST_1, IRETURN] },
   ]);
+/**
+ * x/V<tag>: a method handle constant (ldc) to zz/C.take(zz/Shared) and to its static field s of type zz/Shared, and an
+ * invokedynamic whose bootstrap method (its own, answering a constant 1) takes the first handle as its static argument.
+ */
+const handleUser = (tag: string): Uint8Array => {
+  const v = `x/V${tag}`;
+  const take: Const = ['mhandle', 6, ['method', 'zz/C', 'take', '(Lzz/Shared;)I']];
+  const MHS = 'java/lang/invoke/MethodHandles', MH = 'java/lang/invoke/MethodHandle', SITE = 'java/lang/invoke/ConstantCallSite';
+  const bsmDesc = `(L${MHS}$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;L${MH};)Ljava/lang/invoke/CallSite;`;
+  return assembleClass(v, [
+    { name: 'handle', desc: '()I', code: [LDC_W, c(take), POP, ICONST_1, IRETURN] },
+    { name: 'fieldHandle', desc: '()I', code: [LDC_W, c(['mhandle', 2, ['field', 'zz/C', 's', 'Lzz/Shared;']]), POP, ICONST_1, IRETURN] },
+    { name: 'indy', desc: '()I', code: [0xba, c(['indy', 0, 'one', '()I']), 0, 0, IRETURN] },
+    {
+      name: 'bsm', desc: bsmDesc, maxLocals: 4, maxStack: 6,
+      code: [
+        NEW, c(['class', SITE]), DUP, GETSTATIC, f('java/lang/Integer', 'TYPE', 'Ljava/lang/Class;'), ICONST_1,
+        INVOKESTATIC, m('java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;'),
+        INVOKESTATIC, m(MHS, 'constant', `(Ljava/lang/Class;Ljava/lang/Object;)L${MH};`), INVOKESPECIAL, m(SITE, '<init>', `(L${MH};)V`), ARETURN,
+      ],
+    },
+  ], [], 'java/lang/Object', { bootstrapMethods: [{ ref: ['mhandle', 6, ['method', v, 'bsm', bsmDesc]], args: [take] }] });
+};
 const overrider = (tag: string): Uint8Array => one(`x/E${tag}`, [init('zz/Base'), { name: 'take', desc: '(Lzz/Shared;)I', access: ACC_PUBLIC, code: returns(3) }, { name: 'x', desc: '()I', code: returns(1) }], 'zz/Base');
 const goneOverrider = (tag: string): Uint8Array => one(`x/F${tag}`, [init('zz/LibBase'), { name: 'make', desc: '()Lzz/Gone;', access: ACC_PUBLIC, code: [ACONST_NULL, ARETURN] }, { name: 'x', desc: '()I', code: returns(1) }], 'zz/LibBase');
 const implementer = (tag: string): Uint8Array => one(`x/G${tag}`, [init(), { name: 'make', desc: '()Lzz/Gone;', access: ACC_PUBLIC, code: [ACONST_NULL, ARETURN] }, { name: 'x', desc: '()I', code: returns(1) }], 'java/lang/Object', ['zz/Maker']);
@@ -383,6 +406,35 @@ const CASES: readonly Case[] = [
     steps: (t) => [['define', 1, own('zz/Shared', t)], ['define', 1, caller(t, 'zz/C', 'zz/Shared')], ['call', 1, `x/D${t}`, 'field']],
     reasons: ['loading-constraint/field-reference'],
     on: LE,
+  },
+  // a method handle constant resolves its member as the instruction it stands for does (JVMS 5.4.3.5, with 5.4.3.2
+  // and 5.4.3.3), so it records the same constraints (5.3.4): LinkageError from the ldc. With no constraints (off) the
+  // class library's own resolution of the handle, which matches the member by its type's classes, finds none (the
+  // loader's zz/Shared is not the library's) and answers IllegalAccessError, as it always did
+  {
+    name: 'the same, through a method handle constant (ldc) of the method',
+    steps: (t) => [['define', 1, own('zz/Shared', t)], ['define', 1, handleUser(t)], ['call', 1, `x/V${t}`, 'handle']],
+    reasons: ['loading-constraint/method-reference'],
+    on: LE,
+    off: 'java.lang.IllegalAccessError',
+  },
+  {
+    name: 'the same, through a method handle constant (ldc) of the field',
+    steps: (t) => [['define', 1, own('zz/Shared', t)], ['define', 1, handleUser(t)], ['call', 1, `x/V${t}`, 'fieldHandle']],
+    reasons: ['loading-constraint/field-reference'],
+    on: LE,
+    off: 'java.lang.IllegalAccessError',
+  },
+  // a static argument of a bootstrap method is resolved as the constant it is (5.4.3.6), recording the same
+  // constraint. The specification has invokedynamic throw a BootstrapMethodError wrapping what resolving its call site
+  // specifier threw (6.5, invokedynamic); this JVM throws what the static argument's resolution threw, unwrapped, in
+  // every mode (IllegalAccessError under off, as above)
+  {
+    name: 'the same, through a method handle a bootstrap method is given as its static argument',
+    steps: (t) => [['define', 1, own('zz/Shared', t)], ['define', 1, handleUser(t)], ['call', 1, `x/V${t}`, 'indy']],
+    reasons: ['loading-constraint/method-reference'],
+    on: LE,
+    off: 'java.lang.IllegalAccessError',
   },
   {
     name: 'a loader defines its own class of a name after a call naming it has resolved: refused at that definition',
