@@ -217,7 +217,7 @@ describe('where a disc is listed', () => {
       inFlight++;
       await new Promise((r) => setTimeout(r, 5));
       inFlight--;
-      return source === 'anilist' ? [summary('anilist:9', 'Paper Kite: The Feast', 'movie')] : [summary('tmdb:movie:7', 'Ember Blade: The Feast', 'movie')];
+      return source === 'anilist' ? [summary('anilist:9', 'Paper Kite: The Feast', 'movie')] : [summary('tmdb:movie:7', 'Ember Blade', 'movie')];
     };
     setup({ held, current: { id: 'anilist:1', name: 'Paper Kite: The Vow', season: null, seasonLabel: null }, tmdb: true, lookup });
     fireEvent.change(await screen.findByTestId('listing-search'), { target: { value: 'feast' } });

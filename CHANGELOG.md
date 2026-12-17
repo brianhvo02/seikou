@@ -18,7 +18,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
-- Searching for a title in a disc's **Where it is listed** panel no longer fails with "429 (lookup-busy)" on a NAS that also searches TMDB.
+- Searching for a title in a disc's **Where it is listed** panel no longer fails with "429 (lookup-busy)" on a NAS that also searches TMDB, and shows what AniList and TMDB found even when a title's names don't contain the words typed.
 - **Each language named once.** A release whose discs spell a language two ways (French as `fre` on a DVD and `fra` on a Blu-ray) read "French and French dubs" in the edition switch, and Tibetan or Maori showed two chips on a title card; each language now shows once, as the filters list it.
 - **A release whose discs sit in two parts of a season** lists the languages of all its discs, keeps the country of the discs that came first in its name and for the preferred release, and is found by the **Country** filter under either part's country. Needs the NAS updated.
 - **Each season's own release details.** An edition tag used on two seasons, or a disc filed under two titles, now shows each place's own languages, country and name, where it showed the first place's for both. Needs the NAS updated.

@@ -130,10 +130,24 @@ export function filmCandidates(titles: readonly TitleSummary[], rows: readonly {
   return matching(titles, q, (t) => t.kind === 'movie' && !taken.has(t.id));
 }
 
-/** The titles a new place can name: movies not yet in the rows, and any series (each season is a place of its own). */
-export function placeCandidates(titles: readonly TitleSummary[], rows: readonly { readonly titleId: string }[], q: string): TitleSummary[] {
+/** What a search of the sources (AniList, TMDB) found, and the words it was made for. */
+export interface Looked {
+  readonly q: string;
+  readonly titles: readonly TitleSummary[];
+}
+
+/**
+ * The titles a place row can name: series, and movies not yet in the rows. The library's are those whose names hold
+ * every word of `q`, by name; after them come the titles a search of the sources found for these same words, whatever
+ * their names (a source matches on more than the names it sends back).
+ */
+export function placeCandidates(titles: readonly TitleSummary[], rows: readonly { readonly titleId: string }[], q: string, looked?: Looked): TitleSummary[] {
   const taken = new Set(rows.map((r) => r.titleId));
-  return matching(titles, q, (t) => t.kind === 'series' || (t.kind === 'movie' && !taken.has(t.id)));
+  const keep = (t: TitleSummary): boolean => t.kind === 'series' || (t.kind === 'movie' && !taken.has(t.id));
+  const own = matching(titles, q, keep);
+  if (!looked || looked.q.trim() !== q.trim()) return own;
+  const seen = new Set(own.map((t) => t.id));
+  return [...own, ...looked.titles.filter((t) => keep(t) && !seen.has(t.id) && (seen.add(t.id), true))];
 }
 
 /** A season and part as the library labels it: 'Season 2' or 'Season 2 · Part 1'. */

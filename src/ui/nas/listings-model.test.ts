@@ -109,6 +109,14 @@ describe('places on a disc', () => {
     expect(placeCandidates(titles, [{ titleId: 'a' }, { titleId: 'c' }], 'kite').map((t) => t.id)).toEqual(['c']);
   });
 
+  it('keeps what a search of the sources found for these words, whatever its names, after the library’s', () => {
+    const library = [title('c', 'Paper Kite', 'series'), title('z', 'Tide Pool', 'series')];
+    const found = [title('anilist:7', 'Kami no Tako'), title('c', 'Paper Kite', 'series'), title('m', 'Kite Sounds', 'music'), title('a', 'Kite Film')];
+    expect(placeCandidates(library, [{ titleId: 'a' }], 'paper kite', { q: 'paper kite', titles: found }).map((t) => t.id)).toEqual(['c', 'anilist:7']);
+    // what was found for other words is not offered for these
+    expect(placeCandidates(library, [], 'paper', { q: 'paper kite', titles: found }).map((t) => t.id)).toEqual(['c']);
+  });
+
   it('lists a series’ seasons by label, from its detail or its AniList chain', () => {
     const season = (id: string, number: number | null, seasonNumber: number | null, part: number | null, seriesId: string): SeasonDetail =>
       ({ id, label: 'x', number, seasonNumber, part, seriesId }) as unknown as SeasonDetail;

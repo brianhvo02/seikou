@@ -5,7 +5,7 @@ import { nameLang } from '../name-lang';
 import type { OwnerFiling } from './FileDifferently';
 import { NasHttpError } from './nas-client';
 import {
-  chainSeasonChoices, chainSeasonLabel, detailSeasonChoices, placeCandidates, playlistLabel, rowProblem, startRows, toListings, type ListingRow, type ListingWhat, type SeasonChoice,
+  chainSeasonChoices, chainSeasonLabel, detailSeasonChoices, placeCandidates, playlistLabel, rowProblem, startRows, toListings, type ListingRow, type ListingWhat, type Looked, type SeasonChoice,
 } from './listings-model';
 import { displayName } from './title-model';
 import { anilistEntryNumber } from './unsorted-model';
@@ -58,7 +58,7 @@ function Panel({ owner, disc, title, onDone }: PanelProps): ReactElement {
   const [held, setHeld] = useState<DiscListings | null>(null);
   const [rows, setRows] = useState<readonly ListingRow[]>([]);
   const [library, setLibrary] = useState<readonly TitleSummary[]>([]);
-  const [looked, setLooked] = useState<readonly TitleSummary[]>([]);
+  const [looked, setLooked] = useState<Looked | null>(null);
   const [q, setQ] = useState('');
   const [adding, setAdding] = useState<Adding | null>(null);
   const [typedSeason, setTypedSeason] = useState('');
@@ -108,7 +108,7 @@ function Panel({ owner, disc, title, onDone }: PanelProps): ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nas, disc.discId, current]);
 
-  const found = useMemo(() => (q.trim() === '' ? [] : placeCandidates([...library, ...looked], rows, q)), [library, looked, rows, q]);
+  const found = useMemo(() => (q.trim() === '' ? [] : placeCandidates(library, rows, q, looked ?? undefined)), [library, looked, rows, q]);
   const change = (i: number, what: ListingWhat): void => setRows(rows.map((x, k) => (k === i ? { ...x, what } : x)));
   const addRow = (row: ListingRow): void => {
     setRows((now) => (now.some((r) => sameSeason(r, row)) ? now : [...now, row]));
@@ -156,7 +156,7 @@ function Panel({ owner, disc, title, onDone }: PanelProps): ReactElement {
     const both = async (): Promise<TitleSummary[]> => [...(await nas.admin.lookup(q, 'anilist')), ...(owner.tmdb ? await nas.admin.lookup(q, 'tmdb') : [])];
     both().then(
       (found) => {
-        setLooked(found);
+        setLooked({ q, titles: found });
         setBusy(false);
       },
       (err: unknown) => {
@@ -289,7 +289,7 @@ function Panel({ owner, disc, title, onDone }: PanelProps): ReactElement {
           )}
           {q.trim() !== '' && (
             <p className="title-muted">
-              {found.length === 0 ? 'No title in the library matches. ' : found.length > SHOWN ? `${found.length - SHOWN} more: type to narrow the list. ` : ''}
+              {found.length === 0 ? (looked !== null && looked.q.trim() === q.trim() ? 'Nothing found. ' : 'No title in the library matches. ') : found.length > SHOWN ? `${found.length - SHOWN} more: type to narrow the list. ` : ''}
               <button type="button" className="title-link" data-testid="listing-lookup" disabled={busy} onClick={lookUp}>
                 {owner.tmdb ? 'Search AniList and TMDB' : 'Search AniList'}
               </button>
