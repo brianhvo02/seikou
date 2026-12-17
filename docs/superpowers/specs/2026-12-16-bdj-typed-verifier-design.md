@@ -1735,3 +1735,20 @@ On 2026-12-16.
   static argument are tested (`constraints.test.ts`) against JVMS 5.3.4: the corpus cannot express them, its cases
   running in one loader. (A resolution failure in an `invokedynamic` bootstrap's arguments, met on the way, is in
   `docs/known-issues.md`.)
+
+**The library check in counting mode** (2026-12-17).
+
+- `npm run bdj-library:check -- --verify count|on [--native]` runs our side's JVMs in that mode, each a variant with
+  its own runs, stamps, results and summary beside the plain run's; each run record keeps the methods verified and
+  every refusal by class hash, kind and reason code (`Jvm.verifyStats().all`), and the summary opens with a
+  verifier section of disc ids, hashes, reason codes and counts only (a test feeds it made-up class, member, jar and
+  disc names and requires each absent).
+- `--ours-only --force --verify count`, then the same with `--native`, over the 176 BD-J discs of the library
+  copies (the Mac host, Node, 6 jobs; 24 minutes each): **no refusal of any kind on any disc, in either
+  interpreter**: no `verify` reason (`missing-class` included: no start-up reached a method whose verification
+  needs a class neither the disc nor the class library holds), no `access` (`unsafe-caller`, `unsafe-member`,
+  `handle-internals-caller` and the rest), no `class-change`, `loading-constraint` or `final`. Methods verified:
+  184,929 in the TypeScript interpreter, 182,238 on the C loop (16 discs differ, by timing: how far each run got
+  within its waits). Every disc's verdict equals the run before the verifier (works 56, unconfirmed 14,
+  libbluray-fails-too 18, stall 45, diverges 43) in both, and every run ended as it did in the other interpreter.
+- So nothing reached the oracle: no refused class to judge under HotSpot, and no verifier fix.
