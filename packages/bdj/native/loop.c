@@ -653,14 +653,25 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
   uint32_t vals_off = bdj_thread_values(t);
   uint32_t vals_limit = bdj_thread_values_limit(t);
   /*
-   * The values area as the thread's record names it, before any slot is read through it: 8-aligned (a slot is read as
-   * 64 bits), and lying wholly among the block's objects, where the thread's own table object holds it, never longer
-   * than THREAD_MAX_SLOTS. A record a forged store has rewritten (a long's words over them) exits as an empty one does.
+   * The values area as the thread's record names it, before any slot is read through it: the payload of a live table
+   * object (its start bit set and its class HEAP_TABLE_CLASS, TABLE_PAYLOAD bytes before the area) whose length word
+   * covers THREAD_VALUES_LIMIT slots, never more than THREAD_MAX_SLOTS, and which is neither the thread's record nor its
+   * frames' table. A record a forged store has rewritten (a long's words over them) exits as an empty one does. Which
+   * thread's table it is the record cannot tell (a table names no owner): a forgery pointing at another live table of
+   * the right length still passes, and is then read as slots of plain values, as any table may be written over.
    */
   {
     uint32_t lo = bdj_u32(BDJ_HEAP_MARKS) + bdj_u32(BDJ_HEAP_MARKS_BYTES);
-    uint64_t end = (uint64_t)vals_off + (uint64_t)vals_limit * BDJ_SLOT_BYTES;
-    if ((vals_off & 7u) != 0 || vals_limit > BDJ_THREAD_MAX_SLOTS || vals_off < lo || end > bdj_u32(BDJ_HEAP_TOP)) {
+    uint32_t hi = bdj_u32(BDJ_HEAP_TOP);
+    uint32_t obj = vals_off - BDJ_TABLE_PAYLOAD;
+    uint32_t table = bdj_u32(BDJ_HEAP_TABLE_CLASS);
+    int whole = vals_off >= BDJ_TABLE_PAYLOAD && vals_limit <= BDJ_THREAD_MAX_SLOTS && BDJ_REF_OK(lo, hi, obj, BDJ_OBJECT_HEADER_BYTES) &&
+                obj != t - BDJ_TABLE_PAYLOAD && obj != frames_off - BDJ_TABLE_PAYLOAD &&
+                ((bdj_u8(bdj_u32(BDJ_HEAP_STARTS) + (obj >> 6)) >> ((obj >> 3) & 7)) & 1) != 0 && table != 0 &&
+                bdj_u32(obj + BDJ_OBJECT_CLASS) == table;
+    /* the length word counts 32-bit words; its words must end below the top as well as hold the slots */
+    uint64_t words = whole ? (uint64_t)bdj_u32(obj + BDJ_OBJECT_LENGTH) : 0;
+    if (!whole || words * 4u < (uint64_t)vals_limit * BDJ_SLOT_BYTES || (uint64_t)vals_off + words * 4u > (uint64_t)hi) {
       bdj_set_i32(t + BDJ_THREAD_BUDGET, budget);
       bdj_thread_exit(t, BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0);
       return BDJ_EXIT_UNSUPPORTED;

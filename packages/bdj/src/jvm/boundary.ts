@@ -203,10 +203,11 @@ export function wrongArgument(jvm: Jvm, m: JMethod, args: readonly (JValue | und
   for (let i = 0; i < ds.length; i++) {
     const d = ds[i]!;
     const v = args[i];
-    if (d === null || v === null || v === undefined || typeof v !== 'number') continue;
-    if (isOf(jvm, v, d)) continue;
+    if (d === null || v === null || v === undefined) continue;
+    // a reference is a number (an offset); any other value where one is declared is no object
+    if (typeof v === 'number' && isOf(jvm, v, d)) continue;
     if (!jvm.refuse({ kind: 'verify', reason: 'wrong-argument', classHash: classHash(m.cls) })) return null;
-    return `${describe(m)} given ${what(v)} as its ${i === 0 && !m.isStatic ? 'receiver' : `argument ${m.isStatic ? i : i - 1}`}, not ${typeof d === 'string' ? d : d.name}`;
+    return `${describe(m)} given ${typeof v === 'number' ? what(v) : `a ${typeof v}, which is no object`} as its ${i === 0 && !m.isStatic ? 'receiver' : `argument ${m.isStatic ? i : i - 1}`}, not ${typeof d === 'string' ? d : d.name}`;
   }
   return null;
 }
@@ -264,23 +265,46 @@ export function ignoredFrame(jvm: Jvm, m: JMethod): boolean {
 }
 
 /**
- * The caller of the native running on `t` (its marker frame on top) when it is not the class library's
- * (isLibraryClass), else null: the class whose frame made the call, reflection's frames passed over as
- * Reflection.getCallerClass passes them, so that a disc calling through Method.invoke is the caller. A call with no
- * Java frame under it (the runtime's own) has none.
+ * Whether a frame of `m` is one the caller tests pass over: reflection's (ignoredFrame) when its class is the class
+ * library's or reflection's generated accessor. A disc's class extending MethodAccessorImpl is not passed over: it is
+ * the caller (Reflection.getCallerClass passes over it, as HotSpot's does, but a caller test must not).
  */
-export function foreignCaller(jvm: Jvm, t: JThread): JClass | null {
-  for (let i = frameCount(t) - 2; i >= 0; i--) {
+function passedOver(jvm: Jvm, m: JMethod): boolean {
+  return ignoredFrame(jvm, m) && (isLibraryClass(m.cls) || m.cls.reflectionAccessor);
+}
+
+/**
+ * The caller of native `native` running on `t` when it is not the class library's (isLibraryClass), else null: the
+ * class whose frame made the call, reflection's frames passed over as Reflection.getCallerClass passes them, so that
+ * a disc calling through Method.invoke is the caller. The native's marker frame is passed over when it is on top
+ * (it is, while the native runs). A call with no Java frame under it (the runtime's own) has none.
+ */
+export function foreignCaller(jvm: Jvm, t: JThread, native: JMethod): JClass | null {
+  let i = frameCount(t) - 1;
+  if (i >= 0 && frameMethod(t, i) === native) i--;
+  for (; i >= 0; i--) {
     const m = frameMethod(t, i);
-    if (ignoredFrame(jvm, m)) continue;
+    if (passedOver(jvm, m)) continue;
     return isLibraryClass(m.cls) ? null : m.cls;
   }
   return null;
 }
 
-/** Whether the caller of the native running on `t` is the class library's (foreignCaller finds none). */
-export function callerIsLibrary(jvm: Jvm, t: JThread): boolean {
-  return foreignCaller(jvm, t) === null;
+/** Whether the caller of native `native` running on `t` is the class library's (foreignCaller finds none). */
+export function callerIsLibrary(jvm: Jvm, t: JThread, native: JMethod): boolean {
+  return foreignCaller(jvm, t, native) === null;
+}
+
+/**
+ * The class of the innermost frame on `t`'s stack that is not the class library's (isLibraryClass, or reflection's
+ * generated accessor), else null: whether any class outside the library is a caller, however far down.
+ */
+export function foreignOnStack(t: JThread): JClass | null {
+  for (let i = frameCount(t) - 1; i >= 0; i--) {
+    const c = frameMethod(t, i).cls;
+    if (!isLibraryClass(c) && !c.reflectionAccessor) return c;
+  }
+  return null;
 }
 
 /** The local variables' descriptors each loop hook reads (hookLocalDescs), made once per hook. */

@@ -118,6 +118,30 @@ static uint64_t fnv_block(uint32_t from, uint32_t to) {
   return h;
 }
 
+/* The class id values_table gives a thread's values table when the block names no table class. */
+#define VALUES_TABLE_ID 1000u
+
+/*
+ * Makes the `slots` slots at `values` the payload of a live table object, as a heap thread's values area is and as
+ * bdj_run requires at entry: the start bit of the object TABLE_PAYLOAD bytes before them, the block's table class
+ * (VALUES_TABLE_ID, set as the block's, when it names none) and its length in 32-bit words. It writes the
+ * TABLE_PAYLOAD bytes below `values`, which a layout keeps free (past the thread's record).
+ */
+static void values_table(uint32_t values, uint32_t slots) {
+  uint32_t obj = values - BDJ_TABLE_PAYLOAD;
+  if (word(BDJ_HEAP_TABLE_CLASS) == 0) set_word(BDJ_HEAP_TABLE_CLASS, VALUES_TABLE_ID);
+  set_word(obj + BDJ_OBJECT_CLASS, word(BDJ_HEAP_TABLE_CLASS));
+  set_word(obj + BDJ_OBJECT_LENGTH, slots * BDJ_SLOT_BYTES / 4);
+  block[word(BDJ_HEAP_STARTS) + (obj >> 6)] |= (uint8_t)(1u << ((obj >> 3) & 7));
+}
+
+/* Undoes values_table but for the object's header words, which the layout's own clearing takes. */
+static void values_untable(uint32_t values) {
+  uint32_t obj = values - BDJ_TABLE_PAYLOAD;
+  block[word(BDJ_HEAP_STARTS) + (obj >> 6)] &= (uint8_t)~(1u << ((obj >> 3) & 7));
+  if (word(BDJ_HEAP_TABLE_CLASS) == VALUES_TABLE_ID) set_word(BDJ_HEAP_TABLE_CLASS, 0);
+}
+
 /*
  * The slot accessors of threads.h over a thread record and a values area laid out by hand at `first`: bdj_slot_check
  * writes every kind of value and reads it back through the getters, and the bytes it leaves are the layout's
@@ -187,7 +211,7 @@ static void check_loop(uint32_t first) {
   const uint32_t n = 1000;
   uint32_t directory = first, chunk = first + 16, code = chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
   /* the thread's record and values 8-aligned, as the heap's table objects always are (the loop reads a slot as 64 bits) */
-  uint32_t rec = (code + 4 * sizeof SUM + 8 + 7) & ~7u, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t rec = (code + 4 * sizeof SUM + 8 + 7) & ~7u, values = rec + 96, frames = values + 64 * BDJ_SLOT_BYTES;
   uint32_t end = frames + 4 * BDJ_FRAME_RECORD_BYTES;
   set_word(directory, chunk);
   set_word(BDJ_HEAP_METHOD_DIRECTORY, directory);
@@ -204,6 +228,7 @@ static void check_loop(uint32_t first) {
   set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
   set_word(rec + BDJ_THREAD_VALUES, values);
   set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
   set_word(rec + BDJ_THREAD_FRAMES, frames);
   set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
   set_word(rec + BDJ_THREAD_DEPTH, 1);
@@ -234,12 +259,22 @@ static void check_loop(uint32_t first) {
   printf("native-check: the loop summed %u iterations in %u runs (%llu instructions): %u\n", n, runs + 1, (unsigned long long)used, want);
   /*
    * A thread record whose values offset or limit a forged store has rewritten: misaligned, before the block's objects,
-   * reaching past its top, or longer than THREAD_MAX_SLOTS. Each run exits as an empty thread does, before any slot
-   * is read or written, and the block (but the record's exit words) is as it was.
+   * reaching past its top, or longer than THREAD_MAX_SLOTS; or aligned among the objects but no values table: the
+   * payload of a live object of another class (an int[] of 64 put past the frames), the middle of the thread's own
+   * table, the thread's record, its frames, or its own table with one slot more than its length holds. Each run exits
+   * as an empty thread does, before any slot is read or written, and the block (but the record's exit words) is as it
+   * was.
    */
   {
+    uint32_t other = end;
+    set_word(BDJ_HEAP_TOP, other + BDJ_OBJECT_HEADER_BYTES + 64 * 4);
+    set_word(other + BDJ_OBJECT_CLASS, 5);
+    set_word(other + BDJ_OBJECT_LENGTH, 64);
+    block[word(BDJ_HEAP_STARTS) + (other >> 6)] |= (uint8_t)(1u << ((other >> 3) & 7));
+    end = word(BDJ_HEAP_TOP);
     const uint32_t forged[][2] = {{values + 4, 64}, {8, 64}, {values, 0x40000000u},
-                                  {values, BDJ_THREAD_MAX_SLOTS + 1}, {end - 8, 2}, {0, 64}};
+                                  {values, BDJ_THREAD_MAX_SLOTS + 1}, {end - 8, 2}, {0, 64},
+                                  {other + BDJ_TABLE_PAYLOAD, 4}, {values + 8, 63}, {rec, 2}, {frames, 2}, {values, 65}};
     for (unsigned k = 0; k < sizeof forged / sizeof forged[0]; k++) {
       set_word(rec + BDJ_THREAD_DEPTH, 1);
       set_word(frames + BDJ_FRAME_PC, 0);
@@ -263,10 +298,12 @@ static void check_loop(uint32_t first) {
       set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
     }
     printf("native-check: %u forged values areas refused at entry\n", (unsigned)(sizeof forged / sizeof forged[0]));
+    block[word(BDJ_HEAP_STARTS) + (other >> 6)] &= (uint8_t)~(1u << ((other >> 3) & 7));
   }
   set_word(BDJ_HEAP_TOP, top_was);
   set_word(BDJ_HEAP_METHOD_DIRECTORY, 0);
   set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 0);
+  values_untable(values);
   memset(block + first, 0, end - first);
 }
 
@@ -295,7 +332,7 @@ static void check_objects(uint32_t first) {
   uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
   uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
   /* 8-aligned, as in check_loop */
-  uint32_t rec = (code + 4 * length + 8 + 7) & ~7u, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t rec = (code + 4 * length + 8 + 7) & ~7u, values = rec + 96, frames = values + 64 * BDJ_SLOT_BYTES;
   uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
   uint8_t header[256];
   memcpy(header, block, sizeof header);
@@ -319,6 +356,7 @@ static void check_objects(uint32_t first) {
   set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
   set_word(rec + BDJ_THREAD_VALUES, values);
   set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
   set_word(rec + BDJ_THREAD_FRAMES, frames);
   set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
   set_word(rec + BDJ_THREAD_DEPTH, 1);
@@ -338,6 +376,7 @@ static void check_objects(uint32_t first) {
   if (word(BDJ_HEAP_TOP) != array + 56 || word(BDJ_HEAP_ALLOCATIONS) != 2) fail("the allocations are not counted", word(BDJ_HEAP_TOP));
   printf("native-check: an object and an int array allocated, stored into and read through the loop: %d\n", bdj_slot_int(rec, 0));
   memcpy(block, header, sizeof header);
+  values_untable(values);
   memset(block + first, 0, array + 56 - first);
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
@@ -365,7 +404,7 @@ static void check_calls(uint32_t first) {
   uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
   uint32_t method_chunk = methods + 16, caller_code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
   uint32_t callee_code = caller_code + 4 * nc, table = callee_code + 4 * ne, display = table + BDJ_HANDLER_BYTES;
-  uint32_t rec = (display + 16 + 7) & ~7u, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t rec = (display + 16 + 7) & ~7u, values = rec + 96, frames = values + 64 * BDJ_SLOT_BYTES;
   uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
   uint8_t header[256];
   memcpy(header, block, sizeof header);
@@ -408,6 +447,7 @@ static void check_calls(uint32_t first) {
   set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
   set_word(rec + BDJ_THREAD_VALUES, values);
   set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
   set_word(rec + BDJ_THREAD_FRAMES, frames);
   set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
   set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
@@ -439,6 +479,7 @@ static void check_calls(uint32_t first) {
   }
   printf("native-check: a static call and its return, an exception caught in the caller and one passed out, in C alone\n");
   memcpy(block, header, sizeof header);
+  values_untable(values);
   memset(block + first, 0, exc + 16 - first);
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
@@ -508,6 +549,7 @@ static void check_monitors(uint32_t first) {
   set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
   set_word(rec + BDJ_THREAD_VALUES, values);
   set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
   set_word(rec + BDJ_THREAD_FRAMES, frames);
   set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
   set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
@@ -580,6 +622,7 @@ static void check_monitors(uint32_t first) {
   }
   printf("native-check: monitors entered, left, refused and left to TypeScript in the loop as the cases require\n");
   memcpy(block, header, sizeof header);
+  values_untable(values);
   memset(block + first, 0, stranger + 16 - first);
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
@@ -664,6 +707,7 @@ static void check_c_calls(uint32_t first) {
   set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
   set_word(rec + BDJ_THREAD_VALUES, values);
   set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
   set_word(rec + BDJ_THREAD_FRAMES, frames);
   set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
   set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
@@ -726,6 +770,7 @@ static void check_c_calls(uint32_t first) {
     printf("native-check: arraycopy and charAt finished in C; forged lengths, references and fields left to TypeScript, no access at or past the top\n");
   }
   memcpy(block, header, sizeof header);
+  values_untable(values);
   memset(block + first, 0, top - first);
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
@@ -867,6 +912,7 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
   set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
   set_word(rec + BDJ_THREAD_VALUES, values);
   set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
   set_word(rec + BDJ_THREAD_FRAMES, frames);
   set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
   set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
@@ -922,6 +968,7 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
     uint32_t room_was = word(BDJ_HEAP_ROOM), used_was = word(BDJ_HEAP_USED);
     if (run->room != 0) set_word(BDJ_HEAP_ROOM, run->room);
     set_word(BDJ_HEAP_TABLE_CLASS, run->table ? REFS_ID : 0);
+    values_table(values, 64);
     set_word(rec + BDJ_THREAD_DEPTH, 1);
     set_word(frames + BDJ_FRAME_METHOD, 1);
     set_word(frames + BDJ_FRAME_BASE, 0);
@@ -983,6 +1030,7 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
     fail("not every run of the further C calls passed", passed);
   }
   memcpy(block, header, sizeof header);
+  values_untable(values);
   memset(block + first, 0, top - first);
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
@@ -1025,6 +1073,7 @@ static void check_native_marker(uint32_t first) {
   set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
   set_word(rec + BDJ_THREAD_VALUES, values);
   set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
   set_word(rec + BDJ_THREAD_FRAMES, frames);
   set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
   set_word(BDJ_HEAP_TOP, end);
@@ -1106,6 +1155,7 @@ static void check_native_marker(uint32_t first) {
   set_word(BDJ_HEAP_METHOD_DIRECTORY, 0);
   set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 0);
   memcpy(block, header, sizeof header);
+  values_untable(values);
   memset(block + first, 0, end - first);
 }
 
@@ -1481,7 +1531,7 @@ static void reach_child(int which) {
   static const uint32_t CODE[] = {0x03, 0xac};             /* iconst_0 ireturn */
   static const uint32_t ENTER[] = {0x2a, 0xc2, 0x03, 0xac}; /* aload_0 monitorenter iconst_0 ireturn */
   uint32_t directory = first, chunk = first + 16, code = chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
-  uint32_t rec = code + 16, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t rec = code + 16, values = rec + 96, frames = values + 64 * BDJ_SLOT_BYTES;
   set_word(directory, chunk);
   set_word(BDJ_HEAP_METHOD_DIRECTORY, directory);
   set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
@@ -1495,6 +1545,8 @@ static void reach_child(int which) {
   set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
   set_word(rec + BDJ_THREAD_VALUES, which == 1 ? 0xffffff00u : values);
   set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  /* a run needs the values as a table (a collection, which == 5, scans no such hand-made object) */
+  if (which != 5) values_table(values, 64);
   set_word(rec + BDJ_THREAD_FRAMES, frames);
   set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
   set_word(rec + BDJ_THREAD_DEPTH, 1);

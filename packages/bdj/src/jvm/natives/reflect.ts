@@ -248,13 +248,17 @@ function newArrayOf(jvm: Jvm, component: JValue, dims: readonly number[]): Nativ
 
 /**
  * The class whose constant pool a ConstantPool's natives read: `cp`, its `constantPoolOop`, must be a Class mirror. Java
- * code can make a ConstantPool of its own, whose pool is null or any object; under `on` that is VerifyError (counted
- * under `count`), and under `count` and `off` the read goes ahead as it always has.
+ * code can make a ConstantPool of its own (its constructor is public), whose pool is null, and reach the field
+ * otherwise only through Unsafe or setAccessible. In every mode a null pool is NullPointerException, as a null
+ * dereference is in Java; any other object that is no Class is a refusal (`wrong-argument`), VerifyError under `on`
+ * and IllegalArgumentException under `count` and `off`, never a read through it.
  */
 function poolClass(jvm: Jvm, cp: JValue): JClass | ThrowResult {
-  const mirror = cp !== null && classOf(cp as JObject).name === 'java/lang/Class' && classOf(cp as JObject).loader === null;
-  if (!mirror && jvm.refuse({ kind: 'verify', reason: 'wrong-argument', classHash: classHash(jvm.bootClass('sun/reflect/ConstantPool')) })) {
-    return jvm.throwNew('java/lang/VerifyError', 'a ConstantPool whose pool is no Class');
+  if (cp === null) return jvm.throwNew('java/lang/NullPointerException', 'a ConstantPool with no pool');
+  const mirror = classOf(cp as JObject).name === 'java/lang/Class' && classOf(cp as JObject).loader === null;
+  if (!mirror) {
+    const on = jvm.refuse({ kind: 'verify', reason: 'wrong-argument', classHash: classHash(jvm.bootClass('sun/reflect/ConstantPool')) });
+    return jvm.throwNew(on ? 'java/lang/VerifyError' : 'java/lang/IllegalArgumentException', 'a ConstantPool whose pool is no Class');
   }
   return mirroredClass(cp);
 }

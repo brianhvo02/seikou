@@ -14,7 +14,7 @@
  */
 
 import { Invoke, PendingThrow, Suspend, ThrowResult, andThen, refused, resolveClass, resolveField, resolveMethod } from '../interpreter';
-import { foreignCaller, isLibraryClass } from '../boundary';
+import { foreignCaller, foreignOnStack } from '../boundary';
 import type { NativeResult } from '../interpreter';
 import { ACC_PRIVATE, bootGeneratedName, externalName, parseMethodDescriptor, retrying, selectMethod } from '../loader';
 import type { JClass, JField, JMethod } from '../loader';
@@ -232,7 +232,10 @@ function select(recv: JObject, m: JMethod): JMethod {
 
 const same = (v: JValue | undefined): JValue | undefined => v;
 
-/** Performs a member's reference kind on `args` (JVM §5.4.3.5's bytecode behaviours). */
+/**
+ * Performs a member's reference kind on `args` (JVM §5.4.3.5's bytecode behaviours). Its calls are the class
+ * library's own (Invoke.library): the member was resolved, and a member of Unsafe tested then (resolve, init).
+ */
 function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | FieldTarget, args: readonly JValue[]): NativeResult {
   const jvm = ctx.jvm;
   if (target instanceof FieldTarget) {
@@ -258,15 +261,15 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
   const m = target.method;
   switch (refKind) {
     case REF_invokeStatic:
-      return jvm.withInit(ctx.thread, m.cls, () => new Invoke(m, args, same));
+      return jvm.withInit(ctx.thread, m.cls, () => new Invoke(m, args, same, undefined, true));
     case REF_newInvokeSpecial:
       return jvm.withInit(ctx.thread, m.cls, () => {
         const o = jvm.heap.newObject(m.cls);
-        return new Invoke(m, [o, ...args], () => o);
+        return new Invoke(m, [o, ...args], () => o, undefined, true);
       });
     case REF_invokeSpecial:
       if (args[0] === null) return npe(jvm);
-      return new Invoke(m, args, same);
+      return new Invoke(m, args, same, undefined, true);
     case REF_invokeInterface: {
       // As invokeinterface: the receiver must implement the interface, and selection must find a method.
       const recv = args[0] as JObject | null;
@@ -277,13 +280,13 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
       }
       const target = m.cls.isInterface ? selectMethod(classOf(recv), m) : select(recv, m);
       if (!target || target.isAbstract) return jvm.throwNew('java/lang/AbstractMethodError', `${externalName(classOf(recv).name)}.${m.name}${m.desc}`);
-      return new Invoke(target, args, same);
+      return new Invoke(target, args, same, undefined, true);
     }
     default: {
       const recv = args[0] as JObject | null;
       if (recv === null) return npe(jvm);
       if (!isObject(recv)) return forged(jvm, recv);
-      return new Invoke(select(recv, m), args, same);
+      return new Invoke(select(recv, m), args, same, undefined, true);
     }
   }
 }
@@ -406,25 +409,28 @@ function interpret(ctx: NativeContext, form: JObject, args: readonly JValue[]): 
 function internalsCaller(ctx: NativeContext, what: string): NativeResult | null {
   const jvm = ctx.jvm;
   if (jvm.verify === 'off') return null;
-  const caller = foreignCaller(jvm, ctx.thread);
+  const caller = foreignCaller(jvm, ctx.thread, ctx.method);
   if (caller === null || !refused(jvm, 'access', 'handle-internals-caller', caller)) return null;
   return jvm.throwNew('java/lang/IllegalAccessError', `${what} called from ${externalName(caller.name)}, a class outside the class library`);
 }
 
-/** MethodHandle.invokeBasic: runs the handle's form, the handle first (Doppio src/opcodes.ts invokebasic). */
+/**
+ * MethodHandle.invokeBasic as a lambda form calls it: runs the handle's form, the handle first (Doppio
+ * src/opcodes.ts invokebasic). No caller test: the form is the class library's own (an entry from bytecode is
+ * calledInvokeBasic's).
+ */
 function invokeBasic(ctx: NativeContext, handle: JObject | null, args: readonly JValue[]): NativeResult {
-  const outside = internalsCaller(ctx, 'invokeBasic');
-  if (outside !== null) return outside;
   if (handle === null) return npe(ctx.jvm);
   // a LambdaForm's own argument may be any slot the call site typed as it chose: a MethodHandle, or VerifyError
   if (!objectOf(ctx.jvm, handle, MH)) return forged(ctx.jvm, handle, 'invokeBasic given as its handle');
   return interpret(ctx, get(ctx.jvm, handle, MH, 'form', `L${LF};`) as JObject, [handle, ...args]);
 }
 
-/** MethodHandle.linkTo*: the trailing MemberName names the target (Doppio src/opcodes.ts linktospecial, linktovirtual). */
+/**
+ * MethodHandle.linkTo* as a lambda form calls it: the trailing MemberName names the target (Doppio src/opcodes.ts
+ * linktospecial, linktovirtual). No caller test, as invokeBasic.
+ */
 function linkTo(ctx: NativeContext, refKind: number, args: readonly JValue[]): NativeResult {
-  const outside = internalsCaller(ctx, 'linkTo*');
-  if (outside !== null) return outside;
   const mn = args[args.length - 1] as JObject | null;
   if (mn === null) return npe(ctx.jvm);
   // the trailing argument is a reference by position, not by the call site's descriptor: a MemberName, or VerifyError
@@ -432,6 +438,16 @@ function linkTo(ctx: NativeContext, refKind: number, args: readonly JValue[]): N
   const target = nativeData(mn);
   if (!(target instanceof MethodTarget)) return internalError(ctx.jvm, 'linkTo* with an unresolved MemberName');
   return callMember(ctx, refKind, target, args.slice(0, -1));
+}
+
+/** MethodHandle.invokeBasic called from bytecode: the caller test (internalsCaller), then invokeBasic. */
+function calledInvokeBasic(ctx: NativeContext, handle: JObject | null, args: readonly JValue[]): NativeResult {
+  return internalsCaller(ctx, 'invokeBasic') ?? invokeBasic(ctx, handle, args);
+}
+
+/** MethodHandle.linkTo* called from bytecode: the caller test (internalsCaller), then linkTo. */
+function calledLinkTo(ctx: NativeContext, refKind: number, args: readonly JValue[]): NativeResult {
+  return internalsCaller(ctx, 'linkTo*') ?? linkTo(ctx, refKind, args);
 }
 
 /** Calls what a linker MemberName (from linkCallSite or linkMethod) stands for. */
@@ -687,10 +703,10 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
   const { ret } = parseMethodDescriptor(desc);
   const cls = generic.cls;
   if (name === 'invokeBasic') {
-    return syntheticMethod(cls, name, desc, false, (ctx, handle, ...args) => typed(ret, invokeBasic(ctx, handle as JObject | null, args)), caller.loader);
+    return syntheticMethod(cls, name, desc, false, (ctx, handle, ...args) => typed(ret, calledInvokeBasic(ctx, handle as JObject | null, args)), caller.loader);
   }
   const link = LINKERS[name];
-  if (link !== undefined) return syntheticMethod(cls, name, desc, true, (ctx, ...args) => typed(ret, linkTo(ctx, link, args)), caller.loader);
+  if (link !== undefined) return syntheticMethod(cls, name, desc, true, (ctx, ...args) => typed(ret, calledLinkTo(ctx, link, args)), caller.loader);
   let linker: JObject | null = null;
   let extra: JObject | null = null;
   const run = (ctx: NativeContext, args: readonly JValue[]): NativeResult =>
@@ -748,8 +764,23 @@ function formDescriptor(jvm: Jvm, form: JObject): string {
   return `(${Array.from({ length: arity }, (_, i) => char(refAt(names, i) as JObject)).join('')})${result < 0 ? 'V' : char(refAt(names, result) as JObject)}`;
 }
 
-/** The lookup classes for which a member of Unsafe resolves (with isLibraryClass): java.lang.invoke's and sun.misc's own. */
-const UNSAFE_LOOKUP = /^(java\/lang\/invoke|sun\/misc)\/[^/]+(\/\d+)?$/;
+/**
+ * The test of a member of Unsafe given a MemberName (docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md,
+ * 7.7): a lambda form's calls pass Unsafe's caller test (Invoke.library), so a handle's member is tested here, when
+ * it becomes the MemberName's target. Null when `defc` is not Unsafe, under `off`, or when the class library asked:
+ * by resolve (`resolved`) with no lookup class, called by a class of the library (MemberName.Factory, which a Lookup
+ * calls with none only when it is the library's trusted one), or by init or getMembers with no class outside the
+ * library on the thread's stack. A lookup class is never trusted: a disc chooses it (Lookup.in moves a disc's lookup
+ * to Unsafe itself). Else the refusal (`unsafe-member`), counted under `count`, and the IllegalAccessError under `on`.
+ */
+function unsafeMember(ctx: NativeContext, defc: JClass, lookup: JValue, resolved: boolean): ThrowResult | null {
+  const jvm = ctx.jvm;
+  if (defc.name !== 'sun/misc/Unsafe' || !defc.fromBootJars || jvm.verify === 'off') return null;
+  const from =
+    lookup !== null ? mirroredClass(lookup) : resolved ? foreignCaller(jvm, ctx.thread, ctx.method) : foreignOnStack(ctx.thread);
+  if (from === null || !refused(jvm, 'access', 'unsafe-member', from)) return null;
+  return jvm.throwNew('java/lang/IllegalAccessError', `a member of sun.misc.Unsafe given to ${externalName(from.name)}`);
+}
 
 /**
  * Resolves a MemberName's method or field (MethodHandleNatives.resolve's contract), written from the JVM
@@ -763,16 +794,9 @@ function resolve(ctx: NativeContext, self: JValue, lookup: JValue): NativeResult
   const type = get(jvm, mn, MN, 'type', 'Ljava/lang/Object;') as JObject | null;
   if (clazz === null || nameObj === null || type === null) return jvm.throwNew('java/lang/IllegalArgumentException', 'nothing to resolve');
   const defc = mirroredClass(clazz);
-  // a handle reaches a native through a lambda form, whose frame passes Unsafe's caller test: the test is made here,
-  // where the handle's member is resolved for its lookup class. No lookup class at all is the class library's own
-  // resolution (MemberName.Factory, package-private in java.lang.invoke, which a Lookup never calls with none): the
-  // library resolves Unsafe's accessors so for its field handles
-  if (lookup !== null && defc.name === 'sun/misc/Unsafe' && defc.fromBootJars && jvm.verify !== 'off') {
-    const from = mirroredClass(lookup);
-    if (!(isLibraryClass(from) && UNSAFE_LOOKUP.test(from.name)) && refused(jvm, 'access', 'unsafe-member', from)) {
-      return jvm.throwNew('java/lang/IllegalAccessError', `a member of sun.misc.Unsafe resolved for ${externalName(from.name)}`);
-    }
-  }
+  // the class library resolves Unsafe's accessors with no lookup class for its field handles
+  const refusal = unsafeMember(ctx, defc, lookup, true);
+  if (refusal !== null) return refusal;
   const name = jsStr(jvm, nameObj);
   const desc = typeDescriptor(jvm, type);
   const flags = mnFlags(jvm, mn);
@@ -812,6 +836,15 @@ function init(ctx: NativeContext, self: JValue, ref: JValue): NativeResult {
   const mn = self as JObject;
   const r = ref as JObject | null;
   if (r === null) return npe(jvm);
+  const kind = classOf(r).name;
+  const member =
+    kind === 'java/lang/reflect/Field'
+      ? (fieldOf(jvm, r)?.cls ?? null)
+      : kind === 'java/lang/reflect/Method' || kind === 'java/lang/reflect/Constructor'
+        ? methodOf(jvm, r).cls
+        : null;
+  const refusal = member === null ? null : unsafeMember(ctx, member, null, false);
+  if (refusal !== null) return refusal;
   switch (classOf(r).name) {
     case 'java/lang/reflect/Method': {
       const m = methodOf(jvm, r);
@@ -836,6 +869,8 @@ function init(ctx: NativeContext, self: JValue, ref: JValue): NativeResult {
 function getMembers(ctx: NativeContext, defc: JValue, matchName: JValue, matchSig: JValue, matchFlags: JValue, _caller: JValue, skip: JValue, results: JValue): NativeResult {
   const jvm = ctx.jvm;
   const c = mirroredClass(defc);
+  const refusal = unsafeMember(ctx, c, null, false);
+  if (refusal !== null) return refusal;
   const name = matchName === null ? null : jsStr(jvm, matchName);
   const sig = matchSig === null ? null : jsStr(jvm, matchSig);
   const flags = matchFlags as number;

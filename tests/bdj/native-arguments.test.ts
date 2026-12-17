@@ -33,7 +33,7 @@ import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
   EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NATIVE_AREA, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
-  THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT,
+  THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
 import { createNativeThread, nativeRecord, pushNativeFrame, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
@@ -475,14 +475,23 @@ describe('a thread record whose values area a forged store has rewritten', () =>
     expect(await run(ARGS, c.name, c.desc, [5n, 0])).toBe('returned undefined');
     const m = cls.methods.get(c.name + c.desc)! as JMethod;
     let id = 9_200_000;
-    // misaligned, inside the header, past the top, reaching past the top, longer than any thread's, near 4 GiB
-    const forgeries: readonly ((values: number, limit: number) => [number, number])[] = [
+    // a live object of another class: an int[] of 64 elements, whose payload would hold 32 slots
+    const ints = kept.keep(allocate(jvm.loader.arrayOf(jvm.loader.primitive('I')).classId, 64, false));
+    // misaligned, inside the header, past the top, reaching past the top, longer than any thread's, near 4 GiB; then
+    // aligned and inside the objects but no table of values: another live object's payload, the middle of the
+    // thread's own values table, the thread's record, its frames' table, and its own table with a limit past its length
+    const forgeries: readonly ((values: number, limit: number, rec: number) => [number, number])[] = [
       (v, l) => [v + 4, l],
       () => [HEAP_RESULT, 8],
       () => [(top() + 8) & ~7, 8],
       (v) => [v, (top() - v) / 8 + 1],
       (v) => [v, THREAD_MAX_SLOTS + 1],
       (_v, l) => [0xffffff00, l],
+      () => [ints + TABLE_PAYLOAD, 4],
+      (v, l) => [v + 8, l - 1],
+      (_v, _l, rec) => [rec, 2],
+      (_v, _l, rec) => [U32[(rec + THREAD_FRAMES) >>> 2]!, 2],
+      (v) => [v, (U32[(v - TABLE_PAYLOAD + OBJECT_LENGTH) >>> 2]! * 4) / 8 + 1],
     ];
     for (const [k, forge] of forgeries.entries()) {
       const t = new JThread(id++, null);
@@ -495,7 +504,7 @@ describe('a thread record whose values area a forged store has rewritten', () =>
         U32[(rec + THREAD_ENTRY_DEPTH) >>> 2] = 1;
         const values = U32[(rec + THREAD_VALUES) >>> 2]!;
         const limit = U32[(rec + THREAD_VALUES_LIMIT) >>> 2]!;
-        const [fv, fl] = forge(values, limit);
+        const [fv, fl] = forge(values, limit, rec);
         U32[(rec + THREAD_VALUES) >>> 2] = fv;
         U32[(rec + THREAD_VALUES_LIMIT) >>> 2] = fl;
         const objects: [number, number][] = [[first(), rec], [rec + THREAD_BUDGET + 4, top()]];

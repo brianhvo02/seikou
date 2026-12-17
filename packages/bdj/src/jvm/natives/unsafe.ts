@@ -419,15 +419,16 @@ type UnsafeNative = (ctx: NativeContext, ...a: JValue[]) => NativeResult;
  * Each of `natives` behind the caller test (docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md, 7.7):
  * Unsafe reaches memory with no test of class, so a caller that is not the class library's (boundary.ts
  * foreignCaller: reflection passed over) is a refusal of kind `access`, IllegalAccessError when the JVM verifies, and
- * counted only under `count`. Under `off` no test is made.
+ * counted only under `count`. Under `off` no test is made, nor for a lambda form's call (NativeContext.library),
+ * whose member of Unsafe was tested when it was resolved (invoke.ts unsafeMember).
  */
 function callerTested(natives: Record<string, UnsafeNative>): Record<string, UnsafeNative> {
   const out: Record<string, UnsafeNative> = {};
   for (const [key, fn] of Object.entries(natives)) {
     out[key] = (ctx, a0, a1, a2, a3, a4, a5, a6) => {
       const jvm = ctx.jvm;
-      if (jvm.verify !== 'off') {
-        const caller = foreignCaller(jvm, ctx.thread);
+      if (jvm.verify !== 'off' && ctx.library !== true) {
+        const caller = foreignCaller(jvm, ctx.thread, ctx.method);
         if (caller !== null && refusedBy(jvm, 'access', 'unsafe-caller', caller)) {
           return jvm.throwNew('java/lang/IllegalAccessError', `Unsafe called from ${externalName(caller.name)}, a class outside the class library`);
         }

@@ -738,7 +738,7 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
         }
         // the continuation may keep what the native gives it across a later suspension: the thread holds it
         const onThrow = inv.onThrow;
-        const done = unlocking(jvm, t, lock, runNative(jvm, t, m, inv.args, true));
+        const done = unlocking(jvm, t, lock, runNative(jvm, t, m, inv.args, true, inv.library));
         if (typeof done !== 'object' || done === null) {
           hold(t, done);
           r = inv.then(done);
@@ -1947,9 +1947,10 @@ function unlocking(jvm: Jvm, t: JThread, lock: JObject | null, r: NativeResult):
 /**
  * Runs native `m` with `args`, its marker frame (already pushed) on top while it runs and popped after, in a scope of
  * the thread's: what it allocates (and its arguments, with `holdArgs`) is held until its result is final, as the
- * TypeScript interpreter's callNative holds it.
+ * TypeScript interpreter's callNative holds it. `library` is an Invoke's (Invoke.library), given the native as
+ * NativeContext.library.
  */
-function runNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], holdArgs: boolean): NativeResult {
+function runNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], holdArgs: boolean, library = false): NativeResult {
   const n = t.native!;
   const depth = n.depth();
   const held = t.held;
@@ -1959,7 +1960,7 @@ function runNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], ho
   let r: NativeResult;
   try {
     const fn = nativeOf(jvm, m);
-    r = fn ? fn({ jvm, thread: t, method: m }, ...args) : jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
+    r = fn ? fn(library ? { jvm, thread: t, method: m, library } : { jvm, thread: t, method: m }, ...args) : jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
   } catch (e) {
     if (e instanceof JavaThrowable) r = new ThrowResult(e.obj);
     else {

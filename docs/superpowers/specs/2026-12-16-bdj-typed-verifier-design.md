@@ -404,8 +404,9 @@ As built (`jvm/boundary.ts`; `tests/bdj/verify-boundary.test.ts` drives each cas
 - **An `Invoke`'s arguments.** Every `Invoke`, whoever made it, has its receiver (an instance method's, not
   `Object`'s or an interface's) and each reference argument tested against the method's parameter classes before the
   frame is made, reason `wrong-argument`: in `complete()` and in the driver's `completeNative`, beside the tests of
-  null and of a reference's validity the driver already made. Bytecode's own invoke instructions are not tested
-  again: the verifier proved them.
+  null and of a reference's validity the driver already made. A value that is no reference at all (not a number,
+  such as a long's `bigint`) where a reference is declared is refused the same way. Bytecode's own invoke
+  instructions are not tested again: the verifier proved them.
 - **Reflection** keeps its argument and receiver tests, which were already made against the parameter types with
   `IllegalArgumentException`.
 
@@ -710,10 +711,13 @@ is, and the hooks' guards.
     component type unless the source's is a subclass of it, as before.
   - `sun/reflect/ConstantPool` (14): **found open by the audit**. Java code may make a `ConstantPool` of its own
     (its constructor is public) whose pool is null or any object, and the natives read through it as a `Class`: with
-    a null pool the virtual machine failed with a fatal error. Now the pool must be a `Class` mirror (`poolClass`),
-    else `VerifyError` under `on`, counted under `count` (reason `wrong-argument`); under `count` and `off` the read
-    goes ahead as before, fatal error included, by the owner's rule that those modes do not change. Whether a disc
-    can name `sun.reflect.ConstantPool` under libbluray's security manager was not measured.
+    a null pool the virtual machine failed with a fatal error. Now, by the owner's ruling, it throws in every mode
+    and never reads through the pool (`poolClass`): a null pool is `NullPointerException`, as a null dereference is
+    in Java, and nothing is counted (HotSpot's own native dereferences the pool unchecked, so there is no answer of its
+    to copy); any other object that is no `Class` mirror (reached only through `Unsafe` or `setAccessible`, since
+    reflection filters the field out) is a refusal, `VerifyError` under `on` and `IllegalArgumentException` under
+    `count` and `off`, counted under `count` (reason `wrong-argument`). Whether a disc can name
+    `sun.reflect.ConstantPool` under libbluray's security manager was not measured.
   - `NativeMethodAccessorImpl.invoke0`: reflection's receiver and argument tests.
   - `MethodHandleNatives.init`: dispatches on the object's class (`Method`, `Constructor`, `Field`, else
     `InternalError`).
@@ -733,19 +737,37 @@ is, and the hooks' guards.
   compare-and-swap only when the value is null or assignable to the array's component (`bdj_is_assignable`); anything
   else is left to the TypeScript native, which makes the tests above. `native-check.c` runs a stranger's call and a
   value of another class through each and requires the call to be left alone.
-- *The C loop's values area* (gap 8): `bdj_run` gives its bad-thread exit (the exit of a run at depth 0) when the
-  thread record's values offset is not 8-aligned, its limit is above `THREAD_MAX_SLOTS`, or the area does not lie
-  within the block between the mark bitmap and `HEAP_TOP`, before it reads a value; `native-check.c` and
-  `tests/bdj/native-arguments.test.ts` forge six records each and require the block unchanged.
+- *The C loop's values area* (gap 8): `bdj_run` gives its bad-thread exit (the exit of a run at depth 0), before it
+  reads a value, unless the thread record's values area is the payload of a live table object (its start bit set,
+  its class `HEAP_TABLE_CLASS`, `TABLE_PAYLOAD` bytes before the area) whose length word covers `THREAD_VALUES_LIMIT`
+  slots below `HEAP_TOP`, the limit is at most `THREAD_MAX_SLOTS`, and the object is neither the thread's record nor
+  its frames' table. Which thread's table it is the record cannot say (a table names no owner): a forged record
+  naming another live table long enough still runs, over that table's words, as a forged store may write any table.
+  `native-check.c` and `tests/bdj/native-arguments.test.ts` forge eleven records each (misaligned, in the header, past
+  the top, too long, near 4 GiB, another live object's payload, the middle of the thread's table, its record, its
+  frames, one slot past its table) and require the block unchanged.
 - *The caller tests.* `isLibraryClass` is: from the boot jars; or an anonymous class whose host is; or, beyond what
   the list above says, a class the class library spins into the bootstrap loader with no host under a name only it
   gives (`BoundMethodHandle$Species_*`, `bootGeneratedName`), whose code calls `invokeBasic`. Defining either of the
   last two takes `Unsafe`, whose natives refuse every other caller. A refused caller gets `IllegalAccessError` (reasons
-  `unsafe-caller`, `handle-internals-caller`). `MethodHandleNatives.resolve` refuses a member of `Unsafe` (reason
-  `unsafe-member`, `IllegalAccessException` through `Lookup`) unless its lookup class is null or is a library class in
-  `java.lang.invoke` or `sun.misc`: the class library resolves the members its lambda forms call with no lookup class
-  (the conformance suite's method-handle programs, `Lambdas` and `Concurrent` included, give HotSpot's output under
-  `on`).
+  `unsafe-caller`, `handle-internals-caller`). The caller is found below the native's own marker frame; reflection's
+  frames are passed over only when their class is the library's or reflection's generated accessor, so a disc's
+  class extending `MethodAccessorImpl` is the caller (counted under `count`, as `on` refuses the class at link).
+  `invokeBasic` and `linkTo*` are tested where bytecode calls them; resolution already refuses them to every class
+  but the library's in `java.lang.invoke`, in every mode, so a disc meets that refusal first.
+- *A lambda form's calls are the class library's.* Lambda forms run in TypeScript, with no frames of their own, so
+  the frame below a native a form reaches is the disc's that called the handle. The calls a form makes for a member
+  already resolved (`callMember`, and its own `invokeBasic` and `linkTo*`) are marked the library's (`Invoke.library`,
+  `NativeContext.library`) and pass the caller tests: a disc's own handles (`findVirtual(String, "length")` called
+  exactly or with `invokeWithArguments`, `findStaticGetter`, `findStaticSetter`) give their values in every mode with
+  nothing counted, as HotSpot does. The barrier for `Unsafe` is where a handle's member becomes a `MemberName`'s
+  target: `resolve` gives a member of `Unsafe` only with no lookup class, when a class of the library called it
+  (`MemberName.Factory`; a `Lookup` passes none only when it is the library's trusted one), and `init` (from a
+  reflective `Method`, `Constructor` or `Field`, `Lookup.unreflect`) and `getMembers` only with no class outside the
+  library on the stack. A lookup class is never trusted, since a disc chooses it: `Lookup.in` moves a disc's lookup to
+  `sun.misc.Unsafe` or any other public class of `sun.misc` (keeping only public access), so a rule that trusted
+  `sun.misc` lookup classes let a disc's `findVirtual(Unsafe, "getInt")` resolve. Each refusal is `unsafe-member`
+  (`IllegalAccessException` through `Lookup`, `IllegalAccessError` from `unreflect`).
 - *Constants a verifier never sees resolved*: a method handle constant (`ldc` of a `MethodHandle`) and a bootstrap
   method's `Class` argument now resolve their class, field or method as `ldc` of a class and the invoke instructions
   do, with the access checks and the loading constraints recorded (7.5, 7.6); under `off` nothing changes.

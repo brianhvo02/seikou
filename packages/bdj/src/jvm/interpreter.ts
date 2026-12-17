@@ -75,6 +75,11 @@ export class Invoke {
     readonly then: (ret: JValue | undefined) => NativeResult,
     /** Receives an exception the call throws; without it the exception propagates. */
     readonly onThrow?: (thrown: JObject) => NativeResult,
+    /**
+     * The call is the class library's own whoever's frame is below it: a lambda form's, made for a method handle
+     * whose member was resolved (and so tested) already. A native it reaches sees NativeContext.library.
+     */
+    readonly library = false,
   ) {}
 }
 
@@ -135,6 +140,7 @@ export function andThen(
       r.args,
       (ret) => andThen(r.then(ret), k, onThrow),
       (e) => (r.onThrow ? andThen(r.onThrow(e), k, onThrow) : onThrow ? onThrow(e) : new ThrowResult(e)),
+      r.library,
     );
   }
   if (r instanceof ThrowResult) return onThrow ? onThrow(r.exception) : r;
@@ -254,7 +260,7 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
         if (STRESS) checkArgs(m, inv.args);
         // the continuation may keep what the native gives it across a later suspension: the thread holds it
         const onThrow = inv.onThrow;
-        const done = unlocking(jvm, t, lock, callNative(jvm, t, m, inv.args, true));
+        const done = unlocking(jvm, t, lock, callNative(jvm, t, m, inv.args, true, inv.library));
         if (typeof done !== 'object' || done === null) {
           hold(t, done);
           r = inv.then(done);
@@ -399,8 +405,9 @@ function unlocking(jvm: Jvm, t: JThread, lock: JObject | null, r: NativeResult):
 /**
  * Runs a native with a marker frame on the thread while it runs synchronously, so stack walks (exceptions it
  * throws, getCallerClass) see it as HotSpot's native frame; the marker is gone before its result is applied.
+ * `library` is an Invoke's (Invoke.library), given the native as NativeContext.library.
  */
-function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], holdArgs = false): NativeResult {
+function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], holdArgs = false, library = false): NativeResult {
   const top = freeBase(t);
   t.frames.push(new JFrame(m, top, top, top));
   // the native's scope: what it allocates (and, called from a continuation, its arguments) is held until its final
@@ -412,7 +419,7 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
   let r: NativeResult;
   try {
     const fn = nativeOf(jvm, m);
-    r = fn ? fn({ jvm, thread: t, method: m }, ...args) : jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
+    r = fn ? fn(library ? { jvm, thread: t, method: m, library } : { jvm, thread: t, method: m }, ...args) : jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
   } catch (e) {
     if (e instanceof JavaThrowable) r = new ThrowResult(e.obj);
     else {
