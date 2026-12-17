@@ -326,9 +326,19 @@ completed against the code:
 - Also beyond the list, two ways the interpreters took that bypassed what verification proves: the TypeScript
   interpreter's `ret` and wide `ret` now jump only to one of the method's ret targets (the verifier's, or the
   structural check's when nothing verified the method), else `VerifyError`; and the handler search's match by name
-  for a catch type its loader has not loaded, under `count` and `on`, passes the entry over instead (the method's
-  verification resolved every catch type before it ran, so such an entry is one whose class could not be loaded).
-  Under `off` the match by name stays, so that nothing changes there.
+  for a catch type its loader has not loaded passes the entry over under `on` only. Under `on` no method runs
+  before its verification has resolved each of its catch types: one that cannot be loaded is NoClassDefFoundError at
+  the call, as HotSpot answers (corpus cases `missing-catch-type`, `missing-catch-type-nothing-thrown` and
+  `missing-catch-type-then-caught`: the method never runs, even when nothing is thrown or a later handler would
+  catch), so a by-name entry is not met there. Under `off` and `count` the match by name stays: under `count` a
+  method whose verification could not load a class (a catch type, or one the flow needed) runs exactly as under
+  `off`, counted once as a `verify` refusal of reason `missing-class`, and its later handlers still catch.
+- Reflection's accessors (`JClass.reflectionAccessor`) are trusted, not verified, but their catch types are
+  resolved before they first run under `count` and `on`, so that their handlers are found by class (a serialization
+  constructor's accessor wraps what the constructor throws in InvocationTargetException, as under `off`).
+- A Java class loader's answer to `loadClass(name)` is a class of that name or none: any other class (a primitive
+  class included) is NoClassDefFoundError for the name (§5.3.2: the loader must return a class of the name asked;
+  checked in `Loader.loadVia`), so the verifier never meets a name it loaded and still lacks.
 - `codeFor` runs the structural check for no class of the boot jars (their code was verified when the library was
   built), except a test's stand-in for one (`Loader.defineLibraryClass`, `JClass.libraryStandIn`), whose code no
   build verified; a method the verifier accepted takes its ret targets from the verdict and is not checked again.

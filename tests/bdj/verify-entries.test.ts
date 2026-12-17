@@ -451,3 +451,119 @@ async function twoLoaders(mode: 'typescript' | 'loop', check: (r: TwoLoaders) =>
 function describeClass(_jvm: Jvm, e: JObject): string {
   return externalName(classOf(e).name);
 }
+
+const NOP = 0x00, ICONST_2 = 0x05, ICONST_3 = 0x06, INVOKEVIRTUAL_ = 0xb6, ANEWARRAY_ = 0xbd, ATHROW_ = 0xbf;
+
+/** x/K.a: a handler for x/Missing (no loader has it) over a nop; answers 1. x/K.b: the same handler, then one for IllegalStateException, over code that throws one; answers 3. */
+const MISSING_CATCH = assembleClass('x/K', [
+  method('a', '()I', [{ l: 's' }, NOP, { l: 'e' }, ICONST_1, IRETURN, { l: 'h' }, POP, ICONST_2, IRETURN], [['s', 'e', 'h', 'x/Missing']]),
+  method('b', '()I', [
+    { l: 's' }, NEW, cls('java/lang/IllegalStateException'), DUP, INVOKESPECIAL, m('java/lang/IllegalStateException', '<init>', '()V'), ATHROW_, { l: 'e' },
+    { l: 'h' }, POP, ICONST_2, IRETURN, { l: 'h2' }, POP, ICONST_3, IRETURN,
+  ], [['s', 'e', 'h', 'x/Missing'], ['s', 'e', 'h2', 'java/lang/IllegalStateException']]),
+  // the flow needs x/Missing (a merge of String with it), which the loader cannot give: answers 1
+  method('c', '()I', [ICONST_1, { j: IFEQ, to: 'n' }, LDC_W, c(['string', 's']), { j: GOTO, to: 'j' }, { l: 'n' }, ACONST_NULL, CHECKCAST, cls('x/Missing'), { l: 'j' }, POP, ICONST_1, IRETURN]),
+]);
+
+/**
+ * x/Go.go: a serialization constructor of x/Sub (ReflectionFactory.newConstructorForSerialization) whose superclass
+ * x/Thrower's constructor throws IllegalStateException; answers 1 when Constructor.newInstance wraps it in
+ * InvocationTargetException (the accessor's own handler), 2 when it escapes as it is.
+ */
+const ACCESSOR_FILES = ((): Uint8Array[] => {
+  const thrower = assembleClass('x/Thrower', [{ name: '<init>', desc: '()V', access: 1, maxStack: 4, maxLocals: 1, code: [ALOAD_0, INVOKESPECIAL, m('java/lang/Object', '<init>', '()V'), NEW, cls('java/lang/IllegalStateException'), DUP, INVOKESPECIAL, m('java/lang/IllegalStateException', '<init>', '()V'), ATHROW_] }]);
+  const sub = assembleClass('x/Sub', [init('x/Thrower')], [], 'x/Thrower');
+  const go = assembleClass('x/Go', [method('go', '()I', [
+    { l: 's' },
+    INVOKESTATIC, m('sun/reflect/ReflectionFactory', 'getReflectionFactory', '()Lsun/reflect/ReflectionFactory;'),
+    LDC_W, cls('x/Sub'), LDC_W, cls('x/Thrower'), ICONST_0, ANEWARRAY_, cls('java/lang/Class'),
+    INVOKEVIRTUAL_, m('java/lang/Class', 'getDeclaredConstructor', '([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;'),
+    INVOKEVIRTUAL_, m('sun/reflect/ReflectionFactory', 'newConstructorForSerialization', '(Ljava/lang/Class;Ljava/lang/reflect/Constructor;)Ljava/lang/reflect/Constructor;'),
+    ICONST_0, ANEWARRAY_, cls('java/lang/Object'),
+    INVOKEVIRTUAL_, m('java/lang/reflect/Constructor', 'newInstance', '([Ljava/lang/Object;)Ljava/lang/Object;'), POP,
+    { l: 'e' }, ICONST_0, IRETURN, { l: 'h1' }, POP, ICONST_1, IRETURN, { l: 'h2' }, POP, ICONST_2, IRETURN,
+  ], [['s', 'e', 'h1', 'java/lang/reflect/InvocationTargetException'], ['s', 'e', 'h2', 'java/lang/IllegalStateException']])]);
+  return [thrower, sub, go];
+})();
+
+/**
+ * Defines x/V (a handler for x/Fake over a nop; answers 1) in a class loader of its own, zz/Prim, that answers int's
+ * Class for the name x.Fake and asks the bootstrap loader for any other; then calls x/V.go.
+ */
+async function primitiveAnswer(mode: 'typescript' | 'loop', verify: VerifyMode): Promise<{ outcome: string; refusals: Map<string, number> }> {
+  const CL = 'java/lang/ClassLoader';
+  const prim = assembleClass('zz/Prim', [
+    { name: '<init>', desc: '()V', access: 1, code: [ALOAD_0, ACONST_NULL, INVOKESPECIAL, m(CL, '<init>', `(L${CL};)V`), RETURN] },
+    method('loadClass', '(Ljava/lang/String;)Ljava/lang/Class;', [
+      0x2b, LDC_W, c(['string', 'x.Fake']), INVOKEVIRTUAL_, m('java/lang/String', 'equals', '(Ljava/lang/Object;)Z'), { j: IFEQ, to: 'other' },
+      GETSTATIC, f('java/lang/Integer', 'TYPE', 'Ljava/lang/Class;'), ARETURN,
+      { l: 'other' }, ALOAD_0, 0x2b, INVOKESPECIAL, m(CL, 'loadClass', '(Ljava/lang/String;)Ljava/lang/Class;'), ARETURN,
+    ], [], 0x0001),
+  ], [], CL);
+  const v = assembleClass('x/V', [method('go', '()I', [{ l: 's' }, NOP, { l: 'e' }, ICONST_1, IRETURN, { l: 'h' }, POP, ICONST_2, IRETURN], [['s', 'e', 'h', 'x/Fake']])]);
+  const jvm = jvmInMode(mode, {
+    bootJars: [...LIBRARY, (await import('../helpers/jvm-asm')).storedZip([['zz/Prim.class', prim]])],
+    nowMs: () => Date.now(),
+    setTimer: (ms, fn) => {
+      const id = setTimeout(fn, ms);
+      return () => clearTimeout(id);
+    },
+    stdout: () => {},
+    stderr: () => {},
+    heapBytes: { initial: 32 << 20, max: 96 << 20 },
+    verify,
+  });
+  try {
+    await jvm.boot();
+    const outcome = await runOnThread(jvm, (t) => {
+      const d = jvm.bootClass('zz/Prim');
+      const l = jvm.heap.newObject(d);
+      return new Invoke(d.methods.get('<init>()V')!, [l], () =>
+        andThen(
+          javaErrors(() => {
+            jvm.loader.define('x/V', v, l, null);
+            return undefined;
+          }),
+          () => callWithDefaults(jvm, t, jvm.loader.findLoaded(l, 'x/V')!, 'go'),
+        ),
+      );
+    });
+    return { outcome, refusals: new Map(jvm.verifyStats().byReason) };
+  } finally {
+    jvm.dispose();
+  }
+}
+
+for (const mode of ['typescript', 'loop'] as const) {
+  describe(`what verification cannot load, and handlers, under count as under off (${mode})`, () => {
+    const expectations: Record<string, { off: string; count: string; on: string }> = {
+      a: { off: 'ok 1', count: 'ok 1', on: 'java.lang.NoClassDefFoundError' },
+      b: { off: 'ok 3', count: 'ok 3', on: 'java.lang.NoClassDefFoundError' },
+      c: { off: 'ok 1', count: 'ok 1', on: 'java.lang.NoClassDefFoundError' },
+    };
+    for (const [entry, want] of Object.entries(expectations)) {
+      for (const verify of ['off', 'count', 'on'] as const) {
+        it(`x/K.${entry} under ${verify}: ${want[verify]}`, async () => {
+          await scenario(mode, verify, [MISSING_CATCH], 'x/K', (r) => {
+            expect(r.outcome).toBe(want[verify]);
+            // under count, the class verification could not load is counted, once, and nothing else
+            if (verify === 'count') expect([...r.jvm.verifyStats().byReason]).toEqual([['verify:missing-class', 1]]);
+            if (verify === 'on') expect(r.refused).toBe(0);
+          }, entry);
+        }, 60_000);
+      }
+    }
+
+    for (const verify of ['off', 'count', 'on'] as const) {
+      it(`a serialization constructor's accessor wraps what the constructor throws, under ${verify}`, async () => {
+        await scenario(mode, verify, ACCESSOR_FILES, 'x/Go', (r) => expect(r.outcome).toBe('ok 1'));
+      }, 60_000);
+
+      it(`a class loader that answers a primitive class for a name is a Java error, never a fault, under ${verify}`, async () => {
+        const { outcome, refusals } = await primitiveAnswer(mode, verify);
+        expect(outcome).toBe(verify === 'on' ? 'java.lang.NoClassDefFoundError' : 'ok 1');
+        if (verify === 'count') expect([...refusals]).toEqual([['verify:missing-class', 1]]);
+      }, 60_000);
+    }
+  });
+}

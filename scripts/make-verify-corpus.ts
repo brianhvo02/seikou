@@ -1071,6 +1071,9 @@ function cases(): CaseSpec[] {
     one('missing-class-merge', 'missing', 49, '()V', [ICONST_0, J(IFEQ, 'skip'), ...fork([ACONST_NULL, CHECKCAST, C(['class', MISSING])], str('b'), [INVOKEVIRTUAL, hashCode, POP]), L('skip'), RETURN]),
     { ...one('missing-superclass', 'missing', 45, '()V', [RETURN]), superName: MISSING },
     one('missing-catch-type', 'missing', 47, '()V', [L('s'), ...throwing, L('e'), RETURN, L('h'), POP, RETURN], { handlers: [['s', 'e', 'h', MISSING]] }),
+    // a catch type that cannot be loaded over code that throws nothing, and before a handler that does catch
+    one('missing-catch-type-nothing-thrown', 'missing', 49, '()V', [L('s'), 0x00, L('e'), RETURN, L('h'), POP, RETURN], { handlers: [['s', 'e', 'h', MISSING]] }),
+    one('missing-catch-type-then-caught', 'missing', 49, '()V', [L('s'), ...throwing, L('e'), RETURN, L('h'), POP, RETURN, L('h2'), POP, RETURN], { handlers: [['s', 'e', 'h', MISSING], ['s', 'e', 'h2', 'java/lang/ArithmeticException']] }),
   );
 
   // -- valid methods: each must be accepted --

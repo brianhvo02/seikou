@@ -134,9 +134,9 @@ export interface JMethod {
   /**
    * What verification (verify/verified.ts) decided, once it has: true for a method it accepted, or one it need not
    * verify (the JVM verifies nothing, the class library's own code, a method without code); else the reason it
-   * refused. Undefined until then, and after a verification that a class load interrupted or failed.
+   * refused, or `missing-class` under `count` for a method whose verification needed a class its loader cannot give. Undefined until then, and after a verification that a class load interrupted or failed.
    */
-  verdict?: true | VerifyReason | undefined;
+  verdict?: true | VerifyReason | 'missing-class' | undefined;
   /**
    * The ret targets bitmap (the pcs after its jsr and jsr_w; null for none) of a method whose code the bytecode
    * verifier accepted; undefined for any other. Set only by verification: codeFor takes it as the sign of that.
@@ -1005,6 +1005,9 @@ export class Loader {
       (ret) => {
         if (ret === null || ret === undefined) return this.jvm.throwNew('java/lang/NoClassDefFoundError', name);
         const c = nativeData(ret as JObject) as JClass;
+        // the class a loader gives for a name is the class of that name (§5.3.2): any other, a primitive class
+        // included, is no answer, as HotSpot treats it
+        if (c.name !== name) return this.jvm.throwNew('java/lang/NoClassDefFoundError', `${name} (the class loader gave ${externalName(c.name)})`);
         if (this.jvm.verify !== 'off') {
           // a second load of the name by this loader, in flight beside the first (another thread, or a loadClass that
           // loads the name through itself), ended first and was recorded: code resolved since holds its class, so the
@@ -1206,13 +1209,14 @@ export class Loader {
    * The call of `ClassLoader.checkPackageAccess(target, domain)` the JDK expects of the VM when a class a Java class
    * loader defined, with protection domain `domain`, resolves `target` (an array's element class: pass that), on
    * that defining loader, `loader`: under a security manager it applies the JDK's rule for restricted packages (`sun.*`
-   * among them) with the same Java code as on HotSpot; a refusal carries `classHash`, the resolving class's. Null when
+   * among them) with the same Java code as on HotSpot; a refusal carries the hash `classHash` answers, the resolving
+   * class's, asked for only then (a class library class's hash means reading its class file again). Null when
    * no call is due: there is no loader or no domain,
    * `target` is primitive or of that loader and domain, or the check has passed for that domain and class
    * before. An exception it throws is a refusal (Jvm.refuse), thrown on when the JVM verifies; asked only when it
    * verifies anything.
    */
-  packageAccessCheck(loader: JObject | null, domain: JObject | null, classHash: string, target: JClass): NativeResult | null {
+  packageAccessCheck(loader: JObject | null, domain: JObject | null, classHash: () => string, target: JClass): NativeResult | null {
     if (loader === null || domain === null || target.isPrimitive || (target.loader === loader && target.protectionDomain === domain)) return null;
     if (this.packageChecked.get(domain)?.has(target) === true) return null;
     const check = this.loadBoot('java/lang/ClassLoader')?.methods.get('checkPackageAccess(Ljava/lang/Class;Ljava/security/ProtectionDomain;)V');
@@ -1224,7 +1228,7 @@ export class Loader {
       return undefined;
     };
     return new Invoke(check, [loader, this.jvm.mirror(target), domain], passed, (e) =>
-      this.jvm.refuse({ kind: 'access', reason: 'package-access', classHash }) ? new ThrowResult(e) : passed(),
+      this.jvm.refuse({ kind: 'access', reason: 'package-access', classHash: classHash() }) ? new ThrowResult(e) : passed(),
     );
   }
 
@@ -1368,7 +1372,7 @@ export class Loader {
       }
     }
     for (const [s] of supertypes) {
-      const check = this.packageAccessCheck(loader, protectionDomain, hash ?? NO_HASH, s);
+      const check = this.packageAccessCheck(loader, protectionDomain, () => hash ?? NO_HASH, s);
       if (check !== null) throw new LoadPending(check);
     }
   }

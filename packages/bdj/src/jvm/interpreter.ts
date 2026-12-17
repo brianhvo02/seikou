@@ -570,9 +570,9 @@ function findHandler(jvm: Jvm, f: JFrame, exc: JObject): number {
 
 /**
  * The pc of the handler of `m` at `pc` that takes `exc` (§2.10), or -1: the entries in order, a catch class resolved
- * when first needed (an unresolvable one passed over; one its loader has not loaded yet passed over too when the JVM
- * verifies, whose verification resolved them all, and decided by name against the exception's own superclasses when
- * it verifies nothing), and the block's copy of the exception table told of each class resolved.
+ * when first needed (an unresolvable one passed over; one its loader has not loaded yet decided by name against the
+ * exception's own superclasses, except under `on`, where verification resolved them all before the method ran), and
+ * the block's copy of the exception table told of each class resolved.
  */
 export function handlerFor(jvm: Jvm, m: JMethod, pc: number, exc: JObject): number {
   const handlers = m.code!.handlers;
@@ -590,11 +590,11 @@ export function handlerFor(jvm: Jvm, m: JMethod, pc: number, exc: JObject): numb
       // error does; under `off` and `count` a PendingThrow goes on as it always did
       if (e instanceof JavaThrowable || (e instanceof PendingThrow && jvm.verify === 'on')) continue;
       if (!(e instanceof LoadPending)) throw e;
-      // The frame's loader has not loaded the catch type yet. When the JVM verifies, the method's verification
-      // resolved every catch type before it ran, so this one could not be loaded: passed over, as a class that cannot
-      // be resolved is. Only a JVM that verifies nothing decides by name, against the exception's own superclasses,
-      // as it always did.
-      if (jvm.verify !== 'off') continue;
+      // The frame's loader has not loaded the catch type yet. Under `on` no method runs before its verification has
+      // resolved every catch type (one that cannot be loaded stops it at the call), so this is unreachable there and
+      // passes the entry over. Under `off` and `count` it is decided by name, against the exception's own superclasses,
+      // as it always was (under `count` a method whose verification could not load a class runs as under `off`).
+      if (jvm.verify === 'on') continue;
       const name = utf8(m.cls, (cpEntry(m.cls, h.catchType) as { name: number }).name);
       for (let c: JClass | null = CLASSES[U32[exc >>> 2]!]!; c; c = c.superClass) if (c.name === name) return h.handlerPc;
       continue;
@@ -657,7 +657,9 @@ function checkClassReference(jvm: Jvm, cls: JClass, c: JClass): void {
   if (cls.fromBootJars && e.file !== null && !e.fromBootJars && refused(jvm, 'loading-constraint', 'library-names-run-time-class', cls)) {
     throw new PendingThrow('java/lang/NoClassDefFoundError', externalName(e.name));
   }
-  const check = jvm.loader.packageAccessCheck(cls.loader, cls.protectionDomain, classHash(cls), e);
+  // the resolving class's hash only if the check refuses: most resolutions are the class library's own, whose hash
+  // would mean reading its class file again
+  const check = jvm.loader.packageAccessCheck(cls.loader, cls.protectionDomain, () => classHash(cls), e);
   if (check !== null) throw new LoadPending(check);
 }
 

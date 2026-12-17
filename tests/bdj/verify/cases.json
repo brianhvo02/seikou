@@ -461,6 +461,8 @@
   {"id":"missing-class-merge","file":"missing-class-merge.class","major":49,"family":"missing","method":"run"},
   {"id":"missing-superclass","file":"missing-superclass.class","major":45,"family":"missing","method":"run"},
   {"id":"missing-catch-type","file":"missing-catch-type.class","major":47,"family":"missing","method":"run"},
+  {"id":"missing-catch-type-nothing-thrown","file":"missing-catch-type-nothing-thrown.class","major":49,"family":"missing","method":"run"},
+  {"id":"missing-catch-type-then-caught","file":"missing-catch-type-then-caught.class","major":49,"family":"missing","method":"run"},
   {"id":"valid-int-arithmetic","file":"valid-int-arithmetic.class","major":45,"family":"valid","method":"run"},
   {"id":"valid-long-arithmetic","file":"valid-long-arithmetic.class","major":47,"family":"valid","method":"run"},
   {"id":"valid-float-double","file":"valid-float-double.class","major":49,"family":"valid","method":"run"},

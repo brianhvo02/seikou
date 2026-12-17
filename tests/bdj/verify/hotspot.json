@@ -249,6 +249,8 @@
   "merge-stack-two-news-unused": "java.lang.VerifyError",
   "methodref-names-interface": "java.lang.IncompatibleClassChangeError",
   "missing-catch-type": "java.lang.NoClassDefFoundError",
+  "missing-catch-type-nothing-thrown": "java.lang.NoClassDefFoundError",
+  "missing-catch-type-then-caught": "java.lang.NoClassDefFoundError",
   "missing-class-assignability": "java.lang.NoClassDefFoundError",
   "missing-class-merge": "java.lang.NoClassDefFoundError",
   "missing-class-not-run": "accept",

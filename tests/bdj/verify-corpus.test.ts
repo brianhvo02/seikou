@@ -23,6 +23,19 @@ const dir = fileURLToPath(new URL('./verify/', import.meta.url));
 const read = (rel: string): string => readFileSync(dir + rel, 'utf8');
 const VERDICTS = new Set(['accept', 'java.lang.VerifyError', 'java.lang.NoClassDefFoundError', 'java.lang.ClassFormatError', 'java.lang.IllegalAccessError', 'java.lang.IncompatibleClassChangeError', 'java.lang.LinkageError']);
 
+/**
+ * The cases HotSpot answers with a plain LinkageError ("Illegal class file encountered"), and our verdict on each.
+ * Its verifier passed them; a later pass of its own over methods with a jsr did not. Every one is about code no
+ * execution reaches and neither verifier follows: with that code replaced by `return`, HotSpot accepts (measured
+ * over a thousand generated programs). Accepting them is right; the one refused is a jsr as the last instruction
+ * of the code, which the structural check refuses wherever it is.
+ */
+const LATER_PASS: Readonly<Record<string, 'accept' | 'refuse'>> = {
+  'jsr-unreached-major-49': 'refuse',
+  'unreached-handler-falls-into-subroutine': 'accept',
+  'unreached-after-jsr-that-never-returns': 'accept',
+};
+
 describe('the verifier corpus', () => {
   const corpus = verifyCorpus();
 
@@ -103,18 +116,6 @@ describe('the verifier corpus', () => {
      * never listed: it fails the comparison, whatever it is.
      */
     const REFUSED_ON_PURPOSE: Readonly<Record<string, string>> = {};
-    /**
-     * The cases HotSpot answers with a plain LinkageError ("Illegal class file encountered"), and our verdict on each.
-     * Its verifier passed them; a later pass of its own over methods with a jsr did not. Every one is about code no
-     * execution reaches and neither verifier follows: with that code replaced by `return`, HotSpot accepts (measured
-     * over a thousand generated programs). Accepting them is right; the one refused is a jsr as the last instruction
-     * of the code, which the structural check refuses wherever it is.
-     */
-    const LATER_PASS: Readonly<Record<string, 'accept' | 'refuse'>> = {
-      'jsr-unreached-major-49': 'refuse',
-      'unreached-handler-falls-into-subroutine': 'accept',
-      'unreached-after-jsr-that-never-returns': 'accept',
-    };
     /**
      * Cases of the family `class` the verifier answers already: a class or a superclass named as an array type, which
      * it refuses as `structure` because `this` would be an array. HotSpot calls each class file malformed, so they
@@ -383,12 +384,6 @@ describe('the corpus\'s rules of resolution and linking, in a running JVM that v
   }
 });
 
-/** The cases HotSpot answers with a plain LinkageError, and our verdict on each (as LATER_PASS above). */
-const LIVE_LATER_PASS: Readonly<Record<string, 'accept' | 'refuse'>> = {
-  'jsr-unreached-major-49': 'refuse',
-  'unreached-handler-falls-into-subroutine': 'accept',
-  'unreached-after-jsr-that-never-returns': 'accept',
-};
 
 describe('the whole corpus, live: each case\'s class loaded and its method called in a JVM that verifies', () => {
   const lib = fileURLToPath(new URL('../../packages/bdj-classlib/', import.meta.url));
@@ -426,7 +421,7 @@ describe('the whole corpus, live: each case\'s class loaded and its method calle
           counts[ours] = (counts[ours] ?? 0) + 1;
           // HotSpot's plain LinkageError comes from a later pass of its own over code with a jsr, which no execution
           // reaches: judged as the comparison above judges it (accepted, or the one jsr at the code's end refused)
-          const later = LIVE_LATER_PASS[c.id];
+          const later = LATER_PASS[c.id];
           const agree = later !== undefined ? ours === (later === 'accept' ? 'accept' : 'java.lang.VerifyError') : ours === hotspot[c.id];
           if (!agree) disagreements.push(`${c.id}: HotSpot ${hotspot[c.id]}, ours ${ours}`);
         }

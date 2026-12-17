@@ -2017,9 +2017,9 @@ function nativeResult(t: JThread, m: JMethod, r: Exclude<NativeResult, JValue | 
  * EXIT_RESOLVE for entry `index` of the top frame's exception table, whose catch class the unwind needs: resolved as
  * the TypeScript interpreter's handler search resolves it, its id written into the entry (the search then looks at
  * the entry again); a class that cannot be resolved (a Java error) is passed over, the search going on after it; a
- * class its loader has not loaded yet is passed over too when the JVM verifies (the method's verification resolved
- * every catch type before it ran), and decides by name, as the TypeScript interpreter decides, against the
- * exception's own superclasses when it verifies nothing (a match takes the handler here).
+ * class its loader has not loaded yet decides by name, as the TypeScript interpreter decides, against the
+ * exception's own superclasses (a match takes the handler here), except under `on`, where the method's verification
+ * resolved every catch type before it ran.
  */
 function resolveCatch(jvm: Jvm, t: JThread, index: number): void {
   notForged(t);
@@ -2037,9 +2037,9 @@ function resolveCatch(jvm: Jvm, t: JThread, index: number): void {
       return;
     }
     if (!(e instanceof LoadPending)) throw e;
-    // when the JVM verifies, the method's verification resolved every catch type before it ran: this one could not be
-    // loaded, and is passed over as one that cannot be resolved is; only a JVM that verifies nothing decides by name
-    if (jvm.verify !== 'off') {
+    // under `on` the method's verification resolved every catch type before it ran, so this is unreachable there and
+    // passes the entry over; under `off` and `count` it is decided by name, as the TypeScript interpreter decides
+    if (jvm.verify === 'on') {
       U32[(at + THREAD_UNWIND_FROM) >>> 2] = index + 1;
       return;
     }

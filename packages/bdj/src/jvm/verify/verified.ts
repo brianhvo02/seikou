@@ -25,14 +25,22 @@
  * generator defines for the class library (JClass.reflectionAccessor, set only where the library's own
  * DelegatingClassLoader is given a class through Unsafe: a serialization constructor accessor calls a superclass's
  * constructor on an object of another class, which no verifier following 4.10 accepts, and HotSpot does not verify
- * them either).
+ * them either). An accessor's catch types are still resolved before it first runs, as any verified method's are, so
+ * that its handlers are found by class under `count` and `on` alike.
+ *
+ * A class the verification needs and its loader cannot give (the load fails, at once or once the loader's Java code
+ * has run): under `on`, what the load threw, at this call and at the next, which tries again (HotSpot answers
+ * NoClassDefFoundError when it links such a class, catch types included). Under `count`, the method runs exactly as
+ * under `off` from then on, its handlers found by name as there, and the method is counted once as a refusal of
+ * reason `missing-class`.
  */
 
-import { PendingThrow, resolveClass } from '../interpreter';
+import { PendingThrow, andThen, resolveClass } from '../interpreter';
 import type { Jvm } from '../jvm';
-import { LoadPending, classHash, externalName, type JMethod } from '../loader';
+import { LoadPending, classHash, externalName, type JClass, type JMethod } from '../loader';
 import { checkStructure } from '../native/code-check';
 import { tableHandlerResolved } from '../native/tables';
+import { classOf } from '../object';
 import { JavaThrowable } from '../values';
 import { loaderFacts } from './facts';
 import { WORK_BUDGET, verifyCodeCounted, type StructureVerdict } from './flow';
@@ -68,7 +76,8 @@ export const verifiedProfile = {
  * - a class the verifier needs that the loader has not loaded is loaded through it and the verification made again
  *   from its start (a load that has to run Java code throws LoadPending; the caller lets it run and calls again);
  * - a load or a catch type's resolution that fails throws what it threw under `on`, and keeps no verdict, so the
- *   next call tries again; under `count` the method runs as it always did;
+ *   next call tries again; under `count` the method keeps the verdict `missing-class`, counted once, and runs as it
+ *   would under `off` (a load that had to run Java code first completes, then the caller calls again);
  * - a refusal is kept, counted (Jvm.refuse) and, under `on`, thrown as PendingThrow('java/lang/VerifyError') here and
  *   at every later call (ClassFormatError for a rule of the Code attribute's format);
  * - an acceptance is kept with the ret targets bitmap, for codeFor and the interpreter's ret.
@@ -82,6 +91,13 @@ export function verified(jvm: Jvm, m: JMethod): void {
     return;
   }
   const cls = m.cls;
+  if (cls.file === null && m.code !== null) throw new Error(`${m.nativeKey} has code but its class no class file`);
+  if (cls.reflectionAccessor && m.code !== null && jvm.verify !== 'off') {
+    // trusted, but its handlers are found by class as a verified method's are: its catch types resolved first
+    resolveCatchTypes(jvm, m);
+    m.verdict = true;
+    return;
+  }
   if (jvm.verify === 'off' || m.code === null || cls.fromBootJars || cls.reflectionAccessor || cls.file === null) {
     m.verdict = true;
     if (verifiedProfile.on && cls.fromBootJars && m.code !== null) {
@@ -103,19 +119,39 @@ export function verified(jvm: Jvm, m: JMethod): void {
   }
 }
 
+/**
+ * Resolves every catch type of `m`, as a class reference of its class (its access checked, its loader's answer
+ * recorded); the block's copy of the exception table, when the method's code is written there already, learns each.
+ */
+function resolveCatchTypes(jvm: Jvm, m: JMethod): void {
+  m.code!.handlers.forEach((h, i) => {
+    if (h.catchType === 0) return;
+    const type = resolveClass(jvm, m.cls, h.catchType);
+    if (jvm.tables !== undefined) tableHandlerResolved(m, i, type);
+  });
+}
+
+/** Under `count`: `m` needs a class its loader cannot give, and runs as under `off` from now on, counted once. */
+function missingClass(jvm: Jvm, m: JMethod): void {
+  pending.delete(m);
+  m.verdict = 'missing-class';
+  jvm.refuse({ kind: 'verify', reason: 'missing-class', classHash: classHash(m.cls) });
+}
+
+/** Whether `e` says a class could not be had (NoClassDefFoundError or a subclass). */
+function noClass(e: JavaThrowable | PendingThrow): boolean {
+  if (e instanceof PendingThrow) return e.cls === 'java/lang/NoClassDefFoundError';
+  for (let c: JClass | null = classOf(e.obj); c !== null; c = c.superClass) if (c.name === 'java/lang/NoClassDefFoundError') return true;
+  return false;
+}
+
 /** The verification itself, for a method of a class the verifier does not trust. */
 function run(jvm: Jvm, m: JMethod): void {
   const cls = m.cls;
   const code = m.code!;
   const file = cls.file!;
   try {
-    // every catch type first, as a class reference of the class (its access checked, its loader's answer recorded)
-    // (the block's copy of the exception table, when the method's code is written there already, learns each class)
-    code.handlers.forEach((h, i) => {
-      if (h.catchType === 0) return;
-      const type = resolveClass(jvm, cls, h.catchType);
-      if (jvm.tables !== undefined) tableHandlerResolved(m, i, type);
-    });
+    resolveCatchTypes(jvm, m);
     let p = pending.get(m);
     if (p === undefined) {
       const input: VerifyInput = {
@@ -141,8 +177,9 @@ function run(jvm: Jvm, m: JMethod): void {
       const structure = p.structure.ok ? { ...p.structure, starts: p.structure.starts.slice() } : p.structure;
       const { verdict } = verifyCodeCounted(p.input, loaderFacts(jvm, cls), structure);
       if (verdict.ok === 'load') {
-        // a load that left the name unloaded would ask for it for ever
-        if (verdict.className === asked) throw new Error(`the verifier asked for ${verdict.className} again after it was loaded`);
+        // a load that left the name unloaded (the loader gave no class of that name) would ask for it for ever: the
+        // class cannot be had, as when the load fails
+        if (verdict.className === asked) throw new PendingThrow('java/lang/NoClassDefFoundError', verdict.className);
         asked = verdict.className;
         pending.set(m, p);
         // throws LoadPending when the loader runs Java code, NoClassDefFoundError (a JavaThrowable) when it fails
@@ -165,13 +202,21 @@ function run(jvm: Jvm, m: JMethod): void {
       return;
     }
   } catch (e) {
-    if (e instanceof LoadPending) throw e;
+    if (e instanceof LoadPending) {
+      if (jvm.verify === 'on') throw e;
+      // under `count` a load the loader fails once its Java code has run is a class the method cannot have: the load
+      // completes either way, and the call made again finds the verdict
+      throw new LoadPending(andThen(e.work, () => undefined, () => (missingClass(jvm, m), undefined)));
+    }
     if (e instanceof JavaThrowable || e instanceof PendingThrow) {
       // a class that cannot be loaded, or a catch type's resolution refused: under `on`, what it threw and no verdict,
-      // so that the next call tries again; under `count` the method runs as it always did, from now on without asking
+      // so that the next call tries again; under `count` the method runs as under `off` from now on, counted when a
+      // class could not be had (any other error, a catch type that is no Class constant, is what `off` meets too,
+      // at the handler search, and is not a verifier's refusal)
       pending.delete(m);
       if (jvm.verify === 'count') {
-        m.verdict = true;
+        if (noClass(e)) missingClass(jvm, m);
+        else m.verdict = true;
         return;
       }
     }

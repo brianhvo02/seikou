@@ -248,6 +248,8 @@
   "merge-stack-siblings-as-superclass.class": "650f4154e5462fca",
   "merge-stack-two-news-unused.class": "c2c2a2b858b3b862",
   "methodref-names-interface.class": "e522cb6f6c8fcb36",
+  "missing-catch-type-nothing-thrown.class": "cd324b01f1dc9c69",
+  "missing-catch-type-then-caught.class": "2fbf64a0db827a03",
   "missing-catch-type.class": "fdf9973d2c59684d",
   "missing-class-assignability.class": "154fb97c1d3711e1",
   "missing-class-merge.class": "74f3c7b87f7d004c",

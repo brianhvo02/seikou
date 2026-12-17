@@ -447,7 +447,8 @@ const onBoot = (m: Extract<ToBdj, { type: 'boot' }>): void => {
   // the heap goes on the host's block at the sizes the runtime will ask its JVM for, and every JVM made without a
   // module of its own (the runtime's) takes the module whose memory the heap is on (jvm.ts, environment.ts)
   hostModule(n, runtimeHeapSizes(m.memory));
-  g['process'] = { env: { BDJ_NATIVE: '1' } };
+  // the environment the host was given (run.sh passes BDJ_VERIFY on) is kept beside it
+  g['process'] = { env: { ...((g['process'] as { env?: Record<string, string> } | undefined)?.env ?? {}), BDJ_NATIVE: '1' } };
   made = true;
 };
 const flush = GraphicsPlaneWriter.prototype.flush;
