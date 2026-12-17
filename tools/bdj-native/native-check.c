@@ -795,7 +795,7 @@ typedef struct {
 } c_case;
 
 /* Stand-ins in check_more_c_calls' table for the objects it allocates, resolved when a run starts. */
-enum { T_PLAIN = 0xf1000001u, T_REFS, T_S, T_CHARS, T_TAIL, T_TOP_8, T_REFS_4, T_LOW };
+enum { T_PLAIN = 0xf1000001u, T_REFS, T_S, T_CHARS, T_TAIL, T_TOP_8, T_REFS_4, T_LOW, T_BYTES };
 
 /* How a run of check_more_c_calls must end: finished with its value, finished (any value), or left to TypeScript. */
 enum { FINISHED, FINISHED_ANY, LEFT };
@@ -819,7 +819,7 @@ typedef struct {
  * any run is made at or past the top. The block is left as it was.
  */
 __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
-  const uint32_t REFS_ID = 3, STRING_ID = 4, CHARS_ID = 5, PLAIN_ID = 6, LIBRARY_ID = 7, CHAR_ID = 9;
+  const uint32_t REFS_ID = 3, STRING_ID = 4, CHARS_ID = 5, PLAIN_ID = 6, LIBRARY_ID = 7, BYTES_ID = 8, CHAR_ID = 9;
   enum { I = 0x15, L = 0x16 };
   static const c_case cases[] = {
     /* 0 */ {BDJ_C_CALL_UNSAFE_GET_OBJECT, 3, {{I, 0}, {I, 1}, {L, 2}}, 1, 1},
@@ -830,6 +830,8 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
     /* 5 */ {BDJ_C_CALL_OBJECT_HASH_CODE, 1, {{I, 0}}, 1, 1},
     /* 6 */ {BDJ_C_CALL_INT_BITS_TO_FLOAT, 1, {{I, 0}}, 0, 1},
     /* 7 */ {BDJ_C_CALL_FLOAT_TO_RAW_INT_BITS, 1, {{I, 0}}, 0, 1},
+    /* 8 */ {BDJ_C_CALL_CRC32_UPDATE_BYTES, 4, {{I, 0}, {I, 1}, {I, 2}, {I, 3}}, 0, 1},
+    /* 9 */ {BDJ_C_CALL_PNG_UPDATE_CRC, 4, {{I, 0}, {I, 1}, {I, 2}, {I, 3}}, 0, 1},
   };
   static const c_run runs[] = {
     {0, {T_PLAIN, T_REFS, 2}, {0}, 0, 0, 0, 0, 0, FINISHED, T_S, 0},
@@ -891,6 +893,48 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
     {6, {0x7fc00000u}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
     {7, {0x80000000u}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x80000000u, 0},
     {7, {0xff800001u}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0x1234, T_BYTES, 8, 0}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x1234, 0},
+    {8, {0x1234, T_BYTES, 0, 8}, {0}, 0, 0, 0, 0, 0, FINISHED_ANY, 0, 0},
+    {8, {0x1234, T_BYTES, 3, 5}, {0}, 0, 0, 0, 0, 0, FINISHED_ANY, 0, 0},
+    {8, {0, T_BYTES, 0xffffffffu, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_BYTES, 0, 0xffffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_BYTES, 1, 8}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_BYTES, 9, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_BYTES, 0x7fffffffu, 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_BYTES, 4, 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_BYTES, 0, 8}, {0}, T_BYTES, BDJ_OBJECT_LENGTH, 0x7fffffffu, 0, 0, LEFT, 0, 0},
+    {8, {0, T_BYTES, 0, 8}, {0}, T_BYTES, BDJ_OBJECT_LENGTH, 0x80000000u, 0, 0, LEFT, 0, 0},
+    {8, {0, T_BYTES, 0, 8}, {0}, T_BYTES, BDJ_OBJECT_CLASS, 77, 0, 0, LEFT, 0, 0},
+    {8, {0, T_BYTES, 0, 8}, {0}, T_BYTES, BDJ_OBJECT_CLASS, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_PLAIN, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_CHARS, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_REFS, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_TAIL, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_TOP_8, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_LOW, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, 0, 0, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {8, {0, T_BYTES + 100, 0, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0x1234, T_BYTES, 8, 0}, {0}, 0, 0, 0, 0, 0, FINISHED, 0x1234, 0},
+    {9, {0x1234, T_BYTES, 0, 8}, {0}, 0, 0, 0, 0, 0, FINISHED_ANY, 0, 0},
+    {9, {0x1234, T_BYTES, 3, 5}, {0}, 0, 0, 0, 0, 0, FINISHED_ANY, 0, 0},
+    {9, {0, T_BYTES, 0xffffffffu, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_BYTES, 0, 0xffffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_BYTES, 1, 8}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_BYTES, 9, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_BYTES, 0x7fffffffu, 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_BYTES, 4, 0x7fffffffu}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_BYTES, 0, 8}, {0}, T_BYTES, BDJ_OBJECT_LENGTH, 0x7fffffffu, 0, 0, LEFT, 0, 0},
+    {9, {0, T_BYTES, 0, 8}, {0}, T_BYTES, BDJ_OBJECT_LENGTH, 0x80000000u, 0, 0, LEFT, 0, 0},
+    {9, {0, T_BYTES, 0, 8}, {0}, T_BYTES, BDJ_OBJECT_CLASS, 77, 0, 0, LEFT, 0, 0},
+    {9, {0, T_BYTES, 0, 8}, {0}, T_BYTES, BDJ_OBJECT_CLASS, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_PLAIN, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_CHARS, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_REFS, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_TAIL, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_TOP_8, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_LOW, 0, 1}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, 0, 0, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
+    {9, {0, T_BYTES + 100, 0, 0}, {0}, 0, 0, 0, 0, 0, LEFT, 0, 0},
   };
   uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
   uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
@@ -913,6 +957,8 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
   set_word(chars_c + BDJ_CLASS_ELEMENT_BYTES, 2);
   set_word(chars_c + BDJ_CLASS_COMPONENT, CHAR_ID);
   set_word(bdj_class_record(PLAIN_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+  set_word(bdj_class_record(BYTES_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(bdj_class_record(BYTES_ID) + BDJ_CLASS_ELEMENT_BYTES, 1);
   set_word(bdj_class_record(CHAR_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_PRIMITIVE);
   set_word(methods, method_chunk);
   set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
@@ -931,7 +977,7 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
   set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
   set_word(BDJ_HEAP_TOP, end);
   /* refs (a reference array of 4), s (a String), chars "hello", a plain object, then a String at the top whose fields lie past it */
-  uint32_t refs = bdj_alloc(32), s = bdj_alloc(32), chars = bdj_alloc(32), plain = bdj_alloc(16), tail = bdj_alloc(16);
+  uint32_t refs = bdj_alloc(32), s = bdj_alloc(32), chars = bdj_alloc(32), bytes = bdj_alloc(24), plain = bdj_alloc(16), tail = bdj_alloc(16);
   set_word(refs + BDJ_OBJECT_CLASS, REFS_ID);
   set_word(refs + BDJ_OBJECT_LENGTH, 4);
   set_word(s + BDJ_OBJECT_CLASS, STRING_ID);
@@ -940,11 +986,13 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
   set_word(chars + BDJ_OBJECT_LENGTH, 5);
   const uint16_t hello[5] = {'h', 'e', 'l', 'l', 'o'};
   memcpy(block + chars + BDJ_OBJECT_HEADER_BYTES, hello, sizeof hello);
+  set_word(bytes + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(bytes + BDJ_OBJECT_LENGTH, 8);
   set_word(plain + BDJ_OBJECT_CLASS, PLAIN_ID);
   set_word(tail + BDJ_OBJECT_CLASS, STRING_ID);
   uint32_t top = word(BDJ_HEAP_TOP);
   if (top != tail + 16) fail("the objects are not where the allocator puts them", top);
-  const uint32_t stand_in[8] = {plain, refs, s, chars, tail, top - 8, refs + 4, first - 64};
+  const uint32_t stand_in[9] = {plain, refs, s, chars, tail, top - 8, refs + 4, first - 64, bytes};
   static uint8_t before[256];
   uint32_t span = top - refs;
   if (span > sizeof before) fail("the objects take more than the check keeps", span);
@@ -953,7 +1001,7 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
   for (unsigned r = 0; r < nruns; r++) {
     const c_run *run = &runs[r];
     const c_case *c = &cases[run->k];
-#define RESOLVE(v) ((v) >= T_PLAIN && (v) <= T_LOW ? stand_in[(v) - T_PLAIN] : (v))
+#define RESOLVE(v) ((v) >= T_PLAIN && (v) <= T_BYTES ? stand_in[(v) - T_PLAIN] : (v))
     for (uint32_t i = 0; i < 4; i++) set_word(refs + BDJ_OBJECT_HEADER_BYTES + 4 * i, i == 2 ? s : 0);
     uint32_t nc = 0, args = 0;
     for (uint32_t i = 0; i < c->nloads; i++) {
@@ -1038,7 +1086,7 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
 #undef RESOLVE
   }
   if (passed == nruns) {
-    printf("native-check: String(char[], int, int), lastIndexOf, Unsafe's object accessors, Object.hashCode and the Float bits finished in C; forged indexes, lengths, references, a table object, no room, NaNs, Unsafe from outside the class library and stores of another class left to TypeScript, no access at or past the top\n");
+    printf("native-check: String(char[], int, int), lastIndexOf, Unsafe's object accessors, Object.hashCode, the Float bits and the two CRC calls finished in C; forged indexes, lengths, references, a table object, no room, NaNs, Unsafe from outside the class library and stores of another class left to TypeScript, no access at or past the top\n");
   } else {
     fail("not every run of the further C calls passed", passed);
   }

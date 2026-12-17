@@ -42,12 +42,20 @@
 #include "zlib/inftrees.h"
 #include "zlib/inflate.h"
 
-int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len) {
+int32_t bdj_crc32_of(uint32_t crc, uint32_t arr, int32_t off, int32_t len, uint32_t *out) {
   uint32_t at;
   uint32_t code = bdj_array_span(arr, 1, off, len, &at);
   if (code != BDJ_KERNEL_OK) return (int32_t)code;
   /* zlib's uLong is 64 bits wide natively: the CRC is its low 32 */
-  bdj_result(BDJ_RESULT_SUM, (uint32_t)crc32((uLong)crc, (const Bytef *)bdj_addr(at), (uInt)len));
+  *out = (uint32_t)crc32((uLong)crc, (const Bytef *)bdj_addr(at), (uInt)len);
+  return BDJ_KERNEL_OK;
+}
+
+int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len) {
+  uint32_t sum;
+  int32_t code = bdj_crc32_of(crc, arr, off, len, &sum);
+  if (code != BDJ_KERNEL_OK) return code;
+  bdj_result(BDJ_RESULT_SUM, sum);
   return BDJ_KERNEL_OK;
 }
 

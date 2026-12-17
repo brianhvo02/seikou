@@ -57,6 +57,8 @@ function options(): Omit<JvmOptions, 'native' | 'typescriptThreads'> {
     stderr: () => {},
     vfs: new Vfs({ disc: null, jdkLib: ZipArchive.open(RT), nowMs: () => 0 }),
     heapBytes: { initial: 32 << 20, max: 96 << 20 },
+    // no access check: the CRC natives' callers (below) reach private natives
+    verify: 'off',
   };
 }
 
@@ -465,6 +467,51 @@ describe('a reference argument the C loop hands TypeScript', () => {
         t.native!.finish();
       }
     }
+  });
+});
+
+describe('the CRC calls the loop finishes, handed a forged array', () => {
+  const CALLS = [
+    { cls: 'java/util/zip/CRC32', name: 'updateBytes', start: 0 },
+    { cls: 'sun/awt/image/PNGImageDecoder', name: 'update_crc', start: -1 },
+  ] as const;
+
+  const CRCS = 'z/CrcCalls';
+  beforeAll(() => {
+    // the CRC natives are private to their classes: the harness's jvm makes no access check, so a class of the library may call them
+    jvm.loader.defineLibraryClass(CRCS, assembleClass(CRCS, CALLS.map((k) => caller(k.cls, k.name, '(I[BII)I', 'static').method) as never));
+  });
+
+  it('finish over a byte[] and a range inside it, and agree on the empty range of any int', async () => {
+    for (const k of CALLS) {
+      const c = caller(k.cls, k.name, '(I[BII)I', 'static');
+      bytes(objA as unknown as JArray).fill(0x41);
+      const whole = await run(CRCS, c.name, c.desc, [k.start, objA, 0, 32]);
+      expect(whole, k.name).toMatch(/^returned -?\d+$/);
+      const a = Number(/-?\d+/.exec(await run(CRCS, c.name, c.desc, [k.start, objA, 0, 10]))![0]);
+      const b = Number(/-?\d+/.exec(await run(CRCS, c.name, c.desc, [a, objA, 10, 22]))![0]);
+      expect(`returned ${b}`, k.name).toBe(whole);
+    }
+  });
+
+  it('that is no byte[] or no object is VerifyError or TypeScript\'s refusal, with the header and the array unchanged', async () => {
+    const before = hash(header());
+    bytes(objA as unknown as JArray).fill(0x41);
+    for (const k of CALLS) {
+      const c = caller(k.cls, k.name, '(I[BII)I', 'static');
+      for (const [label, v] of forgedValues()) {
+        const out = await run(CRCS, c.name, c.desc, [k.start, v, 0, 8]);
+        expect(out, `${k.name}: ${label}`).toMatch(/^java\.lang\.VerifyError: /);
+      }
+      // an int[] is an object but no byte[]; a range past the end or a negative one is TypeScript's exception
+      expect(await run(CRCS, c.name, c.desc, [k.start, ints, 0, 8]), `${k.name}: an int[]`).toMatch(/^java\.lang\.|^returned/);
+      for (const [off, len] of [[-1, 1], [0, -1], [30, 3], [0x7fffffff, 0x7fffffff]] as const) {
+        const out = await run(CRCS, c.name, c.desc, [k.start, objA, off, len]);
+        expect(out, `${k.name} ${off} ${len}`).toMatch(len < 0 ? /^(java\.lang\.|returned)/ : /^java\.lang\./);
+      }
+    }
+    expect(hash(header())).toBe(before);
+    expect([...bytes(objA as unknown as JArray)].every((x) => x === 0x41)).toBe(true);
   });
 });
 

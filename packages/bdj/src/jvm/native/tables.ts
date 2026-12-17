@@ -85,6 +85,8 @@ import {
   C_CALL_OBJECT_HASH_CODE,
   C_CALL_INT_BITS_TO_FLOAT,
   C_CALL_FLOAT_TO_RAW_INT_BITS,
+  C_CALL_CRC32_UPDATE_BYTES,
+  C_CALL_PNG_UPDATE_CRC,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -656,6 +658,8 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/lang/Object.hashCode()I', { n: C_CALL_OBJECT_HASH_CODE, native: true }],
   ['java/lang/Float.intBitsToFloat(I)F', { n: C_CALL_INT_BITS_TO_FLOAT, native: true }],
   ['java/lang/Float.floatToRawIntBits(F)I', { n: C_CALL_FLOAT_TO_RAW_INT_BITS, native: true }],
+  ['java/util/zip/CRC32.updateBytes(I[BII)I', { n: C_CALL_CRC32_UPDATE_BYTES, native: true }],
+  ['sun/awt/image/PNGImageDecoder.update_crc(I[BII)I', { n: C_CALL_PNG_UPDATE_CRC, native: false }],
 ]);
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */

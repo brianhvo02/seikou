@@ -1195,10 +1195,25 @@ export const C_CALL_INT_BITS_TO_FLOAT = 19;
 export const C_CALL_FLOAT_TO_RAW_INT_BITS = 20;
 
 /**
+ * java/util/zip/CRC32.updateBytes(I[BII)I (the native): the array a live byte[] (the kernels' array check: not a
+ * boolean[], not a table object, its elements below HEAP_TOP), the offset and the length at least 0 and off + len at
+ * most the array's length (computed without overflow): the standard CRC-32 of the bytes continued from the finished
+ * value (inverted before and after), the length in work. Anything else is TypeScript's, which throws.
+ */
+export const C_CALL_CRC32_UPDATE_BYTES = 21;
+
+/**
+ * sun/awt/image/PNGImageDecoder.update_crc(I[BII)I (the intrinsic): the same arguments tested as
+ * C_CALL_CRC32_UPDATE_BYTES, the running register form PNG decoders use (no inversion on entry or exit) over the bytes,
+ * the length in work. Anything else is TypeScript's.
+ */
+export const C_CALL_PNG_UPDATE_CRC = 22;
+
+/**
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-export const C_CALL_COUNT = 21;
+export const C_CALL_COUNT = 23;
 
 /**
  * A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call.
@@ -1680,4 +1695,4 @@ export const INFLATE_MESSAGE_OTHER = 16;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x15a8fb1e;
+export const LAYOUT_VERSION = 0xb252dc3e;

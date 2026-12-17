@@ -3681,6 +3681,86 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     expect(callsIn(pair, 'bits', '(I)I', [0x7fc00000])).toBe(true);
   });
 
+  describe('CRC-32 over a byte array', () => {
+    const CRC32_UPDATE = m('java/util/zip/CRC32', 'updateBytes', '(I[BII)I');
+    const PNG_UPDATE = m('sun/awt/image/PNGImageDecoder', 'update_crc', '(I[BII)I');
+    const BASTORE = 0x54, T_BYTE_ = 8, IF_ICMPGE_ = 0xa2, ALOAD_ = 0x19;
+    /**
+     * A method of (crc, off, len, n, seed): a byte[n] whose element i is i * seed + (i >> 2) (null when `nullArray`),
+     * then the call at `call` over it.
+     */
+    const crcMethod = (name: string, call: Const, nullArray = false): AsmMethod => {
+      const body: Code = [ALOAD_, 5, ILOAD, 6, ILOAD, 6, ILOAD, 4, IMUL, ILOAD, 6, ICONST_0_ + 2, ISHR, IADD, BASTORE, IINC, 6, 1];
+      const loop: Code = [ILOAD, 6, ILOAD, 3, IF_ICMPGE_, ...be2(3 + bytesOf(body) + 3), ...body, GOTO_, ...be2((-(4 + 3 + bytesOf(body))) & 0xffff)];
+      const fill: Code = [ILOAD, 3, NEWARRAY_, T_BYTE_, ASTORE, 5, ICONST_0_, ISTORE, 6];
+      return {
+        name, desc: '(IIIII)I', maxLocals: 7, maxStack: 8,
+        code: [...fill, ...loop, ILOAD, 0, ...(nullArray ? [ACONST_NULL] : [ALOAD_, 5]), ILOAD, 1, ILOAD, 2, INVOKESTATIC, { c: call }, IRETURN],
+      };
+    };
+    let made: Pair | undefined;
+    /** The callers, defined on first use in the pair the test runs in (updateBytes is private to CRC32: only verify off lets a caller reach it). */
+    const crcPair = (): Pair => (made ??= defineBoth([
+      crcMethod('std', CRC32_UPDATE), crcMethod('png', PNG_UPDATE),
+      crcMethod('stdNull', CRC32_UPDATE, true), crcMethod('pngNull', PNG_UPDATE, true),
+    ], modeName('CCrc')));
+    const LENGTHS = [0, 1, 7, 8, 9, 4096];
+    const CRCS = [0, -1, 0x12345678, INT_MIN, INT_MAX];
+
+    it('both calls equal on both interpreters over seeded arrays and every offset and length edge', () => withVerify('off', () => {
+      for (const name of ['std', 'png']) {
+        for (const n of LENGTHS) {
+          const seed = 31 + n * 7;
+          const spans: [number, number][] = [[0, 0], [0, n], [n, 0], [0, 1], [n > 0 ? n - 1 : 0, n > 0 ? 1 : 0], [Math.floor(n / 2), n - Math.floor(n / 2)], [1, n - 1], [0, n - 1]];
+          const tuples = spans.filter(([o, l]) => o >= 0 && l >= 0).flatMap(([o, l]) => CRCS.map((c) => [c, o, l, n, seed]));
+          sameInBothModes(crcPair(), name, '(IIIII)I', tuples, n === 7 ? SLICES : []);
+        }
+      }
+    }));
+
+    it('known values: the standard CRC-32, and the raw register form without inversions', () => withVerify('off', () => {
+      // "123456789" is 0xcbf43926; bytes from the fill are checked against both forms by their relation
+      const std = sameInBothModes(crcPair(), 'std', '(IIIII)I', [[0, 0, 4096, 4096, 5]]);
+      const png = sameInBothModes(crcPair(), 'png', '(IIIII)I', [[-1, 0, 4096, 4096, 5]]);
+      expect((png[0] as { value: number }).value).toBe(~(std[0] as { value: number }).value);
+      expect(sameInBothModes(crcPair(), 'std', '(IIIII)I', [[0x1234, 3, 0, 8, 1]])[0]).toEqual({ kind: 'value', value: 0x1234 });
+      expect(sameInBothModes(crcPair(), 'png', '(IIIII)I', [[0x1234, 3, 0, 8, 1]])[0]).toEqual({ kind: 'value', value: 0x1234 });
+    }));
+
+    it('a value continued across two calls equals one call over the whole', () => withVerify('off', () => {
+      for (const [name, start] of [['std', 0], ['png', -1]] as const) {
+        const whole = sameInBothModes(crcPair(), name, '(IIIII)I', [[start, 0, 4096, 4096, 9]])[0] as { value: number };
+        const first = sameInBothModes(crcPair(), name, '(IIIII)I', [[start, 0, 1000, 4096, 9]])[0] as { value: number };
+        const second = sameInBothModes(crcPair(), name, '(IIIII)I', [[first.value, 1000, 3096, 4096, 9]])[0] as { value: number };
+        expect(second.value).toBe(whole.value);
+      }
+    }));
+
+    it('a null array, a negative offset or length, a range past the end or overflowing: the same in both modes, TypeScript\'s', () => withVerify('off', () => {
+      const bad: number[][] = [[0, -1, 1, 8, 3], [0, 0, -1, 8, 3], [0, 1, 8, 8, 3], [0, 9, 0, 8, 3], [0, 0, 9, 8, 3], [0, INT_MAX, INT_MAX, 8, 3], [0, 4, INT_MAX, 8, 3], [0, INT_MIN, 1, 8, 3], [0, 0, INT_MIN, 8, 3], [5, 8, INT_MAX, 8, 3]];
+      for (const name of ['std', 'png']) sameInBothModes(crcPair(), name, '(IIIII)I', bad);
+      for (const name of ['stdNull', 'pngNull']) sameInBothModes(crcPair(), name, '(IIIII)I', [[0, 0, 0, 8, 3], [0, 0, 4, 8, 3], [0, -1, 4, 8, 3]]);
+    }));
+
+    it('finishes the good cases without an exit and leaves the bad ones to TypeScript', () => withVerify('off', () => {
+      for (const name of ['std', 'png']) {
+        expect(callsIn(crcPair(), name, '(IIIII)I', [0, 0, 8, 8, 3]), name).toBe(false);
+        expect(callsIn(crcPair(), name, '(IIIII)I', [0, 8, 0, 8, 3]), name).toBe(false);
+        expect(callsIn(crcPair(), name, '(IIIII)I', [0, 2, 4, 8, 3]), name).toBe(false);
+        expect(callsIn(crcPair(), name, '(IIIII)I', [0, 0, 0, 8, 3]), name).toBe(false);
+        expect(callsIn(crcPair(), name, '(IIIII)I', [0, -1, 1, 8, 3]), name).toBe(true);
+        expect(callsIn(crcPair(), name, '(IIIII)I', [0, 0, -1, 8, 3]), name).toBe(true);
+        expect(callsIn(crcPair(), name, '(IIIII)I', [0, 1, 8, 8, 3]), name).toBe(true);
+        expect(callsIn(crcPair(), name, '(IIIII)I', [0, INT_MAX, INT_MAX, 8, 3]), name).toBe(true);
+      }
+      expect(callsIn(crcPair(), 'stdNull', '(IIIII)I', [0, 0, 4, 8, 3])).toBe(true);
+      expect(callsIn(crcPair(), 'pngNull', '(IIIII)I', [0, 0, 4, 8, 3])).toBe(true);
+      const counts = cCallCounts();
+      expect(counts.get('crc32_update_bytes')!.done).toBeGreaterThan(0);
+      expect(counts.get('png_update_crc')!.done).toBeGreaterThan(0);
+    }));
+  });
+
   it('a call that touches n elements takes n / 8 instructions more, and a slice of any size still ends', () => {
     // a 4000-char copy in slices of 1: it is finished whole, and the slice after it ends at once
     const pair = defineBoth([

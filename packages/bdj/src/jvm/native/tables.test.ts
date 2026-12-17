@@ -51,6 +51,8 @@ import {
   C_CALL_ARRAYCOPY,
   C_CALL_GET_CLASS,
   C_CALL_FLOAT_TO_RAW_INT_BITS,
+  C_CALL_CRC32_UPDATE_BYTES,
+  C_CALL_PNG_UPDATE_CRC,
   C_CALL_INT_BITS_TO_FLOAT,
   C_CALL_OBJECT_HASH_CODE,
   C_CALL_STRING_FROM_CHARS,
@@ -249,6 +251,8 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly 
   'java/lang/Object.hashCode()I': [C_CALL_OBJECT_HASH_CODE, true],
   'java/lang/Float.intBitsToFloat(I)F': [C_CALL_INT_BITS_TO_FLOAT, true],
   'java/lang/Float.floatToRawIntBits(F)I': [C_CALL_FLOAT_TO_RAW_INT_BITS, true],
+  'java/util/zip/CRC32.updateBytes(I[BII)I': [C_CALL_CRC32_UPDATE_BYTES, true],
+  'sun/awt/image/PNGImageDecoder.update_crc(I[BII)I': [C_CALL_PNG_UPDATE_CRC, false],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */

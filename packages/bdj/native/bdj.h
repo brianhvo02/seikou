@@ -237,6 +237,13 @@ uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_cou
  */
 int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len);
 
+/*
+ * The CRC-32 register continued from `crc` over the `len` bytes from index `off` of the byte[] at `arr`, checked as
+ * bdj_crc32 checks them: KERNEL_OK with the CRC-32 (zlib's crc32, with its inversions) in *out, or a refusal with *out
+ * untouched. The loop's CRC calls use it; writes nothing in the block.
+ */
+int32_t bdj_crc32_of(uint32_t crc, uint32_t arr, int32_t off, int32_t len, uint32_t *out);
+
 /* Adler-32 (zlib's adler32) continuing from `adler`, over a byte[]'s range as bdj_crc32, with the same answers. */
 int32_t bdj_adler32(uint32_t adler, uint32_t arr, int32_t off, int32_t len);
 
