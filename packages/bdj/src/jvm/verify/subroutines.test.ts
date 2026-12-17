@@ -420,6 +420,30 @@ describe('what a subroutine leaves alone keeps the caller\'s type', () => {
     ], init)).toEqual({ reason: 'wrong-type', at: 'use' });
   });
 
+  it('gives a handler over a jsr the frame the subroutine is given too: the caller\'s objects not yet initialised are hidden', () => {
+    const NEWO: Item[] = [NEW, C(['class', OBJ])];
+    const init: Item[] = [INVOKESPECIAL, objInit];
+    const S: Item[] = [L('s'), ASTORE_1, RET, 1];
+    const H = { handlers: [['t0', 't1', 'h', null]] as const };
+    expect(verdict([...NEWO, ASTORE_2, L('t0'), J(JSR, 's'), L('t1'), ALOAD_2, ...init, RETURN, ...S, L('h'), POP, L('use'), ALOAD_2, ...init, RETURN], H)).toEqual({ reason: 'wrong-type', at: 'use' });
+    expect(verdict([...NEWO, ASTORE_2, ...NEWO, ASTORE_3, L('t0'), J(JSR, 's'), L('t1'), RETURN, ...S, L('h'), POP, L('use'), ALOAD_3, ...init, RETURN], H)).toEqual({ reason: 'wrong-type', at: 'use' });
+    // the handler leaves the object alone, or there is none, or what it covers is no jsr
+    expect(verdict([...NEWO, ASTORE_2, L('t0'), J(JSR, 's'), L('t1'), ALOAD_2, ...init, RETURN, ...S, L('h'), POP, RETURN], H)).toBe(true);
+    expect(verdict([ACONST_NULL, ASTORE_2, L('t0'), J(JSR, 's'), L('t1'), ALOAD_2, POP, RETURN, ...S, L('h'), POP, ALOAD_2, POP, RETURN], H)).toBe(true);
+    expect(verdict([...NEWO, ASTORE_2, L('t0'), NOP, L('t1'), ALOAD_2, ...init, RETURN, L('h'), POP, ALOAD_2, ...init, RETURN], H)).toBe(true);
+    expect(verdict([...NEWO, ASTORE_2, L('t0'), J(GOTO, 'c'), L('t1'), L('c'), ALOAD_2, ...init, RETURN, L('h'), POP, ALOAD_2, ...init, RETURN], H)).toBe(true);
+    // this of a constructor is not hidden
+    expect(verdict([L('t0'), J(JSR, 's'), L('t1'), ALOAD_0, ...init, RETURN, ...S, L('h'), POP, ALOAD_0, ...init, RETURN], { ...H, name: '<init>', access: 0x0001, maxLocals: 2 })).toBe(true);
+  });
+
+  it('carries a constructor call that throws inside a subroutine to the caller: a handler that rets leaves this unusable', () => {
+    const init: Item[] = [INVOKESPECIAL, objInit];
+    const H = { handlers: [['t0', 't1', 'h', null]] as const, name: '<init>', access: 0x0001, maxLocals: 2 };
+    const S: Item[] = [L('s'), ASTORE_1, L('t0'), ...init, ACONST_NULL, ATHROW, L('t1'), L('h'), POP, RET, 1];
+    expect(verdict([ALOAD_0, J(JSR, 's'), L('use'), ALOAD_0, ...init, RETURN, ...S], H)).toEqual({ reason: 'wrong-type', at: 'use' });
+    expect(verdict([ALOAD_0, J(JSR, 's'), L('r'), RETURN, ...S], H)).toEqual({ reason: 'constructor', at: 'r' });
+  });
+
   it('follows a constructor\'s call of its superclass\'s into and past a subroutine', () => {
     const init = { name: '<init>', access: 0x0001, maxLocals: 2 };
     expect(verdict([J(JSR, 's'), RETURN, L('s'), ASTORE_1, ALOAD_0, INVOKESPECIAL, objInit, RET, 1], init)).toBe(true);
@@ -561,6 +585,34 @@ describe('the cost of subroutines', () => {
     expect(most.verdict).toMatchObject(overBudget);
     expect(most.work).toBeLessThan(WORK_BUDGET * 1.05);
     expect(verifyCodeCounted(calls(13000, 4), FACTS).verdict.ok).toBe(true);
+  });
+
+  it('pays for a stack with an unusable slot by its depth at each instruction, each time a block is followed', () => {
+    /** After `first`: an unusable slot under `ints` ints, a block of `nops` instructions, then `end`. */
+    const under = (ints: number, nops: number, first: readonly Item[] = [], end: readonly Item[] = [RETURN]): VerifyInput => {
+      const items: Item[] = [...first, L('top'), NEW, C(['class', OBJ]), J(JSR, 's'), L('s'), POP];
+      for (let i = 0; i < ints; i++) items.push(ICONST_0);
+      for (let i = 0; i < nops; i++) items.push(NOP);
+      items.push(...end);
+      return method(items, { maxStack: ints + 3, maxLocals: 6 }).input;
+    };
+    const deep = verifyCodeCounted(under(60, 60000), FACTS);
+    expect(deep.verdict.ok).toBe(true);
+    expect(deep.work).toBeGreaterThan(60000 * 60);
+    expect(deep.work).toBeLessThan(60000 * (61 + 12));
+    // the stacks kept for it count as frames: 1,000 slots at 5,000 instructions are more than the verifier keeps
+    const wide = verifyCodeCounted(under(1000, 5000), FACTS);
+    expect(wide.verdict).toMatchObject({ ok: false, reason: 'unsupported' });
+    expect(wide.work).toBeLessThan(WORK_BUDGET);
+    // a block followed three times (three classes shifted down three locals, one place a pass) costs three passes
+    const typed = (n: string): Item[] => [ACONST_NULL, 0xc0, C(['class', n])];
+    const first: Item[] = [...typed('p/Integer'), ASTORE_2, ...typed('p/Number'), ASTORE_3, ...typed(OBJ), 0x3a, 4];
+    const pops: Item[] = Array<Item>(21).fill(POP);
+    const once = verifyCodeCounted(under(20, 20000, first, [...pops, RETURN]), FACTS);
+    const thrice = verifyCodeCounted(under(20, 20000, first, [...pops, ALOAD_3, ASTORE_2, 0x19, 4, ASTORE_3, J(GOTO, 'top')]), FACTS);
+    expect([once.verdict.ok, thrice.verdict.ok]).toEqual([true, true]);
+    expect(thrice.work / once.work).toBeGreaterThan(2.5);
+    expect(thrice.work / once.work).toBeLessThan(3.5);
   });
 
   it('counts nothing more for a method without subroutines', () => {

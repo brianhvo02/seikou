@@ -446,8 +446,10 @@ HotSpot corpus; one in the other direction (we accept, HotSpot refuses) is a bug
 ### 7.4 Assignability, class loading and interfaces
 
 Whether a value of class S may be used as class T follows 4.10.1.2: yes without loading anything when the names are
-equal or T is `Object`; otherwise T is loaded, and if it is an interface the answer is yes; otherwise S is loaded
-and its superclasses are walked. Arrays compare by component. A merge of two different classes loads both.
+equal or T is `Object`; otherwise T is loaded, and if it is an interface the answer is yes for an object of any
+class, for an array of a primitive type, and for an array of references only when T is `Cloneable` or
+`java.io.Serializable` (HotSpot 8, measured; section 13); otherwise S is loaded and its superclasses are walked.
+Arrays compare by component. A merge of two different classes loads both.
 
 So verification loads classes that execution might load later or never, as HotSpot's does, and a disc's class
 loader sees those requests earlier.
@@ -507,7 +509,8 @@ exception table never holds an unresolved entry for a verified method.
   stands unchanged.
 
 Interfaces are `Object` to the verifier, as the specification has it, since inference cannot name the interfaces a
-merged value implements. So an interface-typed slot may hold any object, and the guarantee of goal 1 is for class
+merged value implements. So an interface-typed slot may hold any object (where paths meet, an interface and an
+array are `Object`, and `Object` is a receiver for `invokeinterface`), and the guarantee of goal 1 is for class
 and array types. Section 7.7 says what that requires at run time.
 
 ### 7.5 Loading constraints
@@ -1060,6 +1063,34 @@ On 2026-12-16.
 - Each rule was removed in turn and the tests run: every removal fails a unit test or a corpus case, the hiding
   of objects not yet initialised among them (an earlier entry here called a comparison at the return redundant;
   it was not).
+- **What a handler is given** (after the second review; each a corpus case, `handler-over-*` and
+  `constructor-handler-*`). The frame before every instruction it covers, and nothing of what a store, `iinc` or
+  `ret` does as its last act (HotSpot accepts a handler that reads the old type after a store that is the last
+  instruction covered). Two instructions give it a second frame: a constructor call, with every slot of the
+  object it is called on unusable (HotSpot: "Accessing value from uninitialized register"; 4.10.1.9), `this` of a
+  constructor included, so a handler over `super(...)` may only throw; and a `jsr`, with the caller's objects not
+  yet initialised unusable as the subroutine has them. Before this a handler could call a constructor again on
+  an object whose constructor had thrown, when the call was the last instruction covered.
+- **Arrays and interfaces** (`interface-*`, `cloneable-*`, `serializable-*`): HotSpot refuses an array of
+  references (of arrays too) as the receiver of `invokeinterface`, as an argument, a field's value or a return
+  value of an interface type other than `Cloneable` and `java.io.Serializable`, by component as well
+  (`Object[][]` is no `Runnable[]`); accepts an array of a primitive type as any interface; accepts `checkcast`
+  and `aastore` of anything; holds the receiver of an `invokeinterface` that names a class to that class; and
+  where an interface and an array meet makes `Object`, which it accepts as a receiver. The verifier does the
+  same, and the test of a slot that must be covered under an unusable stack slot is this assignability.
+  `flow.ts`'s header says what the interpreters must keep because of it: the search of the receiver's own class
+  at every `invokeinterface`, before any table is indexed by the interface.
+- The corpus after it: 490 cases (494 class files; HotSpot accepts 199), 461 compared, all agree, none refused on
+  purpose: 256 `VerifyError` refused, 194 accepted, 7 `ClassFormatError`, 1 `IllegalAccessError`, 3 `LinkageError`.
+- A second differential with a wider alphabet (the above and `long`, `pop2`, `dup2`, `tableswitch`, strings,
+  interface-typed slots through `checkcast` and `invokeinterface`, arrays of strings and of an interface with
+  `aaload`, `aastore`, `arraylength`), 70,000 class files in three runs, one of constructors: 27,571 refused by
+  both, 41,399 accepted by both, 1,030 `LinkageError` after HotSpot's verifier passed, **0 accepted here that
+  HotSpot's verifier refuses, 0 refused here that it accepts**.
+- The class library is unchanged by these rules: 31,693 / 0 / 427, most work 95,784. The disc library (own jar
+  first): all 421 methods with `jsr` or `ret` and all 518,383 without are still accepted; the most work for one
+  method rose from 851,496 to 1,348,872 (the second frame a constructor call gives each handler over it), for one
+  with a subroutine from 216,668 to 217,348.
 - Owed elsewhere. The structural check (when it is wired in before the flow): a handler whose `handler_pc` is 0
   over a range nothing reaches is accepted here and is a `ClassFormatError` in HotSpot ("Illegal exception table
   handler"); and code nothing reaches that falls off the end of the method is refused here as `structure` where

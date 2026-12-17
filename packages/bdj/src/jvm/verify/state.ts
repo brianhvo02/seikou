@@ -492,9 +492,14 @@ export function mergeWord(a: number, b: number, classes: ClassTable): number {
   return T_TOP;
 }
 
-/** Whether a value of the class word `from` may be used as the loaded class or interface `to`. */
+/**
+ * Whether a value of the class word `from` may be used as the loaded class or interface `to`. An interface takes
+ * any object of a class. Of arrays it takes those of a primitive type, and an array of references only when it is
+ * Cloneable or java.io.Serializable, the two every array implements (HotSpot 8, measured: an array of references
+ * is refused as any other interface, an array of ints is not).
+ */
 function assignableToInfo(from: number, to: ClassInfo, classes: ClassTable): boolean | 'unloaded' {
-  if (to.isInterface) return true;
+  if (to.isInterface) return !classes.isArray(from) || classes.component(from) === 0 || to.name === 'java/lang/Cloneable' || to.name === 'java/io/Serializable';
   if (classes.isArray(from)) return false;
   const fi = classes.info(from);
   if (fi === null) return 'unloaded';
@@ -518,7 +523,8 @@ function assignableToInfo(from: number, to: ClassInfo, classes: ClassTable): boo
  * Whether a value of the class word `from` may be used as the type of the class word `to` (4.10.1.2): yes, with
  * nothing loaded, when the two are the same type or `to` is Object; an array is assignable to an array by its
  * component (primitive components must be equal) and to no class but Object; otherwise `to` is looked up, and when
- * it is an interface the answer is yes; otherwise `from` is looked up, the answer is yes when it is opaque and no
+ * it is an interface the answer is yes for any class, for an array of a primitive type, and for an array of
+ * references only when the interface is Cloneable or java.io.Serializable; otherwise `from` is looked up, the answer is yes when it is opaque and no
  * when only `to` is, and otherwise its superclasses are walked. `unloaded`, with `classes.needed` naming the class,
  * when one of the two is not loaded; and `unloaded` with `classes.refused` set when the facts gave a class that has
  * not the shape of one.

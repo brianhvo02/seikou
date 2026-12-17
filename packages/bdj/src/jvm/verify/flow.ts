@@ -22,7 +22,24 @@
  *
  * A handler's entry takes the locals of every instruction its range covers, as they are before that instruction, and
  * a stack of one slot, its catch type. Every catch type of the method is shown to be a Throwable before the flow
- * starts, reached or not.
+ * starts, reached or not. What an instruction does to the locals as its last act the handlers over it alone do not
+ * see: a store (narrow, wide, of two slots), iinc and ret give them the frame before and nothing more, as HotSpot
+ * does. Two instructions give them a second frame as well:
+ * - a constructor call (invokespecial <init>): the frame before it with every slot of the object it is called on
+ *   unusable, `this` of a constructor included, and the constructor's "has called another constructor" as it was.
+ *   A constructor that throws leaves an object on which no constructor has finished; the handler may neither use
+ *   it nor call a constructor on it again (4.10.1.9), and a constructor's handler there may only throw.
+ * - a jsr: the frame the subroutine is given, with the caller's objects not yet initialised unusable (below).
+ *
+ * Interfaces. A slot, argument, field or return value of an interface type holds null or some object, and the
+ * verifier shows no more: an object of any class is assignable to any interface (4.10.1.2), an array of a
+ * primitive type too, and an array of references to Cloneable and java.io.Serializable only (state.ts
+ * assignableWord; HotSpot 8, measured). Where two paths meet, an interface and anything else are Object, and
+ * Object is a receiver for invokeinterface. So the receiver of an invokeinterface is shown to be an object or an
+ * array of ints, never to implement the interface, and the interpreters must keep, for every invokeinterface, the
+ * search of the receiver's own class for the method (IncompatibleClassChangeError or AbstractMethodError when it
+ * has none) with no table indexed by the interface before that search has answered; checkcast, instanceof and
+ * aastore's store check stay tests at run time as well.
  *
  * Only reachable code is typed. Code no path reaches has passed the structural check and never runs.
  *
@@ -787,8 +804,8 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
   const stacksAt = new Map<number, Int32Array>();
   /**
    * Whether a stack slot kept as `a` takes `b` without changing: the same type, anything where the slot is
-   * unusable, a type whose merge with it is `a`, and any object where `a` is an interface (4.10.1.2 treats one as
-   * Object).
+   * unusable, a type whose merge with it is `a`, and whatever is assignable to `a` (an object of any class where
+   * `a` is an interface).
    */
   const covers = (a: number, b: number): boolean => {
     if (a === b || a === T_TOP) return true;
@@ -998,6 +1015,16 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     }
   }
   const caught = new Int32Array(1);
+  /** Merges the locals `loc`, with the carried flag and list, into the entry of every handler over the instruction at `at`. */
+  const handlersTake = (at: number, loc: Int32Array): void => {
+    spent.work += handlers.length;
+    for (let i = 0; i < handlers.length; i++) {
+      const h = handlers[i]!;
+      if (h.startPc > at || at >= h.endPc) continue;
+      caught[0] = catches[i]!;
+      mergeInto(h.handlerPc, loc, caught, 1, thisInit, subs);
+    }
+  };
   /**
    * Merges the carried locals into the entry of every handler covering `at` that has not had them yet: the whole
    * frame the first time in an epoch, and after that only the locals stored to since.
@@ -1440,6 +1467,18 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     }
   };
 
+  /**
+   * What the handlers over a constructor call are given beside the frame before it: the locals with every slot of
+   * the object the constructor is called on (`target`) unusable. A constructor that throws leaves an object that
+   * is neither initialised nor fit for another constructor call (4.10.1.9); in a constructor, `this` is still
+   * not initialised there.
+   */
+  const thrownFrom = (target: number): void => {
+    if (covered[pc] !== 1) return;
+    spent.work += maxLocals;
+    for (let i = 0; i < maxLocals; i++) contLocals[i] = locals[i] === target ? T_TOP : locals[i]!;
+    handlersTake(pc, contLocals);
+  };
   /** invokevirtual (0xb6), invokespecial, invokestatic and invokeinterface (0xb9) of the method `ref` names. */
   const invoke = (op: number, ref: Member): void => {
     const sig = methodTypes(ref.descAt);
@@ -1453,14 +1492,15 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       needAssignable(target, ref.cls);
       protectedRule(ref, false, target);
     } else if (op === 0xb9) {
-      // an interface is Object to the verifier: any object may be the receiver
-      popRef();
+      // an interface takes any object of a class as its receiver, and not every array (state.ts assignableWord)
+      needAssignable(popRef(), ref.cls);
     } else if (op === 0xb7) {
       if (init) {
         if (sig.ret !== VOID) fail('constructor', 'a constructor that returns a value');
         const target = pop();
         if (target === T_UNINIT_THIS) {
           if (ref.cls !== own && ref.cls !== above) fail('constructor', `this is initialised by a constructor of ${classes.nameOf(ref.cls)}`);
+          thrownFrom(T_UNINIT_THIS);
           replaceAll(T_UNINIT_THIS, own);
           thisInit = 1;
           spent.work += subs.length / LW;
@@ -1468,6 +1508,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
         } else if (isUninitWord(target)) {
           const word = classAt(u2(wordPayload(target) + 1));
           if (word !== ref.cls) fail('uninitialised', `a new ${classes.nameOf(word)} is initialised by a constructor of ${classes.nameOf(ref.cls)}`);
+          thrownFrom(target);
           replaceAll(target, word);
           protectedRule(ref, false, word);
         } else if (target === T_NULL || isClassWord(target)) {
@@ -1526,6 +1567,8 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       if (w === address) locals[i] = deadWord(sub);
       else if (isUninitWord(w)) locals[i] = T_TOP;
     }
+    // a handler over the jsr has the frame before it, and this one too: the hidden objects are unusable there
+    if (covered[at] === 1) handlersTake(at, locals);
     push(address);
     const entered = enterSubroutine(subs, LW, sub);
     spent.work += entered.length;

@@ -762,6 +762,125 @@ function cases(): CaseSpec[] {
     sub('unusable-slot-meets-null-after-return', [ICONST_0, J(IFEQ, 'k'), ...str, ...NEWO, J(JSR, 's'), L('c'), POP, POP, RETURN, L('k'), ...str, ACONST_NULL, J(GOTO, 'c'), L('s'), A(1), RET, 1]);
     sub('unusable-slots-meet-after-returns', [ICONST_0, J(IFEQ, 'k'), J(JSR, 's'), L('c'), POP, RETURN, L('k'), J(JSR, 's'), J(GOTO, 'c'), L('s'), A(1), ...NEWO, RET, 1]);
     sub('without-subroutine-two-objects-not-initialised-meet', [ICONST_0, J(IFEQ, 'k'), ...NEWO, J(GOTO, 'c'), L('k'), ...NEWO, L('c'), POP, RETURN]);
+
+    // what a handler is given by the instruction it covers: the frame before it, and after a jsr or a constructor
+    // call also the frame in which the objects that instruction hides or initialises are unusable
+    {
+      const H: Extras = { handlers: [['t0', 't1', 'h', null]] };
+      const S1: Item[] = [L('s'), A(1), RET, 1];
+      const plain = (id: string, family: CaseFamily, body: readonly Item[], more: Extras = H): void => add(one(id, family, [45, 47, 49][list.length % 3]!, '()V', never(body), more));
+      sub('handler-over-jsr-initialises-hidden-local', [...NEWO, A(2), L('t0'), J(JSR, 's'), L('t1'), AL(2), ...init, RETURN, ...S1, L('h'), POP, AL(2), ...init, RETURN], H);
+      sub('handler-over-jsr-initialises-other-hidden-local', [...NEWO, A(2), ...NEWO, A(3), L('t0'), J(JSR, 's'), L('t1'), RETURN, ...S1, L('h'), POP, AL(3), ...init, RETURN], H);
+      sub('handler-over-jsr-initialises-copy-of-hidden-stack-slot', [...NEWO, DUP, A(2), L('t0'), J(JSR, 's'), L('t1'), POP, RETURN, ...S1, L('h'), POP, AL(2), ...init, RETURN], H);
+      sub('handler-over-jsr-and-subroutine-initialises-hidden-local', [...NEWO, A(2), L('t0'), J(JSR, 's'), AL(2), ...init, RETURN, L('s'), A(1), ACONST_NULL, ATHROW, L('t1'), L('h'), POP, AL(2), ...init, RETURN], H);
+      sub('handler-over-jsr-ignores-hidden-local', [...NEWO, A(2), L('t0'), J(JSR, 's'), L('t1'), AL(2), ...init, RETURN, ...S1, L('h'), POP, RETURN], H);
+      sub('handler-over-jsr-no-object-to-hide', [ACONST_NULL, A(2), L('t0'), J(JSR, 's'), L('t1'), AL(2), POP, RETURN, ...S1, L('h'), POP, AL(2), POP, RETURN], H);
+      sub('handler-over-ret', [J(JSR, 's'), RETURN, L('s'), A(1), L('t0'), RET, 1, L('t1'), L('h'), POP, RETURN], H);
+      plain('handler-over-nop-initialises-local', 'handler', [...NEWO, A(2), L('t0'), NOP, L('t1'), AL(2), ...init, RETURN, L('h'), POP, AL(2), ...init, RETURN]);
+      plain('handler-over-goto-initialises-local', 'handler', [...NEWO, A(2), L('t0'), J(GOTO, 'c'), L('t1'), L('c'), AL(2), ...init, RETURN, L('h'), POP, AL(2), ...init, RETURN]);
+      plain('handler-over-new-initialises-older-object', 'handler', [...NEWO, A(3), L('t0'), ...NEWO, L('t1'), POP, AL(3), ...init, RETURN, L('h'), POP, AL(3), ...init, RETURN]);
+      // a constructor call that throws leaves its object neither initialised nor usable
+      plain('handler-over-constructor-call-initialises-again', 'handler', [...NEWO, A(2), L('t0'), AL(2), ...init, L('t1'), RETURN, L('h'), POP, AL(2), ...init, RETURN]);
+      plain('handler-over-constructor-call-and-next-initialises-again', 'handler', [...NEWO, A(2), L('t0'), AL(2), ...init, NOP, L('t1'), RETURN, L('h'), POP, AL(2), ...init, RETURN]);
+      plain('handler-over-constructor-call-only-initialises-copy', 'handler', [...NEWO, DUP, A(2), L('t0'), ...init, L('t1'), RETURN, L('h'), POP, AL(2), ...init, RETURN]);
+      plain('handler-over-constructor-call-loads-object', 'handler', [...NEWO, A(2), L('t0'), AL(2), ...init, L('t1'), RETURN, L('h'), POP, AL(2), POP, RETURN]);
+      plain('handler-over-constructor-call-uses-object', 'handler', [...NEWO, A(2), L('t0'), AL(2), ...init, NOP, L('t1'), RETURN, L('h'), POP, AL(2), ...hash, RETURN]);
+      plain('handler-over-constructor-call-ignores-object', 'handler', [...NEWO, A(2), L('t0'), AL(2), ...init, L('t1'), RETURN, L('h'), POP, RETURN]);
+      plain('handler-over-constructor-call-initialises-other-object', 'handler', [...NEWO, A(2), ...NEWO, A(3), L('t0'), AL(2), ...init, L('t1'), RETURN, L('h'), POP, AL(3), ...init, RETURN]);
+      plain('handler-over-load-before-constructor-call', 'handler', [...NEWO, A(2), L('t0'), AL(2), L('t1'), ...init, RETURN, L('h'), POP, AL(2), ...init, RETURN]);
+      plain('handler-over-call-on-initialised-object', 'handler', [...NEWO, A(3), ACONST_NULL, A(2), L('t0'), AL(2), ...hash, L('t1'), AL(3), ...init, RETURN, L('h'), POP, AL(3), ...init, RETURN]);
+      // a store as the last instruction covered: the handler has the frame before it only
+      plain('handler-over-store-uses-old-type', 'handler', [ICONST_0, IS(2), L('t0'), ACONST_NULL, A(2), L('t1'), RETURN, L('h'), POP, IL(2), POP, RETURN]);
+      plain('handler-over-store-uses-new-type', 'handler', [ICONST_0, IS(2), L('t0'), ACONST_NULL, A(2), L('t1'), RETURN, L('h'), POP, AL(2), POP, RETURN]);
+      plain('handler-over-wide-store-uses-old-type', 'handler', [ICONST_0, IS(2), L('t0'), ACONST_NULL, WIDE, 0x3a, 0, 2, L('t1'), RETURN, L('h'), POP, IL(2), POP, RETURN]);
+      plain('handler-over-long-store-uses-old-second-half', 'handler', [ICONST_0, IS(3), L('t0'), 0x09, 0x41, L('t1'), RETURN, L('h'), POP, IL(3), POP, RETURN]);
+      plain('handler-over-iinc-uses-int', 'handler', [ICONST_0, IS(2), L('t0'), IINC, 2, 1, L('t1'), RETURN, L('h'), POP, IL(2), POP, RETURN]);
+      // the same for this in a constructor: the handler may throw, and may neither return nor touch this
+      const KH = (id: string, code: readonly Item[], locals = 2): void => {
+        const c = initCase(id, [45, 47, 49][list.length % 3]!, code, {}, locals);
+        add({ ...c, methods: c.methods.map((m) => (m.name === '<init>' ? { ...m, handlers: [['t0', 't1', 'h', null]] } : m)) });
+      };
+      KH('constructor-handler-over-super-supers-again', [L('t0'), AL(0), ...init, L('t1'), RETURN, L('h'), POP, AL(0), ...init, RETURN]);
+      KH('constructor-handler-over-super-returns', [L('t0'), AL(0), ...init, L('t1'), RETURN, L('h'), POP, RETURN]);
+      KH('constructor-handler-over-super-throws', [L('t0'), AL(0), ...init, L('t1'), RETURN, L('h'), ATHROW]);
+      KH('constructor-handler-over-super-and-next-returns', [L('t0'), AL(0), ...init, NOP, L('t1'), RETURN, L('h'), POP, RETURN]);
+      KH('constructor-handler-over-super-and-next-throws', [L('t0'), AL(0), ...init, NOP, L('t1'), RETURN, L('h'), ATHROW]);
+      KH('constructor-handler-after-super-returns', [AL(0), ...init, L('t0'), NOP, L('t1'), RETURN, L('h'), POP, RETURN]);
+      KH('constructor-handler-after-super-uses-this', [AL(0), ...init, L('t0'), NOP, L('t1'), RETURN, L('h'), POP, AL(0), ...hash, RETURN]);
+      KH('constructor-handler-over-super-loads-this', [L('t0'), AL(0), ...init, L('t1'), RETURN, L('h'), POP, AL(0), POP, ACONST_NULL, ATHROW]);
+      KH('constructor-handler-over-super-uses-this', [L('t0'), AL(0), ...init, L('t1'), RETURN, L('h'), POP, AL(0), ...hash, ACONST_NULL, ATHROW]);
+      KH('constructor-handler-before-super-supers', [L('t0'), NOP, L('t1'), AL(0), ...init, RETURN, L('h'), POP, AL(0), ...init, RETURN]);
+      KH('constructor-handler-over-super-supers-copy', [AL(0), A(1), L('t0'), AL(0), ...init, L('t1'), RETURN, L('h'), POP, AL(1), ...init, RETURN]);
+      KH('constructor-handler-over-other-constructor-call-supers', [L('t0'), ...NEWO, ...init, L('t1'), AL(0), ...init, RETURN, L('h'), POP, AL(0), ...init, RETURN]);
+      KH('constructor-handler-over-jsr-supers', [L('t0'), J(JSR, 's'), L('t1'), AL(0), ...init, RETURN, ...S1, L('h'), POP, AL(0), ...init, RETURN]);
+      // the constructor call inside a subroutine throws into a handler that returns from it: the caller may not call it again
+      KH('constructor-call-throws-into-handler-that-rets-then-called-again', [AL(0), J(JSR, 's'), AL(0), ...init, RETURN, L('s'), A(1), L('t0'), ...init, ACONST_NULL, ATHROW, L('t1'), L('h'), POP, RET, 1]);
+      KH('constructor-call-throws-into-handler-that-rets-then-return', [AL(0), J(JSR, 's'), RETURN, L('s'), A(1), L('t0'), ...init, ACONST_NULL, ATHROW, L('t1'), L('h'), POP, RET, 1]);
+    }
+
+    // an array where an interface is expected: an array of references is no interface but Cloneable and Serializable
+    {
+      const RUNNABLE = 'java/lang/Runnable';
+      const run: Item[] = [INVOKEINTERFACE, C(['imethod', RUNNABLE, 'run', '()V']), 1, 0];
+      const arr = (c: string): Item[] => [ICONST_0, ANEWARRAY, C(['class', c])];
+      const ints: Item[] = [ICONST_0, NEWARRAY, T_INT];
+      const cast = (c: string): Item[] => [ACONST_NULL, CHECKCAST, C(['class', c])];
+      const t = (id: string, body: readonly Item[], more: Extras = {}): void => add(one(id, 'types', [45, 47, 49][list.length % 3]!, '()V', never(body), more));
+      const returned = (id: string, desc: string, value: readonly Item[]): void => add(one(id, 'types', [45, 47, 49][list.length % 3]!, desc, [ICONST_1, J(IFNE, 'never'), ...value, ARETURN, L('never'), ACONST_NULL, ARETURN]));
+      const enumeration: Item[] = [INVOKESTATIC, C(['method', 'java/util/Collections', 'enumeration', '(Ljava/util/Collection;)Ljava/util/Enumeration;']), POP];
+      t('interface-call-on-array-of-interface', [...arr(RUNNABLE), ...run, RETURN]);
+      t('interface-call-on-array-of-objects', [...arr(OBJ), ACONST_NULL, INVOKEINTERFACE, C(['imethod', 'java/lang/Comparable', 'compareTo', '(Ljava/lang/Object;)I']), 2, 0, POP, RETURN]);
+      t('interface-call-on-array-of-arrays', [ICONST_0, ANEWARRAY, C(['class', '[I']), ...run, RETURN]);
+      t('interface-call-on-element-of-array-of-arrays', [...arr('[Ljava/lang/Object;'), ICONST_0, AALOAD, ...run, RETURN]);
+      t('interface-call-on-element-of-array-of-int-arrays', [...arr('[I'), ICONST_0, AALOAD, ...run, RETURN]);
+      t('interface-call-on-int-array', [...ints, ...run, RETURN]);
+      t('interface-call-on-string', [...str, ...run, RETURN]);
+      t('interface-call-on-object', [...cast(OBJ), ...run, RETURN]);
+      t('interface-call-on-element-of-array-of-interface', [...arr(RUNNABLE), ICONST_0, AALOAD, ...run, RETURN]);
+      t('interface-call-on-interface-or-array', [ICONST_0, J(IFEQ, 'k'), ...cast(RUNNABLE), J(GOTO, 'c'), L('k'), ...arr(OBJ), L('c'), ...run, RETURN]);
+      t('interface-call-on-two-arrays-met', [ICONST_0, J(IFEQ, 'k'), ...arr(OBJ), J(GOTO, 'c'), L('k'), ...ints, L('c'), ...run, RETURN]);
+      t('interface-call-on-array-cloneable-named', [...arr(OBJ), INVOKEINTERFACE, C(['imethod', 'java/lang/Cloneable', 'run', '()V']), 1, 0, RETURN]);
+      t('interface-call-naming-class-on-string', [...str, INVOKEINTERFACE, C(['imethod', 'java/lang/Thread', 'run', '()V']), 1, 0, RETURN]);
+      t('interface-call-naming-class-on-array', [...arr(OBJ), INVOKEINTERFACE, C(['imethod', 'java/lang/Thread', 'run', '()V']), 1, 0, RETURN]);
+      t('interface-argument-array-of-objects', [...arr(OBJ), ...enumeration, RETURN]);
+      t('interface-argument-array-of-arrays', [...arr('[I'), ...enumeration, RETURN]);
+      t('interface-argument-int-array', [...ints, ...enumeration, RETURN]);
+      t('interface-argument-string', [...str, ...enumeration, RETURN]);
+      {
+        const id = 'interface-field-array-of-objects';
+        t(id, [...arr(OBJ), PUTSTATIC, C(['field', self(id), 'r', 'Ljava/lang/Runnable;']), RETURN], { staticFields: [['r', 'Ljava/lang/Runnable;']] });
+        const id2 = 'interface-field-int-array';
+        t(id2, [...ints, PUTSTATIC, C(['field', self(id2), 'r', 'Ljava/lang/Runnable;']), RETURN], { staticFields: [['r', 'Ljava/lang/Runnable;']] });
+        const id3 = 'cloneable-field-array-of-objects';
+        t(id3, [...arr(OBJ), PUTSTATIC, C(['field', self(id3), 'r', 'Ljava/lang/Cloneable;']), RETURN], { staticFields: [['r', 'Ljava/lang/Cloneable;']] });
+      }
+      returned('interface-return-array-of-objects', '()Ljava/lang/Runnable;', arr(OBJ));
+      returned('interface-return-int-array', '()Ljava/lang/Runnable;', ints);
+      returned('interface-return-string', '()Ljava/lang/Runnable;', str);
+      returned('cloneable-return-array-of-objects', '()Ljava/lang/Cloneable;', arr(OBJ));
+      returned('serializable-return-array-of-objects', '()Ljava/io/Serializable;', arr(OBJ));
+      returned('serializable-return-int-array', '()Ljava/io/Serializable;', ints);
+      returned('interface-array-return-array-of-strings', '()[Ljava/lang/Runnable;', arr(STR));
+      returned('interface-array-return-array-of-arrays', '()[Ljava/lang/Runnable;', arr('[Ljava/lang/Object;'));
+      returned('interface-array-return-array-of-int-arrays', '()[Ljava/lang/Runnable;', arr('[I'));
+      returned('cloneable-array-return-array-of-int-arrays', '()[Ljava/lang/Cloneable;', arr('[I'));
+      returned('serializable-array-return-array-of-arrays', '()[Ljava/io/Serializable;', arr('[Ljava/lang/Object;'));
+      t('interface-cast-of-array', [...arr(OBJ), CHECKCAST, C(['class', RUNNABLE]), POP, RETURN]);
+      t('interface-array-store-of-array', [...arr(RUNNABLE), ICONST_0, ...arr(OBJ), AASTORE, RETURN]);
+      // under an unusable slot an interface type covers an object and an array of ints, and no array of references
+      const again = (first: readonly Item[], next: readonly Item[]): Item[] => [...first, L('h'), ...NEWO, J(JSR, 's'), L('s'), POP, POP, POP, ...next, J(GOTO, 'h')];
+      sub('unusable-slot-over-interface-then-array-of-objects', again(cast(RUNNABLE), arr(OBJ)));
+      const meet = (first: readonly Item[], next: readonly Item[]): Item[] => [ICONST_0, J(IFEQ, 'k'), ...first, ...NEWO, J(JSR, 's'), L('k'), ...next, ...NEWO, J(JSR, 's'), L('s'), POP, POP, POP, RETURN];
+      sub('unusable-slot-over-interface-meets-array-of-objects', meet(cast(RUNNABLE), arr(OBJ)));
+      sub('unusable-slot-over-interface-meets-int-array', meet(cast(RUNNABLE), ints));
+      sub('unusable-slot-over-interface-meets-string', meet(cast(RUNNABLE), str));
+      sub('unusable-slot-over-array-of-objects-meets-interface', meet(arr(OBJ), cast(RUNNABLE)));
+      sub('unusable-slot-over-interface-array-meets-array-of-arrays', meet(arr(RUNNABLE), arr('[Ljava/lang/Object;')));
+      sub('unusable-slot-over-interface-array-meets-array-of-strings', meet(arr(RUNNABLE), arr(STR)));
+      sub('unusable-slot-over-interface-then-int-array', again(cast(RUNNABLE), ints));
+      sub('unusable-slot-over-cloneable-then-array-of-objects', again(cast('java/lang/Cloneable'), arr(OBJ)));
+    }
+
     sub('new-on-stack-at-jsr-no-ret-popped', [...NEWO, J(JSR, 's'), L('s'), POP, POP, RETURN]);
     sub('new-on-stack-at-jsr-no-ret-initialised', [...NEWO, J(JSR, 's'), L('s'), POP, ...init, RETURN]);
     sub('new-on-stack-at-ret-popped', [J(JSR, 's'), POP, RETURN, L('s'), A(1), ...NEWO, RET, 1]);

@@ -29,6 +29,8 @@ const HIERARCHY = {
   'p/Text': {},
   'p/Error': { superName: 'java/lang/Throwable' },
   'p/Runnable': { isInterface: true },
+  'java/lang/Cloneable': { isInterface: true },
+  'java/io/Serializable': { isInterface: true },
   'p/Base': { protectedMembers: ['f:I', 'm:()V', '<init>:()V'] },
   'q/Sub': { superName: 'p/Base' },
   'p/Peer': { superName: 'p/Base' },
@@ -277,6 +279,51 @@ describe('verifyCode', () => {
     expect(refused(verify([NOP, RETURN, POP, RETURN], { handlers: [[0, 1, 2, null]], maxStack: 0 }))).toEqual({ reason: 'stack-overflow', pc: 2 });
   });
 
+  it('gives a handler over a constructor call the object as unusable: the call may have thrown', () => {
+    // 0 new; 3 astore_1; 4 aload_1; 5 invokespecial; 8 return; 9 (handler) pop; 10 aload_1; 11 invokespecial; 14 return
+    const twice: Code = [NEW, cls(OBJ), ASTORE_1, ALOAD_1, INVOKESPECIAL, objInit, RETURN, POP, ALOAD_1, INVOKESPECIAL, objInit, RETURN];
+    expect(refused(verify(twice, { handlers: [[4, 8, 9, null]] }))).toEqual({ reason: 'wrong-type', pc: 10 });
+    // the call is the only instruction covered, or the handler only loads the object
+    expect(refused(verify(twice, { handlers: [[5, 8, 9, null]] }))).toEqual({ reason: 'wrong-type', pc: 10 });
+    expect(refused(verify([NEW, cls(OBJ), ASTORE_1, ALOAD_1, INVOKESPECIAL, objInit, RETURN, POP, ALOAD_1, POP, RETURN], { handlers: [[4, 8, 9, null]] }))).toEqual({ reason: 'wrong-type', pc: 10 });
+    // not covered: the load before the call alone, and a handler that leaves the object alone
+    expect(accepted(verify(twice, { handlers: [[4, 5, 9, null]] }))).toBe(true);
+    expect(accepted(verify([NEW, cls(OBJ), ASTORE_1, ALOAD_1, INVOKESPECIAL, objInit, RETURN, POP, RETURN], { handlers: [[4, 8, 9, null]] }))).toBe(true);
+    // another object not yet initialised is as it was: 0 new; 3 astore_1; 4 new; 7 astore_2; 8 aload_1; 9 invokespecial; 12 return; 13 pop; 14 aload_2 ...
+    expect(accepted(verify([NEW, cls(OBJ), ASTORE_1, NEW, cls(OBJ), 0x4d, ALOAD_1, INVOKESPECIAL, objInit, RETURN, POP, 0x2c, INVOKESPECIAL, objInit, RETURN], { handlers: [[8, 12, 13, null]] }))).toBe(true);
+    // this in a constructor: 0 aload_0; 1 invokespecial; 4 return; 5 (handler) ...: it may throw, and may not touch this
+    const init = { name: '<init>', access: ACC_PUBLIC, handlers: [[0, 4, 5, null]] as const };
+    expect(accepted(verify([ALOAD_0, INVOKESPECIAL, objInit, RETURN, ATHROW], init))).toBe(true);
+    expect(refused(verify([ALOAD_0, INVOKESPECIAL, objInit, RETURN, POP, ALOAD_0, POP, ACONST_NULL, ATHROW], init))).toEqual({ reason: 'wrong-type', pc: 6 });
+    expect(refused(verify([ALOAD_0, INVOKESPECIAL, objInit, RETURN, POP, ALOAD_0, INVOKESPECIAL, objInit, RETURN], init))).toEqual({ reason: 'wrong-type', pc: 6 });
+    // a store as the last instruction covered shows the handler nothing: 0 iconst_0; 1 istore_1; 2 aconst_null; 3 astore_1; 4 return; 5 pop; 6 iload_1
+    expect(accepted(verify([ICONST_0, ISTORE_1, ACONST_NULL, ASTORE_1, RETURN, POP, ILOAD_1, POP, RETURN], { handlers: [[2, 4, 5, null]] }))).toBe(true);
+  });
+
+  it('takes an array for an interface only where every array is one, or its elements are primitive', () => {
+    const run = C(['imethod', 'p/Runnable', 'run', '()V']);
+    // 0 iconst_0; 1 anewarray; 4 invokeinterface
+    expect(refused(verify([ICONST_0, ANEWARRAY, cls('p/Text'), INVOKEINTERFACE, run, 1, 0, RETURN]))).toEqual({ reason: 'not-assignable', pc: 4 });
+    expect(refused(verify([ICONST_0, ANEWARRAY, cls('[I'), INVOKEINTERFACE, run, 1, 0, RETURN]))).toEqual({ reason: 'not-assignable', pc: 4 });
+    expect(accepted(verify([ICONST_0, NEWARRAY, 10, INVOKEINTERFACE, run, 1, 0, RETURN]))).toBe(true);
+    expect(accepted(verify([...nullOf(OBJ), INVOKEINTERFACE, run, 1, 0, RETURN]))).toBe(true);
+    // as an argument and as a return value
+    const take = (t: string): { c: Const } => C(['method', 'p/Me', 'take', `(${t})V`]);
+    expect(refused(verify([ICONST_0, ANEWARRAY, cls(OBJ), INVOKESTATIC, take('Lp/Runnable;'), RETURN]))).toEqual({ reason: 'not-assignable', pc: 4 });
+    expect(accepted(verify([ICONST_0, ANEWARRAY, cls(OBJ), INVOKESTATIC, take('Ljava/lang/Cloneable;'), RETURN]))).toBe(true);
+    expect(accepted(verify([ICONST_0, ANEWARRAY, cls(OBJ), INVOKESTATIC, take('Ljava/io/Serializable;'), RETURN]))).toBe(true);
+    expect(accepted(verify([ICONST_0, NEWARRAY, 10, INVOKESTATIC, take('Lp/Runnable;'), RETURN]))).toBe(true);
+    expect(refused(verify([ICONST_0, ANEWARRAY, cls(OBJ), ARETURN], { desc: '()Lp/Runnable;' }))).toMatchObject({ pc: 4 });
+    // by component: an array of arrays is no array of an interface, an array of a class is
+    expect(refused(verify([ICONST_0, ANEWARRAY, cls('[Lp/Text;'), ARETURN], { desc: '()[Lp/Runnable;' }))).toMatchObject({ pc: 4 });
+    expect(accepted(verify([ICONST_0, ANEWARRAY, cls('p/Text'), ARETURN], { desc: '()[Lp/Runnable;' }))).toBe(true);
+    expect(accepted(verify([ICONST_0, ANEWARRAY, cls('[I'), ARETURN], { desc: '()[Ljava/lang/Cloneable;' }))).toBe(true);
+    // the receiver of invokeinterface is held to the class the instruction names when it names a class
+    expect(refused(verify([...str, INVOKEINTERFACE, C(['imethod', 'p/Text', 'run', '()V']), 1, 0, RETURN]))).toEqual({ reason: 'not-assignable', pc: 3 });
+    // where paths meet an array and an interface are Object, and that is a receiver
+    expect(accepted(verify([ICONST_0, IFEQ, 0, 10, ...nullOf('p/Runnable'), GOTO, 0, 7, ICONST_0, ANEWARRAY, cls(OBJ), INVOKEINTERFACE, run, 1, 0, RETURN]))).toBe(true);
+  });
+
   it('takes a value of a class that can never load as null, and lets nothing else be one', () => {
     const facts = handFacts({ ...HIERARCHY, 'q/Gone': { opaque: true }, 'q/GoneError': { opaque: true } });
     const gone = nullOf('q/Gone');
@@ -476,6 +523,21 @@ describe('verifyCode: the work one method may cost', () => {
     // each store looks at every handler once and gives it one local; the wider frame is paid once a handler, not once a store
     expect(small.work).toBeLessThan(4 * 200 * 200);
     expect(wide.work - small.work).toBeLessThan(2 * 200 * 2000);
+  });
+
+  it('counts the second frame a constructor call gives each handler over it, and refuses many within the budget', () => {
+    const calls = (n: number, handlers: number, maxLocals: number): VerifyInput => {
+      const code: Code = [...Array.from({ length: n }, () => [NEW, cls(OBJ), INVOKESPECIAL, objInit]).flat(), RETURN, POP, RETURN];
+      return inputOf(code, { maxLocals, handlers: Array.from({ length: handlers }, () => [0, n * 6, n * 6 + 1, null] as const) });
+    };
+    const few = verifyCodeCounted(calls(100, 20, 50), FACTS);
+    expect(few.verdict.ok).toBe(true);
+    // a whole frame for each handler at each call, and no more than a few times that
+    expect(few.work).toBeGreaterThan(100 * 20 * 50);
+    expect(few.work).toBeLessThan(4 * 100 * 20 * 50);
+    const many = verifyCodeCounted(calls(5000, 200, 200), FACTS);
+    expect(many.verdict).toMatchObject(overBudget);
+    expect(many.work).toBeLessThan(WORK_BUDGET * 1.05);
   });
 
   it('refuses a method of stores under handlers at the format\'s limits, within the budget', () => {

@@ -167,10 +167,14 @@ describe('assignable', () => {
     expect(assignable(T_UNINIT_THIS, info(facts, 'java/lang/Object'), classes)).toBe(false);
   });
 
-  it('treats an interface target as Object: anything is assignable', () => {
+  it('takes any object of a class for an interface, and of arrays those of a primitive type', () => {
     const { classes, facts } = table();
     expect(assignable(classes.word('p/Text'), info(facts, 'p/Comparable'), classes)).toBe(true);
     expect(assignable(classes.word('[I'), info(facts, 'p/Comparable'), classes)).toBe(true);
+    expect(assignable(classes.word('[Lp/Text;'), info(facts, 'p/Comparable'), classes)).toBe(false);
+    expect(assignable(classes.word('[[I'), info(facts, 'p/Comparable'), classes)).toBe(false);
+    expect(assignableName('[[Lp/Text;', '[Lp/Comparable;', classes)).toBe(false);
+    expect(assignableName('[Lp/Text;', '[Lp/Comparable;', classes)).toBe(true);
     expect(assignable(classes.word('p/Comparable'), info(facts, 'p/Text'), classes)).toBe(false);
     expect(assignable(classes.word('p/Comparable'), info(facts, 'java/lang/Object'), classes)).toBe(true);
   });
