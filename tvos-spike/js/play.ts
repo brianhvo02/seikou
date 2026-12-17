@@ -38,7 +38,9 @@ const time = (): number => now() - awayMs;
 declare const vtResume: () => void; declare const vtDrain: () => void; declare const vtClear: () => void;
 interface Timer { id: number; due: number; fn: () => void }
 let timers: Timer[] = []; let nextTimer = 1;
-g.setTimeout = (fn: () => void, ms = 0): number => { timers.push({ id: nextTimer, due: time() + ms, fn }); return nextTimer++; };
+/** What the 8 s after a key waited on: the lengths of the timers set, and the steps of the playback clock (ms). */
+const waits = { timers: new Map<number, number>(), steps: [] as number[], stepAt: 0 };
+g.setTimeout = (fn: () => void, ms = 0): number => { const r = Math.round(ms); waits.timers.set(r, (waits.timers.get(r) ?? 0) + 1); timers.push({ id: nextTimer, due: time() + ms, fn }); return nextTimer++; };
 g.clearTimeout = (id: number): void => { timers = timers.filter((t) => t.id !== id); };
 g.setInterval = (fn: () => void, ms = 0): number => { const id = nextTimer++; const again = (): void => { timers.push({ id, due: time() + ms, fn: () => { again(); fn(); } }); }; again(); return id; };
 g.clearInterval = g.clearTimeout;
@@ -86,7 +88,16 @@ const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
 const immediates: Array<() => void> = [];
 g.setImmediate = (fn: () => void): number => { immediates.push(fn); return 0; };
 declare const idleWorst: () => number; declare const idleTotal: () => number;
-g.idle = (): boolean => { const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
+/** Runs the timers that are due now (frame() and idle() both do, so a sleep ends when it is due, not at the next frame). */
+function runDueTimers(): void {
+  const a = time();
+  const due = timers.filter((t) => t.due <= a);
+  if (due.length) { timers = timers.filter((t) => t.due > a); for (const t of due) t.fn(); }
+}
+let timersLive = false;
+g.idle = (): boolean => { if (timersLive && !(globalThis as any).TIMERS_AT_FRAME) runDueTimers(); const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
+/** Milliseconds to the earliest timer (-1: none, or timers are not running), for the app to wait no longer than that. */
+g.nextTimerMs = (): number => { if (!timersLive || (globalThis as any).TIMERS_AT_FRAME || !timers.length) return -1; let d = Infinity; for (const t of timers) if (t.due < d) d = t.due; return Math.max(0, d - time()); };
 /** The last key press: every drawing in the eight seconds after it is logged, to time a change of menu. */
 const trail = { at: 0, busy: 0 };
 const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, busyAtKey: 0, keyToDraw: [] as string[], javaAtBoot: null as ReturnType<typeof javaNow> };
@@ -395,10 +406,10 @@ g.frame = (): void => {
   g.uiPump?.();
   { const th = bdjHandle()?.runtime?.jvm?.threads; if (th && th.slice !== SLICE) { th.slice = SLICE; say('BD-J: slices of ' + SLICE + ' bytecodes'); } }
   for (const k of keysTake().split(',')) if (k) remote(k);
-  if (!active) return;
+  if (!active) { timersLive = false; return; }
   const a = time();
-  const due = timers.filter((t) => t.due <= a);
-  if (due.length) { timers = timers.filter((t) => t.due > a); for (const t of due) t.fn(); }
+  timersLive = true;
+  runDueTimers();
   if (!open) return;
   // the audio ring is drained as the output plays: enough each frame to stay AHEAD of it
   const played = audioPlayed();
@@ -416,7 +427,7 @@ g.frame = (): void => {
   const us: number = (player as any).clock.nowUs();
   // The clock moves in steps (it counts the sound handed over, and some frames hand over none), so a frame on which it
   // has not moved is no pause: the picture's clock stops only when the engine says so, or the clock stands for 0.4 s.
-  if (us !== lastUs) movedAt = a; else if (state === 'playing') still++;
+  if (us !== lastUs) { waits.steps.push(Math.round(a - waits.stepAt)); waits.stepAt = a; movedAt = a; } else if (state === 'playing') still++;
   vtClock(us - lead * 1e6, state === 'playing' && a - movedAt < 400);
   lastUs = us;
   const took = time() - a; worst = Math.max(worst, took); work += took;
@@ -434,6 +445,7 @@ g.frame = (): void => {
       const rate = span > 0 ? `${((d.length - 1) * 1000 / span).toFixed(1)} a second from the first to the last` : 'no rate (fewer than two)';
       say(`BD-J change after ${change.key}: ${d.length} drawings, the first ${d.length ? d[0]!.toFixed(0) : '-'} ms and the last ${d.length ? d[d.length - 1]!.toFixed(0) : '-'} ms after the key, ${rate}; Java ${change.javaMs.toFixed(0)} ms`);
       if (change.last !== null || typeof bdjNative === 'string') say(`BD-J change after ${change.key}: ${javaLine(change.at, change.last ?? javaNow())}`);
+      say(`BD-J waits after ${change.key}: timers set (ms x count) ${[...waits.timers].sort((x, y) => y[1] - x[1]).slice(0, 12).map(([m, n]) => `${m}x${n}`).join(' ')}; clock steps (ms between moves) ${waits.steps.slice(0, 60).join(' ')}`);
       change.key = '';
     }
     lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
@@ -463,6 +475,7 @@ g.setActive = (on: boolean): void => {
 /** The remote: play/pause pauses and plays; select opens the pop-up menu when no menu is up; back closes a menu. */
 function remote(k: string): void {
   keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time(); bdjStat.busyAtKey = idleTotal(); trail.at = time(); trail.busy = idleTotal();
+  waits.timers.clear(); waits.steps = []; waits.stepAt = time();
   change.key = k; change.at = javaNow(); change.last = null; change.draws = []; change.javaMs = 0;
   if (profile && profileKeys && bdjStat.keys === 1) { setBytecodeProfile(profile); setTimeout(reportProfile, 25_000); }
   if (k === 'playpause') {

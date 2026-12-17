@@ -79,6 +79,7 @@ final class Bench: ObservableObject {
         ctx.setObject(at("--nas", 1), forKeyedSubscript: "PAIR_NAS" as NSString)
         if let n = Int(at("--slice", 1)) { ctx.setObject(n, forKeyedSubscript: "BDJ_SLICE" as NSString) }
         if args.contains("--bdj-profile") { ctx.setObject(true, forKeyedSubscript: "BDJ_PROFILE" as NSString) }
+        if args.contains("--timers-at-frame") { ctx.setObject(true, forKeyedSubscript: "TIMERS_AT_FRAME" as NSString) }
         if args.contains("--bdj-profile-keys") { ctx.setObject("keys", forKeyedSubscript: "BDJ_PROFILE" as NSString) }
         if !at("--bdj-jit", 1).isEmpty { ctx.setObject(at("--bdj-jit", 1), forKeyedSubscript: "BDJ_JIT" as NSString) }
         if !at("--ui", 1).isEmpty { Front.shared.push(at("--ui", 1)) }
@@ -287,7 +288,14 @@ final class Bench: ObservableObject {
                     let t0 = CACurrentMediaTime()
                     let more = idle.call(withArguments: []).toBool()
                     Bench.idleWorst = max(Bench.idleWorst, (CACurrentMediaTime() - t0) * 1000); Bench.idleTotal += (CACurrentMediaTime() - t0) * 1000
-                    if !more { break }
+                    if !more {
+                        // nothing queued: a timer due before the frame's end (a Java sleep ending) is waited for and run
+                        // then, so a sleep is not rounded up to the next frame
+                        let ms = ctx.objectForKeyedSubscript("nextTimerMs")?.call(withArguments: [])?.toDouble() ?? -1
+                        let at = CACurrentMediaTime() + ms / 1000
+                        if ms < 0 || at >= next - 0.003 { break }
+                        if ms > 0 { Thread.sleep(forTimeInterval: ms / 1000) }
+                    }
                 }
             }
             let wait = next - CACurrentMediaTime()
