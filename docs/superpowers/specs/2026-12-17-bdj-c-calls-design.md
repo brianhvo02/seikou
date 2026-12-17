@@ -23,7 +23,8 @@ returns, the held-object scope, and then, for the natives whose kernels are alre
 `bdj_inflate`, `bdj_crc32`), a call from JavaScript back into C. `BDGraphicsBase.drawSpanN(IIII)` costs about 8 µs a
 call for a fill that takes nanoseconds.
 
-The calls are concentrated: of the 3,043 ms of `CALL` time in the three windows, the top 60 targets hold 2,654 ms.
+The calls are concentrated: counted by target, the three windows hold 3,044 ms of `CALL` time (the per-kind counters
+above say 3,025), and the top 60 targets hold 2,654 ms of it.
 Sorted by what serving them in C would take:
 
 | | targets | ms |
@@ -39,8 +40,8 @@ These figures are upper bounds on what moving a target saves: they include the w
 
 ## 2. Goals
 
-- The loop serves the calls in the first three rows and the last without leaving C: about 1.5 s of the 3.0 s
-  measured, as an upper bound.
+- The loop serves the calls in the first three rows without leaving C, but for three targets that turn out to need
+  data kept in TypeScript (section 3): about 1.4 s of the 3.0 s measured, as an upper bound.
 - No behaviour changes: every C call has a TypeScript twin that stays the definition where the module is off (every
   browser today), and the two are compared by differential tests.
 - The safety the verifier stage established holds: C tests every reference before it reads through it, returns only
@@ -51,6 +52,13 @@ These figures are upper bounds on what moving a target saves: they include the w
 
 - The scheduler in C (`Object.wait`, `notifyAll`, contended monitors), class loading and resolution in C, host I/O,
   `String.intern`. They are the fourth and fifth rows; the measurement after this stage says which comes next.
+- Synchronized bytecode on an object with no monitor entry (the last row, 72 ms). Monitors are made only by
+  TypeScript, which trusts its own copy of them; a hold recorded by C would have to be seen by another thread's
+  `monitorEnter`, by `wait` and `notify`, by unwinding and by the return path. That is the scheduler's monitor code,
+  and it moves with the scheduler or not at all.
+- `Class.isAssignableFrom`, `Reflection.getClassAccessFlags` and `Reflection.getCallerClass`: a mirror's class and a
+  class's access flags are kept in TypeScript, and the caller's frame is found by rules per method that the class
+  record cannot express. They stay in TypeScript.
 - Loop hooks (`HOOK`). They could be served the same way; they wait for the same measurement.
 - Switching the C module on in browsers.
 - The Apple TV app itself. It is re-measured with the owner when this stage is done.
@@ -78,13 +86,14 @@ LGPL module.
 `c_call` is handed the call number, the base of the call's arguments in the values area and the method record, in
 place of a copy of six slots. It answers one of three things:
 
-- **done**: the result (one or two slots; a long or double uses both) is written where the call's result goes, and
-  the loop continues after the invoke;
+- **done**: the result (one or two slots; a long or double takes two, laid out as a native's result is) is written
+  where the call's result goes, and the loop continues after the invoke;
 - **leave**: nothing has changed, and the loop exits with `CALL` as it does today;
 - **run the bytecode**: nothing has changed, and the loop enters the method's own Java code as an ordinary call.
   This serves the cases a TypeScript intrinsic declines too (an `append` that must grow, `HashMap.hash` of a key that
-  is not a String), which today cost an exit only to be told to run the bytecode. It is offered only where the method
-  has code and the TypeScript intrinsic's own answer in that case is to decline.
+  is not a String), which today cost an exit only to be told to run the bytecode. It is offered only where the
+  TypeScript intrinsic's own answer in that case is to decline and the method's code is already written into the
+  block and not rejected; before that it is **leave**.
 
 A C call never throws and never blocks. Whatever would throw, block, load a class or need more than the rules below
 allow is answered with **leave**, and TypeScript does it as now.
@@ -92,25 +101,29 @@ allow is answered with **leave**, and TypeScript does it as now.
 ### 5.2 What a C call may assume, and what it must test
 
 - Every reference argument is tested (`BDJ_REF_OK` and a live class record) before anything is read through it, and
-  its class is compared with the class the call expects, by class id from the call's parameter block. A subclass the
-  call was not written for is **leave**.
+  its class is tested against the class the call expects exactly as the TypeScript twin tests it: assignable to the
+  class that declares the fields where the twin accepts any subclass (`BDGraphicsBase` is abstract; its receivers are
+  `BDGraphics`), the exact class where the twin requires it, and never a subclass that overrides a method the call
+  stands in for (a `Color` with its own `getRGB`). Anything else is **leave**.
 - Every index and length is tested against the array it is used on.
-- A call that returns a reference returns only an object it allocated itself, one of its arguments, or a field whose
-  declared type is the method's return type.
-- A call reads the classes' field offsets and ids from a **parameter block per call number**, written into the block
-  by `tables.ts` when the classes are linked (the generalisation of what `CLASS_STRING_FIELDS` does for strings). A
-  call whose parameter block is not yet complete is **leave**. The block also carries the class-initialisation gates:
-  a call that would be the first use of a class not yet initialised is **leave**.
-- Allocation is through `bdj_alloc` only, at most once, as the last thing that can fail, and the object is stored in
-  the result slot before the call returns. No collection can run inside C. A refused allocation is **leave** with
+- A call that returns a reference returns only an object it allocated itself, one of its arguments, a field whose
+  declared type is the method's return type, or a class's mirror that already exists (a mirror not yet made is
+  **leave**: TypeScript makes it).
+- A call reads the classes' field offsets and ids from **parameters written per JVM**, reached from the method's or
+  the class's own record and written by `tables.ts` when the classes are linked (the generalisation of what
+  `CLASS_STRING_FIELDS` does for strings). They are never global to the block: several JVMs share one block, and a
+  class id is reused after a JVM closes, so parameters that outlived their JVM would name another class's layout.
+  Closing a JVM's tables clears them. A method keeps call number 0 until its parameters are complete and the classes
+  its twin would initialise are initialised, by the mechanism the existing calls use (`waitingCCalls`).
+- Allocation is through `bdj_alloc` only, at most once, as the last thing that can fail, and the object is stored
+  where the call puts it (the result slot, or the receiver's field for a constructor) before the call returns. No collection can run inside C. A refused allocation is **leave** with
   nothing changed.
 - A call charges its work to the slice's budget (work divided by eight, as the existing calls do), so a long fill or
   inflate cannot outrun a time slice unnoticed. `inflateBytes` is bounded per call by the caller's buffer, as today.
-- A call on a synchronized method, or one whose TypeScript twin takes a monitor, is served only when the shared
-  monitor table shows the object uncontended, as the existing calls test.
-- No call needs the frame a native would have had: natives that walk the stack are not in this stage, except
-  `Reflection.getCallerClass`, which reads the frames in the block and skips reflection frames by a flag on the class
-  record. Its differential test covers every frame shape the TypeScript one distinguishes.
+- A synchronized method never gets a call number, as now. Where the TypeScript twin tests that another object's
+  monitor is free (the dirty area of a drawing call, the stream under `readInt`), the C call reads the shared monitor
+  table for the same test and is **leave** when it is held.
+- No call needs the frame a native would have had: natives that walk the stack are not in this stage.
 
 ### 5.3 The calls, in the order they are built
 
@@ -119,21 +132,21 @@ Each step is measured before the next (`run.sh disc` on both discs, the C calls 
 1. The convention itself, with the twenty existing calls moved onto it and no new call: no behaviour or speed change
    expected. The counter per call number, and the bench printing it.
 2. `drawSpanN(IIII)` and `drawImageN` end to end (the fill and blend kernels are already C), and the two CRC wrappers
-   on `bdj_crc32`.
-3. `Inflater.inflateBytes` once its stream is open (opening stays in TypeScript).
+   on `bdj_crc32` (`PNGImageDecoder.update_crc` and `CRC32.updateBytes`).
+3. `Inflater.inflateBytes` once its stream is open (opening stays in TypeScript). The stream a Java handle names and
+   its running checksum are kept in a TypeScript map today; they move into the block (a table from handle to the C
+   stream, the checksum read from the stream's own state), and `getAdler`, `reset` and `end` read the same state, so
+   a checksum asked for after a C-served call is the right one. If that cannot be done without a second copy of the
+   state, the step is dropped.
 4. The **run the bytecode** answer for what the existing calls decline.
 5. The no-allocation set: `Manifest$FastInputStream.readLine`, `DataInputStream.readInt` and `readUnsignedShort`,
    `BigInteger.mulAdd`, `addOne` and `destructiveMulAdd`, `SHA.implCompress0`, `ByteArrayAccess.b2iBig`,
-   `ASCIICaseInsensitiveComparator.lowerCaseHashCode`, `Attributes$Name.isValid`, `Class.isAssignableFrom`,
-   `Reflection.getClassAccessFlags` and `getCallerClass`, `Rectangle.<init>(IIII)`, `DirectColorModel.getRGB(I)`,
+   `ASCIICaseInsensitiveComparator.lowerCaseHashCode`, `Attributes$Name.isValid`, `Rectangle.<init>(IIII)`,
+   `DirectColorModel.getRGB(I)`,
    `UnixFileSystem.normalize` when it returns its argument, `HashMap.tableSizeFor`, `Integer.parseInt(String,int)`,
    `ArrayList.get`, `Unsafe.compareAndSwapLong` with its library-caller test, `BDRootWindow.isBackBufferClear`.
 6. The one-allocation set: `String.<init>([BIILjava/lang/String;)V` for the charsets the TypeScript intrinsic serves,
    `Arrays.copyOfRange([CII)`, `Object.clone` of arrays, `Rectangle.intersection`.
-7. Synchronized bytecode on an object with no monitor entry: the loop enters it when the object's header shows it
-   has never had a monitor, recording the hold in the thread's own area; anything else exits as now. This is the
-   only step that touches the monitor rules, and it is dropped if its differential tests need the scheduler changed.
-
 A target is dropped from its step, and stays in TypeScript, if serving it needs a rule in 5.2 bent.
 
 ### 5.4 Where the C comes from
@@ -143,6 +156,11 @@ Classpath exception, derived from OpenJDK. `bdj.wasm` is LGPL. Their C versions 
 method is specified to do (its documentation and its observable results), never from the OpenJDK source or from the
 derived TypeScript, as `pixels.c` and the existing `HashMap.hash` call were. SHA-1, big-integer multiply-and-add and
 CRC-32 are published algorithms written from their specifications. The module's `NOTICE` says so.
+
+The drawing calls are another case: their TypeScript derives from libbluray (LGPL-2.1-or-later). Their C goes
+beside `draw.c` under LGPL-2.1-or-later with its porting line and its entry in the `NOTICE`'s derived files, not
+into `loop.c`; the rectangle clipping they use is written from its specification, not from the class library's
+helper.
 
 ### 5.5 Tests
 
