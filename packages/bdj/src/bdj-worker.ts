@@ -23,6 +23,7 @@ import { GraphicsPlaneReader, GraphicsPlaneWriter } from './graphics-plane';
 import { BdjRuntime, runtimeHeapSizes } from './runtime';
 import { moduleForHeap } from './jvm/native/environment';
 import type { BdjRuntimeDeps } from './runtime';
+import type { BdjRefusalKind } from '@seikou/engine/bdj-types';
 import { SharedRegisterView } from './shared-registers';
 import { StatusBlockReader } from './status-block';
 import type { BdjStore, StorageLoss } from './store/bdj-store';
@@ -245,6 +246,8 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
   const fullRelay = new FullRelay();
   /** The engine has heard that saved data won't last (storageLost): it hears it once a session. */
   let storageLostSent = false;
+  /** The engine has heard that the disc's Java code was refused (verifyRefused): it hears it once a session. */
+  let verifyRefusedSent = false;
   /** No scope is kept past the session (no store, or the scopes could not be worked out): a write there is lost. */
   let unkept = false;
   /** Saves what Java changed, then has the store pass on what it holds (a NAS disc's write-ahead copy). */
@@ -262,6 +265,13 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
     if (storageLostSent || ended) return;
     storageLostSent = true;
     post({ type: 'storageLost', reason });
+  };
+
+  /** Tells the engine, once and only while the session runs, that the disc's Java code was refused (the viewer's `bdj-verify` notice). */
+  const verifyRefused = (kind: BdjRefusalKind, reason: string): void => {
+    if (verifyRefusedSent || ended) return;
+    verifyRefusedSent = true;
+    post({ type: 'verifyRefused', kind, reason });
   };
 
   /** What the worker waits on (disc reads, the scopes, the fonts), and whether the engine was last told it waits. */
@@ -457,6 +467,7 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
           else if (unkept && change !== 'mkdir' && [path, to].some((p) => p !== undefined && /^\/(persistent|buda)\//.test(p))) storageLost('memory-only');
         },
         onVfsFull: (path) => sync?.refused(path),
+        onRefused: (r) => verifyRefused(r.kind, r.reason),
       });
       // boot() reports a JDK failure itself, with its BdjError code
       const [, , scopes] = await Promise.all([loading, rt.bootJdk().catch(() => undefined), storeLoading]);

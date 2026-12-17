@@ -15,7 +15,7 @@
 
 import { Invoke, PendingThrow, Suspend, ThrowResult, andThen } from '../interpreter';
 import type { NativeResult } from '../interpreter';
-import { ACC_PRIVATE, externalName, parseMethodDescriptor, retrying, selectMethod } from '../loader';
+import { ACC_PRIVATE, bootGeneratedName, externalName, parseMethodDescriptor, retrying, selectMethod } from '../loader';
 import type { JClass, JField, JMethod } from '../loader';
 import type { Jvm } from '../jvm';
 import { arrayLength, getStatic, getValue, isObject, nativeData, refAt, setNativeData, setStatic, setValue, classOf } from '../object';
@@ -169,10 +169,10 @@ function skipAnnotation(b: Uint8Array, p: number): number {
   return p;
 }
 
-/** @CallerSensitive, which HotSpot honours on classes of the boot class path. */
+/** @CallerSensitive, which HotSpot honours on classes of the boot class path: here, the class library's (from the boot jars). */
 function isCallerSensitive(m: JMethod): boolean {
   const c = m.cls;
-  if (c.loader !== null || !c.file) return false;
+  if (!c.fromBootJars || !c.file) return false;
   const info = c.file.methods[methodList(c).indexOf(m)];
   const b = info?.annotations;
   if (!b) return false;
@@ -680,12 +680,14 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
 }
 
 /**
- * Whether `c` belongs to the class library's java.lang.invoke package: loaded by the boot loader and named
- * java/lang/invoke/<class>, or an anonymous class defined there (Unsafe.defineAnonymousClass names it
- * <name>/<number>, in its host's loader).
+ * Whether `c` belongs to the class library's java.lang.invoke package, named java/lang/invoke/<class>: a class of the
+ * boot jars, an anonymous class one of them hosts (Unsafe.defineAnonymousClass names it <name>/<number>), or a class
+ * the library spins into the bootstrap loader under a name only it gives (bootGeneratedName: BoundMethodHandle's
+ * species).
  */
 function inInvokePackage(c: JClass): boolean {
-  return c.loader === null && /^java\/lang\/invoke\/[^/]+(\/\d+)?$/.test(c.name);
+  if (!/^java\/lang\/invoke\/[^/]+(\/\d+)?$/.test(c.name)) return false;
+  return c.fromBootJars || c.host?.fromBootJars === true || (c.loader === null && bootGeneratedName(c.name, null));
 }
 
 /** The basic-type descriptor of a LambdaForm: its parameter names' types and its result's. */

@@ -393,6 +393,9 @@ export class BdjSession implements BdjSessionLike {
       case 'storageLost':
         this.deps.onStorageLost?.(m.reason);
         break;
+      case 'verifyRefused':
+        this.deps.onVerifyRefused?.(m.kind, m.reason);
+        break;
       case 'stopped':
         break;
     }

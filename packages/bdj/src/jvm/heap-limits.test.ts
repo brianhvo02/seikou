@@ -73,7 +73,7 @@ describe('the heap and its collector', () => {
       IINC, 0, 0xff, GOTO, 0xff, 0xed, // 28..33: back to 12
       RETURN, // 34
     ];
-    jvm.loader.define('T', assembleClass('T', [{ name: 'm', desc: '()V', code }], [['keep', '[Ljava/lang/Object;']]), null, null);
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [{ name: 'm', desc: '()V', code }], [['keep', '[Ljava/lang/Object;']]));
     await jvm.callStatic('T', 'm', '()V');
     // 200,000 arrays of 80 bytes are 16 MB: the scheduler collected between slices
     expect(heapStats().collections).toBeGreaterThan(0);
@@ -92,7 +92,7 @@ describe('the heap and its collector', () => {
       IINC, 0, 0xff, GOTO, 0xff, 0xed,
       RETURN,
     ];
-    jvm.loader.define('T', assembleClass('T', [{ name: 'm', desc: '()V', code }], [['keep', '[Ljava/lang/Object;']]), null, null);
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [{ name: 'm', desc: '()V', code }], [['keep', '[Ljava/lang/Object;']]));
     await jvm.callStatic('T', 'm', '()V');
     expect(heapStats().collections).toBeGreaterThan(2);
   });
@@ -114,7 +114,7 @@ describe('the heap and its collector', () => {
       IINC, 0, 0xff, GOTO, 0xff, 0xed,
       RETURN,
     ];
-    jvm.loader.define('T', assembleClass('T', [{ name: 'fill', desc: '()V', code: fill }, { name: 'churn', desc: '()V', code: churn }], [['keep', '[Ljava/lang/Object;']]), null, null);
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [{ name: 'fill', desc: '()V', code: fill }, { name: 'churn', desc: '()V', code: churn }], [['keep', '[Ljava/lang/Object;']]));
     await expect(jvm.callStatic('T', 'fill', '()V')).rejects.toThrow('java.lang.OutOfMemoryError: Java heap space');
     const before = collectorStats();
     const collectionsBefore = heapStats().collections;
@@ -143,7 +143,7 @@ describe('the heap and its collector', () => {
       ICONST_2, ANEWARRAY, { c: OBJECT }, DUP, ICONST_0, ALOAD_0, AASTORE, ASTORE_0, // 2..10
       GOTO, 0xff, 0xf7, // 11..13: back to 2
     ];
-    jvm.loader.define('T', assembleClass('T', [{ name: 'm', desc: '()V', code }]), null, null);
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [{ name: 'm', desc: '()V', code }]));
     await expect(jvm.callStatic('T', 'm', '()V')).rejects.toThrow('java.lang.OutOfMemoryError: Java heap space');
   });
 
@@ -174,13 +174,13 @@ describe('the heap and its collector', () => {
       INVOKESTATIC, { c: ['method', 'T', 'waitB', '()V'] as const }, // 12..14
       RETURN, // 15
     ];
-    jvm.loader.define('T', assembleClass('T', [
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [
       { name: 'm', desc: '()V', code: m, handlers: [[3, 6, 9, 'java/lang/Throwable']] },
       { name: 'chain', desc: '()V', code: chain },
       { name: 'spawnB', desc: '()V' },
       { name: 'gotA', desc: '(Ljava/lang/Throwable;)V' },
       { name: 'waitB', desc: '()V' },
-    ]), null, null);
+    ]));
     const before = heapStats().collections;
     await jvm.callStatic('T', 'm', '()V');
     expect(caughtByA).toBe('java.lang.OutOfMemoryError: Java heap space');
@@ -202,13 +202,13 @@ describe('the heap and its collector', () => {
     let caught = '';
     jvm.natives.register({ 'T.got(Ljava/lang/Throwable;)V': (_ctx, e) => void (caught = jvm.describe(e as JObject)) });
     // m(): try { return Big.f0; } catch (Throwable e) { got(e); return -1; }
-    jvm.loader.define('T', assembleClass('T', [
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [
       {
         name: 'm', desc: '()I', handlers: [[0, 4, 4, 'java/lang/Throwable']],
         code: [GETSTATIC, { c: ['field', 'Big', 'f0', 'I'] }, IRETURN, INVOKESTATIC, { c: ['method', 'T', 'got', '(Ljava/lang/Throwable;)V'] }, ICONST_M1, IRETURN],
       },
       { name: 'got', desc: '(Ljava/lang/Throwable;)V' },
-    ]), null, null);
+    ]));
     // the OutOfMemoryError's classes first, so that making one takes little of the reserve
     jvm.loader.loadBoot('java/lang/OutOfMemoryError');
     // 1.2 MB kept, from the reserve: past the heap's maximum, with too little of the block left for Big's statics
@@ -236,7 +236,7 @@ describe('the heap and its collector', () => {
       IINC, 0, 0xff, GOTO, 0xff, 0xf0, // 23..28: back to 10
       RETURN, // 29
     ];
-    jvm.loader.define('T', assembleClass('T', [{ name: 'm', desc: '()V', code }]), null, null);
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [{ name: 'm', desc: '()V', code }]));
     const before = heapStats().collections;
     await jvm.callStatic('T', 'm', '()V');
     expect(heapStats().collections - before).toBeGreaterThan(1);
@@ -285,13 +285,13 @@ describe('the heap and its collector', () => {
         return undefined;
       },
     });
-    const cls = jvm.loader.define('T', assembleClass('T', [
+    const cls = jvm.loader.defineLibraryClass('T', assembleClass('T', [
       { name: 'm', desc: '()I', code: [INVOKESTATIC, { c: ['method', 'T', 'hold', '()I'] }, IRETURN] },
       { name: 'hold', desc: '()I' },
       { name: 'pause', desc: '()V' },
       { name: 'collectHere', desc: '()V' },
       { name: 'unsafe', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'collectHere', '()V'] }, RETURN] },
-    ]), null, null);
+    ]));
     const pause = cls.methods.get('pause()V')!;
     const done = jvm.callStatic('T', 'm', '()I');
     while (!waiting) await new Promise((r) => setTimeout(r, 1));
@@ -337,7 +337,7 @@ describe('the heap and its collector', () => {
         return new Suspend(new Promise<undefined>((r) => (resume = () => r(undefined))));
       },
     });
-    jvm.loader.define('T', assembleClass('T', [
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [
       { name: 'm', desc: '()I', code: [INVOKESTATIC, { c: ['method', 'T', 'outer', '()I'] }, IRETURN] },
       // try { inner(); } catch (Throwable e) {} susp();
       { name: 'mid', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'inner', '()V'] }, GOTO, 0, 4, POP, INVOKESTATIC, { c: ['method', 'T', 'susp', '()V'] }, RETURN], handlers: [[0, 3, 6, 'java/lang/Throwable']] },
@@ -345,7 +345,7 @@ describe('the heap and its collector', () => {
       { name: 'outer', desc: '()I' },
       { name: 'inner', desc: '()V' },
       { name: 'susp', desc: '()V' },
-    ]), null, null);
+    ]));
     const done = jvm.callStatic('T', 'm', '()I');
     while (heldInSuspend < 0) await new Promise((r) => setTimeout(r, 1));
     // the inner native's scope is gone with its continuation: only what the outer one holds is left
@@ -390,7 +390,7 @@ describe('the heap and its collector', () => {
         return new Suspend(new Promise<undefined>((r) => (resume = () => r(undefined))));
       },
     });
-    jvm.loader.define('T', assembleClass('T', [
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [
       { name: 'm', desc: '()I', code: [INVOKESTATIC, { c: ['method', 'T', 'outer', '()I'] }, IRETURN] },
       { name: 'mid', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'susp', '()V'] }, RETURN] },
       // try { inner(); } catch (Throwable e) {}
@@ -399,7 +399,7 @@ describe('the heap and its collector', () => {
       { name: 'outer', desc: '()I' },
       { name: 'inner', desc: '()V' },
       { name: 'susp', desc: '()V' },
-    ]), null, null);
+    ]));
     const done = jvm.callStatic('T', 'm', '()I');
     while (suspended === null || (b as JThread | null)?.state !== 'terminated') await new Promise((r) => setTimeout(r, 1));
     const s = suspended as { scopes: number[]; held: number };
@@ -522,11 +522,11 @@ describe('the heap and its collector', () => {
         return new Suspend(new Promise<undefined>(() => {}));
       },
     });
-    jvm.loader.define('T', assembleClass('T', [
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [
       { name: 'm', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'go', '()V'] }, RETURN] },
       { name: 'nop', desc: '()V', code: [RETURN] },
       { name: 'go', desc: '()V' },
-    ]), null, null);
+    ]));
     const done = jvm.callStatic('T', 'm', '()V');
     while ((b as JThread | null)?.state !== 'terminated') await new Promise((r) => setTimeout(r, 1));
     // B has ended, and a collection frees its Thread: A is suspended, the run still under way
@@ -550,10 +550,10 @@ describe('the heap and its collector', () => {
   it('refuses to dispose a JVM from inside one of its natives', async () => {
     const jvm = newJvm();
     jvm.natives.register({ 'T.closeMe()V': (ctx) => void ctx.jvm.dispose() });
-    jvm.loader.define('T', assembleClass('T', [
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [
       { name: 'm', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'closeMe', '()V'] }, RETURN] },
       { name: 'closeMe', desc: '()V' },
-    ]), null, null);
+    ]));
     await expect(jvm.callStatic('T', 'm', '()V')).rejects.toThrow(/Jvm.dispose was called while Java code or a native runs/);
   });
 
@@ -617,7 +617,7 @@ describe('in stress, a reference is checked where it enters Java from the TypeSc
     setStress(true);
     let ran = false;
     jvm.natives.register({ 'T.mark()V': () => void (ran = true), ...natives });
-    jvm.loader.define('T', assembleClass('T', [
+    jvm.loader.defineLibraryClass('T', assembleClass('T', [
       // take(o) { mark(); }: its bytecode runs only if the call goes through
       { name: 'take', desc: '(Ljava/lang/Object;)V', code: [INVOKESTATIC, { c: ['method', 'T', 'mark', '()V'] }, RETURN] },
       { name: 'id', desc: '(I)I', code: [ILOAD_0, IRETURN] },
@@ -628,7 +628,7 @@ describe('in stress, a reference is checked where it enters Java from the TypeSc
       { name: 'go', desc: '()V' },
       { name: 'give', desc: '()Ljava/lang/Object;' },
       { name: 'goInt', desc: '()I' },
-    ]), null, null);
+    ]));
     const freed = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
     jvm.collect();
     expect(() => check(freed)).toThrow(/not a live object/);

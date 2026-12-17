@@ -570,7 +570,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
   if (array) flags |= CLASS_IS_ARRAY;
   if (cls.state === 'initialized') flags |= CLASS_IS_INITIALISED;
   if (cls.isPrimitive) flags |= CLASS_IS_PRIMITIVE;
-  if (cls.name === 'java/lang/Object' && cls.loader === null) flags |= CLASS_IS_ROOT;
+  if (cls.name === 'java/lang/Object' && cls.fromBootJars) flags |= CLASS_IS_ROOT;
   if (array && !cls.componentType.isPrimitive) flags |= CLASS_IS_REF_ARRAY;
   if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'Z') flags |= CLASS_IS_BOOLEAN_ARRAY;
   if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'C') flags |= CLASS_IS_CHAR_ARRAY;
@@ -669,7 +669,7 @@ const NEEDS_BY_NUMBER = new Map([...C_CALLS.values()].filter((c) => c.needs !== 
  * Unsafe's put and compare-and-swap of a reference are 0, so that TypeScript's native stores the reference, checking it.
  */
 export function cCallOf(m: JMethod, t?: JvmTables): number {
-  if (m.cls.loader !== null || m.isSynchronized) return 0;
+  if (!m.cls.fromBootJars || m.isSynchronized) return 0;
   const c = C_CALLS.get(m.nativeKey);
   if (c === undefined || m.nativeKey !== `${m.cls.name}.${m.name}${m.desc}`) return 0;
   if (STRESS && (c.n === C_CALL_UNSAFE_PUT_OBJECT || c.n === C_CALL_UNSAFE_CAS_OBJECT)) return 0;
@@ -697,7 +697,7 @@ const STRING_FIELD_CLASSES: ReadonlyMap<string, readonly [string, string, string
  * one of those whose fields are not both found as instance fields of those descriptors.
  */
 function stringFieldsOf(cls: JClass): number {
-  const names = cls.loader === null ? STRING_FIELD_CLASSES.get(cls.name) : undefined;
+  const names = cls.fromBootJars ? STRING_FIELD_CLASSES.get(cls.name) : undefined;
   if (names === undefined) return 0;
   const low = cls.findField(names[0], names[1]);
   const high = cls.findField(names[2], names[3]);
@@ -743,7 +743,7 @@ export function tableClassInitialised(cls: JClass): void {
   const flags = U32[w]!;
   if ((flags & CLASS_IS_LIVE) === 0) return;
   U32[w] = flags | CLASS_IS_INITIALISED;
-  if (cls.loader !== null || !NEEDED.has(cls.name)) return;
+  if (!cls.fromBootJars || !NEEDED.has(cls.name)) return;
   const s = state;
   const t = s?.classOwners[cls.classId];
   if (s === null || t === undefined) return;

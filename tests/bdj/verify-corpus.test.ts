@@ -309,3 +309,78 @@ describe('the verifier corpus', () => {
     });
   });
 });
+
+describe('the corpus\'s rules of resolution and linking, in a running JVM that verifies', () => {
+  const lib = fileURLToPath(new URL('../../packages/bdj-classlib/', import.meta.url));
+  const library = ['libbluray-j2se.jar', 'libbluray-awt-j2se.jar', 'rt-bdj.jar'].map((j) => new Uint8Array(readFileSync(lib + j)));
+  /** The families whose verdicts are rules of resolution and linking, and the protected case HotSpot refuses at resolution. */
+  const ruled = (c: VerifyCase): boolean => c.family === 'access' || c.family === 'class' || c.id === 'protected-not-subclass';
+
+  /**
+   * Our verdict on a case as the oracle's is taken: the bytecode verifier's first (VerifyError, as HotSpot refuses a
+   * class at link), then the case run in a JVM with `verify: 'on'`, as the oracle runs it: the first LinkageError
+   * thrown, or accept.
+   */
+  async function verdict(jvm: import('@seikou/bdj/jvm/jvm').Jvm, c: VerifyCase): Promise<string> {
+    const { runCorpusCase } = await import('../helpers/bdj-modes');
+    const own = [c.file, ...(c.needs ?? [])].map((f) => new Uint8Array(readFileSync(dir + 'corpus/' + f)));
+    let cf: ClassFile | null = null;
+    try {
+      cf = parseClassFile(own[0]!);
+    } catch {
+      // a class file the parser refuses is the loader's ClassFormatError, met when the case runs
+    }
+    if (cf !== null) {
+      const facts = jarFacts([storedZip(own.map((b) => [`${parseClassFile(b).name}.class`, b] as const)), ...library]);
+      for (const m of cf.methods) {
+        const input = verifyInputOf(cf, m);
+        if (input === null) continue;
+        const v = verifyCode(input, facts);
+        if (v.ok === false && v.reason !== 'structure') return 'java.lang.VerifyError';
+      }
+    }
+    const outcome = await runCorpusCase(jvm, own, c.method);
+    if (outcome.startsWith('fatal')) return outcome;
+    const thrown = outcome.startsWith('ok ') ? null : jvm.loader.loadBoot(outcome.replace(/\./g, '/'));
+    return thrown !== null && thrown.isSubclassOf(jvm.bootClass('java/lang/LinkageError')) ? outcome : 'accept';
+  }
+
+  for (const mode of ['typescript', 'loop'] as const) {
+    it(`agrees with HotSpot on every case, by the class of the error (${mode})`, async () => {
+      const cases: VerifyCase[] = JSON.parse(read('cases.json')).filter(ruled);
+      const hotspot: Record<string, string> = JSON.parse(read('hotspot.json'));
+      // imported here, so that the file's head stays as it was
+      const { jvmInMode } = await import('../helpers/bdj-modes');
+      const jvm = jvmInMode(mode, {
+        bootJars: library,
+        nowMs: () => Date.now(),
+        setTimer: (ms, fn) => {
+          const id = setTimeout(fn, ms);
+          return () => clearTimeout(id);
+        },
+        stdout: () => {},
+        stderr: () => {},
+        heapBytes: { initial: 32 << 20, max: 96 << 20 },
+        verify: 'on',
+      });
+      try {
+        await jvm.boot();
+        const disagreements: string[] = [];
+        const counts: Record<string, number> = {};
+        for (const c of cases) {
+          const ours = await verdict(jvm, c);
+          counts[ours] = (counts[ours] ?? 0) + 1;
+          if (ours !== hotspot[c.id]) disagreements.push(`${c.id}: HotSpot ${hotspot[c.id]}, ours ${ours}`);
+        }
+        console.log(`verify-corpus at run time (${mode}): ${cases.length} cases: ${JSON.stringify(counts)}`);
+        // Three cases wait for the loader to refuse a class named as an array when it is defined (HotSpot's
+        // ClassFormatError): until then they are pinned here by id, so that the fix has to take them out.
+        const awaitsNameCheck = ['class-named-int-array', 'class-named-object-array', 'superclass-named-array'];
+        expect(disagreements.map((d) => d.split(':')[0]).sort()).toEqual(awaitsNameCheck);
+        expect(cases.length).toBe(27);
+      } finally {
+        jvm.dispose();
+      }
+    }, 120_000);
+  }
+});

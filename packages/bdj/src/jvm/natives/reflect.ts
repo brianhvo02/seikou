@@ -247,7 +247,7 @@ function newArrayOf(jvm: Jvm, component: JValue, dims: readonly number[]): Nativ
 
 /** Frames Reflection.getCallerClass passes over: Method.invoke and the method accessors (HotSpot's security walk). */
 function ignoredFrame(jvm: Jvm, m: JMethod): boolean {
-  if (m.cls.name === 'java/lang/reflect/Method' && m.name === 'invoke') return true;
+  if (m.cls.name === 'java/lang/reflect/Method' && m.cls.fromBootJars && m.name === 'invoke') return true;
   const accessor = jvm.loader.loadBoot('sun/reflect/MethodAccessorImpl');
   return accessor !== null && m.cls.isSubclassOf(accessor);
 }
@@ -398,7 +398,7 @@ export function registerReflectNatives(table: NativeTable): void {
       const data = byteView(b as JArray);
       const bytes = new Uint8Array(data.buffer, data.byteOffset + (off as number), len as number).slice();
       const internal = internalName(jsStr(jvm, name));
-      return retrying(() => jvm.mirror(jvm.loader.define(internal, bytes, loader as JObject | null, null)));
+      return retrying(() => jvm.mirror(jvm.loader.defineAtRunTime(internal, bytes, loader as JObject | null, null)));
     },
 
     'sun/reflect/ConstantPool.getSize0(Ljava/lang/Object;)I': (_ctx, _self, cp) => mirroredClass(cp).file?.cp.length ?? 0,

@@ -1096,3 +1096,152 @@ On 2026-12-16.
   handler"); and code nothing reaches that falls off the end of the method is refused here as `structure` where
   HotSpot's verifier accepts it. The measurement stage: a disc class's names are to be resolved against its own
   jar first, as above.
+
+**Access checks at resolution, and the class library known by where its bytes came from** (2026-12-16).
+
+- `JvmOptions.verify` (`off`, `count`, `on`; `BDJ_VERIFY` in tests and tools; `off` by default) and
+  `Jvm.verifyStats()`. A refusal is counted once per rule a class breaks (by kind, reason and class hash).
+- The corpus's families `access` and `class` with `protected-not-subclass`, 24 cases, run in a JVM with `verify: 'on'`
+  as the oracle runs them (a loader whose parent is the bootstrap loader, then `run`), with the bytecode verifier's
+  verdict first: all 24 agree with HotSpot by the class of the error, in the TypeScript interpreter and on the C loop
+  (6 `IllegalAccessError`, 9 `IncompatibleClassChangeError`, 3 `VerifyError`, 2 `ClassFormatError`, 4 accepted).
+- BDJ_DISC_A and BDJ_DISC_B started through `tests/bdj/replay-player.ts` to their second playlist selection, with
+  `BDJ_VERIFY=count` in both interpreters and with `BDJ_VERIFY=on`: **nothing refused** (no kind, no reason), and both
+  select the same two playlists as with the switch off.
+- What Java defines into the bootstrap loader while it runs, measured over the conformance programs and the BD-J
+  suites: only `java/lang/invoke/BoundMethodHandle$Species_*` (Unsafe.defineClass), `com/sun/proxy/$Proxy<n>`
+  (Proxy.defineClass0) and anonymous `<host>$$Lambda$<n>` classes of boot hosts. These three shapes are the only names
+  such a definition may take (`bootGeneratedName`); none of the names the boot jars' constant pools and descriptors
+  give and the jars lack matches them. Every other name, and any name the jars hold, is a refusal (LinkageError under
+  `on`).
+- A class loader other than the bootstrap loader is refused a `java` package by the class library's own
+  `ClassLoader.preDefineClass` (SecurityException) whatever the switch; Unsafe.defineClass into such a loader did not
+  ask it, and is now a refusal too. Defining in another boot package (not `java`) stays allowed; the run-time package
+  is told by name and loader at resolution, and the bytecode verifier's protected rule, which tells it by name alone,
+  is closed at resolution for a protected instance member of a boot-jar class reached from a package of the same name
+  in another loader.
+- With `BDJ_VERIFY=on`, four of the BD-J suites' tests throw `IllegalAccessError`: three in
+  `tests/bdj/native-differential.test.ts` (an `invokespecial` of another class's private method; reads of
+  `Unsafe.theUnsafe`, a private field, from a class of the test's) and one in `packages/bdj/src/session.test.ts` (a call
+  of `java.lang.Shutdown.halt`, a package-private class, from a class of the test's). Each is code Java forbids,
+  rightly refused; under `off` and `count` every test passes as before.
+- A class's superclass and superinterfaces are class references of the class (§5.3.5, §5.4.3.1): for a class from
+  anywhere but the boot jars, each must be accessible to it, else a refusal (`superclass-not-accessible`,
+  `superinterface-not-accessible`; IllegalAccessError under `on`), and for a class of a loader with a protection
+  domain `ClassLoader.checkPackageAccess` runs on each. Without this a disc's class could extend the class library's
+  package-private `sun.reflect.MagicAccessorImpl` and so take no access check at all.
+- Only reflection's own accessors skip the access checks: the class library's subclasses of `MagicAccessorImpl` (from
+  the boot jars), and a class `Unsafe.defineClass` defines into an instance of the library's
+  `sun.reflect.DelegatingClassLoader` under a name its accessor generator gives (`JClass.reflectionAccessor`). A disc
+  reaches neither: Unsafe is the class library's (`getUnsafe` asks for a caller of the bootstrap loader, `theUnsafe` is
+  private), and DelegatingClassLoader is package-private in a restricted package. A class's name or superclass grants
+  nothing on its own.
+- An instance initialisation method is looked up in the named class only (§5.4.3.3): `invokespecial X.<init>` that
+  only a superclass of X declares is a refusal (`class-change/init-not-declared`; NoSuchMethodError under `on`).
+  The corpus owes a case for it, with HotSpot's verdict.
+- The table's natives are bound only to methods of classes from the boot jars: a class of another loader that takes a
+  library class's name (`sun/misc/Unsafe` in a loader of its own) is refused them (`access/native-outside-library`;
+  UnsatisfiedLinkError under `on`). Every other decision that asked `loader === null` to mean the class library (the
+  loop's C calls and String fields, `@CallerSensitive`, the java.lang.invoke package's own callers, the graphics
+  intrinsics' classes, the frames reflection skips) asks `fromBootJars` instead, the java.lang.invoke one also taking a
+  class its host is a library class of, or a species the library spins (`bootGeneratedName`). Tests whose made-up
+  classes stand in for the class library (registered natives, java.lang.invoke's package-private methods) define them
+  through `Loader.defineLibraryClass`, which nothing under `packages/bdj/src` calls.
+- An anonymous class of a boot host takes the host's own name followed by `$$Lambda$` and a number, never a name in
+  another package.
+- Under `count`, ClassLoader.checkPackageAccess and the installed security manager's Java code run where nothing ran
+  before (at resolution and as a class links): classes may initialise earlier and the timing changes, though no result
+  does. A proxy of a non-public interface of the class library would now be LinkageError under `on` (the proxy's name
+  is in the interface's package, which `bootGeneratedName` does not take).
+- Owed before `on` becomes the default:
+  - `invokevirtual` of a static method on the C loop under `off` and `count` still stops the JVM (the driver's old
+    fatal error; the two tests that would show it are skipped there); under `on` it is IncompatibleClassChangeError.
+  - Four tests run code Java forbids and fail under `BDJ_VERIFY=on`: three in `tests/bdj/native-differential.test.ts`
+    and one in `packages/bdj/src/session.test.ts` (listed above). They need `verify: 'off'` or rewriting.
+  - The boundary work owes the access checks of the classes a method-handle constant and a bootstrap method's
+    arguments name (`natives/invoke.ts`), which resolve without `checkClassReference`.
+
+**Loading constraints** (2026-12-16).
+
+- The table is `packages/bdj/src/jvm/constraints.ts` (`LoadingConstraints`), held by the `Loader` and used only when the
+  JVM verifies anything (`count` or `on`; under `off` it stays empty). Per class name, sets of loaders that must give
+  the name one class, closed under transitivity, each with the class one of them gives it. Recorded, all or none,
+  when a field or method reference resolves to a member a class of another loader declares (each class name of the
+  member's descriptor; a signature-polymorphic method takes none), and as a class links, for every pair of a method
+  the interpreters may select on an instance of it and a method a call may have resolved to, declared by classes of
+  two loaders (each class name of the resolved method's descriptor). The pairs come from `selections` (loader.ts),
+  which asks the code the interpreters select with (the vtable for invokevirtual, `findMethod` for invokespecial from
+  a subclass, `selectMethod`'s choice for invokeinterface, invokevirtual of an interface's method, the C loop's
+  interface tables and reflection), and pairs only what the new class changes from its superclass, which linked
+  first: each vtable entry it replaces with the superclass's entry there; each method it declares with the nearest
+  instance method of the name a superclass declares; for each name it declares, or an interface new to it declares,
+  the choice with every superinterface's method of the name. The constraints being an equivalence per class name,
+  these chains bind every declaration up the hierarchy to what runs, so a default
+  method taking the place of an inherited interface's method, a superclass's method satisfying a new interface, and
+  an override two levels up with a class of a third loader between are all constrained; an abstract class is checked
+  again at each subclass, and an interface, never a receiver's class, records none. A link's work is linear in the
+  hierarchy for each method the class declares or takes on with a new interface (counted in `selectionWork`, and held
+  to that bound by a test): a hierarchy of 3.9 MiB of class files (a chain of 900 classes of 50 methods, then 3000
+  interfaces with defaults of 20 shared names taken on by one class) links that class in 10 to 26 ms under `count` and
+  `on` (2 ms for the measure itself); the former derivation took 1.8 s for a tenth of it. The C tables take 9 to 11 s
+  for that class in the C loop, with the switch off too: theirs, not this. `I.super.m()` is an invokespecial
+  resolved to the default itself, so the resolution's constraint covers it. The check runs after the class is made
+  and before anything but its loader's class list has it; a refusal forgets it, and a link failing after the record
+  undoes the record. Checked then, and whenever a loader of a set comes to give the name a class: at a definition
+  and when a Java loader's `loadClass` answers. Refusals: `loading-constraint/field-reference`, `method-reference`,
+  `override`, `class-defined`, `class-loaded`, `initiated-twice`; LinkageError under `on`. A refused resolution is not
+  cached and records nothing.
+- **A loader's class of a name never changes.** Under `on`, once a loader's table gives a name a class it keeps it
+  (`Loader.record`, the table's one writer, says so and checks it). Two ways could change it, each refused
+  (`initiated-twice`, LinkageError), the first record kept, counted under `count` and replacing the record as under
+  `off`: a second load of the name in flight beside the first (another thread, or a `loadClass` that loads the name
+  through itself, for `resolveIn` and `Class.forName` look for a recorded answer only before a load starts) whose
+  different answer comes last; and a loader given another loader's class of the name (it delegated) then defining
+  its own (5.3.5's first step: the loader is already an initiating loader of the name). Defining a name twice is
+  LinkageError in every mode; `findLoadedClass` and every array class of the name read the same record. Nothing
+  between the checks and the record runs Java code: a class load a link waits for is thrown out and the definition
+  made again from its start.
+- A class made and then refused (an override, a definition) leaves the class list, and its class id and its statics
+  object's are released once a collection finds no object with them: a loop of refused definitions keeps nothing.
+- **The class library's missing names (way 1 of 7.4).** The bootstrap loader's side of a constraint is decided as it
+  joins one: the class it has, else the class it loads from the jars then (defined and linked, never initialised, no
+  Java code asked), else "none can ever be loaded" when the jars lack the name or its class cannot link (the jars are
+  fixed). A set marked so admits no class from any of its loaders. So a disc's class of a name the library lacks is
+  refused when it would cross into the library's code: passed to a library method, returned from one, read or stored
+  through a library field, or returned by a disc's override or implementation of a library method, whichever of the
+  link and the disc's definition comes first. Names the library defines into the bootstrap loader at run time
+  (`bootGeneratedName`) are left undecided until defined. Loading the bootstrap side early is what 5.4 allows (a class
+  may be loaded at any time before the action that needs it, its errors thrown at that action); 5.3.4 alone, with
+  the bootstrap side never loaded, is satisfied vacuously, and HotSpot over these jars would run such a program. That
+  is the one place this rule refuses more than 5.3.4: a disc class standing where the library's code names a class it
+  does not have. On HotSpot with a whole JDK the name is the JDK's class, so the same link is a constraint against
+  it; here the library has none, and the library's code was verified as if none could exist.
+- Size: one entry per name and loader recorded, the names from descriptors of members linked across loaders and the
+  loaders defining loaders of linked classes, so bounded by what is loaded; a merge copies at most the loaders of one
+  name. The loaders it names are roots, as the loader table's are (classes are never unloaded, so a defining loader
+  lives as long as the JVM). BDJ_DISC_A's start-up to its second playlist selection records 184 entries, BDJ_DISC_B's
+  163.
+- Both interpreters resolve through `resolveField` and `resolveMethod`; the C loop and the frameless path use only
+  what those cached, so a constraint is recorded before any call site is quickened, and a class defined after it is
+  refused at its definition. Method selection (vtables, the C loop's interface tables) uses methods whose overrides
+  were constrained as their classes linked.
+- BDJ_DISC_A and BDJ_DISC_B started through `tests/bdj/replay-player.ts` to their second playlist selection, under
+  `BDJ_VERIFY=count` and `on`, in both interpreters: **nothing refused**, the same selections as with the switch off
+  (ret [1,1]), start-up times within the run-to-run spread (A 7.1 to 8.6 s, B 3.2 to 3.7 s).
+- What the "none can ever be loaded" rule refuses beyond 5.3.4, in the reviewer's words: any disc whose loader defines
+  a class under a name the trimmed jars lack or cannot link and links to a library member whose descriptor mentions
+  it, including passing only null or ignoring the return value, and loaders linked transitively. The owner is
+  deciding the policy.
+- An over-refusal (the reviewer's P10): a disc class declaring a method of the name and
+  descriptor of a package-private method of a library superclass in another package, which it does not override, is
+  still constrained against it (the pair comes from `findMethod`, which invokespecial from a subclass would select).
+  Sound, and a refusal only for a disc that also has its own class of a name in that descriptor.
+- **Open route until the verifier runs in the interpreters:** `handlerFor` (interpreter.ts) decides an exception
+  handler's catch type by its name, not by resolving it in the catching class's loader. A class of loader 2 thrown
+  into loader 1's code is caught by a handler naming that class, and once loader 1 defines its own class of the name
+  the handler's code, verified against loader 1's class, reads the caught object's fields at loader 1's layout (the
+  reviewer's probe reads an int from an Object field). Resolving the catch type, which the verifier's integration
+  brings, closes it.
+- Owed: method handles resolved by `MethodHandleNatives.resolve` (natives/invoke.ts) record no constraint between the
+  lookup's types and the member's declaring loader (5.4.3.5); the corpus owes HotSpot's verdict on two-loader cases
+  (a parameter, a return, a field, an override, a definition after the link), which its one-loader oracle cannot run.

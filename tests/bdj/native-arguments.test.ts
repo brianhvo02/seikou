@@ -213,7 +213,7 @@ beforeAll(async () => {
     { name: 'throws', desc: '(I)V', maxLocals: 1, maxStack: 1, code: [ILOAD_0, ATHROW] },
     { name: 'caught', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD_0, ATHROW, 0x04, IRETURN], handlers: [[0, 2, 2, 'java/lang/VerifyError']] },
   );
-  jvm.loader.define(ARGS, assembleClass(ARGS, methods as never), null, null);
+  jvm.loader.defineLibraryClass(ARGS, assembleClass(ARGS, methods as never));
   const cls = jvm.loader.loadBoot(ARGS)!;
   args = kept.keep(allocate(cls.classId, 0, false));
   objA = kept.keep(allocate(jvm.loader.arrayOf(jvm.loader.primitive('B')).classId, 32, false));
@@ -233,7 +233,7 @@ beforeAll(async () => {
   reflNatives[`${REFL}.passTo(I)I`] = ((_ctx: unknown, n: number) =>
     new Invoke(reflMethod('b(Ljava/lang/Object;)V'), [asRead(n)], () => 1, () => 2)) as never;
   jvm.natives.register(reflNatives as never);
-  jvm.loader.define(REFL, assembleClass(REFL, [
+  jvm.loader.defineLibraryClass(REFL, assembleClass(REFL, [
     { name: 'c', desc: '(Ljava/lang/Object;)V', access: 0x0109 },
     { name: '<init>', desc: '(Ljava/lang/Object;)V', access: 0x0001, maxLocals: 2, maxStack: 1, code: [0x2a, 0xb7, { c: ['method', OBJ, '<init>', '()V'] }, ALOAD_1, 0xb8, { c: ['method', REFL, 'c', '(Ljava/lang/Object;)V'] }, RETURN] },
     { name: 'arr', desc: '(I)[Ljava/lang/Object;', access: 0x0009, maxLocals: 1, maxStack: 4, code: [0x04, 0xbd, { c: ['class', OBJ] }, 0x59, ICONST_0, ILOAD_0, 0x53, ARETURN] },
@@ -264,7 +264,7 @@ beforeAll(async () => {
     { name: 'b', desc: '(Ljava/lang/Object;)V', access: 0x0009, maxLocals: 1, maxStack: 1, code: [0x2a, 0xb8, { c: ['method', REFL, 'c', '(Ljava/lang/Object;)V'] }, RETURN] },
     { name: 'pass', desc: '(I)V', access: 0x0109 },
     { name: 'passTo', desc: '(I)I', access: 0x0109 },
-  ] as never), null, null);
+  ] as never));
   // signature-polymorphic calls whose descriptors the caller writes: linkToStatic and linkToVirtual handed an int as
   // their trailing MemberName, invokeBasic an int as its argument; from a title's class (z/Links) and from a class of
   // java.lang.invoke itself (only the class library has one: the harness defines it on the boot loader), which may
@@ -279,11 +279,11 @@ beforeAll(async () => {
     { name: 'ibObj', desc: '(Ljava/lang/Object;)V', access: 0x0009, maxLocals: 1, maxStack: 1, code: [0x2a, 0xb6, { c: ['method', MHC, 'invokeBasic', '()V'] }, RETURN] },
   ];
   jvm.loader.define(LINKS, assembleClass(LINKS, linkers() as never), null, null);
-  jvm.loader.define(FORGE, assembleClass(FORGE, linkers() as never), null, null);
+  jvm.loader.defineLibraryClass(FORGE, assembleClass(FORGE, linkers() as never));
   // poke(int at, byte[] src, int n): System.arraycopy(src, 0, (Object) at, 0, n)
-  jvm.loader.define(POKE, assembleClass(POKE, [
+  jvm.loader.defineLibraryClass(POKE, assembleClass(POKE, [
     { name: 'poke', desc: '(I[BI)V', maxStack: 5, maxLocals: 3, code: [ALOAD_1, ICONST_0, ILOAD_0, ICONST_0, ILOAD_2, 0xb8, { c: ['method', 'java/lang/System', 'arraycopy', '(Ljava/lang/Object;ILjava/lang/Object;II)V'] }, RETURN] },
-  ]), null, null);
+  ]));
 }, 120_000);
 
 afterAll(() => {

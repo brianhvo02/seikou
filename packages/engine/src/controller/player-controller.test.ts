@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BDJ_STORAGE_MESSAGE, NO_PICTURE_MESSAGE, VIDEO_PROBE_DEADLINE_MS, type AudioTrack, type EngineEvent, type Telemetry } from '../protocol';
+import { BDJ_STORAGE_MESSAGE, NO_PICTURE_MESSAGE, bdjVerifyMessage, VIDEO_PROBE_DEADLINE_MS, type AudioTrack, type EngineEvent, type Telemetry } from '../protocol';
 import { FETCH_PORT_RELEASE_MS, INITIAL_SNAPSHOT, PlayerController, reduceEvent, type AudioOutputLike, type WorkerLike } from './player-controller';
 
 class FakeWorker implements WorkerLike {
@@ -294,6 +294,29 @@ describe('notices across playlists', () => {
     startPlaylist(worker, c, '00001', []);
     await new Promise((r) => setTimeout(r, 0));
     expect(c.getSnapshot().notices.map((n) => n.code).sort()).toEqual(['audio-output', 'bdj']);
+  });
+});
+
+describe('the bdj-verify notice (a rule the disc broke)', () => {
+  const broke: EngineEvent = { type: 'notice', code: 'bdj-verify', message: bdjVerifyMessage('wrong-type') };
+
+  it('shows once and stays for the disc: past a playlist picked and BD-J stopping, until dismissed or another disc opens', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    c.open([]);
+    worker.emit({ type: 'bdjActive', active: true });
+    worker.emit(broke);
+    worker.emit(broke);
+    expect(c.getSnapshot().notices).toEqual([{ code: 'bdj-verify', message: bdjVerifyMessage('wrong-type') }]);
+    c.playPlaylist('00000');
+    worker.emit({ type: 'bdjActive', active: false });
+    worker.emit({ type: 'chapters', playlistId: '00000', durationUs: 1, chapters: [] });
+    expect(c.getSnapshot().notices.map((n) => n.code)).toEqual(['bdj-verify']);
+    c.dismissNotice('bdj-verify');
+    expect(c.getSnapshot().notices).toEqual([]);
+    worker.emit(broke);
+    c.open([]);
+    expect(c.getSnapshot().notices).toEqual([]);
   });
 });
 

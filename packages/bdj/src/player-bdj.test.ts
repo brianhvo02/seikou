@@ -27,7 +27,7 @@ import { Player } from '@seikou/engine/player';
 import { MEMORY_PROFILES, type MemoryProfileName } from '@seikou/engine/memory-profile';
 import type { CompositorLike } from '@seikou/engine/render/compositor';
 import { GraphicsPlaneReader, GraphicsPlaneWriter, updateGraphic } from './graphics-plane';
-import { BDJ_STORAGE_MESSAGE, NO_PICTURE_MESSAGE, type EngineEvent, type PlaybackState, type StartPoint, type Telemetry } from '@seikou/engine/protocol';
+import { BDJ_STORAGE_MESSAGE, NO_PICTURE_MESSAGE, bdjVerifyMessage, type EngineEvent, type PlaybackState, type StartPoint, type Telemetry } from '@seikou/engine/protocol';
 
 const file = (rel: string): Uint8Array => new Uint8Array(readFileSync(fileURLToPath(new URL(rel, import.meta.url))));
 const CLASSES: ClassLibrarySource = {
@@ -786,6 +786,38 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     await vi.waitFor(() => expect(w.sent.filter((m) => m.type === 'boot').length).toBe(boots + 1));
     w.emit({ type: 'storageLost', reason: 'put-failed' });
     expect(storage()).toHaveLength(2);
+  });
+
+  it('shows the bdj-verify notice once per disc open when the worker says a rule was broken, with a reason that carries no name', async () => {
+    const w = handWorker();
+    const h = await harness(bdjDisc(), { worker: w.worker });
+    await vi.waitFor(() => expect(w.sent.some((m) => m.type === 'boot')).toBe(true));
+    expect(notices(h)).not.toContain('bdj-verify');
+    w.emit({ type: 'verifyRefused', kind: 'verify', reason: 'wrong-type' });
+    w.emit({ type: 'booted', bootMs: 1 });
+    w.emit({ type: 'verifyRefused', kind: 'access', reason: 'package-access' }); // a second session's, or a second one of this: shown once all the same
+    const shown = (): EngineEvent[] => h.events.filter((e) => e.type === 'notice' && e.code === 'bdj-verify');
+    expect(shown()).toEqual([{ type: 'notice', code: 'bdj-verify', message: bdjVerifyMessage('wrong-type') }]);
+    await h.play(600); // a telemetry interval
+    expect(lastTelemetry(h)?.bdj?.verifyRejected).toBe(2);
+    expect(bdjVerifyMessage('wrong-type')).toBe("This disc's Java menu broke a safety rule (wrong-type), and that part of it was stopped. If the menu doesn't work, choose a playlist.");
+    const boots = w.sent.filter((m) => m.type === 'boot').length;
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(bdjDisc()) } });
+    await vi.waitFor(() => expect(w.sent.filter((m) => m.type === 'boot').length).toBe(boots + 1));
+    w.emit({ type: 'verifyRefused', kind: 'final', reason: 'final-method' });
+    expect(shown()).toHaveLength(2);
+  });
+
+  it('counts refusals in telemetry, and a refusal that kills the boot is followed by the bdj-failed notice naming verify', async () => {
+    const w = handWorker();
+    const h = await harness(bdjDisc(), { worker: w.worker });
+    await vi.waitFor(() => expect(w.sent.some((m) => m.type === 'boot')).toBe(true));
+    w.emit({ type: 'verifyRefused', kind: 'verify', reason: 'wrong-type' });
+    w.emit({ type: 'failed', code: 'verify', message: 'VerifyError' });
+    const codes = h.events.filter((e) => e.type === 'notice').map((e) => (e.type === 'notice' ? e.code : ''));
+    expect(codes).toEqual(['bdj-verify', 'bdj-failed']);
+    const failed = h.events.find((e) => e.type === 'notice' && e.code === 'bdj-failed');
+    expect(failed && failed.type === 'notice' ? failed.message : '').toContain('verify');
   });
 
   /** A booted hand-driven title on a virtual timer clock, and its plane's writer. */
@@ -1575,7 +1607,7 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     await until(h, () => lastState(h) === 'playing');
     await h.play(600);
     // a playlist the user chose is not Java's first playlist
-    expect(lastTelemetry(h)?.bdj).toEqual({ bootMs: null, firstPlaylistMs: null, firstFrameMs: null, inputLatencyMs: null });
+    expect(lastTelemetry(h)?.bdj).toEqual({ bootMs: null, firstPlaylistMs: null, firstFrameMs: null, inputLatencyMs: null, verifyRejected: 0 });
   }, 90_000);
 
   it('falls back to the picker with bdj-failed on an unreadable libbluray jar (the browser\'s ?bdjfail=1 hook)', async () => {

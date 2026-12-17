@@ -83,6 +83,10 @@ import {
   ldc2,
   lockForCall,
   multiArray,
+  checkFinalPut,
+  classChange,
+  nativeOf,
+  refused,
   resolveClass,
   resolveField,
   resolveLdc,
@@ -1509,7 +1513,7 @@ function callIntrinsic(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBase: nu
 function callNativeFromLoop(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBase: number, pc: number, next: number): void {
   const info = callInfoOf(m);
   const kinds = info.kinds;
-  const fn = (m.native ??= jvm.natives.get(m.nativeKey));
+  const fn = nativeOf(jvm, m);
   const n = t.native!;
   const count = kinds.length;
   if (fn === undefined || count > 5) {
@@ -1638,7 +1642,7 @@ function nativeAtMarker(jvm: Jvm, t: JThread, id: number, depth: number, marker:
   }
   const kinds = info.kinds;
   const count = kinds.length;
-  const fn = (m.native ??= jvm.natives.get(m.nativeKey));
+  const fn = nativeOf(jvm, m);
   if (fn === undefined || count > 5) {
     leaveMarker(t, argsBase + m.argSlots);
     callNative(jvm, t, m, argsBase, U32[(caller + FRAME_PC) >>> 2]!, U32[(caller + FRAME_NEXT_PC) >>> 2]!);
@@ -1780,6 +1784,11 @@ function callFromExit(jvm: Jvm, t: JThread, pc: number, selected: number, resolv
   if (selected !== 0) target = methodOf(jvm, selected);
   else if (op === QUICK_INVOKEVIRTUAL) {
     const rc = receiverClass();
+    // a method an interface declares, reached through a class: the receiver must implement the interface (the loop
+    // selects none for one that does not)
+    if (resolved.cls.isInterface && !rc.isSubclassOf(resolved.cls) && refused(jvm, 'class-change', 'interface-not-implemented', caller.cls)) {
+      throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Class ${externalName(rc.name)} does not implement the requested interface ${externalName(resolved.cls.name)}`);
+    }
     target = resolved.cls.isInterface ? selectMethod(rc, resolved) ?? resolved : resolved.vtableIndex >= 0 ? rc.vtable[resolved.vtableIndex] ?? null : resolved;
     // a receiver that is no instance of the method's class, with a vtable too short for the method's place
     if (target === null) throw new PendingThrow('java/lang/VerifyError', `${externalName(rc.name)} has no method at ${resolved.nativeKey}'s place`);
@@ -1933,7 +1942,7 @@ function runNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], ho
   let failed = false;
   let r: NativeResult;
   try {
-    const fn = (m.native ??= jvm.natives.get(m.nativeKey));
+    const fn = nativeOf(jvm, m);
     r = fn ? fn({ jvm, thread: t, method: m }, ...args) : jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
   } catch (e) {
     if (e instanceof JavaThrowable) r = new ThrowResult(e.obj);
@@ -2005,7 +2014,9 @@ function resolveCatch(jvm: Jvm, t: JThread, index: number): void {
     tableHandlerResolved(m, index, resolveClass(jvm, m.cls, h.catchType));
     U32[(at + THREAD_UNWIND_FROM) >>> 2] = index;
   } catch (e) {
-    if (e instanceof JavaThrowable) {
+    // a rule of resolution refused (a PendingThrow when the JVM verifies, `on`) passes the entry over, as a Java error
+    // does; under `off` and `count` a PendingThrow goes on as it always did
+    if (e instanceof JavaThrowable || (e instanceof PendingThrow && jvm.verify === 'on')) {
       U32[(at + THREAD_UNWIND_FROM) >>> 2] = index + 1;
       return;
     }
@@ -2143,7 +2154,8 @@ function resolveInBlock(jvm: Jvm, t: JThread, m: JMethod, pc: number, op: number
     case 0xb4:
     case 0xb5: {
       const fld = resolveField(jvm, cls, index);
-      if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
+      if (fld.isStatic) throw classChange(jvm, cls, op === 0xb4 ? 'getfield-static-field' : 'putfield-static-field', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
+      if (op === 0xb5) checkFinalPut(jvm, cls, fld);
       quickenInBlock(m, pc, (op === 0xb4 ? Q_GETFIELD : Q_PUTFIELD) + fieldKind(fld.desc), [16 + 8 * fld.slot]);
       return true;
     }
@@ -2203,7 +2215,13 @@ function siteDescriptor(cls: JClass, index: number): string {
 function resolveInvoke(jvm: Jvm, t: JThread, m: JMethod, pc: number, op: number, index: number): boolean {
   const cls = m.cls;
   let r = resolveMethod(jvm, cls, index);
-  if (op === 0xb8 && !r.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static method ${externalName(r.cls.name)}.${r.name}${r.desc}`);
+  if (op === 0xb8 && !r.isStatic) throw classChange(jvm, cls, 'invokestatic-instance', `Expected static method ${externalName(r.cls.name)}.${r.name}${r.desc}`);
+  if (op !== 0xb8 && r.isStatic) {
+    const reason = op === 0xb6 ? 'invokevirtual-static' : op === 0xb7 ? 'invokespecial-static' : 'invokeinterface-static';
+    if (refused(jvm, 'class-change', reason, cls)) {
+      throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expecting non-static method ${externalName(r.cls.name)}.${r.name}${r.desc}`);
+    }
+  }
   if (r.desc !== siteDescriptor(cls, index) || r.isStatic !== (op === 0xb8)) {
     throw new Error(`fatal: the call of ${r.nativeKey} at pc ${pc} of ${m.nativeKey} is not of the call site's descriptor or kind`);
   }
@@ -2272,7 +2290,8 @@ function quickenStaticOrNew(jvm: Jvm, m: JMethod, pc: number, op: number, index:
     return c;
   }
   const fld = resolveField(jvm, m.cls, index);
-  if (!fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static field ${externalName(fld.cls.name)}.${fld.name}`);
+  if (!fld.isStatic) throw classChange(jvm, m.cls, op === 0xb2 ? 'getstatic-instance-field' : 'putstatic-instance-field', `Expected static field ${externalName(fld.cls.name)}.${fld.name}`);
+  if (op === 0xb3) checkFinalPut(jvm, m.cls, fld);
   const c = fld.cls;
   if (c.state === 'initialized') quickenInBlock(m, pc, (op === 0xb2 ? Q_GETSTATIC : Q_PUTSTATIC) + fieldKind(fld.desc), [c.statics + 16 + 8 * fld.slot]);
   else quickenInBlock(m, pc, QUICK_NEEDS_INIT, [c.classId, (op << 16) | index]);

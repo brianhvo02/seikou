@@ -117,7 +117,7 @@ beforeAll(async () => {
   native = await loadNativeModule(readNativeModule(), heapBlockSizes(SIZES));
   createHeapOn(SIZES, memoryBacking(native.memory));
   jvm = newJvm(native);
-  jvm.loader.define('t/N', assembleClass('t/N', METHODS, [], 'java/lang/Object', { instanceFields: [['next', 'Ljava/lang/Object;']] }), null, null);
+  jvm.loader.defineLibraryClass('t/N', assembleClass('t/N', METHODS, [], 'java/lang/Object', { instanceFields: [['next', 'Ljava/lang/Object;']] }));
   cls = jvm.loader.loadBoot('t/N')!;
   jvm.natives.register({
     't/N.probe()V': (ctx) => {

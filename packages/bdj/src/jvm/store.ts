@@ -757,6 +757,14 @@ export function removeJvm(owner: object, roots: RootSource, classIds: readonly n
   for (const id of classIds) releasing.push(id);
 }
 
+/**
+ * Releases the ids of classes a JVM made and takes back before anything saw them (Loader.forget), once the next
+ * collection finds no object with them, as a disposed JVM's are.
+ */
+export function releaseClassIds(classIds: readonly number[]): void {
+  for (const id of classIds) releasing.push(id);
+}
+
 /** Gives `cls` a class id and the shape of its objects. */
 export function registerClass(cls: JClass | undefined, shape: ObjectShape): number {
   const id = freeIds.pop() ?? CLASSES.length;
@@ -774,6 +782,11 @@ export function registerClass(cls: JClass | undefined, shape: ObjectShape): numb
  */
 export function instanceBytes(id: number): number {
   return OBJECT_BYTES[id] ?? 0;
+}
+
+/** How many class ids are given to classes and statics objects now, of every JVM (a freed one counts again when reused). */
+export function classIdsInUse(): number {
+  return CLASSES.length - 1 - freeIds.length;
 }
 
 /** The class with this id, if it is registered. */

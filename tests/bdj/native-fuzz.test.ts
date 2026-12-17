@@ -435,7 +435,7 @@ function runBetweenCanaries(m: JMethod, window?: number): { exit: number; exitA:
 describe('random methods the check accepts', () => {
   it('the canaries see a write to a slot outside the window', () => {
     // iconst_0; istore_0; return: it writes local 0, the frame's first slot, here taken as outside
-    jvm.loader.define('z/Probe', assembleClass('z/Probe', [{ name: 'p', desc: '()V', maxLocals: 1, maxStack: 1, code: [0x03, 0x3b, 0xb1] }]), null, null);
+    jvm.loader.defineLibraryClass('z/Probe', assembleClass('z/Probe', [{ name: 'p', desc: '()V', maxLocals: 1, maxStack: 1, code: [0x03, 0x3b, 0xb1] }]));
     const m = jvm.loader.loadBoot('z/Probe')!.methods.get('p()V')!;
     expect(codeFor(m)).not.toBe(0);
     expect(runBetweenCanaries(m)).toEqual({ exit: EXIT_RETURNED, exitA: 0 });
@@ -450,7 +450,7 @@ describe('random methods the check accepts', () => {
     for (let c = 0; c * perClass < METHODS; c++) {
       const methods = Array.from({ length: Math.min(perClass, METHODS - c * perClass) }, (_, k) => makeMethod(r, `m${k}`));
       const name = `z/Fuzz${c}`;
-      jvm.loader.define(name, assembleClass(name, methods), null, null);
+      jvm.loader.defineLibraryClass(name, assembleClass(name, methods));
       const cls = jvm.loader.loadBoot(name)!;
       for (const am of methods) {
         counts.methods++;
@@ -488,9 +488,9 @@ const slotsOfDesc = (desc: string): number => (desc === 'J' || desc === 'D' ? 2 
 /** Defines the sandbox class (once) and initialises it through the driver, as a static access in C would have it. */
 function defineBox(): JClass {
   if (jvm.loader.loadBoot(BOX) === null) {
-    jvm.loader.define(BOX, assembleClass(BOX, [
+    jvm.loader.defineLibraryClass(BOX, assembleClass(BOX, [
       { name: 'touch', desc: '()I', maxLocals: 0, code: [0xb2, { c: ['field', BOX, 'si', 'I'] }, 0xac] },
-    ], BOX_FIELDS.map(([n, d]) => [`s${n}`, d] as [string, string]), 'java/lang/Object', { instanceFields: BOX_FIELDS }), null, null);
+    ], BOX_FIELDS.map(([n, d]) => [`s${n}`, d] as [string, string]), 'java/lang/Object', { instanceFields: BOX_FIELDS }));
   }
   const box = jvm.loader.loadBoot(BOX)!;
   expect(executeMethodNative(jvm, native, box.methods.get('touch()I')!, [], { thread })).toMatchObject({ exit: EXIT_RETURNED });
@@ -575,7 +575,7 @@ describe('random methods of objects and arrays, references forged', () => {
       const methods = Array.from({ length: Math.min(perClass, OBJECT_METHODS - c * perClass) }, (_, k) => makeMethod(r, `o${k}`, OBJECT_ENTRIES));
       generated += methods.length;
       const name = `z/Objects${c}`;
-      jvm.loader.define(name, assembleClass(name, methods), null, null);
+      jvm.loader.defineLibraryClass(name, assembleClass(name, methods));
       const cls = jvm.loader.loadBoot(name)!;
       for (const am of methods) {
         const m = cls.methods.get(am.name + am.desc)!;
@@ -607,10 +607,10 @@ describe('random methods of objects and arrays, references forged', () => {
     }
     // one method made by hand: a length forged over an int array's header (a long field written from 8 bytes before
     // the array), then an element read far past the array's real end, at an index the test writes
-    jvm.loader.define('z/Forge', assembleClass('z/Forge', [{
+    jvm.loader.defineLibraryClass('z/Forge', assembleClass('z/Forge', [{
       name: 'forge', desc: '()I', maxLocals: 0, maxStack: 3,
       code: [0x13, { c: ['int', 1] }, 0x14, { c: ['long', 2n] }, 0xb5, { c: ['field', BOX, 'j', 'J'] }, 0x13, { c: ['int', 3] }, 0x13, { c: ['int', 4] }, 0x2e, 0xac],
-    }]), null, null);
+    }]));
     const forgeClass = jvm.loader.loadBoot('z/Forge')!;
     const forge = forgeClass.methods.get('forge()I')!;
     expect(codeFor(forge)).not.toBe(0);
@@ -773,9 +773,9 @@ describe('random methods of objects and arrays through the driver', () => {
     // classes not yet initialised, each with an initialiser that allocates
     for (let k = 0; k < LATE_CLASSES; k++) {
       const name = `z/Late${k}`;
-      jvm.loader.define(name, assembleClass(name, [
+      jvm.loader.defineLibraryClass(name, assembleClass(name, [
         { name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, maxStack: 2, code: [0x10, 3, 0xbc, 10, 0x57, 0x10, 7, 0xb3, { c: ['field', name, 'x', 'I'] }, 0xb1] },
-      ], [['x', 'I']]), null, null);
+      ], [['x', 'I']]));
     }
     let late = 0;
     // The code check knows widths, not types, and neither interpreter tests an object's class at a field access: a
@@ -821,7 +821,7 @@ describe('random methods of objects and arrays through the driver', () => {
       const methods = Array.from({ length: Math.min(perClass, DRIVEN_METHODS - c * perClass) }, (_, k) => makeMethod(r, `d${k}`, entries));
       generated += methods.length;
       const name = `z/Driven${c}`;
-      jvm.loader.define(name, assembleClass(name, methods), null, null);
+      jvm.loader.defineLibraryClass(name, assembleClass(name, methods));
       const cls = jvm.loader.loadBoot(name)!;
       for (const am of methods) {
         const m = cls.methods.get(am.name + am.desc)!;
@@ -1062,17 +1062,17 @@ describe('random call graphs and exception tables through the driver', () => {
     };
     // a small hierarchy, an interface, and a native that returns or throws
     if (loader.loadBoot(CALL_I) === null) {
-      loader.define(CALL_I, assembleClass(CALL_I, [{ name: 'w', desc: '()V', access: 0x0401 }], [], 'java/lang/Object', { access: 0x0601 }), null, null);
+      loader.defineLibraryClass(CALL_I, assembleClass(CALL_I, [{ name: 'w', desc: '()V', access: 0x0401 }], [], 'java/lang/Object', { access: 0x0601 }));
       // sv, synchronized on its receiver: A's returns, B's throws, and A's enters its receiver's monitor again inside
-      loader.define(CALL_A, assembleClass(CALL_A, [
+      loader.defineLibraryClass(CALL_A, assembleClass(CALL_A, [
         { name: 'v', desc: '()V', access: 0x0001, maxLocals: 1, maxStack: 1, code: [0xb1] },
         { name: 'sv', desc: '()V', access: 0x0021, maxLocals: 1, maxStack: 2, code: [0x2a, 0xc2, 0x2a, 0xc3, 0xb1] },
-      ]), null, null);
-      loader.define(CALL_B, assembleClass(CALL_B, [
+      ]));
+      loader.defineLibraryClass(CALL_B, assembleClass(CALL_B, [
         { name: 'v', desc: '()V', access: 0x0001, maxLocals: 1, maxStack: 2, code: [0xbb, { c: ['class', 'java/lang/Error'] }, 0xbf] },
         { name: 'w', desc: '()V', access: 0x0021, maxLocals: 1, maxStack: 1, code: [0xb1] },
         { name: 'sv', desc: '()V', access: 0x0021, maxLocals: 1, maxStack: 2, code: [0xbb, { c: ['class', 'java/lang/Error'] }, 0xbf] },
-      ], [], CALL_A, { interfaces: [CALL_I] }), null, null);
+      ], [], CALL_A, { interfaces: [CALL_I] }));
       let n = 0;
       // natives of reference parameters, handed whatever the stack holds: each must see only null or objects
       const objects = (k: string, ...refs: JValue[]): undefined => {
@@ -1085,12 +1085,12 @@ describe('random call graphs and exception tables through the driver', () => {
         [`${CALL_NATIVE}.r(Ljava/lang/Object;J[I)V`]: (_ctx, a, _j, b) => objects('native of references called', a ?? null, b ?? null),
         [`${CALL_NATIVE}.p(Ljava/lang/Object;)V`]: (_ctx, self, a) => objects('instance native called', self ?? null, a ?? null),
       });
-      loader.define(CALL_NATIVE, assembleClass(CALL_NATIVE, [
+      loader.defineLibraryClass(CALL_NATIVE, assembleClass(CALL_NATIVE, [
         { name: 'n', desc: '()V', access: 0x0009 },
         { name: 'r', desc: '(Ljava/lang/Object;J[I)V', access: 0x0009 },
         { name: 'p', desc: '(Ljava/lang/Object;)V', access: 0x0001 },
-      ]), null, null);
-      CALL_UNRELATED.forEach((methods, k) => loader.define(unrelatedName(k), assembleClass(unrelatedName(k), [...methods]), null, null));
+      ]));
+      CALL_UNRELATED.forEach((methods, k) => loader.defineLibraryClass(unrelatedName(k), assembleClass(unrelatedName(k), [...methods])));
     }
     const targets: number[] = [];
     for (let k = 0; k < 8; k++) targets.push(allocate(box.classId, 0, false), allocate(loader.arrayOf(loader.primitive('I')).classId, 16, false));
@@ -1200,7 +1200,7 @@ describe('random call graphs and exception tables through the driver', () => {
           { name: 's3', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, 's2', '()V'] }, 0xb1] },
         );
         generated += methods.length - 1;
-        loader.define(name, assembleClass(name, methods), null, null);
+        loader.defineLibraryClass(name, assembleClass(name, methods));
         const cls = loader.loadBoot(name)!;
         for (const am of methods) {
           if (am.name === 'deepEnd') continue;
@@ -1332,9 +1332,9 @@ describe('random call graphs and exception tables through the driver', () => {
         0x1a, 0xac,
       ];
       if (loader.loadBoot(loopName) === null) {
-        loader.define(loopName, assembleClass(loopName, loops.map((x, k): AsmMethod => ({
+        loader.defineLibraryClass(loopName, assembleClass(loopName, loops.map((x, k): AsmMethod => ({
           name: `loop${k}`, desc: '()I', access: 0x0009, maxLocals: 1, maxStack: 2, code: loopCode(x), handlers: [[9, 12, 15, null]],
-        }))), null, null);
+        }))));
       }
       const loopCls = loader.loadBoot(loopName)!;
       loops.forEach((x, k) => {

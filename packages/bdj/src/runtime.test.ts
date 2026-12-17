@@ -186,11 +186,11 @@ describe('BdjRuntime on disc-bdj', () => {
       },
     });
     const BIPUSH = 0x10, IRETURN = 0xac, INVOKESTATIC = 0xb8, RETURN = 0xb1;
-    rt.jvm.loader.define('T', assembleClass('T', [
+    rt.jvm.loader.defineLibraryClass('T', assembleClass('T', [
       { name: 'm', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'closeMe', '()V'] }, RETURN] },
       { name: 'answer', desc: '()I', code: [BIPUSH, 42, IRETURN] },
       { name: 'closeMe', desc: '()V' },
-    ]), null, null);
+    ]));
     await rt.jvm.callStatic('T', 'm', '()V');
     expect(String(refused)).toMatch(/Jvm.dispose was called while Java code or a native runs/);
     expect(rt.jvm.threads.isHalted).toBe(false);
@@ -304,10 +304,10 @@ describe('BdjRuntime on disc-bdj', () => {
   it('logs an uncaught exception in another Java thread and keeps running', async () => {
     const { rt, lines, trace } = runtime();
     await rt.boot();
-    rt.jvm.loader.define('bdjweb/Boom', threadClass('bdjweb/Boom', [
+    rt.jvm.loader.defineLibraryClass('bdjweb/Boom', threadClass('bdjweb/Boom', [
       NEW, { c: ['class', 'java/lang/RuntimeException'] }, DUP, LDC_W, { c: ['string', 'xlet failure'] },
       INVOKESPECIAL, { c: ['method', 'java/lang/RuntimeException', '<init>', '(Ljava/lang/String;)V'] }, ATHROW,
-    ]), null, null);
+    ]));
     await rt.jvm.callStatic('bdjweb/Boom', 'go', '(Ljava/lang/ThreadGroup;)V', [null]);
     rt.start(FIRST_PLAY);
     expect(await rt.run({ until: isSelectPlaylist })).toBe('until');
@@ -328,7 +328,7 @@ describe('BdjRuntime on disc-bdj', () => {
     const group = (t: JThread): JObject => jvm.getField(t.javaThread!, 'group', 'Ljava/lang/ThreadGroup;') as JObject;
     const xlet = jvm.threads.live.find((t) => t.javaThread && str(group(t), 'name')?.endsWith('bdjweb.test.TitleXlet'));
     expect(xlet).toBeDefined();
-    jvm.loader.define('bdjweb/Spin', threadClass('bdjweb/Spin', [GOTO, 0, 0]), null, null);
+    jvm.loader.defineLibraryClass('bdjweb/Spin', threadClass('bdjweb/Spin', [GOTO, 0, 0]));
     await jvm.callStatic('bdjweb/Spin', 'go', '(Ljava/lang/ThreadGroup;)V', [group(xlet!)]);
     const t0 = performance.now();
     await rt.stop(1000);

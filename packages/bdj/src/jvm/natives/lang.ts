@@ -185,7 +185,7 @@ function defineClass(jvm: Jvm, loader: JObject | null, name: JValue, b: JValue, 
       throw e;
     }
   }
-  return retrying(() => jvm.mirror(jvm.loader.define(internal, bytes, loader, pd as JObject | null)));
+  return retrying(() => jvm.mirror(jvm.loader.defineAtRunTime(internal, bytes, loader, pd as JObject | null)));
 }
 
 /**
@@ -346,7 +346,7 @@ function contextClasses(t: JThread): JClass[] {
   const out: JClass[] = [];
   for (let i = frameCount(t) - 2; i >= 0; i--) {
     const m = frameMethod(t, i);
-    if (m.cls.name === 'java/lang/reflect/Method' && m.name === 'invoke') continue;
+    if (m.cls.name === 'java/lang/reflect/Method' && m.cls.fromBootJars && m.name === 'invoke') continue;
     out.push(m.cls);
   }
   return out;
