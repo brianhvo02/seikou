@@ -364,271 +364,298 @@ static inline int storable_in(uint32_t first, uint32_t top, uint32_t arr_rec, ui
 }
 
 /*
- * The call whose C call number is `which`, of the method whose live record is `cm`, made by a method whose live record
- * is `caller`, with its argument slots' low
- * words in `a` and high words in `ah` (the receiver first; a long's high word is its first slot's): 1 when finished,
- * its result (if it has one) in *out and the elements it touched in *work; 0, having changed nothing, when it is
- * TypeScript's. A call that allocates does so through bdj_alloc, last but for its stores, so that one finding no
- * room changes nothing.
+ * How many times each call number has answered each of C_LEAVE, C_DONE and C_BYTECODE (by the answer's value) since
+ * the module was instantiated; the loop counts every answer c_call gives it. Static data, in NATIVE_AREA with the
+ * module's other data; the counts wrap at 2^32.
  */
-static int c_call(uint32_t which, uint32_t cm, uint32_t caller, const uint32_t *a, const uint32_t *ah, uint32_t first, uint32_t top, uint32_t *out, uint32_t *work) {
+static uint32_t c_call_counts[BDJ_C_CALL_COUNT][3];
+
+uint32_t bdj_c_call_count(uint32_t which, uint32_t answer) {
+  return which < BDJ_C_CALL_COUNT && answer < 3 ? c_call_counts[which][answer] : 0;
+}
+
+/*
+ * Argument slot `i` of the call c_call serves, read in place: its low word (an int-like value, a float's bits, a
+ * reference, a long's or a double's low word) and its high word (a long's or a double's high word, in the slot of its
+ * first half). `args` is the block address of the first argument slot (the receiver, for an instance method).
+ */
+#define C_ARG(i) bdj_u32(args + (uint32_t)(i) * BDJ_SLOT_BYTES + BDJ_SLOT_LOW)
+#define C_ARG_HIGH(i) bdj_u32(args + (uint32_t)(i) * BDJ_SLOT_BYTES + BDJ_SLOT_HIGH)
+
+/* C_DONE with the one-slot result `v` written where the arguments began (its high word 0, as SET_U writes a slot). */
+static inline int c_done(uint32_t args, uint32_t v) {
+  bdj_set_u64(args, v);
+  return BDJ_C_DONE;
+}
+
+/*
+ * C_DONE with the two-slot result `v` (a long, or a double's bits) written where the arguments began, as
+ * bdj_native_done writes a native's long or double: all 64 bits in the first slot, low word first, and the second slot
+ * left as it is (a long's or a double's second slot is unused); the loop's sp then passes both.
+ */
+static inline int c_done_wide(uint32_t args, uint64_t v) {
+  bdj_set_u64(args, v);
+  return BDJ_C_DONE;
+}
+
+/*
+ * The call whose C call number is `which`, of the method whose live record is `cm`, made by a method whose live record
+ * is `caller`, its argument slots in place from the block address `args` (the receiver first; 8 bytes a slot, read
+ * through C_ARG and C_ARG_HIGH; a long's or a double's two words in the slot of its first half, the next slot unused).
+ * Every argument a case uses is read into a local before anything is written. Answers:
+ *   C_DONE, finished: the result, if the method has one, written at `args` (c_done for one slot, c_done_wide for a
+ *     long or a double, laid out as bdj_native_done writes a native's two-slot result), and the elements touched in
+ *     *work; the loop sets sp to the arguments' base plus the method's result slots;
+ *   C_LEAVE, with nothing changed: TypeScript's, which is then the one definition of what the call does;
+ *   C_BYTECODE, with nothing changed: the method's own bytecode is to run (no case answers it yet; the loop treats it
+ *     as C_LEAVE).
+ * A call that allocates does so through bdj_alloc, last but for its stores, so that one finding no room changes nothing.
+ */
+static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t args, uint32_t first, uint32_t top, uint32_t *work) {
   switch (which) {
-    case BDJ_C_CALL_MATH_MIN_INT:
-      *out = as_i32(a[0]) < as_i32(a[1]) ? a[0] : a[1];
-      return 1;
-    case BDJ_C_CALL_MATH_MAX_INT:
-      *out = as_i32(a[0]) > as_i32(a[1]) ? a[0] : a[1];
-      return 1;
+    case BDJ_C_CALL_MATH_MIN_INT: {
+      uint32_t x = C_ARG(0), y = C_ARG(1);
+      return c_done(args, as_i32(x) < as_i32(y) ? x : y);
+    }
+    case BDJ_C_CALL_MATH_MAX_INT: {
+      uint32_t x = C_ARG(0), y = C_ARG(1);
+      return c_done(args, as_i32(x) > as_i32(y) ? x : y);
+    }
     case BDJ_C_CALL_ARRAYCOPY: {
-      uint32_t src = a[0], dst = a[2];
-      int32_t sp = as_i32(a[1]), dp = as_i32(a[3]), len = as_i32(a[4]);
+      uint32_t src = C_ARG(0), dst = C_ARG(2);
+      int32_t sp = as_i32(C_ARG(1)), dp = as_i32(C_ARG(3)), len = as_i32(C_ARG(4));
       uint32_t sr = src == 0 ? 0 : object_class(first, top, src);
       uint32_t dr = dst == 0 ? 0 : object_class(first, top, dst);
-      if (sr == 0 || dr == 0) return 0;
+      if (sr == 0 || dr == 0) return BDJ_C_LEAVE;
       uint32_t table = bdj_u32(BDJ_HEAP_TABLE_CLASS);
       uint32_t sid = bdj_u32(src + BDJ_OBJECT_CLASS), did = bdj_u32(dst + BDJ_OBJECT_CLASS);
-      if (table != 0 && (sid == table || did == table)) return 0;
+      if (table != 0 && (sid == table || did == table)) return BDJ_C_LEAVE;
       uint32_t sf = bdj_u32(sr + BDJ_CLASS_FLAGS), df = bdj_u32(dr + BDJ_CLASS_FLAGS);
-      if ((sf & df & BDJ_CLASS_IS_ARRAY) == 0) return 0;
+      if ((sf & df & BDJ_CLASS_IS_ARRAY) == 0) return BDJ_C_LEAVE;
       uint32_t sc = bdj_u32(sr + BDJ_CLASS_COMPONENT), dc = bdj_u32(dr + BDJ_CLASS_COMPONENT);
       if ((sf & BDJ_CLASS_IS_REF_ARRAY) == 0 || (df & BDJ_CLASS_IS_REF_ARRAY) == 0) {
         /* primitives: one component class (a short[] is not a char[]) */
-        if (((sf | df) & BDJ_CLASS_IS_REF_ARRAY) != 0 || sc != dc) return 0;
+        if (((sf | df) & BDJ_CLASS_IS_REF_ARRAY) != 0 || sc != dc) return BDJ_C_LEAVE;
       } else if (src != dst && sc != dc) {
         /* references needing no store check: into an Object[] */
         uint32_t dcr = bdj_live_class(dc);
-        if (dcr == 0 || (bdj_u32(dcr + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_ROOT) == 0) return 0;
+        if (dcr == 0 || (bdj_u32(dcr + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_ROOT) == 0) return BDJ_C_LEAVE;
       }
       uint32_t eb = bdj_u32(sr + BDJ_CLASS_ELEMENT_BYTES);
-      if ((eb != 1 && eb != 2 && eb != 4 && eb != 8) || bdj_u32(dr + BDJ_CLASS_ELEMENT_BYTES) != eb) return 0;
+      if ((eb != 1 && eb != 2 && eb != 4 && eb != 8) || bdj_u32(dr + BDJ_CLASS_ELEMENT_BYTES) != eb) return BDJ_C_LEAVE;
       uint32_t sn, dn;
-      if (!array_of(first, top, src, 0, eb, &sn) || !array_of(first, top, dst, 0, eb, &dn)) return 0;
-      if (sp < 0 || dp < 0 || len < 0) return 0;
-      if ((uint64_t)(uint32_t)sp + (uint32_t)len > sn || (uint64_t)(uint32_t)dp + (uint32_t)len > dn) return 0;
+      if (!array_of(first, top, src, 0, eb, &sn) || !array_of(first, top, dst, 0, eb, &dn)) return BDJ_C_LEAVE;
+      if (sp < 0 || dp < 0 || len < 0) return BDJ_C_LEAVE;
+      if ((uint64_t)(uint32_t)sp + (uint32_t)len > sn || (uint64_t)(uint32_t)dp + (uint32_t)len > dn) return BDJ_C_LEAVE;
       block_move(dst + BDJ_OBJECT_HEADER_BYTES + (uint32_t)dp * eb, src + BDJ_OBJECT_HEADER_BYTES + (uint32_t)sp * eb, (uint32_t)len * eb);
       *work = (uint32_t)len;
-      return 1;
+      return BDJ_C_DONE;
     }
     case BDJ_C_CALL_STRING_CHAR_AT: {
-      uint32_t fields = string_fields(first, top, a[0], 1);
-      uint32_t value = fields == 0 ? 0 : bdj_u32(a[0] + (fields & 0xffffu));
+      uint32_t s = C_ARG(0), index = C_ARG(1);
+      uint32_t fields = string_fields(first, top, s, 1);
+      uint32_t value = fields == 0 ? 0 : bdj_u32(s + (fields & 0xffffu));
       uint32_t n;
-      if (fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n) || a[1] >= n) return 0;
-      *out = bdj_u16(value + BDJ_OBJECT_HEADER_BYTES + 2u * a[1]);
-      return 1;
+      if (fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n) || index >= n) return BDJ_C_LEAVE;
+      return c_done(args, bdj_u16(value + BDJ_OBJECT_HEADER_BYTES + 2u * index));
     }
     case BDJ_C_CALL_STRING_GET_CHARS: {
-      uint32_t fields = string_fields(first, top, a[0], 1);
-      uint32_t value = fields == 0 ? 0 : bdj_u32(a[0] + (fields & 0xffffu));
+      uint32_t s = C_ARG(0), dst = C_ARG(3);
+      int32_t begin = as_i32(C_ARG(1)), end = as_i32(C_ARG(2)), at = as_i32(C_ARG(4));
+      uint32_t fields = string_fields(first, top, s, 1);
+      uint32_t value = fields == 0 ? 0 : bdj_u32(s + (fields & 0xffffu));
       uint32_t n, dn;
-      if (fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return 0;
-      if (!array_of(first, top, a[3], BDJ_CLASS_IS_CHAR_ARRAY, 2, &dn)) return 0;
-      int32_t begin = as_i32(a[1]), end = as_i32(a[2]), at = as_i32(a[4]);
-      if (begin < 0 || end < begin || (uint32_t)end > n || at < 0) return 0;
+      if (fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return BDJ_C_LEAVE;
+      if (!array_of(first, top, dst, BDJ_CLASS_IS_CHAR_ARRAY, 2, &dn)) return BDJ_C_LEAVE;
+      if (begin < 0 || end < begin || (uint32_t)end > n || at < 0) return BDJ_C_LEAVE;
       uint32_t count = (uint32_t)(end - begin);
-      if ((uint64_t)(uint32_t)at + count > dn) return 0;
-      block_move(a[3] + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)at, value + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)begin, 2u * count);
+      if ((uint64_t)(uint32_t)at + count > dn) return BDJ_C_LEAVE;
+      block_move(dst + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)at, value + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)begin, 2u * count);
       *work = count;
-      return 1;
+      return BDJ_C_DONE;
     }
     case BDJ_C_CALL_STRING_INDEX_OF: {
-      uint32_t fields = string_fields(first, top, a[0], 1);
-      uint32_t value = fields == 0 ? 0 : bdj_u32(a[0] + (fields & 0xffffu));
+      uint32_t s = C_ARG(0);
+      int32_t ch = as_i32(C_ARG(1)), from = as_i32(C_ARG(2));
+      uint32_t fields = string_fields(first, top, s, 1);
+      uint32_t value = fields == 0 ? 0 : bdj_u32(s + (fields & 0xffffu));
       uint32_t n;
-      if (fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return 0;
-      int32_t ch = as_i32(a[1]), from = as_i32(a[2]);
+      if (fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return BDJ_C_LEAVE;
       if (from < 0) from = 0;
-      else if ((uint32_t)from >= n) {
-        *out = UINT32_MAX;
-        return 1;
-      }
-      if (ch >= 0x10000) return 0;
+      else if ((uint32_t)from >= n) return c_done(args, UINT32_MAX);
+      if (ch >= 0x10000) return BDJ_C_LEAVE;
       uint32_t at = value + BDJ_OBJECT_HEADER_BYTES;
-      *out = UINT32_MAX;
       for (uint32_t i = (uint32_t)from; i < n; i++) {
         if ((int32_t)bdj_u16(at + 2u * i) == ch) {
-          *out = i;
           *work = i - (uint32_t)from;
-          return 1;
+          return c_done(args, i);
         }
       }
       *work = n - (uint32_t)from;
-      return 1;
+      return c_done(args, UINT32_MAX);
     }
     case BDJ_C_CALL_STRING_HASH_CODE: {
-      uint32_t fields = string_fields(first, top, a[0], 1);
-      return fields != 0 && string_hash(first, top, a[0], fields, out, work);
+      uint32_t s = C_ARG(0);
+      uint32_t fields = string_fields(first, top, s, 1);
+      uint32_t h;
+      if (fields == 0 || !string_hash(first, top, s, fields, &h, work)) return BDJ_C_LEAVE;
+      return c_done(args, h);
     }
     case BDJ_C_CALL_STRING_EQUALS: {
-      if (a[0] == a[1]) {
-        *out = 1;
-        return 1;
-      }
-      if (a[1] == 0) {
-        *out = 0;
-        return 1;
-      }
-      uint32_t orec = object_class(first, top, a[1]);
-      if (orec == 0) return 0;
-      if (bdj_u32(a[1] + BDJ_OBJECT_CLASS) != bdj_u32(cm + BDJ_METHOD_CLASS)) {
-        *out = 0;
-        return 1;
-      }
-      uint32_t sf = string_fields(first, top, a[0], 1), of = string_fields(first, top, a[1], 1);
-      if (sf == 0 || of == 0) return 0;
-      uint32_t va = bdj_u32(a[0] + (sf & 0xffffu)), vb = bdj_u32(a[1] + (of & 0xffffu));
+      uint32_t s = C_ARG(0), o = C_ARG(1);
+      if (s == o) return c_done(args, 1);
+      if (o == 0) return c_done(args, 0);
+      uint32_t orec = object_class(first, top, o);
+      if (orec == 0) return BDJ_C_LEAVE;
+      if (bdj_u32(o + BDJ_OBJECT_CLASS) != bdj_u32(cm + BDJ_METHOD_CLASS)) return c_done(args, 0);
+      uint32_t sf = string_fields(first, top, s, 1), of = string_fields(first, top, o, 1);
+      if (sf == 0 || of == 0) return BDJ_C_LEAVE;
+      uint32_t va = bdj_u32(s + (sf & 0xffffu)), vb = bdj_u32(o + (of & 0xffffu));
       uint32_t na, nb;
-      if (!array_of(first, top, va, BDJ_CLASS_IS_CHAR_ARRAY, 2, &na) || !array_of(first, top, vb, BDJ_CLASS_IS_CHAR_ARRAY, 2, &nb)) return 0;
-      *out = 0;
-      if (na != nb) return 1;
+      if (!array_of(first, top, va, BDJ_CLASS_IS_CHAR_ARRAY, 2, &na) || !array_of(first, top, vb, BDJ_CLASS_IS_CHAR_ARRAY, 2, &nb)) return BDJ_C_LEAVE;
+      if (na != nb) return c_done(args, 0);
       for (uint32_t i = 0; i < na; i++) {
         if (bdj_u16(va + BDJ_OBJECT_HEADER_BYTES + 2u * i) != bdj_u16(vb + BDJ_OBJECT_HEADER_BYTES + 2u * i)) {
           *work = i;
-          return 1;
+          return c_done(args, 0);
         }
       }
-      *out = 1;
       *work = na;
-      return 1;
+      return c_done(args, 1);
     }
     case BDJ_C_CALL_STRING_STARTS_WITH: {
-      uint32_t sf = string_fields(first, top, a[0], 1);
-      uint32_t pf = a[1] == 0 ? 0 : string_fields(first, top, a[1], 1);
-      if (sf == 0 || pf == 0) return 0;
-      uint32_t va = bdj_u32(a[0] + (sf & 0xffffu)), vp = bdj_u32(a[1] + (pf & 0xffffu));
+      uint32_t s = C_ARG(0), p = C_ARG(1);
+      int32_t off = as_i32(C_ARG(2));
+      uint32_t sf = string_fields(first, top, s, 1);
+      uint32_t pf = p == 0 ? 0 : string_fields(first, top, p, 1);
+      if (sf == 0 || pf == 0) return BDJ_C_LEAVE;
+      uint32_t va = bdj_u32(s + (sf & 0xffffu)), vp = bdj_u32(p + (pf & 0xffffu));
       uint32_t na, np;
-      if (!array_of(first, top, va, BDJ_CLASS_IS_CHAR_ARRAY, 2, &na) || !array_of(first, top, vp, BDJ_CLASS_IS_CHAR_ARRAY, 2, &np)) return 0;
-      int32_t off = as_i32(a[2]);
-      *out = 0;
-      if (off < 0 || (int64_t)off > (int64_t)na - (int64_t)np) return 1;
+      if (!array_of(first, top, va, BDJ_CLASS_IS_CHAR_ARRAY, 2, &na) || !array_of(first, top, vp, BDJ_CLASS_IS_CHAR_ARRAY, 2, &np)) return BDJ_C_LEAVE;
+      if (off < 0 || (int64_t)off > (int64_t)na - (int64_t)np) return c_done(args, 0);
       for (uint32_t i = 0; i < np; i++) {
         if (bdj_u16(va + BDJ_OBJECT_HEADER_BYTES + 2u * ((uint32_t)off + i)) != bdj_u16(vp + BDJ_OBJECT_HEADER_BYTES + 2u * i)) {
           *work = i;
-          return 1;
+          return c_done(args, 0);
         }
       }
-      *out = 1;
       *work = np;
-      return 1;
+      return c_done(args, 1);
     }
     case BDJ_C_CALL_APPEND_STRING: {
+      uint32_t b = C_ARG(0), str = C_ARG(1);
       uint32_t cr = bdj_live_class(bdj_u32(cm + BDJ_METHOD_CLASS));
-      uint32_t bf = string_fields(first, top, a[0], 0);
-      uint32_t sf = a[1] == 0 ? 0 : string_fields(first, top, a[1], 1);
-      if (cr == 0 || bf == 0 || sf == 0 || bf != bdj_u32(cr + BDJ_CLASS_STRING_FIELDS)) return 0;
-      uint32_t src = bdj_u32(a[1] + (sf & 0xffffu)), value = bdj_u32(a[0] + (bf & 0xffffu));
+      uint32_t bf = string_fields(first, top, b, 0);
+      uint32_t sf = str == 0 ? 0 : string_fields(first, top, str, 1);
+      if (cr == 0 || bf == 0 || sf == 0 || bf != bdj_u32(cr + BDJ_CLASS_STRING_FIELDS)) return BDJ_C_LEAVE;
+      uint32_t src = bdj_u32(str + (sf & 0xffffu)), value = bdj_u32(b + (bf & 0xffffu));
       uint32_t sn, vn;
-      if (!array_of(first, top, src, BDJ_CLASS_IS_CHAR_ARRAY, 2, &sn) || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &vn)) return 0;
-      int32_t count = bdj_i32(a[0] + (bf >> 16));
-      if (count < 0 || (uint64_t)(uint32_t)count + sn > vn) return 0;
+      if (!array_of(first, top, src, BDJ_CLASS_IS_CHAR_ARRAY, 2, &sn) || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &vn)) return BDJ_C_LEAVE;
+      int32_t count = bdj_i32(b + (bf >> 16));
+      if (count < 0 || (uint64_t)(uint32_t)count + sn > vn) return BDJ_C_LEAVE;
       block_move(value + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)count, src + BDJ_OBJECT_HEADER_BYTES, 2u * sn);
-      bdj_set_u32(a[0] + (bf >> 16), (uint32_t)count + sn);
-      *out = a[0];
+      bdj_set_u32(b + (bf >> 16), (uint32_t)count + sn);
       *work = sn;
-      return 1;
+      return c_done(args, b);
     }
     case BDJ_C_CALL_HASHMAP_HASH: {
-      if (a[0] == 0) {
-        *out = 0;
-        return 1;
-      }
-      uint32_t fields = string_fields(first, top, a[0], 1);
+      uint32_t key = C_ARG(0);
+      if (key == 0) return c_done(args, 0);
+      uint32_t fields = string_fields(first, top, key, 1);
       uint32_t h;
-      if (fields == 0 || !string_hash(first, top, a[0], fields, &h, work)) return 0;
-      *out = h ^ (h >> 16);
-      return 1;
+      if (fields == 0 || !string_hash(first, top, key, fields, &h, work)) return BDJ_C_LEAVE;
+      return c_done(args, h ^ (h >> 16));
     }
     case BDJ_C_CALL_GET_CLASS: {
-      uint32_t rec = object_class(first, top, a[0]);
+      uint32_t rec = object_class(first, top, C_ARG(0));
       uint32_t mirror = rec == 0 ? 0 : bdj_u32(rec + BDJ_CLASS_MIRROR);
-      if (mirror == 0) return 0;
-      *out = mirror;
-      return 1;
+      if (mirror == 0) return BDJ_C_LEAVE;
+      return c_done(args, mirror);
     }
     case BDJ_C_CALL_STRING_FROM_CHARS: {
-      uint32_t fields = string_fields(first, top, a[0], 1);
+      uint32_t s = C_ARG(0), chars = C_ARG(1);
+      int32_t offset = as_i32(C_ARG(2)), count = as_i32(C_ARG(3));
+      uint32_t fields = string_fields(first, top, s, 1);
       uint32_t n;
-      if (fields == 0 || !array_of(first, top, a[1], BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return 0;
-      int32_t offset = as_i32(a[2]), count = as_i32(a[3]);
-      if (offset < 0 || count <= 0 || (int64_t)offset > (int64_t)n - (int64_t)count) return 0;
+      if (fields == 0 || !array_of(first, top, chars, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return BDJ_C_LEAVE;
+      if (offset < 0 || count <= 0 || (int64_t)offset > (int64_t)n - (int64_t)count) return BDJ_C_LEAVE;
       /* the copy, of the chars' own class, whose element bytes the record gives (2: array_of checked the kind) */
-      uint32_t id = bdj_u32(a[1] + BDJ_OBJECT_CLASS);
+      uint32_t id = bdj_u32(chars + BDJ_OBJECT_CLASS);
       uint32_t at = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)count);
-      if (at == 0) return 0;
+      if (at == 0) return BDJ_C_LEAVE;
       bdj_set_u32(at + BDJ_OBJECT_CLASS, id);
       bdj_set_u32(at + BDJ_OBJECT_HASH, 0);
       bdj_set_u32(at + BDJ_OBJECT_MONITOR, 0);
       bdj_set_u32(at + BDJ_OBJECT_LENGTH, (uint32_t)count);
-      block_move(at + BDJ_OBJECT_HEADER_BYTES, a[1] + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)offset, 2u * (uint32_t)count);
-      bdj_set_u32(a[0] + (fields & 0xffffu), at);
+      block_move(at + BDJ_OBJECT_HEADER_BYTES, chars + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)offset, 2u * (uint32_t)count);
+      bdj_set_u32(s + (fields & 0xffffu), at);
       *work = (uint32_t)count;
-      return 1;
+      return BDJ_C_DONE;
     }
     case BDJ_C_CALL_STRING_LAST_INDEX_OF: {
-      uint32_t fields = string_fields(first, top, a[0], 1);
-      uint32_t value = fields == 0 ? 0 : bdj_u32(a[0] + (fields & 0xffffu));
+      uint32_t s = C_ARG(0);
+      int32_t ch = as_i32(C_ARG(1)), from = as_i32(C_ARG(2));
+      uint32_t fields = string_fields(first, top, s, 1);
+      uint32_t value = fields == 0 ? 0 : bdj_u32(s + (fields & 0xffffu));
       uint32_t n;
-      int32_t ch = as_i32(a[1]), from = as_i32(a[2]);
-      if (ch >= 0x10000 || fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return 0;
+      if (ch >= 0x10000 || fields == 0 || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return BDJ_C_LEAVE;
       int64_t i = (int64_t)from < (int64_t)n - 1 ? (int64_t)from : (int64_t)n - 1;
       uint32_t at = value + BDJ_OBJECT_HEADER_BYTES;
-      *out = UINT32_MAX;
       for (int64_t k = i; k >= 0; k--) {
         if ((int32_t)bdj_u16(at + 2u * (uint32_t)k) == ch) {
-          *out = (uint32_t)k;
           *work = (uint32_t)(i - k);
-          return 1;
+          return c_done(args, (uint32_t)k);
         }
       }
       *work = i < 0 ? 0 : (uint32_t)(i + 1);
-      return 1;
+      return c_done(args, UINT32_MAX);
     }
     case BDJ_C_CALL_UNSAFE_GET_OBJECT:
     case BDJ_C_CALL_UNSAFE_PUT_OBJECT:
     case BDJ_C_CALL_UNSAFE_CAS_OBJECT: {
-      /* receiver a[0] (Unsafe), the array a[1], the offset a long in a[2] (low) and ah[2] (high) */
-      uint32_t o = a[1];
+      /* the receiver (Unsafe) in slot 0, the array in slot 1, the offset a long in slots 2 and 3, the values after it */
+      uint32_t o = C_ARG(1), index = C_ARG(2), index_high = C_ARG_HIGH(2);
+      uint32_t v4 = which == BDJ_C_CALL_UNSAFE_GET_OBJECT ? 0 : C_ARG(4);
+      uint32_t v5 = which == BDJ_C_CALL_UNSAFE_CAS_OBJECT ? C_ARG(5) : 0;
       uint32_t table = bdj_u32(BDJ_HEAP_TABLE_CLASS);
       uint32_t n;
       /* a caller outside the class library: TypeScript's, whose natives test it */
       uint32_t cr = caller == 0 ? 0 : bdj_live_class(bdj_u32(caller + BDJ_METHOD_CLASS));
-      if (cr == 0 || (bdj_u32(cr + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_LIBRARY) == 0) return 0;
-      if (o == 0 || !array_of(first, top, o, BDJ_CLASS_IS_REF_ARRAY, 4, &n)) return 0;
-      if (table != 0 && bdj_u32(o + BDJ_OBJECT_CLASS) == table) return 0;
-      if (ah[2] != 0 || a[2] >= n) return 0;
+      if (cr == 0 || (bdj_u32(cr + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_LIBRARY) == 0) return BDJ_C_LEAVE;
+      if (o == 0 || !array_of(first, top, o, BDJ_CLASS_IS_REF_ARRAY, 4, &n)) return BDJ_C_LEAVE;
+      if (table != 0 && bdj_u32(o + BDJ_OBJECT_CLASS) == table) return BDJ_C_LEAVE;
+      if (index_high != 0 || index >= n) return BDJ_C_LEAVE;
       /* a value of another class than the component's: TypeScript's, whose native tests it as the verifier types it */
       if (which != BDJ_C_CALL_UNSAFE_GET_OBJECT) {
-        uint32_t v = which == BDJ_C_CALL_UNSAFE_PUT_OBJECT ? a[4] : a[5];
-        if (!storable_in(first, top, bdj_live_class(bdj_u32(o + BDJ_OBJECT_CLASS)), v)) return 0;
+        uint32_t v = which == BDJ_C_CALL_UNSAFE_PUT_OBJECT ? v4 : v5;
+        if (!storable_in(first, top, bdj_live_class(bdj_u32(o + BDJ_OBJECT_CLASS)), v)) return BDJ_C_LEAVE;
       }
-      uint32_t e = o + BDJ_OBJECT_HEADER_BYTES + 4u * a[2];
-      if (which == BDJ_C_CALL_UNSAFE_GET_OBJECT) {
-        *out = bdj_u32(e);
-      } else if (which == BDJ_C_CALL_UNSAFE_PUT_OBJECT) {
-        bdj_set_u32(e, a[4]);
-      } else if (bdj_u32(e) == a[4]) {
-        bdj_set_u32(e, a[5]);
-        *out = 1;
-      } else {
-        *out = 0;
+      uint32_t e = o + BDJ_OBJECT_HEADER_BYTES + 4u * index;
+      if (which == BDJ_C_CALL_UNSAFE_GET_OBJECT) return c_done(args, bdj_u32(e));
+      if (which == BDJ_C_CALL_UNSAFE_PUT_OBJECT) {
+        bdj_set_u32(e, v4);
+        return BDJ_C_DONE;
       }
-      return 1;
+      if (bdj_u32(e) != v4) return c_done(args, 0);
+      bdj_set_u32(e, v5);
+      return c_done(args, 1);
     }
     case BDJ_C_CALL_OBJECT_HASH_CODE: {
-      if (object_class(first, top, a[0]) == 0) return 0;
-      uint32_t h = bdj_u32(a[0] + BDJ_OBJECT_HASH) & 0x7fffffffu;
-      if (h == 0) return 0;
-      *out = h;
-      return 1;
+      uint32_t o = C_ARG(0);
+      if (object_class(first, top, o) == 0) return BDJ_C_LEAVE;
+      uint32_t h = bdj_u32(o + BDJ_OBJECT_HASH) & 0x7fffffffu;
+      if (h == 0) return BDJ_C_LEAVE;
+      return c_done(args, h);
     }
     case BDJ_C_CALL_INT_BITS_TO_FLOAT:
-    case BDJ_C_CALL_FLOAT_TO_RAW_INT_BITS:
+    case BDJ_C_CALL_FLOAT_TO_RAW_INT_BITS: {
       /* the bits as they are; a NaN (all exponent bits, a fraction) is TypeScript's */
-      if ((a[0] & 0x7f800000u) == 0x7f800000u && (a[0] & 0x007fffffu) != 0) return 0;
-      *out = a[0];
-      return 1;
+      uint32_t bits = C_ARG(0);
+      if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0) return BDJ_C_LEAVE;
+      return c_done(args, bits);
+    }
     default:
-      return 0;
+      return BDJ_C_LEAVE;
   }
 }
 
@@ -1874,29 +1901,23 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
     uint32_t ccode = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_CODE);
     if (ccode == 0 || (cflags & (BDJ_METHOD_IS_NATIVE | BDJ_METHOD_IS_ABSTRACT | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_CODE_REJECTED)) != 0) {
       /*
-       * A call the loop finishes itself (METHOD_C_CALL): its arguments read, its result left where they began, the
-       * budget taken down by an eighth of the elements it touched, to 0 at most (never below: the work is done whole,
-       * so a slice of any size ends, at the next instruction). A call at the frame limit is TypeScript's, which throws
-       * StackOverflowError there as the method's own frame would; so is any call c_call leaves, as below.
+       * A call the loop finishes itself (METHOD_C_CALL): its arguments read where they lie on the stack (from the
+       * arguments' base, sp less the method's argument slots), its result written where they began, the budget taken
+       * down by an eighth of the elements it touched, to 0 at most (never below: the work is done whole, so a slice of
+       * any size ends, at the next instruction). Each answer is counted. A call at the frame limit is TypeScript's,
+       * which throws StackOverflowError there as the method's own frame would; so is any call c_call leaves, and, for
+       * now, one whose bytecode it answers is to run (C_BYTECODE), as below.
        */
       uint32_t which = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_C_CALL);
       uint32_t nargs = which == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
-      if (which != 0 && nargs <= 6 && nargs <= sp && depth < BDJ_THREAD_MAX_FRAMES) {
-        uint32_t a[6] = {0, 0, 0, 0, 0, 0}, ah[6] = {0, 0, 0, 0, 0, 0};
-        for (uint32_t i = 0; i < nargs; i++) {
-          uint64_t v = RAW(sp - nargs + i);
-          a[i] = (uint32_t)v;
-          ah[i] = (uint32_t)(v >> 32);
-        }
-        uint32_t out = 0, work = 0;
-        if (c_call(which, cm, m, a, ah, first, top, &out, &work)) {
+      if (which != 0 && which < BDJ_C_CALL_COUNT && nargs <= sp && depth < BDJ_THREAD_MAX_FRAMES) {
+        uint32_t work = 0;
+        int answer = c_call(which, cm, m, vals_off + (sp - nargs) * BDJ_SLOT_BYTES, first, top, &work);
+        c_call_counts[which][(uint32_t)answer < 3 ? (uint32_t)answer : BDJ_C_LEAVE]++;
+        if (answer == BDJ_C_DONE) {
           /* a call may have allocated */
           top = bdj_u32(BDJ_HEAP_TOP);
-          sp -= nargs;
-          if ((bdj_u32(site + BDJ_METHOD_SHAPE) >> 16) != 0) {
-            SET_U(sp, out);
-            sp++;
-          }
+          sp = sp - nargs + (bdj_u32(site + BDJ_METHOD_SHAPE) >> 16);
           uint32_t extra = work >> 3;
           budget = (uint32_t)budget > extra ? budget - (int32_t)extra : 0;
           pc = next;

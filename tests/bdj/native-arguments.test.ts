@@ -32,14 +32,14 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NATIVE_AREA, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
   THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
 import { createNativeThread, nativeRecord, pushNativeFrame, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
 import { assembleClass, keepAlive } from '../helpers/jvm-asm';
 import { jvmInMode } from '../helpers/bdj-modes';
-import { apartFromJarSlot } from '../helpers/bdj-native';
+import { apartFromJarSlot, nativeFixedData, readNativeModule } from '../helpers/bdj-native';
 
 const file = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const RT = file('../../packages/bdj-classlib/rt-bdj.jar');
@@ -108,14 +108,14 @@ function hash(ranges: readonly (readonly [number, number])[]): number {
 
 /**
  * The header's bytes that nothing but the inflate kernels and the C module change: the start and mark bitmaps' words,
- * the stream slots' count, the C module's static data (the low 4 KiB of NATIVE_AREA; its stack grows down from the
- * area's end) and the stream arena. The allocator's words, the directories, the monitor table's words and the result
- * area change legitimately on any run.
+ * the stream slots' count, the C module's static data (below its stack, which grows down from the area's end) but for
+ * its C call counters (nativeFixedData), and the stream arena. The allocator's words, the directories, the monitor
+ * table's words, the result area and the C call counters change legitimately on any run.
  */
 const HEADER: readonly (readonly [number, number])[] = [
   [HEAP_STARTS, HEAP_MARKS_BYTES + 4],
   [HEAP_STREAM_SLOTS, HEAP_STREAM_SLOTS + 4],
-  [NATIVE_AREA, NATIVE_AREA + 4096],
+  ...nativeFixedData(readNativeModule()),
   [STREAM_ARENA, HEAP_HEADER_BYTES],
 ];
 

@@ -209,6 +209,13 @@ int32_t bdj_run(uint32_t thread, int32_t budget);
 uint32_t bdj_native_done(uint32_t thread, uint32_t slots, uint32_t lo, uint32_t hi);
 
 /*
+ * How many times the loop's C call number `which` (a C_CALL_ value) has answered `answer` (C_LEAVE, C_DONE or
+ * C_BYTECODE) since the module was instantiated (loop.c, which counts every answer c_call gives the loop); 0 for a
+ * number from C_CALL_COUNT up or another answer.
+ */
+uint32_t bdj_c_call_count(uint32_t which, uint32_t answer);
+
+/*
  * The remainder of x / y with the quotient truncated to an integer, exactly, as Java's drem and frem and C's fmod
  * define it (fmod.c): the module's own, since no library is linked.
  */

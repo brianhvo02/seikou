@@ -300,7 +300,11 @@
         { "name": "C_CALL_UNSAFE_CAS_OBJECT", "value": 17, "doc": "sun/misc/Unsafe.compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z (the native): as C_CALL_UNSAFE_PUT_OBJECT for the new value; it is stored when the element is the expected reference, answering 1, else 0." },
         { "name": "C_CALL_OBJECT_HASH_CODE", "value": 18, "doc": "java/lang/Object.hashCode()I (the native): the receiver's identity hash once it has one (OBJECT_HASH's low 31 bits not 0). Giving one is TypeScript's, whose generator it is." },
         { "name": "C_CALL_INT_BITS_TO_FLOAT", "value": 19, "doc": "java/lang/Float.intBitsToFloat(I)F (the native): bits that are no NaN, as they are. A NaN's bits are TypeScript's." },
-        { "name": "C_CALL_FLOAT_TO_RAW_INT_BITS", "value": 20, "doc": "java/lang/Float.floatToRawIntBits(F)I (the native): a float that is no NaN, its bits. A NaN is TypeScript's." }
+        { "name": "C_CALL_FLOAT_TO_RAW_INT_BITS", "value": 20, "doc": "java/lang/Float.floatToRawIntBits(F)I (the native): a float that is no NaN, its bits. A NaN is TypeScript's." },
+        { "name": "C_CALL_COUNT", "value": 21, "doc": "One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for each number below it. The generator refuses a layout where it is not." },
+        { "name": "C_LEAVE", "value": 0, "doc": "A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call." },
+        { "name": "C_DONE", "value": 1, "doc": "A C call's answer: finished, its result (if any) written where the call's arguments began, one slot or, for a long or a double, two (the 64-bit value in the first slot, low word first, as bdj_native_done writes one); the loop's sp is the arguments' base plus the method's result slots." },
+        { "name": "C_BYTECODE", "value": 2, "doc": "A C call's answer: nothing changed, and the method's own bytecode is to run as an ordinary call. The loop treats it as C_LEAVE until it enters the bytecode itself." }
       ]
     },
     {

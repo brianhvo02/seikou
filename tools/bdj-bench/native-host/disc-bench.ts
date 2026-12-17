@@ -23,7 +23,8 @@
  *
  * At each point the host's counters are read (host.c): wall time split into the C loop, the JavaScript after each kind
  * of exit, Java's slices outside the loop, collections, the time outside Java's slices and the host asleep, and every
- * exit counted by what it was about. Names are printed only for the class library's classes (loaded by the boot loader
+ * exit counted by what it was about; and the calls the C loop finishes itself are counted by call and answer
+ * (`cCalls`, each window's change: done, left and bytecode, a call with none of the three left out). Names are printed only for the class library's classes (loaded by the boot loader
  * from the boot jars); the disc's own code is one bucket, never named. Nothing the disc prints or logs is shown.
  *
  * Arguments (run.sh passes them): <disc folder> <ts|c> [keys] [profile] [still ms], keys comma-separated, profile `natives` (each native's, intrinsic's
@@ -56,7 +57,7 @@ import { Scheduler } from '@seikou/bdj/jvm/threads';
 import { Collector } from '@seikou/bdj/jvm/collector';
 import { NativeTable } from '@seikou/bdj/jvm/natives/index';
 import { heapStats } from '@seikou/bdj/jvm/store';
-import { kernelCounts } from '@seikou/bdj/jvm/native/kernels';
+import { cCallCounts, kernelCounts, type CCallCount } from '@seikou/bdj/jvm/native/kernels';
 import { setBytecodeProfile, type BytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
@@ -399,6 +400,8 @@ interface Snapshot {
   readonly collections: number;
   readonly collectMs: number;
   readonly javaMs: number;
+  /** The C loop's counts of the calls it finishes itself (kernels.ts cCallCounts). */
+  readonly cCalls: ReadonlyMap<string, CCallCount>;
 }
 // set in callbacks, so declared without the narrowing a null initialiser would give
 let worker = null as BdjWorkerHandle | null;
@@ -406,7 +409,7 @@ const jvmOf = (): Jvm | null => worker?.runtime?.jvm ?? null;
 /** The counters now; without `keys`, the exits by key are left out (a flush's snapshot: there may be thousands). */
 const snapshot = (keys = true): Snapshot => {
   const h = heapStats();
-  return { at: performance.now(), stats: n.stats_peek(), keys: keys ? n.keys_read() : [], collections: h.collections, collectMs: h.collectMs, javaMs: jvmOf()?.threads.runMs ?? 0 };
+  return { at: performance.now(), stats: n.stats_peek(), keys: keys ? n.keys_read() : [], collections: h.collections, collectMs: h.collectMs, javaMs: jvmOf()?.threads.runMs ?? 0, cCalls: cCallCounts() };
 };
 
 let made = false;
@@ -632,6 +635,17 @@ const keysBetween = (a: Snapshot, b: Snapshot): Array<{ kind: string; name: stri
   }
   return [...out.values()].sort((x, y) => y.ms - x.ms);
 };
+/** The C calls' counts between two snapshots, by call, the calls that gave no answer between them left out. */
+const cCallsBetween = (a: Snapshot, b: Snapshot): Record<string, CCallCount> => {
+  const out: Record<string, CCallCount> = {};
+  for (const [name, n] of b.cCalls) {
+    const o = a.cCalls.get(name) ?? { done: 0, left: 0, bytecode: 0 };
+    // the module's counts wrap at 2^32
+    const d = { done: (n.done - o.done) >>> 0, left: (n.left - o.left) >>> 0, bytecode: (n.bytecode - o.bytecode) >>> 0 };
+    if (d.done + d.left + d.bytecode !== 0) out[name] = d;
+  }
+  return out;
+};
 const span = (a: Snapshot, b: Snapshot) => {
   const d = (i: number): number => b.stats[i]! - a.stats[i]!;
   return {
@@ -645,6 +659,7 @@ const span = (a: Snapshot, b: Snapshot) => {
     collections: b.collections - a.collections,
     collectMs: b.collectMs - a.collectMs,
     keys: keysBetween(a, b),
+    cCalls: cCallsBetween(a, b),
   };
 };
 const has = (k: string): boolean => points[k] !== undefined;

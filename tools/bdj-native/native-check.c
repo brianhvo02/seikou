@@ -654,10 +654,11 @@ static void check_fmod(void) {
  * s.charAt(i) (an intrinsic's record naming C_CALL_STRING_CHAR_AT) by QUICK_INVOKESPECIAL, and answers the char. src
  * and dst are char[5] and s a String whose value is dst: both calls finish in C ('l'). Then each with a forged
  * argument: a source length past the top, one whose bytes wrap 32 bits, a source reference whose header lies past the
- * top, one misaligned, one below the first object, a destination that is no array, a String whose value has a forged
- * length, and a String whose fields lie past the top. Each is left to TypeScript (EXIT_CALL naming the call,
- * the destination as it was before the call), and no access of any run is made at or past the top. The block is left
- * as it was.
+ * top, one misaligned, one below the first object, a destination that is no array, both arrays' references wholly past
+ * the top, a String whose value has a forged length, and a String whose fields lie past the top. Each is left to
+ * TypeScript (EXIT_CALL naming the call, the destination as it was before the call, and arraycopy's argument slots,
+ * which the call reads in place, as they were), and no access of any run is made at or past the top. Each answer is
+ * counted under its call (bdj_c_call_count). The block is left as it was.
  */
 static void check_c_calls(uint32_t first) {
   const uint32_t CHARS_ID = 3, STRING_ID = 4, CHAR_ID = 9;
@@ -725,7 +726,7 @@ static void check_c_calls(uint32_t first) {
   set_word(tail + BDJ_OBJECT_CLASS, STRING_ID);
   uint32_t top = word(BDJ_HEAP_TOP);
   if (top != tail + 16) fail("the objects are not where the allocator puts them", top);
-  enum { CASES = 9 };
+  enum { CASES = 10 };
   /* each case: the arguments, a forged length for src (0 for none), and the call it must be left at (0: none) */
   struct { uint32_t src, dst, s, src_length, value, value_length, left_at; } cases[CASES] = {
     {src, dst, s, 0, dst, 0, 0},
@@ -735,10 +736,13 @@ static void check_c_calls(uint32_t first) {
     {src + 4, dst, s, 0, dst, 0, 2},
     {first - 64, dst, s, 0, dst, 0, 2},
     {src, s, s, 0, dst, 0, 2},
+    {top + 64, top + 128, s, 0, dst, 0, 2},
     {src, dst, s, 0, other, 0xffffffffu, 3},
     {src, dst, tail, 0, dst, 0, 3},
   };
   unsigned refused = 0;
+  uint32_t copy_done = bdj_c_call_count(BDJ_C_CALL_ARRAYCOPY, BDJ_C_DONE), copy_left = bdj_c_call_count(BDJ_C_CALL_ARRAYCOPY, BDJ_C_LEAVE);
+  uint32_t at_done = bdj_c_call_count(BDJ_C_CALL_STRING_CHAR_AT, BDJ_C_DONE), at_left = bdj_c_call_count(BDJ_C_CALL_STRING_CHAR_AT, BDJ_C_LEAVE);
   for (int k = 0; k < CASES; k++) {
     memset(block + dst + BDJ_OBJECT_HEADER_BYTES, 0, 10);
     set_word(src + BDJ_OBJECT_LENGTH, cases[k].src_length != 0 ? cases[k].src_length : 5);
@@ -764,10 +768,19 @@ static void check_c_calls(uint32_t first) {
       fail("a C call with a forged argument was not left to TypeScript", (unsigned)k);
     } else if (copied != (cases[k].left_at == 3)) {
       fail("a C call left to TypeScript changed the destination", (unsigned)k);
+    } else if (cases[k].left_at == 2 && (bdj_slot_ref(rec, 4) != cases[k].src || bdj_slot_int(rec, 5) != 1 || bdj_slot_ref(rec, 6) != cases[k].dst ||
+                                         bdj_slot_int(rec, 7) != 0 || bdj_slot_int(rec, 8) != 3)) {
+      fail("a C call left to TypeScript changed its argument slots", (unsigned)k);
     } else refused++;
   }
+  /* arraycopy finishes in the first run and in the two left at charAt; charAt finishes in the first */
+  if (bdj_c_call_count(BDJ_C_CALL_ARRAYCOPY, BDJ_C_DONE) - copy_done != 3 || bdj_c_call_count(BDJ_C_CALL_ARRAYCOPY, BDJ_C_LEAVE) - copy_left != CASES - 3 ||
+      bdj_c_call_count(BDJ_C_CALL_STRING_CHAR_AT, BDJ_C_DONE) - at_done != 1 || bdj_c_call_count(BDJ_C_CALL_STRING_CHAR_AT, BDJ_C_LEAVE) - at_left != 2 ||
+      bdj_c_call_count(BDJ_C_CALL_ARRAYCOPY, BDJ_C_BYTECODE) != 0 || bdj_c_call_count(BDJ_C_CALL_COUNT, BDJ_C_DONE) != 0 || bdj_c_call_count(BDJ_C_CALL_ARRAYCOPY, 3) != 0) {
+    fail("the C calls' answers were not counted as given", 0);
+  }
   if (refused == CASES - 1) {
-    printf("native-check: arraycopy and charAt finished in C; forged lengths, references and fields left to TypeScript, no access at or past the top\n");
+    printf("native-check: arraycopy and charAt finished in C; forged lengths, references and fields left to TypeScript, their argument slots untouched, no access at or past the top; every answer counted\n");
   }
   memcpy(block, header, sizeof header);
   values_untable(values);

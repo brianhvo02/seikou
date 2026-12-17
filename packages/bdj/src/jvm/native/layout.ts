@@ -1194,6 +1194,30 @@ export const C_CALL_INT_BITS_TO_FLOAT = 19;
 /** java/lang/Float.floatToRawIntBits(F)I (the native): a float that is no NaN, its bits. A NaN is TypeScript's. */
 export const C_CALL_FLOAT_TO_RAW_INT_BITS = 20;
 
+/**
+ * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
+ * each number below it. The generator refuses a layout where it is not.
+ */
+export const C_CALL_COUNT = 21;
+
+/**
+ * A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call.
+ */
+export const C_LEAVE = 0;
+
+/**
+ * A C call's answer: finished, its result (if any) written where the call's arguments began, one slot or, for a long or
+ * a double, two (the 64-bit value in the first slot, low word first, as bdj_native_done writes one); the loop's sp is
+ * the arguments' base plus the method's result slots.
+ */
+export const C_DONE = 1;
+
+/**
+ * A C call's answer: nothing changed, and the method's own bytecode is to run as an ordinary call. The loop treats it
+ * as C_LEAVE until it enters the bytecode itself.
+ */
+export const C_BYTECODE = 2;
+
 // quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
 // EXIT_RESOLVE or EXIT_INIT_CLASS) rewrites the opcode word in place to one of these and the operand words to what C
 // needs, never changing the instruction's length, its stack effect or any branch, so that the code check's proof still
@@ -1656,4 +1680,4 @@ export const INFLATE_MESSAGE_OTHER = 16;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x73afb7e0;
+export const LAYOUT_VERSION = 0x15a8fb1e;

@@ -27,6 +27,7 @@ export interface NativeExports {
   bdj_slot_check(thread: number, at: number, n: number, ref: number, mode: number): number;
   bdj_run(thread: number, budget: number): number;
   bdj_native_done(thread: number, slots: number, lo: number, hi: number): number;
+  bdj_c_call_count(which: number, answer: number): number;
   bdj_fmod(x: number, y: number): number;
   bdj_fmodf(x: number, y: number): number;
   bdj_collect(rootsAt: number, exactCount: number, maybeCount: number): number;
@@ -45,7 +46,7 @@ export interface NativeExports {
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_fnv64', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row'];
+const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_c_call_count', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_fnv64', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row'];
 
 /**
  * The plane copy a native host offers (packages/bdj/native/plane.c, bdj_plane_copy over the graphics plane the host
@@ -132,6 +133,12 @@ export interface NativeModule {
    * the value, having changed nothing.
    */
   nativeDone(thread: number, slots: number, lo: number, hi: number): number;
+  /**
+   * How many times the loop's C call number `which` (a C_CALL_ value of the layout) has answered `answer` (C_LEAVE,
+   * C_DONE or C_BYTECODE) since the module was instantiated (packages/bdj/native/bdj.h bdj_c_call_count), unsigned and
+   * wrapping at 2^32; 0 for a number from C_CALL_COUNT up or another answer. Read through kernels.ts cCallCounts.
+   */
+  cCallCount(which: number, answer: number): number;
   /** The C module's own floating-point remainder of two doubles, which Java's drem is: what `x % y` is in JavaScript. */
   fmod(x: number, y: number): number;
   /**
@@ -328,6 +335,7 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     run: e.bdj_run,
     // called once a native call, so without a wrapper of its own
     nativeDone: e.bdj_native_done,
+    cCallCount: (which: number, answer: number) => e.bdj_c_call_count(which, answer) >>> 0,
     fmod: (x: number, y: number) => e.bdj_fmod(x, y),
     fmodf: (x: number, y: number) => e.bdj_fmodf(x, y),
     collect: (rootsAt: number, exactCount: number, maybeCount: number) => e.bdj_collect(rootsAt, exactCount, maybeCount) >>> 0,

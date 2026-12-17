@@ -56,6 +56,16 @@ describe('the native layout', () => {
     expect(() => generate(taken)).toThrow(/LAYOUT_VERSION/);
   });
 
+  it('C_CALL_COUNT is one more than the highest call number, and the generator refuses one that is not', () => {
+    const entries = layout().sections.flatMap((s) => s.entries);
+    const calls = entries.filter((e) => e.name.startsWith('C_CALL_') && e.name !== 'C_CALL_COUNT');
+    const count = entries.find((e) => e.name === 'C_CALL_COUNT');
+    expect(count?.value).toBe(Math.max(...calls.map((e) => e.value!)) + 1);
+    const stale = layout();
+    stale.sections.find((s) => s.entries.some((e) => e.name === 'C_CALL_COUNT'))!.entries.find((e) => e.name === 'C_CALL_COUNT')!.value! += 1;
+    expect(() => generate(stale)).toThrow(/C_CALL_COUNT/);
+  });
+
   it('the header and the bitmaps\' place agree', () => {
     const entries = layout().sections.flatMap((s) => s.entries);
     const byName = new Map(entries.map((e) => [e.name, e]));

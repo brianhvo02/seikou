@@ -83,6 +83,14 @@ function validate(layout: Layout): void {
       if (fields[i]!.from < fields[i - 1]!.to) throw new Error(`layout.json: ${fields[i]!.name} and ${fields[i - 1]!.name} overlap`);
     }
   }
+  // the C module's per-call counters have a row for every call number: C_CALL_COUNT must follow the highest
+  const entries = layout.sections.flatMap((s) => s.entries);
+  const calls = entries.filter((e) => e.name.startsWith('C_CALL_') && e.name !== 'C_CALL_COUNT');
+  const count = entries.find((e) => e.name === 'C_CALL_COUNT');
+  if (calls.length !== 0) {
+    const want = Math.max(...calls.map((e) => e.value ?? 0)) + 1;
+    if (count?.value !== want) throw new Error(`layout.json: C_CALL_COUNT must be ${want}, one more than the highest C_CALL_ number`);
+  }
 }
 
 /** Splits `text` into lines of at most `width` characters, each beginning with `prefix`. */

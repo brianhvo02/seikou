@@ -30,6 +30,7 @@ import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common
 import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
 import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
+import { cCallCounts } from '@seikou/bdj/jvm/native/kernels';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, pushNativeMarker, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, keepAlive, type AsmClassOptions, type AsmMethod, type Const } from '../helpers/jvm-asm';
@@ -3175,6 +3176,41 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     sameInBothModes(pair, 'max', '(II)I', pairs);
     expect(callsIn(pair, 'min', '(II)I', [INT_MIN, 3])).toBe(false);
     expect(callsIn(pair, 'max', '(II)I', [INT_MAX, -3])).toBe(false);
+  });
+
+  it('counts the calls it finishes and the calls it leaves', () => {
+    const pair = defineBoth([
+      { name: 'at2', desc: '(I)I', maxLocals: 1, maxStack: 8, code: [...str([0x61, 0x62, 0x63]), ILOAD, 0, INVOKEVIRTUAL, { c: CHAR_AT }, IRETURN] },
+    ], callName('CCount'));
+    // resolved and quickened first, so that each run below makes exactly one call of charAt
+    twice(pair, 'at2', '(I)I', [[1], [3]]);
+    const m = pair.nat.methods.get('at2(I)I')!;
+    const charAt = (): { done: number; left: number; bytecode: number } => cCallCounts().get('string_char_at')!;
+    const before = charAt();
+    expect(runNative(m, [1])).toEqual({ kind: 'value', value: 0x62, used: expect.any(Number) });
+    const easy = charAt();
+    expect([easy.done - before.done, easy.left - before.left, easy.bytecode - before.bytecode]).toEqual([1, 0, 0]);
+    expect(runNative(m, [3])).toMatchObject({ kind: 'throw', cls: 'java/lang/StringIndexOutOfBoundsException' });
+    const left = charAt();
+    expect([left.done - easy.done, left.left - easy.left, left.bytecode - easy.bytecode]).toEqual([0, 1, 0]);
+    // every call number has its row, named without the prefix
+    expect([...cCallCounts().keys()]).toEqual(expect.arrayContaining(['math_min_int', 'arraycopy', 'string_char_at', 'float_to_raw_int_bits']));
+  });
+
+  it('a call finished in place under other values of the caller: its arguments read from its own base', () => {
+    // a + max(g, h) of eight arguments, with a below the call's two on the stack
+    const pair = defineBoth([
+      { name: 'max8', desc: '(IIIIIIII)I', maxLocals: 8, maxStack: 3, code: [ILOAD, 0, ILOAD, 6, ILOAD, 7, INVOKESTATIC, { c: MAX }, IADD_, IRETURN] },
+    ], callName('CMax8'));
+    const r = rng(0x8a8a);
+    const tuples = [
+      [1, 2, 3, 4, 5, 6, 7, 8],
+      [INT_MIN, 0, 0, 0, 0, 0, INT_MAX, -1],
+      ...Array.from({ length: 24 }, () => Array.from({ length: 8 }, () => r() | 0)),
+    ];
+    const out = sameInBothModes(pair, 'max8', '(IIIIIIII)I', tuples);
+    expect(out.map((o) => (o as { value: number }).value)).toEqual(tuples.map((t) => (t[0]! + Math.max(t[6]!, t[7]!)) | 0));
+    expect(callsIn(pair, 'max8', '(IIIIIIII)I', tuples[0]!)).toBe(false);
   });
 
   it('String.charAt, indexOf, hashCode, equals and startsWith over edge strings and indexes', () => {
