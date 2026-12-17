@@ -69,6 +69,36 @@ fonts (about 16 MB) stay: they are ordinary dependencies, and deleting their fil
   (libx264 self-test passed …)`, health answers. With the default backend and no GPU: `quality levels: off; no
   /dev/dri/renderD128 …`, as before. `node` runs with no entrypoint script, as `deploy.sh --owner-code` needs.
 
+**The owner's deploy sends only the layers the NAS lacks** (asked for after the two changes, built the same day;
+question 4's option (c)). `deploy.sh` used to send `docker save | gzip` of the whole image every time (268 MB; 35
+minutes on a slow link). `server/deploy/ship-image.sh` now does it:
+
+- `docker save` writes an OCI layout: index files and content-addressed blobs (`blobs/sha256/<digest>`). The NAS keeps
+  the blobs of the image it was last sent in `~/bluray-server/image-blobs` (beside the compose files; `.env` and
+  `compose.override.yaml` are never touched). Each deploy asks the NAS which blobs it holds (checking each one's
+  SHA-256 against its name and dropping any that fail), sends the missing ones and the index files as one gzipped tar
+  over the same `ssh` host, and the NAS checks every received blob's SHA-256 before keeping it. It then puts the
+  layout back together (hard links) and pipes it to `docker load`, and drops the blobs no longer used. The NAS loads
+  the very tar the whole-image path would send, so the result is the same image whatever its Docker's image store.
+  It prints how many blobs the NAS held, and how many MB it sends.
+- Nothing runs on the NAS but `sh`, `tar`, `gzip`, `sha256sum`, `base64` and `docker`; no registry, no service, nothing
+  left running. A transfer that breaks keeps the blobs that arrived whole, and says to run the deploy again, which
+  sends only the rest. It falls back to the whole image, saying why, when the Mac's `docker save` doesn't write an OCI
+  layout, when the NAS lacks one of those tools, or when `docker load` refuses the reassembled layout.
+- The first deploy with it sends the whole image (about 198 MB): the store starts empty, and this change gives the
+  image new layers anyway. From then on the ffmpeg layer comes from the Mac's own build cache, so a deploy that changes
+  only the server sends about 0.7 MB. Pruning the Mac's build cache rebuilds that layer with a new digest, and the next
+  deploy sends it again.
+- Verified on the Mac, with four Docker 29.10.2 daemons in docker-in-docker containers standing in for the NAS (two
+  with the classic overlay2 store, two with the containerd store) and an `ssh` stand-in that runs the command in
+  them: the whole-image path into one of each pair and `ship-image.sh` into the other, a first deploy into an empty
+  NAS (18 blobs, 198.2 MB sent) and then an image with another server bundle (6 blobs, 0.7 MB sent). Image IDs of both
+  tags matched between the two paths on each store. A link cut after 300 kB failed with the message above; the rerun
+  found 17 of 18 blobs and sent one. A held blob damaged on purpose was dropped by the check and sent again (46 MB).
+  A NAS without `sha256sum` got the whole image, with the reason printed, and the same image ID; a host that can't be
+  reached stops the deploy instead of falling back. Not tested: the fall-back for a refused load (a branch on an exit
+  status).
+
 **Left to the owner.**
 
 - Quick Sync on the NAS's GPU, after the next deploy: the start line must read `quality levels: qsv (h264_qsv and
@@ -81,6 +111,9 @@ fonts (about 16 MB) stay: they are ordinary dependencies, and deleting their fil
   second on `docker buildx imagetools inspect` of `beta` and of the next `latest` should show the same ffmpeg layer
   digest. If GHCR ever refuses the cache, the publish still succeeds (`ignore-error`) and the layer is rebuilt as
   before.
+- The first real deploy with `ship-image.sh`: only it can confirm the NAS's own Docker, shell and tools (it falls back
+  to the whole image if they don't fit, and says so), the speed over the real link, and that the second deploy sends
+  about 1 MB.
 - When to bump `PACKAGES_REFRESHED`: on a Debian security update to ffmpeg or the driver that matters to the server.
 
 ## 1. Intent
