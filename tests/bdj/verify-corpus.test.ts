@@ -177,7 +177,7 @@ describe('the verifier corpus', () => {
       console.log(`verify-corpus: ${compared.length} cases compared (HotSpot / ours): ${JSON.stringify(counts)}`);
       expect(disagreements).toEqual([]);
       expect(compared.length).toBe(cases.length - cases.filter((c) => LATER.includes(c.family)).length + CLASS_NAMES.length);
-      expect(compared.length).toBe(461);
+      expect(compared.length).toBe(467);
       expect(compared.filter((c) => hotspot[c.id] === 'java.lang.LinkageError').map((c) => c.id).sort()).toEqual(Object.keys(LATER_PASS).sort());
     });
 
@@ -191,8 +191,9 @@ describe('the verifier corpus', () => {
       const hotspot: Record<string, string> = JSON.parse(read('hotspot.json'));
       const malformed = cases.filter((c) => !later(c) && hotspot[c.id] === 'java.lang.ClassFormatError');
       expect(malformed.map((c) => c.id).sort()).toEqual([
-        'class-named-int-array', 'class-named-object-array', 'code-length-zero', 'handler-empty-range', 'handler-entry-mid-instruction', 'max-locals-below-arguments',
-        'superclass-named-array',
+        'class-named-int-array', 'class-named-object-array', 'code-length-zero', 'handler-empty-range', 'handler-entry-at-zero-reached-range',
+        'handler-entry-at-zero-unreached-range', 'handler-entry-at-zero-unreached-range-major-45', 'handler-entry-at-zero-unreached-range-pops',
+        'handler-entry-mid-instruction', 'max-locals-below-arguments', 'superclass-named-array',
       ]);
       for (const c of malformed) {
         const { verdict, why } = ours(c);
@@ -373,14 +374,67 @@ describe('the corpus\'s rules of resolution and linking, in a running JVM that v
           if (ours !== hotspot[c.id]) disagreements.push(`${c.id}: HotSpot ${hotspot[c.id]}, ours ${ours}`);
         }
         console.log(`verify-corpus at run time (${mode}): ${cases.length} cases: ${JSON.stringify(counts)}`);
-        // Three cases wait for the loader to refuse a class named as an array when it is defined (HotSpot's
-        // ClassFormatError): until then they are pinned here by id, so that the fix has to take them out.
-        const awaitsNameCheck = ['class-named-int-array', 'class-named-object-array', 'superclass-named-array'];
-        expect(disagreements.map((d) => d.split(':')[0]).sort()).toEqual(awaitsNameCheck);
+        expect(disagreements).toEqual([]);
         expect(cases.length).toBe(27);
       } finally {
         jvm.dispose();
       }
     }, 120_000);
+  }
+});
+
+/** The cases HotSpot answers with a plain LinkageError, and our verdict on each (as LATER_PASS above). */
+const LIVE_LATER_PASS: Readonly<Record<string, 'accept' | 'refuse'>> = {
+  'jsr-unreached-major-49': 'refuse',
+  'unreached-handler-falls-into-subroutine': 'accept',
+  'unreached-after-jsr-that-never-returns': 'accept',
+};
+
+describe('the whole corpus, live: each case\'s class loaded and its method called in a JVM that verifies', () => {
+  const lib = fileURLToPath(new URL('../../packages/bdj-classlib/', import.meta.url));
+  const library = ['libbluray-j2se.jar', 'libbluray-awt-j2se.jar', 'rt-bdj.jar'].map((j) => new Uint8Array(readFileSync(lib + j)));
+
+  for (const mode of ['typescript', 'loop'] as const) {
+    it(`throws the class of error HotSpot throws, or none, for every case (${mode})`, async () => {
+      const cases: VerifyCase[] = JSON.parse(read('cases.json'));
+      const hotspot: Record<string, string> = JSON.parse(read('hotspot.json'));
+      const { jvmInMode, runCorpusCase } = await import('../helpers/bdj-modes');
+      const jvm = jvmInMode(mode, {
+        bootJars: library,
+        nowMs: () => Date.now(),
+        setTimer: (ms, fn) => {
+          const id = setTimeout(fn, ms);
+          return () => clearTimeout(id);
+        },
+        stdout: () => {},
+        stderr: () => {},
+        heapBytes: { initial: 32 << 20, max: 128 << 20 },
+        verify: 'on',
+      });
+      try {
+        await jvm.boot();
+        const linkage = jvm.bootClass('java/lang/LinkageError');
+        const disagreements: string[] = [];
+        const counts: Record<string, number> = {};
+        for (const c of cases) {
+          const own = [c.file, ...(c.needs ?? [])].map((f) => new Uint8Array(readFileSync(dir + 'corpus/' + f)));
+          const outcome = await runCorpusCase(jvm, own, c.method);
+          // what the oracle records: the first LinkageError the case throws, or accept (an exception of another kind
+          // is the method's own doing, after its class was linked)
+          const thrown = outcome.startsWith('ok ') || outcome.startsWith('fatal') ? null : jvm.loader.loadBoot(outcome.replace(/\./g, '/'));
+          const ours = outcome.startsWith('fatal') ? outcome : thrown !== null && thrown.isSubclassOf(linkage) ? outcome : 'accept';
+          counts[ours] = (counts[ours] ?? 0) + 1;
+          // HotSpot's plain LinkageError comes from a later pass of its own over code with a jsr, which no execution
+          // reaches: judged as the comparison above judges it (accepted, or the one jsr at the code's end refused)
+          const later = LIVE_LATER_PASS[c.id];
+          const agree = later !== undefined ? ours === (later === 'accept' ? 'accept' : 'java.lang.VerifyError') : ours === hotspot[c.id];
+          if (!agree) disagreements.push(`${c.id}: HotSpot ${hotspot[c.id]}, ours ${ours}`);
+        }
+        console.log(`verify-corpus live (${mode}): ${cases.length} cases: ${JSON.stringify(counts)}`);
+        expect(disagreements).toEqual([]);
+      } finally {
+        jvm.dispose();
+      }
+    }, 300_000);
   }
 });

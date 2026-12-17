@@ -39,7 +39,10 @@
  * array of ints, never to implement the interface, and the interpreters must keep, for every invokeinterface, the
  * search of the receiver's own class for the method (IncompatibleClassChangeError or AbstractMethodError when it
  * has none) with no table indexed by the interface before that search has answered; checkcast, instanceof and
- * aastore's store check stay tests at run time as well.
+ * aastore's store check stay tests at run time as well. The same holds wherever the class an instruction names is an
+ * interface: an interface-typed slot may hold any object, an int[] included, so an invokevirtual, getfield or
+ * putfield whose named class is an interface is proven only "a reference", and its resolution must answer (an
+ * IncompatibleClassChangeError) before any table or field offset is used.
  *
  * Only reachable code is typed. Code no path reaches has passed the structural check and never runs.
  *
@@ -139,11 +142,11 @@
  * member and its descriptor's types are kept by the constant's index, and the reading is counted by the length of
  * what is read. Types are compared and taken apart by number (state.ts), never by name. Whatever walks the locals
  * (a merge, a constructor call's replacement, the scan at `new`) counts them. What is not counted, each done once: the
- * scan for leaders, the exception table's ranges and the arrays made for them, bounded by the method's own size;
- * and the structural check, which is not: it reads every descriptor the code names, so it is bounded by the bytes
- * of the constants the code names (250 distinct descriptors of 60,000 characters cost it 74 ms, 2,000 of them
- * 3.6 s), and its cache of descriptors is the process's and never emptied. Whoever puts the verifier where a disc's
- * classes reach it has to bound that first.
+ * scan for leaders, the exception table's ranges and the arrays made for them, bounded by the method's own size.
+ * The structural check reads every distinct descriptor the code names, which the method's size does not bound (a
+ * constant may be 65,535 bytes long); it counts those characters, its bytes and its exception table in the same unit
+ * (code-check.ts checkStructure), the flow is given what is left of WORK_BUDGET after it, and a method whose
+ * structural check alone passes the budget is refused as unsupported there and then.
  *
  * The method's class and superclass must have class names (4.2.1): `this` is of the method's class, and a class
  * named `[I` would make it an array. Nothing checks the name where a class is defined, so it is checked here.
@@ -277,26 +280,32 @@ function judged(checked: StructureVerdict, input: VerifyInput): boolean {
 }
 
 /**
- * `verifyCode`, with the work the flow did (WORK_BUDGET's unit; 0 for a method the structural check refused): what
- * a measuring tool reads to find how near a method came to the budget.
+ * `verifyCode`, with the work the flow did (WORK_BUDGET's unit; 0 for a method the structural check refused) and the
+ * structural check's (`structural`; the two share the budget): what a measuring tool reads to find how near a method
+ * came to it.
  */
-export function verifyCodeCounted(input: VerifyInput, facts: ClassFacts, checked?: StructureVerdict): { readonly verdict: VerifyVerdict; readonly work: number } {
+export function verifyCodeCounted(input: VerifyInput, facts: ClassFacts, checked?: StructureVerdict): { readonly verdict: VerifyVerdict; readonly work: number; readonly structural: number } {
   // `this` is of the method's class: a class named as an array type would make it an array (the name of a class is
   // not checked where one is defined, so it is here)
   if (!legalClassName(input.className) || (input.superName !== null && !legalClassName(input.superName))) {
     const which = legalClassName(input.className) ? 'superclass' : 'class';
-    return { verdict: { ok: false, reason: 'structure', pc: 0, detail: `the method's ${which} has a name that is no class name` }, work: 0 };
+    return { verdict: { ok: false, reason: 'structure', pc: 0, detail: `the method's ${which} has a name that is no class name` }, work: 0, structural: 0 };
   }
-  const structure = checked !== undefined && judged(checked, input) ? checked : checkStructure(input);
+  const structure = checked !== undefined && judged(checked, input) ? checked : checkStructure(input, WORK_BUDGET);
   if (!structure.ok) {
+    if (structure.budget) return { verdict: { ok: false, reason: 'unsupported', pc: 0, detail: structure.reason }, work: 0, structural: WORK_BUDGET };
     const at = /\bpc (\d+)/.exec(structure.reason);
-    return { verdict: { ok: false, reason: 'structure', pc: at === null ? 0 : Number(at[1]), detail: structure.reason }, work: 0 };
+    const verdict: VerifyVerdict = { ok: false, reason: 'structure', pc: at === null ? 0 : Number(at[1]), detail: structure.reason, ...(structure.format ? { format: true } : {}) };
+    return { verdict, work: 0, structural: 0 };
   }
   const classes = new ClassTable(facts);
   const spent = { work: 0 };
   let verdict: VerifyVerdict = { ok: true, retTargets: structure.retTargets };
+  // the structural pass's work and the flow's share one budget
+  const limit = WORK_BUDGET - structure.work;
   try {
-    flow(input, facts, structure.starts, classes, spent);
+    if (limit < 0) throw new Refuse('unsupported', 0, 'the method needs more work than the verifier does for one');
+    flow(input, facts, structure.starts, classes, spent, limit);
   } catch (e) {
     if (e instanceof Refuse) verdict = { ok: false, reason: e.reason, pc: e.pc, detail: e.detail };
     else if (e instanceof Load) verdict = { ok: 'load', className: e.className };
@@ -304,14 +313,14 @@ export function verifyCodeCounted(input: VerifyInput, facts: ClassFacts, checked
   }
   // nothing is accepted over facts that were refused, wherever the flow was when they were
   if (verdict.ok === true && classes.refused !== null) verdict = { ok: false, reason: 'structure', pc: 0, detail: classes.refused };
-  return { verdict, work: spent.work + classes.steps };
+  return { verdict, work: spent.work + classes.steps, structural: structure.work };
 }
 
 /**
  * The data-flow over a method that passed the structural check; `starts` is that check's, and is written. The work
  * done is left in `spent.work` and `classes.steps`, however the flow ends.
  */
-function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes: ClassTable, spent: { work: number }): void {
+function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes: ClassTable, spent: { work: number }, limit: number): void {
   const { code, maxStack, maxLocals, handlers, cp, className, superName } = input;
   const n = code.length;
   const hooked = input.hookedGotos;
@@ -334,7 +343,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
   };
   /** Refuses the method once its work passes the budget. */
   const budget = (): void => {
-    if (spent.work + classes.steps > WORK_BUDGET) fail('unsupported', 'the method needs more work than the verifier does for one');
+    if (spent.work + classes.steps > limit) fail('unsupported', 'the method needs more work than the verifier does for one');
   };
 
   const u2 = (i: number): number => (code[i]! << 8) | code[i + 1]!;
@@ -853,7 +862,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
   const mergeInto = (to: number, loc: Int32Array, stk: Int32Array, depth: number, flag: number, list: Int32Array): void => {
     spent.work += maxLocals + depth + 1 + list.length;
     // one instruction may merge into many places (a switch's targets, the handlers over it, a ret's every jsr)
-    if (spent.work > WORK_BUDGET) budget();
+    if (spent.work > limit) budget();
     let kept = frames.get(to);
     if (kept === undefined) {
       if (depth > maxStack) throw new Refuse('stack-overflow', to, `more than max_stack ${maxStack}`);
@@ -882,7 +891,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
           changed = true;
         }
         // a merge of two classes walks their superclasses: many of them in one frame may pass the budget alone
-        if (classes.steps > WORK_BUDGET) budget();
+        if (classes.steps > limit) budget();
       }
     }
     // a stack every slot of which the kept one already covers changes nothing, and an unusable slot (an object not
@@ -937,7 +946,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
           }
         }
       }
-      if (spent.work > WORK_BUDGET) budget();
+      if (spent.work > limit) budget();
     }
     if (changed) {
       fresh[to] = 1;
@@ -1046,7 +1055,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
       if (from === end) continue;
       mergedStored[i] = end;
       spent.work += end - from;
-      if (spent.work > WORK_BUDGET) budget();
+      if (spent.work > limit) budget();
       // the entry exists, with a stack of one slot and this handler's flag already merged in this epoch
       const kept = frames.get(h.handlerPc)!;
       let changed = false;
@@ -1656,7 +1665,7 @@ function flow(input: VerifyInput, facts: ClassFacts, starts: Uint8Array, classes
     const callList = lists.get(site)!;
     const depth = from[SP]!;
     spent.work += maxLocals + depth + fromList.length / LW + callList.length / LW;
-    if (spent.work > WORK_BUDGET) budget();
+    if (spent.work > limit) budget();
     if (from[code[back] === 0xc4 ? u2(back + 2) : code[back + 1]!] !== returnWord(sub)) return;
     const level = subroutineAt(fromList, LW, sub);
     if (level < 0 || subroutineAt(callList, LW, sub) >= 0) return;

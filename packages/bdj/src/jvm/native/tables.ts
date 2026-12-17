@@ -44,7 +44,7 @@ import { wordCode } from '../interpreter';
 import { I32, I8, STRESS, U32, addHeapRoots, allocate, atSafePoint, classForId, collectNow, heapGeneration, inEmergency, instanceBytes, registerClass } from '../store';
 import type { RootSource } from '../collector';
 import type { NativeModule } from './module';
-import { checkMethodCode } from './code-check';
+import { checkMethodCode, type CodeVerdict } from './code-check';
 import {
   CLASS_COMPONENT,
   CLASS_DEPTH,
@@ -808,7 +808,7 @@ export function codeFor(m: JMethod): number {
   if ((flags & METHOD_IS_LIVE) === 0 || (flags & METHOD_CODE_REJECTED) !== 0) return 0;
   const written = U32[(rec + METHOD_CODE) >>> 2]!;
   if (written !== 0) return (m.loopCode = written);
-  const verdict = checkMethodCode(m);
+  const verdict = structureFor(m);
   if (!verdict.ok) {
     rejections.set(m, verdict.reason);
     U32[(rec + METHOD_FLAGS) >>> 2] = flags | METHOD_CODE_REJECTED;
@@ -839,6 +839,25 @@ export function codeFor(m: JMethod): number {
   m.loopCode = at;
   return at;
 }
+
+/** What codeFor writes a method's code by: the structural check's answer, or what stands in for it. */
+function structureFor(m: JMethod): CodeVerdict {
+  // the class library's own code was verified when the library was built (tests/bdj/verify-library.test.ts: no
+  // method refused, none with a jsr or a return of another kind than its descriptor's): it is written as it is
+  if (m.cls.fromBootJars && !m.cls.libraryStandIn) return { ok: true, retTargets: null, wrongReturns: [] };
+  // the bytecode verifier accepted it: it proved the depths and a return of the descriptor's kind wherever the code
+  // can reach, and kept the ret targets
+  if (m.verdict === true && m.retTargets !== undefined) return { ok: true, retTargets: m.retTargets, wrongReturns: [] };
+  checkedMethods.count++;
+  if (m.cls.fromBootJars) checkedMethods.boot++;
+  return checkMethodCode(m);
+}
+
+/**
+ * Tests: how many methods codeFor has run the structural check on (checkMethodCode) in the process, and how many of
+ * those belong to the boot jars (none, while their code is trusted).
+ */
+export const checkedMethods = { count: 0, boot: 0 };
 
 /**
  * A handler search resolved the catch class of entry `index` of `m`'s exception table: the entry in the block, if the

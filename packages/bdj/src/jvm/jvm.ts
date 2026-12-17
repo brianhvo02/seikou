@@ -95,7 +95,7 @@ export interface JvmOptions {
    * What the JVM does with code and class files that break a rule its proof of safety rests on (bytecode
    * verification, access at resolution, class-level rules): `off` checks nothing beyond what it always checked,
    * `count` checks, counts and reports each refusal and lets the program go on as under `off`, `on` throws the error
-   * Java names for it. Unset, the environment's `BDJ_VERIFY` decides (verifyRequested), else `off`.
+   * Java names for it. Unset, the environment's `BDJ_VERIFY` decides (verifyRequested), else `count`.
    */
   readonly verify?: VerifyMode;
   /** Told of each refusal under `count` and `on`, once per rule broken by a class (verifyStats keeps the counts). */
@@ -261,7 +261,7 @@ export class Jvm {
    * streams, native/streams.ts) so that disposing the JVM can let it go.
    */
   readonly owner: object;
-  /** The verification switch (JvmOptions.verify, else the environment's, else `off`). */
+  /** The verification switch (JvmOptions.verify, else the environment's, else `count`). */
   readonly verify: VerifyMode;
   private verifiedMethods = 0;
   private verifiedBytes = 0;
@@ -272,7 +272,7 @@ export class Jvm {
   private readonly reported = new Set<string>();
 
   constructor(readonly opts: JvmOptions) {
-    this.verify = opts.verify ?? verifyRequested() ?? 'off';
+    this.verify = opts.verify ?? verifyRequested() ?? 'count';
     configureHeap(opts.heapBytes);
     const native = opts.native === undefined ? (nativeFromEnvironment() ? environmentModule() : undefined) : opts.native ?? undefined;
     // before anything else is registered: it throws when the heap is not on the module's memory
@@ -314,6 +314,12 @@ export class Jvm {
       dispose(this.disposal);
       throw e;
     }
+  }
+
+  /** Counts a method verified (verify/verified.ts), of `bytes` bytes of code. */
+  noteVerified(bytes: number): void {
+    this.verifiedMethods++;
+    this.verifiedBytes += bytes;
   }
 
   /** What has been verified and refused so far. */

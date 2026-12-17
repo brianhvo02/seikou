@@ -543,8 +543,10 @@ describe('verifyCode: the work one method may cost', () => {
   it('refuses a method of stores under handlers at the format\'s limits, within the budget', () => {
     const r = verifyCodeCounted(storesUnderHandlers(32000, 65535, 65535), FACTS);
     expect(r.verdict).toMatchObject(overBudget);
-    expect(r.work).toBeGreaterThan(WORK_BUDGET);
-    expect(r.work).toBeLessThan(WORK_BUDGET * 1.05);
+    // the structural check's work and the flow's share the budget
+    expect(r.structural).toBeGreaterThan(0);
+    expect(r.work + r.structural).toBeGreaterThan(WORK_BUDGET);
+    expect(r.work + r.structural).toBeLessThan(WORK_BUDGET * 1.05);
     // one covered instruction under every handler, each entry taking a whole frame, is refused inside that instruction
     const one = verifyCodeCounted(raw([NOP, RETURN, POP, RETURN], { maxLocals: 65535, handlers: Array.from({ length: 65535 }, () => ({ startPc: 0, endPc: 1, handlerPc: 2, catchType: 0 })) }), FACTS);
     expect(one.verdict).toMatchObject({ ...overBudget, pc: 0 });
@@ -620,8 +622,10 @@ describe('verifyCode: the work one method may cost', () => {
     const { input, facts } = arrayStores(LONG, 255, 15000);
     const r = verifyCodeCounted(input, facts);
     expect(r.verdict).toMatchObject(overBudget);
-    expect(r.work).toBeGreaterThan(WORK_BUDGET);
-    expect(r.work).toBeLessThan(WORK_BUDGET * 1.05);
+    // the structural check's work and the flow's share the budget
+    expect(r.structural).toBeGreaterThan(0);
+    expect(r.work + r.structural).toBeGreaterThan(WORK_BUDGET);
+    expect(r.work + r.structural).toBeLessThan(WORK_BUDGET * 1.05);
   });
 
   it('counts a merge of array types by their dimensions, not their names, and refuses many within the budget', () => {
@@ -681,8 +685,10 @@ describe('verifyCode: the work one method may cost', () => {
     const most = news(65535, 15000);
     const r = verifyCodeCounted(most.input, most.facts);
     expect(r.verdict).toMatchObject(overBudget);
-    expect(r.work).toBeGreaterThan(WORK_BUDGET);
-    expect(r.work).toBeLessThan(WORK_BUDGET * 1.05);
+    // the structural check's work and the flow's share the budget
+    expect(r.structural).toBeGreaterThan(0);
+    expect(r.work + r.structural).toBeGreaterThan(WORK_BUDGET);
+    expect(r.work + r.structural).toBeLessThan(WORK_BUDGET * 1.05);
   });
 
   it('gives a handler the locals stored since it last had them, and no more', () => {

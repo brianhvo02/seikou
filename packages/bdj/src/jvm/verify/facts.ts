@@ -10,6 +10,8 @@
  */
 
 import { parseClassFile, type ClassFile, type MemberInfo } from '../classfile';
+import type { Jvm } from '../jvm';
+import type { JClass } from '../loader';
 import { descriptorSlots } from '../native/code-check';
 import { ZipArchive } from '../zip';
 import { OBJECT, componentName } from './state';
@@ -207,6 +209,69 @@ export function jarFacts(jars: readonly Uint8Array[]): JarFacts {
         }
       }
       return missing;
+    },
+  };
+}
+
+/** Each loaded class as the verifier sees it: one ClassInfo per class, made on first use and never changed. */
+const infoOf = new WeakMap<JClass, ClassInfo>();
+
+/**
+ * The facts of a running machine for verifying a method of `cls`: a name means the class `cls`'s own defining loader
+ * has already loaded or been given under it (Loader.findLoaded: what resolution through that loader would answer
+ * without asking it again), and any name it has not is `unloaded`, for the caller to load through that loader and
+ * verify again. Never answers an opaque class, and never loads anything.
+ */
+export function loaderFacts(jvm: Jvm, cls: JClass): ClassFacts {
+  const loader = cls.loader;
+  const object = jvm.bootClass(OBJECT);
+  const classOfInfo = new Map<ClassInfo, JClass>();
+  const info = (c: JClass): ClassInfo => {
+    let i = infoOf.get(c);
+    if (i === undefined) {
+      const component = c.componentType;
+      i = {
+        name: c.name,
+        isInterface: c.isInterface,
+        // an interface's superclass is Object to the verifier; the class records none
+        superclass: c.componentType !== null || c.isInterface ? info(object) : c.superClass === null ? null : info(c.superClass),
+        component: component === null || component.isPrimitive ? null : info(component),
+        opaque: false,
+      };
+      infoOf.set(c, i);
+    }
+    classOfInfo.set(i, c);
+    return i;
+  };
+  return {
+    lookup(name) {
+      const c = jvm.loader.findLoaded(loader, name);
+      return c === null || c.isPrimitive ? 'unloaded' : info(c);
+    },
+    protectedIn(owner, name, desc, field) {
+      const c = classOfInfo.get(owner);
+      if (c === undefined || c.componentType !== null) return null;
+      let declarer: JClass | null = null;
+      let access = 0;
+      if (field) {
+        const fld = c.findField(name, desc);
+        if (fld !== null) {
+          declarer = fld.cls;
+          access = fld.access;
+        }
+      } else {
+        // a method found only in a superinterface is public: never protected
+        const key = name + desc;
+        for (let at: JClass | null = c; at !== null; at = at.superClass) {
+          const m = at.methods.get(key);
+          if (m !== undefined) {
+            declarer = at;
+            access = m.access;
+            break;
+          }
+        }
+      }
+      return declarer === null || (access & ACC_PROTECTED) === 0 ? null : info(declarer);
     },
   };
 }

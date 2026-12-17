@@ -152,3 +152,24 @@ describe('the class library under the verifier', () => {
     expect(result.acceptedClasses.size + result.unlinkable.length).toBe(result.classes);
   });
 });
+
+describe('the class library at run time', () => {
+  it('is never verified, nor given the structural check, when a disc starts (disc-bdj)', async () => {
+    const { verifiedProfile } = await import('@seikou/bdj/jvm/verify/verified');
+    const { checkedMethods } = await import('@seikou/bdj/jvm/native/tables');
+    const { replayBdj } = await import('./replay');
+    const before = { trusted: verifiedProfile.trusted.calls, boot: verifiedProfile.boot.calls, other: verifiedProfile.other.calls, checked: checkedMethods.boot };
+    verifiedProfile.on = true;
+    try {
+      const { trace } = await replayBdj('fixtures/synthetic/disc-bdj', { until: 'selectPlaylistN' });
+      expect(trace.some((e) => e.call === 'selectPlaylistN')).toBe(true);
+    } finally {
+      verifiedProfile.on = false;
+    }
+    // the library's methods ran (trusted, answered at once), the disc's were verified, none of the library's was
+    expect(verifiedProfile.trusted.calls - before.trusted).toBeGreaterThan(1000);
+    expect(verifiedProfile.other.calls - before.other).toBeGreaterThan(0);
+    expect(verifiedProfile.boot.calls - before.boot).toBe(0);
+    expect(checkedMethods.boot - before.checked).toBe(0);
+  }, 120_000);
+});

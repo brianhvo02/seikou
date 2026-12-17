@@ -92,6 +92,7 @@ import {
   resolveLdc,
   resolveMethod,
   retryAfterCollection,
+  verifying,
 } from '../interpreter';
 import type { Jvm } from '../jvm';
 import { ACC_ABSTRACT, JClass, LoadPending, externalName, selectMethod, type JMethod } from '../loader';
@@ -103,6 +104,7 @@ import { DECLINE, type LoopHook } from '../natives/intrinsics/common';
 import { linkCallSite } from '../natives/invoke';
 import { OPCODE_LENGTH, RETURN_NAMES, returnOpcode } from './code-check';
 import type { NativeModule } from './module';
+import { verified } from '../verify/verified';
 import { NoRoomForTables, codeFor, writtenCode, codeRejection, methodBeside, methodRecordAt, methodShape, tableHandlerResolved, midWorkCollectionsForced, tableLoneMethod, withTableRetry } from './tables';
 import {
   EXIT_BUDGET,
@@ -778,6 +780,14 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
         r = thrown(jvm.throwNew('java/lang/StackOverflowError').exception);
         continue;
       }
+      // verified before anything of the call is made: a load it waits for runs first, then the Invoke again
+      if (m.verdict !== true) {
+        const failed = verifying(jvm, m, inv, thrown);
+        if (failed !== null) {
+          r = failed;
+          continue;
+        }
+      }
       // a collection may make room for the method's code or its frame: the arguments are held until they are in it
       const mark = t.held.length;
       for (const a of inv.args) hold(t, a);
@@ -938,6 +948,8 @@ export function executeMethodNative(jvm: Jvm, native: NativeModule, m: JMethod, 
 function runMethod(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], opts: NativeRunOptions): NativeOutcome | NativeRejection {
   const code = m.code;
   if (code === null) throw new Error(`${m.nativeKey} has no code`);
+  // verified before its code is written, as every other way in is (a refusal or a load it waits for throws here)
+  if (m.verdict !== true) verified(jvm, m);
   if (codeFor(m) === 0) {
     const reason = codeRejection(m);
     if (reason !== undefined) return { exit: 'rejected', reason };
@@ -1859,6 +1871,9 @@ function callMethod(jvm: Jvm, t: JThread, m: JMethod, pc: number, nextPc: number
   }
   if (!m.code) throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(m.cls.name)}.${m.name}${m.desc}`);
   if (depth >= MAX_FRAMES) throw new PendingThrow('java/lang/StackOverflowError');
+  // before codeFor writes the code the loop may enter, and before a monitor or a frame: a load it waits for leaves
+  // the call to be made again (raise)
+  if (m.verdict !== true) verified(jvm, m);
   ensureRecord(jvm, m);
   if (m.code === null || (writtenCode(m) === 0 && codeDuringRun(jvm, m) === 0)) throw new PendingThrow('java/lang/VerifyError', codeRejection(m) ?? `${m.nativeKey} has no code in the block`);
   let lock: JObject | null = null;
@@ -2002,8 +2017,9 @@ function nativeResult(t: JThread, m: JMethod, r: Exclude<NativeResult, JValue | 
  * EXIT_RESOLVE for entry `index` of the top frame's exception table, whose catch class the unwind needs: resolved as
  * the TypeScript interpreter's handler search resolves it, its id written into the entry (the search then looks at
  * the entry again); a class that cannot be resolved (a Java error) is passed over, the search going on after it; a
- * class its loader has not loaded yet decides by name, as the TypeScript interpreter decides, against the exception's
- * own superclasses (a match takes the handler here).
+ * class its loader has not loaded yet is passed over too when the JVM verifies (the method's verification resolved
+ * every catch type before it ran), and decides by name, as the TypeScript interpreter decides, against the
+ * exception's own superclasses when it verifies nothing (a match takes the handler here).
  */
 function resolveCatch(jvm: Jvm, t: JThread, index: number): void {
   notForged(t);
@@ -2021,6 +2037,12 @@ function resolveCatch(jvm: Jvm, t: JThread, index: number): void {
       return;
     }
     if (!(e instanceof LoadPending)) throw e;
+    // when the JVM verifies, the method's verification resolved every catch type before it ran: this one could not be
+    // loaded, and is passed over as one that cannot be resolved is; only a JVM that verifies nothing decides by name
+    if (jvm.verify !== 'off') {
+      U32[(at + THREAD_UNWIND_FROM) >>> 2] = index + 1;
+      return;
+    }
     const cp = m.cls.file!.cp;
     const name = (cp[(cp[h.catchType] as { name: number }).name] as Extract<CpEntry, { tag: 'utf8' }>).value;
     const exc = pending(t);

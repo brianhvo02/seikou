@@ -49,7 +49,14 @@ export type VerifyReason =
  */
 export type VerifyVerdict =
   | { readonly ok: true; readonly retTargets: Uint32Array | null }
-  | { readonly ok: false; readonly reason: VerifyReason; readonly pc: number; readonly detail: string }
+  | {
+      readonly ok: false;
+      readonly reason: VerifyReason;
+      readonly pc: number;
+      readonly detail: string;
+      /** Set on a `structure` refusal for a rule of the Code attribute's format, which HotSpot reports as ClassFormatError. */
+      readonly format?: boolean;
+    }
   | { readonly ok: 'load'; readonly className: string };
 
 /**

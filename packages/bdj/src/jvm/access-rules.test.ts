@@ -400,11 +400,11 @@ const CASES: readonly Case[] = [
     on: { outcome: 'java.lang.UnsatisfiedLinkError', kinds: ['access'], reasons: ['access/native-outside-library'] },
   },
   {
-    // a catch type that is no Class constant: ClassFormatError under off, and so under count; under on the entry is
-    // passed over as a refused one is
+    // a catch type that is no Class constant: ClassFormatError under off, and so under count (when the handler search
+    // meets it); under on the method's verification resolves its catch types before it runs, and throws it then
     name: 'a handler whose catch type is no Class constant',
     run: (jvm) => runCorpusCase(jvm, [BAD_CATCH], 'call'),
-    on: { outcome: 'ok 1', kinds: [], reasons: [] },
+    on: { outcome: 'java.lang.ClassFormatError', kinds: [], reasons: [] },
   },
   {
     name: 'a class of another loader in a boot package\'s name calls a protected method of the boot class on another receiver',

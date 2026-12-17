@@ -13,6 +13,8 @@ import { classAccessible, finalPutAllowed, memberAccessible, protectedAcrossLoad
 import type { Refusal } from './jvm';
 import type { NativeFn } from './natives/index';
 import { tableHandlerResolved } from './native/tables';
+import { checkStructure } from './native/code-check';
+import { isVerified, verified } from './verify/verified';
 import { frameCount } from './native/frames';
 import type { JClass, JField, JMethod } from './loader';
 import { JavaThrowable, isWide } from './values';
@@ -296,6 +298,14 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
         r = thrown(jvm.throwNew('java/lang/StackOverflowError').exception);
         continue;
       }
+      // verified before anything of the call is made: a load it waits for runs first, then the Invoke again
+      if (m.verdict !== true) {
+        const failed = verifying(jvm, m, inv, thrown);
+        if (failed !== null) {
+          r = failed;
+          continue;
+        }
+      }
       if (STRESS) checkArgs(m, inv.args);
       // the monitor first, so that a thread that blocks or cannot have it leaves nothing of the call behind
       const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (inv.args[0] as JObject)) : null;
@@ -342,6 +352,23 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
     }
     caller.pc = caller.nextPc;
     return;
+  }
+}
+
+/**
+ * verified(m) for an Invoke `inv` of `m`: null when the call may go on; otherwise what to complete instead: the class
+ * load the verification waits for, then `inv` again (a failed load handed to `thrown`), or the error the verification
+ * throws, handed to `thrown`.
+ */
+export function verifying(jvm: Jvm, m: JMethod, inv: Invoke, thrown: (e: JObject) => NativeResult): NativeResult | null {
+  try {
+    verified(jvm, m);
+    return null;
+  } catch (e) {
+    if (e instanceof LoadPending) return andThen(e.work, () => inv, thrown);
+    if (e instanceof PendingThrow) return thrown(jvm.throwNew(e.cls, e.message).exception);
+    if (e instanceof JavaThrowable) return thrown(e.obj);
+    throw e;
   }
 }
 
@@ -543,8 +570,9 @@ function findHandler(jvm: Jvm, f: JFrame, exc: JObject): number {
 
 /**
  * The pc of the handler of `m` at `pc` that takes `exc` (§2.10), or -1: the entries in order, a catch class resolved
- * when first needed (an unresolvable one passed over; one its loader has not loaded yet decided by name against the
- * exception's own superclasses), and the block's copy of the exception table told of each class resolved.
+ * when first needed (an unresolvable one passed over; one its loader has not loaded yet passed over too when the JVM
+ * verifies, whose verification resolved them all, and decided by name against the exception's own superclasses when
+ * it verifies nothing), and the block's copy of the exception table told of each class resolved.
  */
 export function handlerFor(jvm: Jvm, m: JMethod, pc: number, exc: JObject): number {
   const handlers = m.code!.handlers;
@@ -562,7 +590,11 @@ export function handlerFor(jvm: Jvm, m: JMethod, pc: number, exc: JObject): numb
       // error does; under `off` and `count` a PendingThrow goes on as it always did
       if (e instanceof JavaThrowable || (e instanceof PendingThrow && jvm.verify === 'on')) continue;
       if (!(e instanceof LoadPending)) throw e;
-      // The frame's loader has not loaded the catch type yet; the exception's own superclasses decide by name.
+      // The frame's loader has not loaded the catch type yet. When the JVM verifies, the method's verification
+      // resolved every catch type before it ran, so this one could not be loaded: passed over, as a class that cannot
+      // be resolved is. Only a JVM that verifies nothing decides by name, against the exception's own superclasses,
+      // as it always did.
+      if (jvm.verify !== 'off') continue;
       const name = utf8(m.cls, (cpEntry(m.cls, h.catchType) as { name: number }).name);
       for (let c: JClass | null = CLASSES[U32[exc >>> 2]!]!; c; c = c.superClass) if (c.name === name) return h.handlerPc;
       continue;
@@ -805,7 +837,7 @@ const TINY_VOID: Tiny = { op: TINY_VOID_OP, offset: 0, value: null };
 const RETURNS = new Set([0xac, 0xad, 0xae, 0xaf, 0xb0]);
 
 /** m's Tiny shape, null when it has none; undefined (and nothing cached) while a reference it needs is unresolved. */
-function tinyOf(m: JMethod): Tiny | null | undefined {
+function tinyOf(jvm: Jvm, m: JMethod): Tiny | null | undefined {
   if (m.tiny !== undefined) return m.tiny;
   const code = m.code?.code;
   if (!code || m.isNative || m.isSynchronized || m.intrinsic !== undefined || m.loopHooks !== undefined || code.length > 6) return (m.tiny = null);
@@ -832,9 +864,11 @@ function tinyOf(m: JMethod): Tiny | null | undefined {
   } else if (!m.isStatic && m.name === '<init>' && code.length === 5 && code[0] === 0x2a && code[1] === 0xb7 && code[4] === 0xb1) {
     // a constructor that only chains to an empty no-argument one
     const hit = m.cls.resolved[(code[2]! << 8) | code[3]!] as JMethod | undefined;
-    if (hit === undefined) tiny = undefined;
+    // the constructor chained to is read, never entered: it is known only once it has passed verification itself
+    // (its first call, from the bytecode, verifies it)
+    if (hit === undefined || !isVerified(jvm, hit)) tiny = undefined;
     else if (hit.name === '<init>' && hit.desc === '()V') {
-      const inner = tinyOf(hit);
+      const inner = tinyOf(jvm, hit);
       tiny = inner === undefined ? undefined : inner?.op === TINY_VOID_OP ? TINY_VOID : null;
     }
   }
@@ -845,7 +879,9 @@ function tinyOf(m: JMethod): Tiny | null | undefined {
 /** Pops the arguments for `m` from `f` and calls it: a new frame for Java code, the native function otherwise. */
 function call(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number): void {
   if (profile) profile.calls.set(m, (profile.calls.get(m) ?? 0) + 1);
-  const tiny = m.tiny === null ? null : tinyOf(m);
+  // before anything of the call, its frameless shape included, reads a byte of the method's code
+  if (m.verdict !== true) verified(jvm, m);
+  const tiny = m.tiny === null ? null : tinyOf(jvm, m);
   if (tiny && t.frames.length < MAX_FRAMES) {
     const base = f.sp - m.argSlots;
     const stack = t.values;
@@ -1198,8 +1234,13 @@ export function wordCode(m: JMethod): Int32Array {
   return Int32Array.from(m.code!.code);
 }
 
-/** Makes `m`'s quick code: its word code, with no instruction quickened yet. */
-function quicken(m: JMethod): Int32Array {
+/**
+ * Makes `m`'s quick code: its word code, with no instruction quickened yet. Every frame passes here before its first
+ * instruction, and every way into a frame verified its method first (verified): a method that has not passed is a
+ * fault in the JVM, and stops it.
+ */
+function quicken(jvm: Jvm, m: JMethod): Int32Array {
+  if (!isVerified(jvm, m)) throw new Error(`${m.nativeKey} reached the interpreter without passing verification`);
   m.refs = [];
   return (m.quick = wordCode(m));
 }
@@ -1247,7 +1288,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
       profBudget = budget;
     }
     let cls = f.method.cls;
-    let code = f.method.quick ?? quicken(f.method);
+    let code = f.method.quick ?? quicken(jvm, f.method);
     let refs = f.method.refs!;
     const stack = t.values;
     let lb = f.base;
@@ -1894,7 +1935,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16;
             break;
           case 0xa9: // ret
-            pc = stack[lb + code[pc + 1]!] as number;
+            pc = retTarget(f.method, stack[lb + code[pc + 1]!]);
             break;
           case 0xaa: { // tableswitch
             const p = (pc + 4) & ~3;
@@ -2258,7 +2299,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
                 stack[lb + n] = stack[sp]!;
                 break;
               case 0xa9:
-                pc = stack[lb + n] as number;
+                pc = retTarget(f.method, stack[lb + n]);
                 continue;
               case 0x84:
                 stack[lb + n] = ((stack[lb + n] as number) + ((((code[pc + 4]! << 8) | code[pc + 5]!) << 16) >> 16)) | 0;
@@ -2468,7 +2509,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f = new JFrame(target, base, base + target.frameLocals!, base + target.frameSlots!);
               frames.push(f);
               cls = target.cls;
-              code = target.quick ?? quicken(target);
+              code = target.quick ?? quicken(jvm, target);
               refs = target.refs!;
               lb = base;
               sp = f.sp;
@@ -2493,7 +2534,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f = new JFrame(m, base, base + m.frameLocals!, base + m.frameSlots!);
               frames.push(f);
               cls = m.cls;
-              code = m.quick ?? quicken(m);
+              code = m.quick ?? quicken(jvm, m);
               refs = m.refs!;
               lb = base;
               sp = f.sp;
@@ -2514,7 +2555,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f = new JFrame(m, base, base + m.frameLocals!, base + m.frameSlots!);
               frames.push(f);
               cls = m.cls;
-              code = m.quick ?? quicken(m);
+              code = m.quick ?? quicken(jvm, m);
               refs = m.refs!;
               lb = base;
               sp = f.sp;
@@ -2536,6 +2577,29 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
   }
 }
 
+
+/** The ret targets the interpreter worked out for a method the verifier did not accept (retTarget). */
+const ownRetTargets = new WeakMap<JMethod, Uint32Array | null>();
+
+/**
+ * Where a ret through `v` goes in `m`: `v` itself when it is one of the method's ret targets (a pc that follows one
+ * of its jsr or jsr_w instructions), else VerifyError. The targets are the verifier's when it accepted the method, or
+ * worked out here once (the structural check's), so that a ret through anything else (an int stored in the local,
+ * when nothing verified the method) never jumps.
+ */
+function retTarget(m: JMethod, v: JValue | undefined): number {
+  let targets = m.retTargets ?? ownRetTargets.get(m);
+  if (targets === undefined) {
+    const code = m.code!;
+    const s = checkStructure({ code: code.code, maxStack: code.maxStack, maxLocals: code.maxLocals, handlers: code.handlers, argSlots: m.argSlots, desc: m.desc, cp: m.cls.file?.cp ?? [], hookedGotos: m.loopHooks });
+    targets = s.ok ? s.retTargets : null;
+    ownRetTargets.set(m, targets);
+  }
+  if (typeof v !== 'number' || targets === null || v >>> 5 >= targets.length || (targets[v >>> 5]! & (1 << (v & 31))) === 0) {
+    throw new PendingThrow('java/lang/VerifyError', `ret through ${String(v)}, no return address of ${externalName(m.cls.name)}.${m.name}${m.desc}`);
+  }
+  return v;
+}
 
 function s32(code: Int32Array, p: number): number {
   return (code[p]! << 24) | (code[p + 1]! << 16) | (code[p + 2]! << 8) | code[p + 3]!;

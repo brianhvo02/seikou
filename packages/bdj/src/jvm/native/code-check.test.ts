@@ -678,10 +678,49 @@ describe('checkStructure: the first two passes alone', () => {
   it('refuses what the first two passes refuse, with checkCode\'s reason', () => {
     for (const bad of [input([0xfe, 0xb1]), input([0xa7, 0x00, 0x02, 0xb1]), input([0x1a + 3, 0xac], { maxLocals: 3 }), input([0x00, 0xb1], { handlers: [handler(0, 0, 1)] }), input([])]) {
       const v = checkStructure(bad);
-      expect(v.ok).toBe(false);
-      expect(v).toEqual({ ...checkCode(bad), of: bad });
+      if (v.ok) throw new Error('accepted');
+      expect({ ok: v.ok, reason: v.reason, of: v.of }).toEqual({ ...checkCode(bad), of: bad });
       expect(v.of).toBe(bad);
+      expect(v.budget).toBe(false);
     }
+  });
+
+  it('marks as format the rules HotSpot reports as ClassFormatError, and no other', () => {
+    const format = (i: CodeInput): boolean | string => {
+      const v = checkStructure(i);
+      return v.ok ? 'accepted' : v.format;
+    };
+    expect(format(input([]))).toBe(true);
+    expect(format(input([0x1a, 0xac], { argSlots: 2, maxLocals: 1 }))).toBe(true);
+    expect(format(input([0x00, 0xb1], { handlers: [handler(0, 0, 1)] }))).toBe(true);
+    expect(format(input([0x11, 0x00, 0x07, 0x57, 0xb1], { handlers: [handler(0, 3, 2)] }))).toBe(true);
+    expect(format(input([0xfe, 0xb1]))).toBe(false);
+    expect(format(input([0xa7, 0x00, 0x02, 0xb1]))).toBe(false);
+  });
+
+  it('refuses a handler whose entry is pc 0 as format, which checkCode leaves alone', () => {
+    // pc 0 return; pc 1 nop over which the handler runs, its entry pc 0
+    const at0 = input([0xb1, 0x00, 0xb1], { handlers: [handler(1, 2, 0)] });
+    expect(checkStructure(at0)).toMatchObject({ ok: false, format: true, reason: 'handler 0: entry at pc 0' });
+    expect(checkCode(at0).ok).toBe(true);
+    expect(checkStructure(input([0xb1, 0x00, 0xb1], { handlers: [handler(1, 2, 2)] })).ok).toBe(true);
+  });
+
+  it('counts its work, each distinct descriptor the code names once, and stops at the budget', () => {
+    const plain = checkStructure(input([0x00, 0x00, 0xb1]));
+    if (!plain.ok) throw new Error(plain.reason);
+    // three bytes and the descriptor ()V
+    expect(plain.work).toBe(3 + 3);
+    expect(checkStructure(input([0x00, 0x00, 0xb1]), 5)).toMatchObject({ ok: false, budget: true, format: false });
+    // a field named twice: its descriptor counted once, the second naming costs only its bytes
+    const work = (code: number[]): number => {
+      const v = checkStructure(input(code));
+      if (!v.ok) throw new Error(v.reason);
+      return v.work;
+    };
+    const once = work([0xb2, 0, 10, 0x57, 0xb1]);
+    expect(once).toBeGreaterThan(5 + 3);
+    expect(work([0xb2, 0, 10, 0x57, 0xb2, 0, 10, 0x57, 0xb1])).toBe(once + 4);
   });
 
   it('gives a copy of the starts: a later check does not change it', () => {

@@ -24,6 +24,7 @@ import { HOOKED_GOTO, codeChecksum, guardedHook } from './natives/intrinsics/com
 import { NoRoomForTables, tableClassInitialised, tableClassLinked, withTableRetry } from './native/tables';
 import { LoadingConstraints, descriptorNames } from './constraints';
 import type { BootAnswer } from './constraints';
+import type { VerifyReason } from './verify/types';
 
 /** access_flags bit: declared public (JVM Specification, Java SE 8, §4.1, §4.5, §4.6). */
 export const ACC_PUBLIC = 0x0001;
@@ -130,6 +131,17 @@ export interface JMethod {
   loopCode?: number | undefined;
   /** Per invokedynamic instruction (by pc), the linked call site. */
   callSites?: Map<number, JMethod>;
+  /**
+   * What verification (verify/verified.ts) decided, once it has: true for a method it accepted, or one it need not
+   * verify (the JVM verifies nothing, the class library's own code, a method without code); else the reason it
+   * refused. Undefined until then, and after a verification that a class load interrupted or failed.
+   */
+  verdict?: true | VerifyReason | undefined;
+  /**
+   * The ret targets bitmap (the pcs after its jsr and jsr_w; null for none) of a method whose code the bytecode
+   * verifier accepted; undefined for any other. Set only by verification: codeFor takes it as the sign of that.
+   */
+  retTargets?: Uint32Array | null | undefined;
   /**
    * The method's id in the block's method records (native/tables.ts), given when its class is linked in a JVM that
    * keeps them; 0 in one that does not, and for a method no class declares.
@@ -311,6 +323,12 @@ export class JClass {
    * array or primitive class. What is trusted as the class library's code asks this, never `loader === null`.
    */
   readonly fromBootJars: boolean;
+  /**
+   * Whether the class is a test's stand-in for a class of the library (Loader.defineLibraryClass): it binds and is
+   * trusted as fromBootJars says, except that its code, which no build verified, is given the structural check before
+   * the C loop runs it (codeFor), as any other class's is.
+   */
+  libraryStandIn = false;
   /** The host class of a class made by Unsafe.defineAnonymousClass, whose access it shares; null for any other. */
   readonly host: JClass | null;
   /**
@@ -468,6 +486,8 @@ export class JClass {
         tiny: undefined,
         quick: undefined,
         refs: undefined,
+        verdict: undefined,
+        retTargets: undefined,
         id: 0,
       });
     }
@@ -1082,6 +1102,7 @@ export class Loader {
    */
   defineLibraryClass(name: string, bytes: Uint8Array): JClass {
     const cls = this.defineFrom(name, bytes, null, null, 'boot-jars');
+    cls.libraryStandIn = true;
     cls.hashBytes = undefined;
     cls.fileHash = fnv64Hex(bytes);
     return cls;
@@ -1090,6 +1111,10 @@ export class Loader {
   private defineFrom(name: string, bytes: Uint8Array, loader: JObject | null, protectionDomain: JObject | null, origin: Origin): JClass {
     const fromBootJars = origin === 'boot-jars';
     const file = this.parse(name, bytes);
+    // a class named as an array type would be taken for one, `this` included (4.2.1; HotSpot: ClassFormatError)
+    if (file.name.charCodeAt(0) === 0x5b || file.superName?.charCodeAt(0) === 0x5b) {
+      throw this.error('java/lang/ClassFormatError', `a class or its superclass named as an array type in class file ${name}`);
+    }
     if (file.name !== name) throw this.error('java/lang/NoClassDefFoundError', `${name} (wrong name: ${file.name})`);
     if (this.findDefined(loader, name)) throw this.error('java/lang/LinkageError', `duplicate class definition for name: "${name}"`);
     const hash = this.hashFor(bytes, fromBootJars);

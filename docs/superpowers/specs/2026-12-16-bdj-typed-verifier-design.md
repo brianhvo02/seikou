@@ -305,6 +305,34 @@ Goal 1 holds when four things hold. Each is a list the builder completes against
 A test walks a class of methods that each fail verification through every entry above and requires `VerifyError`
 with none of their instructions carried out.
 
+As built (`verify/verified.ts`; `tests/bdj/verify-entries.test.ts` walks each entry on both interpreters), the list
+completed against the code:
+
+- `call()` verifies the method before `tinyOf` reads a byte of it. `tinyOf` does not verify the constructor it chains
+  to: it takes the frameless shape only when that constructor has passed already (`isVerified`), and otherwise
+  leaves the call to a frame, through which the first call of that constructor reaches `call()` and is verified
+  there. A shape is then made on a later call; nothing is read from unverified code.
+- `callFrame` and the quick invoke forms' in-place calls are reached only after `call()`; the in-place forms are
+  taken only for a method `callFrame` marked `plain`.
+- `complete()`'s `Invoke` verifies after its `AbstractMethodError` and `StackOverflowError` checks and before the
+  monitor and the frame: a load it waits for completes first and the `Invoke` is made again (`verifying`).
+- `quicken` asserts the verdict; reaching it unverified is an internal fault, an `Error`.
+- With the C module, beyond the list: the driver's own completion of an `Invoke` (`completeNative`, which the loop's
+  calls into natives and their upcalls take) verifies as `complete()` does, before `codeDuringRun`; `callMethod`
+  (reached from `callExit` and `callFromExit`) verifies before the method's record and code; and
+  `executeMethodNative`, the driver's entry for tests, verifies before `codeFor`. Every other caller of `codeFor`
+  (`callFromExit`'s read of the caller's code, `quickenInBlock`, the handler and line lookups) reads a method that
+  is already running.
+- Also beyond the list, two ways the interpreters took that bypassed what verification proves: the TypeScript
+  interpreter's `ret` and wide `ret` now jump only to one of the method's ret targets (the verifier's, or the
+  structural check's when nothing verified the method), else `VerifyError`; and the handler search's match by name
+  for a catch type its loader has not loaded, under `count` and `on`, passes the entry over instead (the method's
+  verification resolved every catch type before it ran, so such an entry is one whose class could not be loaded).
+  Under `off` the match by name stays, so that nothing changes there.
+- `codeFor` runs the structural check for no class of the boot jars (their code was verified when the library was
+  built), except a test's stand-in for one (`Loader.defineLibraryClass`, `JClass.libraryStandIn`), whose code no
+  build verified; a method the verifier accepted takes its ret targets from the verdict and is not checked again.
+
 **(b) Every reference that reaches verified code from somewhere other than verified bytecode is null or of its
 declared class.** Verified code trusts its inputs: parameters (proved by the caller), fields and array elements
 (proved by whoever stored), and what a call returns. The sources that are not verified bytecode:
@@ -1367,3 +1395,58 @@ On 2026-12-16.
   start-up runs refused) is met by that generated class, not by disc code: the owner decides whether classes the
   class library's generator makes (`JClass.reflectionAccessor`) are trusted as the class library is.
 - The sandbox answer is section 11's (measured on 2026-12-16 with the probe Xlet), unchanged by this work.
+
+**Every method verified before its first run** (2026-12-16).
+
+- `verify/verified.ts` sits at every way into a method's bytecode (7.1a (a), as built). The JVM's default is now
+  `count`: every method of a class not from the boot jars is verified at its first call, a refusal is counted and
+  the method runs as before; only `on` throws. The class library's code is trusted (`fromBootJars`), as are the
+  accessors its reflection generates for itself (`reflectionAccessor`, set only where the library's own
+  `DelegatingClassLoader` is given a class through Unsafe); a disc class named like one, or extending
+  `SerializationConstructorAccessorImpl`, is verified like any other (tested).
+- The verifier is given the structural check's answer, made once per method and kept across a load the verification
+  waits for. The structural check now counts its work in the verifier's unit (bytes of code, exception table
+  entries, and each distinct descriptor's characters once: later namings find the same string in its cache), and the
+  two share `WORK_BUDGET`. Nothing writes a method's code (`JMethod.code` is read-only, hooks applied at
+  construction) between the check and the verification.
+- The structural check refuses an exception handler whose entry is pc 0 as a format error. HotSpot 8 answers
+  `ClassFormatError` for one whether its range is reached or not (four corpus cases, majors 45 to 49; with the entry
+  past pc 0 the same shapes are accepted). Refusals HotSpot reports as `ClassFormatError` (code length, arguments past
+  `max_locals`, an empty handler range, a handler entry off an instruction or at pc 0) are thrown as that error under
+  `on`. The disc library run (`bdj-library:verify`) is unchanged by it: 518,804 methods, no refusal but the 402
+  `missing-class`.
+- The loader refuses a class whose name or superclass name is an array type when it is defined (`ClassFormatError`,
+  every mode): the three corpus cases that ended in a fatal error or a disagreement now agree with HotSpot.
+- **The corpus, live**: every one of the 496 cases loaded in a class loader of a JVM with `verify: 'on'` and its
+  method called, in the TypeScript interpreter and on the C loop: the class of the error thrown (or none) is
+  HotSpot's for all, with the three cases HotSpot answers with a plain `LinkageError` judged as the static comparison
+  judges them (two accepted, the `jsr` at the code's end refused).
+- An interface-typed slot may hold any object, an `int[]` included: the verifier proves only "a reference" for it, so
+  the invokeinterface receiver search, the same search for an invokevirtual, getfield or putfield whose named class
+  is an interface, and checkcast, instanceof and aastore's store check all stay tests at run time.
+- **Timed on the Mac host** (`ENGINE=c sh tools/bdj-bench/native-host/run.sh disc <alias>`, JavaScriptCore with the
+  JIT off, the C loop; `startup.javaMs`, Java's time to the first `selectPlaylist`; three runs alternating, medians,
+  range in brackets). The commit before has the default `off`, and its own `count` brings the loader's checks of the
+  earlier work (access, constraints, hashes), so it was measured both ways:
+
+  | | BDJ_DISC_A | BDJ_DISC_B |
+  |---|---|---|
+  | Commit before, `off` (its default) | 2,600 ms (2,546–2,664) | 1,972 ms (1,961–2,002) |
+  | Commit before, `count` | 3,019 ms (2,999–3,063) | 2,404 ms (2,399–2,413) |
+  | This commit (`count`, its default) | 2,986 ms (2,947–3,014) | 2,364 ms (2,360–2,383) |
+  | Net of this work (this commit less the commit before under `count`) | −33 ms | −40 ms |
+  | `verified` (`PROFILE=link`): disc methods verified / bytes / ms | 1,165 / 193,896 / 101.4 ms | 1,064 / 250,547 / 101.7 ms |
+  | `verified` for boot-jar methods: verified / answered at once | 0 / 7,022 | 0 / 6,626 |
+  | `checkMethodCode` calls (`PROFILE=link`; 7,998 and 7,456 before, 177 and 158 ms) | 1 | 1 |
+  | Budget, 2% of start-up | 48 ms | 37 ms |
+
+  Judged net, this work is under budget on both discs: the verifier's 101 ms is outweighed by the structural check
+  no longer run on the class library. A further 3.7 and 5.4 ms of class files read earlier is inside these figures.
+  Moving the default from `off` to `count` costs 419 and 432 ms on these discs, which is the cost of the earlier
+  work's loader checks under `count`, not of the verifier, and is not within the 2% figure.
+- **The TypeScript interpreter** (`npx tsx tests/bdj/bench-startup.ts <disc> 3`, Node with its JIT, `javaMs`, three
+  rounds alternating): BDJ_DISC_A cold 1,202 ms against 1,128 under `count` and 1,095 under `off` before; warm 854
+  against 820 and 763. The interpreter runs no structural check, so the verifier is added cost there (74 ms cold), as
+  section 7.9 and the stage-1 figures said. `disc-bdj` is within the spread (cold 236 against 236 and 219).
+  `sh tools/bdj-bench/run-jsc.sh` (JavaScriptCore, JIT off, the conformance programs): cold 665 ms against 663 under
+  `count` and 419 under `off`; warm 1,348 against 1,345 and 1,340: no slower than `count` beyond the spread.

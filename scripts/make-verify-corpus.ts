@@ -520,6 +520,14 @@ function cases(): CaseSpec[] {
     one('handler-type-used', 'handler', 47, '()V', [L('s'), ...throwing, L('e'), RETURN, L('h'), INVOKEVIRTUAL, C(['method', 'java/lang/ArithmeticException', 'getMessage', '()Ljava/lang/String;']), POP, RETURN], { handlers: [['s', 'e', 'h', 'java/lang/ArithmeticException']] }),
     one('handler-empty-range', 'handler', 49, '()V', [L('s'), ...throwing, RETURN, L('h'), POP, RETURN], { handlers: [['s', 's', 'h', null]] }),
     one('handler-entry-mid-instruction', 'handler', 45, '()V', [L('s'), SIPUSH, L('m'), 0, 0, POP, L('e'), RETURN], { handlers: [['s', 'e', 'm', null]] }),
+    // an entry at pc 0: over code nothing reaches, and over code the method's entry reaches
+    one('handler-entry-at-zero-unreached-range', 'handler', 49, '()V', [L('z'), RETURN, L('s'), ICONST_0, POP, L('e'), RETURN], { handlers: [['s', 'e', 'z', null]] }),
+    one('handler-entry-at-zero-unreached-range-major-45', 'handler', 45, '()V', [L('z'), RETURN, L('s'), ICONST_0, POP, L('e'), RETURN], { handlers: [['s', 'e', 'z', null]] }),
+    one('handler-entry-at-zero-reached-range', 'handler', 49, '()V', [L('z'), ...throwing, L('e'), RETURN], { handlers: [['z', 'e', 'z', null]] }),
+    one('handler-entry-at-zero-unreached-range-pops', 'handler', 47, '()V', [L('z'), POP, RETURN, L('s'), ICONST_0, POP, L('e'), RETURN], { handlers: [['s', 'e', 'z', null]] }),
+    // the same shapes with the entry past pc 0
+    one('handler-entry-past-zero-unreached-range', 'handler', 49, '()V', [J(GOTO, 'z'), L('z'), RETURN, L('s'), ICONST_0, POP, L('e'), RETURN], { handlers: [['s', 'e', 'z', null]] }),
+    one('handler-entry-past-zero-unreached-range-pops', 'handler', 47, '()V', [RETURN, L('z'), POP, RETURN, L('s'), ICONST_0, POP, L('e'), RETURN], { handlers: [['s', 'e', 'z', null]] }),
     one('handler-long-local-half-overwritten', 'handler', 47, '()J', [LCONST_1, LSTORE_0, L('s'), ICONST_1, ISTORE_1, ...throwing, L('e'), LCONST_0, LRETURN, L('h'), POP, LLOAD_0, LRETURN], { handlers: [['s', 'e', 'h', null]] }),
   );
 

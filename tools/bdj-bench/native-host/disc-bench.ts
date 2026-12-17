@@ -62,6 +62,7 @@ import { checkMethodCode } from '@seikou/bdj/jvm/native/code-check';
 import { parseClassFile } from '@seikou/bdj/jvm/classfile';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import { verifyCode } from '@seikou/bdj/jvm/verify/flow';
+import { verifiedProfile } from '@seikou/bdj/jvm/verify/verified';
 import type { ClassFacts, ClassInfo, VerifyInput, VerifyVerdict } from '@seikou/bdj/jvm/verify/types';
 import { fakeVideoCodecApi } from '../../../tests/helpers/fake-video-decoder';
 import { hostModule, hostNative, sessionPlane } from './native-module';
@@ -142,7 +143,12 @@ if (profile === 'natives') {
 const bytecodes: BytecodeProfile | null = profile === 'count' ? { bytecodes: new Map(), calls: new Map() } : null;
 /** The natives' times, the link times (bundle.mjs) and the instruction count at `playlist`. */
 let nativesAtPlaylist: Array<{ key: string; calls: number; ms: number }> | null = null;
-const linkTimes = (): unknown => JSON.parse(JSON.stringify((globalThis as { __linkTimes?: unknown }).__linkTimes ?? null));
+// with `link`, verification at each method's entry (verify/verified.ts) as well: its calls, milliseconds and bytes by
+// whether the method's class came from the boot jars (`trusted`, answered at once; `boot`, verified, none while they
+// are trusted) or not (`other`)
+if (profile === 'link') verifiedProfile.on = true;
+const linkTimes = (): unknown =>
+  JSON.parse(JSON.stringify({ ...((globalThis as { __linkTimes?: object }).__linkTimes ?? {}), verifiedByOrigin: { trusted: verifiedProfile.trusted, boot: verifiedProfile.boot, other: verifiedProfile.other } }));
 let linkAtPlaylist: unknown = null;
 let bytecodesAtPlaylist: number | null = null;
 /** With `verify`: the methods with bytecode that had run by the first selectPlaylist (the C loop wrote their code or the
