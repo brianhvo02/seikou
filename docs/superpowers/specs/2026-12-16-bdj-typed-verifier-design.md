@@ -1752,3 +1752,8 @@ On 2026-12-16.
   within its waits). Every disc's verdict equals the run before the verifier (works 56, unconfirmed 14,
   libbluray-fails-too 18, stall 45, diverges 43) in both, and every run ended as it did in the other interpreter.
 - So nothing reached the oracle: no refused class to judge under HotSpot, and no verifier fix.
+- Each record now states the mode and interpreter its JVMs report (`Jvm.verify`, `Jvm.onLoop`), and every refusal's
+  reason is typed by the closed set `RefusalReason` (`jvm/refusal.ts`). Rerun: `count` 176 records on the TypeScript
+  interpreter, 184,898 methods verified; `count-native` 176 on the C loop, 182,225; no refusal, no verdict or ending
+  changed. A preview with `--verify on` (the default unchanged): 176 discs in each interpreter (184,925 and 182,249
+  methods verified), no refusal, every verdict and every run's ending the same as under `count`.
