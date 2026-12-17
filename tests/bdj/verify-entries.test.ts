@@ -555,6 +555,8 @@ for (const mode of ['typescript', 'loop'] as const) {
             expect(r.outcome).toBe(want[verify]);
             // under count, the class verification could not load is counted, once, and nothing else
             if (verify === 'count') expect([...r.jvm.verifyStats().byReason]).toEqual([['verify:missing-class', 1]]);
+            // and listed by the class's hash, as the library check records it
+            if (verify === 'count') expect(r.jvm.verifyStats().all).toEqual([{ kind: 'verify', reason: 'missing-class', classHash: expect.stringMatching(/^[0-9a-f]{16}$/) }]);
             if (verify === 'on') expect(r.refused).toBe(0);
           }, entry);
         }, 60_000);
