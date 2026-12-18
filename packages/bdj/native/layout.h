@@ -1479,10 +1479,80 @@
 #define BDJ_C_CALL_SHA_COMPRESS 36
 
 /*
+ * java/util/ArrayList.get(I)Ljava/lang/Object; (the intrinsic; this, index): its parameters C_PARAMS_ARRAY_LIST_GET_.
+ * The receiver a live object exactly of the parameters' class (a subclass may override get), read only once it passes
+ * BDJ_REF_OK for all its instance bytes, its two field offsets tested as C_CALL_RECTANGLE_INIT tests one; its
+ * elementData a live reference array (CLASS_IS_REF_ARRAY, not a table object, its elements below HEAP_TOP); the index
+ * at least 0, below size and below elementData's length: elementData[index] answered (an element of the array the
+ * method's own code reads, whose declared type, Object, is the method's return type), 1 in work. Anything else is
+ * TypeScript's: an index outside, which throws; null or another class; a table missing or of another call.
+ */
+#define BDJ_C_CALL_ARRAY_LIST_GET 37
+
+/*
+ * java/awt/image/DirectColorModel.getRGB(I)I (the intrinsic; this, pixel): its parameters C_PARAMS_DIRECT_GET_RGB_. The
+ * receiver a live object exactly of the parameters' class, read only once it passes BDJ_REF_OK for all its instance
+ * bytes, every field offset tested as C_CALL_RECTANGLE_INIT tests one; is_sRGB 1, is_LinearRGB 0 and
+ * isAlphaPremultiplied 0; its red, green and blue masks each eight contiguous bits (255 shifted left by 0 to 24); its
+ * alpha mask 0 with supportsAlpha 0, or eight contiguous bits with supportsAlpha 1. Then A << 24 | R << 16 | G << 8 |
+ * B, each component the pixel's masked bits shifted down by its mask's lowest bit, and A 255 when the alpha mask is 0
+ * (the conversion bdj_pixels_direct makes); 1 in work. Anything else is TypeScript's: a premultiplied model, one that
+ * is not sRGB, masks of other widths (a 5-6-5 model), a subclass or another class, a table missing or of another call.
+ */
+#define BDJ_C_CALL_DIRECT_GET_RGB 38
+
+/*
+ * java/io/DataInputStream.readInt()I (the intrinsic; this): its parameters C_PARAMS_DIS_READ_. The receiver a live
+ * object exactly of the parameters' DataInputStream; its in exactly of the parameters' ByteArrayInputStream, every
+ * object read only once it passes BDJ_REF_OK for all its instance bytes and every field offset tested as
+ * C_CALL_RECTANGLE_INIT tests one; the stream's monitor free for the calling thread (its read is synchronized), tested
+ * as C_CALL_DRAW_SPAN tests the dirty area's; its buf a live byte[] (the kernels' array check); pos at least 0, count -
+ * pos at least 4 (in 64 bits) and pos + 4 at most buf's length: the four bytes from pos, the first the most
+ * significant, answered, and pos advanced by 4; 4 in work. Anything else is TypeScript's: fewer than four bytes left
+ * (the bytecode throws EOFException having read what there was), any other stream (a subclass of ByteArrayInputStream
+ * included), the stream's monitor held by another thread or with threads queued, a subclass of DataInputStream, a table
+ * missing or of another call.
+ */
+#define BDJ_C_CALL_DIS_READ_INT 39
+
+/*
+ * java/io/DataInputStream.readUnsignedShort()I (the intrinsic; this): as C_CALL_DIS_READ_INT with two bytes in place of
+ * four (count - pos at least 2, pos + 2 inside buf): (first << 8) | second, the bytes unsigned, answered, and pos
+ * advanced by 2; 2 in work. Its parameters are C_PARAMS_DIS_READ_ too, in a table of its own whose word 0 is this
+ * number.
+ */
+#define BDJ_C_CALL_DIS_READ_UNSIGNED_SHORT 40
+
+/*
+ * java/util/jar/Manifest$FastInputStream.readLine([BII)I (the intrinsic; this, b, off, len): its parameters
+ * C_PARAMS_MANIFEST_READ_LINE_. The receiver a live object exactly of the parameters' class, read only once it passes
+ * BDJ_REF_OK for all its instance bytes, every field offset tested as C_CALL_RECTANGLE_INIT tests one; its buf and b
+ * live byte[]s (the kernels' array check); off and len at least 0 and off + len at most b's length; pos at least 0 and
+ * below count, and count at most buf's length. With n the smaller of len and count - pos: the bytes from pos are
+ * scanned, at most n, for an LF (as the method's own code ends a line: a CR is a byte of the line like any other, a CR
+ * LF ending at its LF); when one is found, or when n is len, the bytes up to and including the end (or all n) are
+ * copied to b from off, pos advanced past them and their count answered; the bytes scanned in work. When len is 0, 0 is
+ * answered with nothing read. Anything else is TypeScript's, nothing copied: a buffer that runs out before the line's
+ * end or len bytes (the method refills it from the stream under it), an empty buffer, a range outside b, a subclass or
+ * another class, a table missing or of another call.
+ */
+#define BDJ_C_CALL_MANIFEST_READ_LINE 41
+
+/*
+ * java/awt/BDRootWindow.isBackBufferClear()Z (the intrinsic; this): its parameters C_PARAMS_BACK_BUFFER_CLEAR_. The
+ * receiver a live object whose class is assignable to the parameters' class, read only once it passes BDJ_REF_OK for
+ * all its instance bytes, every field offset tested as C_CALL_RECTANGLE_INIT tests one. n = height * width (32-bit,
+ * wrapping): 1 when n is 0 or below; else, when the backBuffer is a live int[] (the kernels' array check) of at least n
+ * elements, 1 when its first n elements are all 0 and 0 at the first that is not, the elements read in work. A null or
+ * shorter back buffer (which the twin declines), anything else, a table missing or of another call is TypeScript's.
+ */
+#define BDJ_C_CALL_BACK_BUFFER_CLEAR 42
+
+/*
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-#define BDJ_C_CALL_COUNT 37
+#define BDJ_C_CALL_COUNT 43
 
 /* A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call. */
 #define BDJ_C_LEAVE 0
@@ -1733,6 +1803,114 @@
 
 /* C_CALL_SHA_COMPRESS: the words of its parameter table, the call number included. */
 #define BDJ_C_PARAMS_SHA_COMPRESS_WORDS 4
+
+/* C_CALL_ARRAY_LIST_GET: the class id of java/util/ArrayList, the receiver's class exactly. */
+#define BDJ_C_PARAMS_ARRAY_LIST_GET_CLASS 1
+
+/* C_CALL_ARRAY_LIST_GET: the byte offset of ArrayList's Object[] field elementData. */
+#define BDJ_C_PARAMS_ARRAY_LIST_GET_ELEMENT_DATA 2
+
+/* C_CALL_ARRAY_LIST_GET: the byte offset of ArrayList's int field size. */
+#define BDJ_C_PARAMS_ARRAY_LIST_GET_SIZE 3
+
+/* C_CALL_ARRAY_LIST_GET: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_ARRAY_LIST_GET_WORDS 4
+
+/* C_CALL_DIRECT_GET_RGB: the class id of java/awt/image/DirectColorModel, the receiver's class exactly. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_CLASS 1
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of DirectColorModel's int field red_mask. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_RED_MASK 2
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of DirectColorModel's int field green_mask. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_GREEN_MASK 3
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of DirectColorModel's int field blue_mask. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_BLUE_MASK 4
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of DirectColorModel's int field alpha_mask. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_ALPHA_MASK 5
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of DirectColorModel's boolean field is_LinearRGB. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_LINEAR 6
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of ColorModel's boolean field supportsAlpha. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_SUPPORTS_ALPHA 7
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of ColorModel's boolean field isAlphaPremultiplied. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_PREMULTIPLIED 8
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of ColorModel's boolean field is_sRGB. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_SRGB 9
+
+/* C_CALL_DIRECT_GET_RGB: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_WORDS 10
+
+/*
+ * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT (each a table of its own, word 0 its number): the class id of
+ * java/io/DataInputStream, the receiver's class exactly.
+ */
+#define BDJ_C_PARAMS_DIS_READ_CLASS 1
+
+/*
+ * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the byte offset of FilterInputStream's java/io/InputStream
+ * field in.
+ */
+#define BDJ_C_PARAMS_DIS_READ_IN 2
+
+/*
+ * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the class id of java/io/ByteArrayInputStream, the class of in
+ * exactly. The table waits for that class to be linked (until then the methods keep number 0): a DataInputStream over
+ * no ByteArrayInputStream has nothing the call could finish.
+ */
+#define BDJ_C_PARAMS_DIS_READ_STREAM 3
+
+/*
+ * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the byte offset of ByteArrayInputStream's byte[] field buf.
+ */
+#define BDJ_C_PARAMS_DIS_READ_BUF 4
+
+/* C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the byte offset of ByteArrayInputStream's int field pos. */
+#define BDJ_C_PARAMS_DIS_READ_POS 5
+
+/* C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the byte offset of ByteArrayInputStream's int field count. */
+#define BDJ_C_PARAMS_DIS_READ_COUNT 6
+
+/*
+ * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the words of each one's parameter table, the call number
+ * included.
+ */
+#define BDJ_C_PARAMS_DIS_READ_WORDS 7
+
+/* C_CALL_MANIFEST_READ_LINE: the class id of java/util/jar/Manifest$FastInputStream, the receiver's class exactly. */
+#define BDJ_C_PARAMS_MANIFEST_READ_LINE_CLASS 1
+
+/* C_CALL_MANIFEST_READ_LINE: the byte offset of Manifest$FastInputStream's byte[] field buf. */
+#define BDJ_C_PARAMS_MANIFEST_READ_LINE_BUF 2
+
+/* C_CALL_MANIFEST_READ_LINE: the byte offset of Manifest$FastInputStream's int field count. */
+#define BDJ_C_PARAMS_MANIFEST_READ_LINE_COUNT 3
+
+/* C_CALL_MANIFEST_READ_LINE: the byte offset of Manifest$FastInputStream's int field pos. */
+#define BDJ_C_PARAMS_MANIFEST_READ_LINE_POS 4
+
+/* C_CALL_MANIFEST_READ_LINE: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_MANIFEST_READ_LINE_WORDS 5
+
+/* C_CALL_BACK_BUFFER_CLEAR: the class id of java/awt/BDRootWindow, to which the receiver's class must be assignable. */
+#define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_CLASS 1
+
+/* C_CALL_BACK_BUFFER_CLEAR: the byte offset of the int field width BDRootWindow inherits. */
+#define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_WIDTH 2
+
+/* C_CALL_BACK_BUFFER_CLEAR: the byte offset of the int field height BDRootWindow inherits. */
+#define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_HEIGHT 3
+
+/* C_CALL_BACK_BUFFER_CLEAR: the byte offset of BDRootWindow's int[] field backBuffer. */
+#define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_BACK_BUFFER 4
+
+/* C_CALL_BACK_BUFFER_CLEAR: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_WORDS 5
 
 /*
  * quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
@@ -2202,6 +2380,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0x14487577u
+#define BDJ_LAYOUT_VERSION 0x050b219eu
 
 #endif

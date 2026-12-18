@@ -37,5 +37,19 @@ int bdj_call_big_destructive_mul_add(uint32_t args, uint32_t *work);
 int bdj_call_b2i_big(uint32_t args, uint32_t *work);
 /* C_CALL_SHA_COMPRESS: SHA.implCompress0(byte[], int), its parameter table at `params` (C_PARAMS_SHA_COMPRESS_WORDS words). */
 int bdj_call_sha_compress(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+/* C_CALL_ARRAY_LIST_GET: ArrayList.get(int), its parameter table at `params` (C_PARAMS_ARRAY_LIST_GET_WORDS words). */
+int bdj_call_array_list_get(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+/* C_CALL_DIRECT_GET_RGB: DirectColorModel.getRGB(int), its parameter table at `params` (C_PARAMS_DIRECT_GET_RGB_WORDS words). */
+int bdj_call_direct_get_rgb(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+/*
+ * C_CALL_DIS_READ_INT (`bytes` 4) and C_CALL_DIS_READ_UNSIGNED_SHORT (`bytes` 2): DataInputStream's read of that many
+ * bytes over a ByteArrayInputStream, its parameter table at `params` (C_PARAMS_DIS_READ_WORDS words), `token` the
+ * calling thread's monitor token.
+ */
+int bdj_call_dis_read(uint32_t args, uint32_t params, uint32_t bytes, uint32_t token, uint32_t first, uint32_t top, uint32_t *work);
+/* C_CALL_MANIFEST_READ_LINE: Manifest$FastInputStream.readLine(byte[], int, int), its parameter table at `params`. */
+int bdj_call_manifest_read_line(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+/* C_CALL_BACK_BUFFER_CLEAR: BDRootWindow.isBackBufferClear(), its parameter table at `params`. */
+int bdj_call_back_buffer_clear(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
 
 #endif

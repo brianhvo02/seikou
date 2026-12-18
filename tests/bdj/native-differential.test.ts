@@ -30,7 +30,7 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, C_CALL_B2I_BIG, C_CALL_BIG_ADD_ONE, C_CALL_BIG_DESTRUCTIVE_MUL_ADD, C_CALL_BIG_MUL_ADD, C_CALL_LOWER_CASE_HASH, C_CALL_NAME_IS_VALID, C_CALL_NORMALIZE, C_CALL_PARSE_INT, C_CALL_SHA_COMPRESS, C_CALL_TABLE_SIZE_FOR, C_CALL_DRAW_IMAGE, C_CALL_INFLATE_BYTES, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, C_CALL_ARRAY_LIST_GET, C_CALL_BACK_BUFFER_CLEAR, C_CALL_DIRECT_GET_RGB, C_CALL_DIS_READ_INT, C_CALL_DIS_READ_UNSIGNED_SHORT, C_CALL_MANIFEST_READ_LINE, C_CALL_ARRAYCOPY, C_CALL_B2I_BIG, C_CALL_BIG_ADD_ONE, C_CALL_BIG_DESTRUCTIVE_MUL_ADD, C_CALL_BIG_MUL_ADD, C_CALL_LOWER_CASE_HASH, C_CALL_NAME_IS_VALID, C_CALL_NORMALIZE, C_CALL_PARSE_INT, C_CALL_SHA_COMPRESS, C_CALL_TABLE_SIZE_FOR, C_CALL_DRAW_IMAGE, C_CALL_INFLATE_BYTES, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { cCallCounts, type CCallCount } from '@seikou/bdj/jvm/native/kernels';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
@@ -5283,6 +5283,384 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       // "abc" (FIPS 180-2, appendix A): a9993e36 4706816a ba3e2571 7850c26c 9cd0d89d
       expect(createHash('sha1').update('abc').digest('hex')).toBe('a9993e364706816aba3e25717850c26c9cd0d89d');
       expect(delta(before, counted('sha_compress'))[0]).toBeGreaterThan(0);
+    }));
+  });
+
+  describe('the reads of fields, streams and lists: ArrayList.get, DirectColorModel.getRGB, DataInputStream, readLine, isBackBufferClear', () => {
+    beforeAll(bootLibraryPair, 120_000);
+
+    const BALOAD_ = 0x33, BASTORE_ = 0x54, ARRAYLENGTH_ = 0xbe, IF_ICMPGE_ = 0xa2, PUTFIELD_ = 0xb5, CHECKCAST_ = 0xc0, IFNULL_ = 0xc6, ICONST_M1_ = 0x02;
+    const T_BYTE = 8, ISTORE_ = 0x36;
+    const AL = 'java/util/ArrayList', DCM = 'java/awt/image/DirectColorModel', CM = 'java/awt/image/ColorModel';
+    const DIS = 'java/io/DataInputStream', BAIS = 'java/io/ByteArrayInputStream', FIS = 'java/util/jar/Manifest$FastInputStream', ROOT = 'java/awt/BDRootWindow';
+    const GET = m(AL, 'get', '(I)Ljava/lang/Object;');
+    const GET_RGB = m(DCM, 'getRGB', '(I)I');
+    const READ_INT = m(DIS, 'readInt', '()I');
+    const READ_USHORT = m(DIS, 'readUnsignedShort', '()I');
+    const READ_LINE = m(FIS, 'readLine', '([BII)I');
+    const CLEAR = m(ROOT, 'isBackBufferClear', '()Z');
+    const POS_F: Const = ['field', BAIS, 'pos', 'I'];
+    const READ_BUFFER_F: Const = ['field', DIS, 'readBuffer', '[B'];
+
+    /** `for (i = 0; i < n; i++) body`, locals i and n. */
+    const loop = (i: number, n: number, body: Code): Code => {
+      const inner: Code = [...body, IINC, i, 1];
+      const b = bytesOf(inner);
+      return [ICONST_0_, ISTORE_, i, ILOAD, i, ILOAD, n, IF_ICMPGE_, ...be2(3 + b + 3), ...inner, GOTO_, ...be2((-(4 + 3 + b)) & 0xffff)];
+    };
+    /** A new byte[] of `len` (local), into local `a`, element i set to i * local `mul` + local `add`. */
+    const filled = (len: number, a: number, i: number, mul: number, add: number): Code => [
+      ILOAD, len, NEWARRAY_, T_BYTE, ASTORE, a,
+      ...loop(i, len, [ALOAD, a, ILOAD, i, ILOAD, i, ILOAD, mul, IMUL, ILOAD, add, IADD, BASTORE_]),
+    ];
+    /** h = h * 31 + a[i] over the byte[] in local `a`, its length into local `n`. */
+    const fold = (a: number, h: number, i: number, n: number): Code => [
+      ALOAD, a, ARRAYLENGTH_, ISTORE_, n,
+      ...loop(i, n, [ILOAD, h, BIPUSH, 31, IMUL, ALOAD, a, ILOAD, i, BALOAD_, IADD, ISTORE_, h]),
+    ];
+    /** Code that leaves a new byte[] of `values` on the stack. */
+    const byteArray = (values: readonly number[]): Code => {
+      const out: Code = [SIPUSH, ...be2(values.length), NEWARRAY_, T_BYTE];
+      values.forEach((v, i) => out.push(DUP, SIPUSH, ...be2(i), BIPUSH, v & 0xff, BASTORE_));
+      return out;
+    };
+    const text = (t: string): number[] => [...t].map((c) => c.charCodeAt(0));
+
+    /** Lines for readLine: LF, CR LF, CR alone, none at the end, empty lines, a long line. */
+    const LINES: readonly (readonly number[])[] = [
+      text('abc\ndef\n'), text('a\r\nb\rc\n'), text('\n\n\n'), text('line without an end'), text('\r'), text('x\r'), text('x\r\n'),
+      text('\r\r\n\r'), text(`Manifest-Version: 1.0\r\nCreated-By: x\r\n\r\nName: a/b.class\nSHA1-Digest: 0\n\n`),
+      [...Array(100).fill(0x41), 0x0a, 0x42], [0x0a], [], [0x80, 0xff, 0x0d, 0x00, 0x0a, 0x7f],
+    ];
+
+    let made: Pair | undefined;
+    let subList = '', subModel = '', subStream = '';
+    /** The callers, of a class with the class library's magic access (readLine's class and isBackBufferClear are private), and the subclasses. */
+    const callers = (): Pair => {
+      if (made !== undefined) return made;
+      const init = (cls: string, desc: string, loads: Code): AsmMethod => ({ name: '<init>', desc, access: 0x0001, maxLocals: 6, maxStack: 8, code: [ALOAD, 0, ...loads, INVOKESPECIAL, { c: m(cls, '<init>', desc) }, RETURN] });
+      subList = modeName('CListSub');
+      defineBoth([init(AL, '(I)V', [ILOAD, 1])], subList, [], AL);
+      subModel = modeName('CModelSub');
+      defineBoth([init(DCM, '(IIIII)V', [ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, ILOAD, 5])], subModel, [], DCM);
+      subStream = modeName('CStreamSub');
+      defineBoth([init(BAIS, '([BII)V', [ALOAD, 1, ILOAD, 2, ILOAD, 3])], subStream, [], BAIS);
+      // al(cap, n, idx): a list of n Integers i * 7 + 1 (then a null with `withNull`), its element idx as an int, -1 for null
+      const list = (cls: string, withNull: boolean): Code => [
+        NEW, { c: ['class', cls] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(cls, '<init>', '(I)V') }, ASTORE, 4,
+        ...loop(5, 1, [ALOAD, 4, ILOAD, 5, BIPUSH, 7, IMUL, ICONST_0_ + 1, IADD, INVOKESTATIC, { c: m('java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;') }, INVOKEVIRTUAL, { c: m(AL, 'add', '(Ljava/lang/Object;)Z') }, POP]),
+        ...(withNull ? [ALOAD, 4, ACONST_NULL, INVOKEVIRTUAL, { c: m(AL, 'add', '(Ljava/lang/Object;)Z') }, POP] as Code : []),
+        ALOAD, 4, ILOAD, 2, INVOKEVIRTUAL, { c: GET }, ASTORE, 6,
+        ALOAD, 6, IFNULL_, 0, 12, ALOAD, 6, CHECKCAST_, { c: ['class', 'java/lang/Integer'] }, INVOKEVIRTUAL, { c: m('java/lang/Integer', 'intValue', '()I') }, IRETURN,
+        ICONST_M1_, IRETURN,
+      ];
+      // dcm(bits, r, g, b, a, pixel, premultiplied, sRGB): a model of the masks, its two flags set, getRGB(pixel)
+      const model = (cls: string): Code => [
+        NEW, { c: ['class', cls] }, DUP, ILOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: m(cls, '<init>', '(IIIII)V') }, ASTORE, 8,
+        ALOAD, 8, ILOAD, 6, PUTFIELD_, { c: ['field', CM, 'isAlphaPremultiplied', 'Z'] },
+        ALOAD, 8, ILOAD, 7, PUTFIELD_, { c: ['field', CM, 'is_sRGB', 'Z'] },
+        ALOAD, 8, ILOAD, 5, INVOKEVIRTUAL, { c: GET_RGB }, IRETURN,
+      ];
+      // dis(len, mul, add, off, length, n): n reads over a ByteArrayInputStream(buf, off, length) of len bytes i * mul + add,
+      // folded, then the stream's readBuffer folded, then the byte stream's pos
+      const stream = (cls: string, read: Const): Code => [
+        ...filled(0, 6, 7, 1, 2),
+        NEW, { c: ['class', cls] }, DUP, ALOAD, 6, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: m(cls, '<init>', '([BII)V') }, ASTORE, 8,
+        NEW, { c: ['class', DIS] }, DUP, ALOAD, 8, INVOKESPECIAL, { c: m(DIS, '<init>', '(Ljava/io/InputStream;)V') }, ASTORE, 9,
+        ICONST_0_, ISTORE_, 10,
+        ...loop(7, 5, [ILOAD, 10, BIPUSH, 31, IMUL, ALOAD, 9, INVOKEVIRTUAL, { c: read }, IADD, ISTORE_, 10]),
+        ALOAD, 9, GETFIELD, { c: READ_BUFFER_F }, ASTORE, 6, ...fold(6, 10, 7, 11),
+        ILOAD, 10, BIPUSH, 31, IMUL, ALOAD, 8, GETFIELD, { c: POS_F }, IADD, IRETURN,
+      ];
+      // rl<k>(size, blen, off, len, times): a FastInputStream of `size` over the line set's bytes, readLine(b, off, len)
+      // `times` times into one b of blen, the answers folded, then b, then the stream's pos and count
+      const lines = (values: readonly number[]): Code => [
+        NEW, { c: ['class', FIS] }, DUP, NEW, { c: ['class', BAIS] }, DUP, ...byteArray(values), INVOKESPECIAL, { c: m(BAIS, '<init>', '([B)V') },
+        ILOAD, 0, INVOKESPECIAL, { c: m(FIS, '<init>', '(Ljava/io/InputStream;I)V') }, ASTORE, 5,
+        ILOAD, 1, NEWARRAY_, T_BYTE, ASTORE, 6, ICONST_0_, ISTORE_, 7,
+        ...loop(8, 4, [ILOAD, 7, BIPUSH, 31, IMUL, ALOAD, 5, ALOAD, 6, ILOAD, 2, ILOAD, 3, INVOKEVIRTUAL, { c: READ_LINE }, IADD, ISTORE_, 7]),
+        ...fold(6, 7, 8, 9),
+        ILOAD, 7, BIPUSH, 31, IMUL, ALOAD, 5, GETFIELD, { c: ['field', FIS, 'pos', 'I'] }, IADD,
+        BIPUSH, 31, IMUL, ALOAD, 5, GETFIELD, { c: ['field', FIS, 'count', 'I'] }, IADD, IRETURN,
+      ];
+      made = defineBoth([
+        { name: 'al', desc: '(III)I', maxLocals: 7, maxStack: 8, code: list(AL, false) },
+        { name: 'alNull', desc: '(III)I', maxLocals: 7, maxStack: 8, code: list(AL, true) },
+        { name: 'alSub', desc: '(III)I', maxLocals: 7, maxStack: 8, code: list(subList, false) },
+        { name: 'dcm', desc: '(IIIIIIII)I', maxLocals: 9, maxStack: 8, code: model(DCM) },
+        { name: 'dcmSub', desc: '(IIIIIIII)I', maxLocals: 9, maxStack: 8, code: model(subModel) },
+        { name: 'disI', desc: '(IIIIII)I', maxLocals: 12, maxStack: 8, code: stream(BAIS, READ_INT) },
+        { name: 'disS', desc: '(IIIIII)I', maxLocals: 12, maxStack: 8, code: stream(BAIS, READ_USHORT) },
+        { name: 'disSubI', desc: '(IIIIII)I', maxLocals: 12, maxStack: 8, code: stream(subStream, READ_INT) },
+        ...LINES.map((values, k) => ({ name: `rl${k}`, desc: '(IIIII)I', maxLocals: 10, maxStack: 10, code: lines(values) })),
+        // on objects built from outside
+        { name: 'ri', desc: `(L${DIS};)I`, maxLocals: 1, maxStack: 1, code: [ALOAD, 0, INVOKEVIRTUAL, { c: READ_INT }, IRETURN] },
+        { name: 'rs', desc: `(L${DIS};)I`, maxLocals: 1, maxStack: 1, code: [ALOAD, 0, INVOKEVIRTUAL, { c: READ_USHORT }, IRETURN] },
+        { name: 'bb', desc: `(L${ROOT};)I`, maxLocals: 1, maxStack: 1, code: [ALOAD, 0, INVOKESPECIAL, { c: CLEAR }, IRETURN] },
+      ], modeName('CReads'), [], 'sun/reflect/MagicAccessorImpl');
+      return made;
+    };
+
+    const numberOf = (cls: string, key: string): number => U32[(methodRecordAt(nJvm.loader.loadBoot(cls)!.methods.get(key)!.id) + METHOD_C_CALL) >>> 2]!;
+    const counted = (name: string): CCallCount => cCallCounts().get(name)!;
+    const valueOf = (o: Outcome): unknown => (o.kind === 'value' ? o.value : JSON.stringify(o));
+    /**
+     * One native run of caller `name``desc` (warmed first in both modes): how many calls of the C call counted as `key` it
+     * finished and left (the callers' constructors may call TypeScript's natives, so an exit alone says nothing).
+     */
+    const doneLeft = (name: string, desc: string, args: readonly JValue[], key: string): [number, number] => {
+      twice(callers(), name, desc, [args]);
+      const a = counted(key);
+      runNative(callers().nat.methods.get(name + desc)!, args);
+      const b = counted(key);
+      return [b.done - a.done, b.left - a.left];
+    };
+
+    /** Objects built afresh in each Jvm: the arguments of a run, and what to compare after it. */
+    type Build = (jvm: Jvm, keep: <T>(v: T) => T) => { readonly args: readonly JValue[]; readonly state: () => unknown };
+    const newObject = (jvm: Jvm, keep: <T>(v: T) => T, cls: string, fields: readonly [string, string, JValue][]): number => {
+      const o = keep(jvm.heap.newObject(jvm.loader.loadBoot(cls)!));
+      for (const [name, desc, v] of fields) jvm.setField(o, name, desc, v);
+      return o;
+    };
+    const newArray = (jvm: Jvm, keep: <T>(v: T) => T, kind: 'B' | 'I', values: readonly number[]): number => {
+      const a = keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive(kind)), values.length));
+      (kind === 'B' ? bytes(a) : ints(a)).set(values);
+      return a;
+    };
+    /** Runs caller `name``desc` on what `build` makes in both modes (natively in slices of `slice` too): outcomes and states. */
+    function built(name: string, desc: string, build: Build, slice?: number): { ts: unknown; c: unknown } {
+      const tk = keepAlive(tsJvm), nk = keepAlive(nJvm);
+      try {
+        const a = build(tsJvm, tk.keep);
+        const ta = runTs(callers().ts.methods.get(name + desc)!, a.args);
+        const b = build(nJvm, nk.keep);
+        const nb = runNative(callers().nat.methods.get(name + desc)!, b.args, 1e9, slice);
+        const strip = (o: Outcome): Outcome => (o.kind === 'value' ? { kind: 'value', value: o.value } : o);
+        return { ts: { out: strip(ta), state: a.state() }, c: { out: strip(nb), state: b.state() } };
+      } finally {
+        tk.release();
+        nk.release();
+      }
+    }
+    /** Whether the native run of `name``desc` on what `build` makes leaves the call to TypeScript (an EXIT_CALL). */
+    function leavesBuilt(name: string, desc: string, build: Build): boolean {
+      const nk = keepAlive(nJvm);
+      try {
+        return exitsOf(callers().nat.methods.get(name + desc)!, build(nJvm, nk.keep).args).includes(EXIT_CALL);
+      } finally {
+        nk.release();
+      }
+    }
+
+    it('each read of the class library has its call number in the C loop\'s Jvm', () => withVerify('library', () => {
+      callers();
+      expect(numberOf(AL, 'get(I)Ljava/lang/Object;')).toBe(C_CALL_ARRAY_LIST_GET);
+      expect(numberOf(DCM, 'getRGB(I)I')).toBe(C_CALL_DIRECT_GET_RGB);
+      expect(numberOf(DIS, 'readInt()I')).toBe(C_CALL_DIS_READ_INT);
+      expect(numberOf(DIS, 'readUnsignedShort()I')).toBe(C_CALL_DIS_READ_UNSIGNED_SHORT);
+      expect(numberOf(FIS, 'readLine([BII)I')).toBe(C_CALL_MANIFEST_READ_LINE);
+      expect(numberOf(ROOT, 'isBackBufferClear()Z')).toBe(C_CALL_BACK_BUFFER_CLEAR);
+    }));
+
+    it('ArrayList.get: every index edge against size and capacity, a null element; finished in C, a subclass and an index outside left', () => withVerify('library', () => {
+      const before = counted('array_list_get');
+      const tuples: number[][] = [];
+      for (const [cap, n] of [[0, 0], [1, 1], [10, 3], [2, 9], [16, 16], [40, 33]] as const) {
+        for (const idx of [INT_MIN, -1, 0, 1, n - 1, n, n + 1, cap - 1, cap, INT_MAX]) tuples.push([cap, n, idx]);
+      }
+      const outs = sameInBothModes(callers(), 'al', '(III)I', tuples, [1, 3]);
+      expect(outs.map((o, k) => (o.kind === 'value' ? o.value : 'throw'))).toEqual(tuples.map(([, n, idx]) => (idx! >= 0 && idx! < n! ? idx! * 7 + 1 : 'throw')));
+      sameInBothModes(callers(), 'alNull', '(III)I', [[4, 3, 3], [4, 3, 2], [4, 3, 4]], [2]);
+      sameInBothModes(callers(), 'alSub', '(III)I', [[4, 3, 1], [4, 3, 3]], [2]);
+      expect(callsIn(callers(), 'al', '(III)I', [10, 3, 0])).toBe(false);
+      expect(callsIn(callers(), 'al', '(III)I', [10, 3, 2])).toBe(false);
+      expect(callsIn(callers(), 'alNull', '(III)I', [4, 3, 3])).toBe(false);
+      expect(callsIn(callers(), 'al', '(III)I', [10, 3, 3])).toBe(true);
+      expect(callsIn(callers(), 'al', '(III)I', [10, 3, -1])).toBe(true);
+      expect(callsIn(callers(), 'alSub', '(III)I', [4, 3, 1])).toBe(true);
+      const after = counted('array_list_get');
+      expect(after.done - before.done).toBeGreaterThan(20);
+      expect(after.left - before.left).toBeGreaterThan(10);
+    }));
+
+    it('DirectColorModel.getRGB: byte masks in every place, with and without alpha, seeded pixels; 5-6-5, wider masks, premultiplied, not sRGB and a subclass left', () => withVerify('library', () => {
+      const before = counted('direct_get_rgb');
+      const r = rng(0xdc3);
+      const tuples: number[][] = [];
+      // (bits, r, g, b, a, pixel, premultiplied, sRGB)
+      const pixels = [0, -1, 0x12345678, INT_MIN, INT_MAX, 0x00ff00ff, ...Array.from({ length: 6 }, () => randomInt(r))];
+      const models: [number, number, number, number, number][] = [
+        [32, 0xff0000, 0xff00, 0xff, 0xff000000 | 0], [24, 0xff0000, 0xff00, 0xff, 0], [32, 0xff, 0xff00, 0xff0000, 0xff000000 | 0],
+        [32, 0xff000000 | 0, 0xff0000, 0xff00, 0xff], [32, 0xff00, 0xff0000, 0xff000000 | 0, 0], [24, 0xff, 0xff00, 0xff0000, 0],
+        [16, 0xf800, 0x7e0, 0x1f, 0], [16, 0x7c00, 0x3e0, 0x1f, 0x8000], [32, 0x3ff00000, 0xffc00, 0x3ff, 0], [12, 0xf00, 0xf0, 0xf, 0],
+        [32, 0xff0000, 0xff00, 0xff, 0x0f000000], [32, 0x1fe0000, 0x1fe00, 0x1fe, 0], [8, 0xe0, 0x1c, 0x3, 0], [32, 0, 0xff00, 0xff, 0],
+      ];
+      for (const [bits, rm, gm, bm, am] of models) {
+        for (const p of pixels) tuples.push([bits, rm, gm, bm, am, p, 0, 1]);
+        tuples.push([bits, rm, gm, bm, am, 0x80808080 | 0, 1, 1], [bits, rm, gm, bm, am, 0x80808080 | 0, 0, 0]);
+      }
+      const outs = sameInBothModes(callers(), 'dcm', '(IIIIIIII)I', tuples, [2]);
+      // the plain 8-bit cases as the conversion gives them
+      const want = (p: number, rm: number, gm: number, bm: number, am: number): number => {
+        const c = (mask: number): number => ((p & mask) >>> (31 - Math.clz32(mask & -mask))) & 0xff;
+        return ((am === 0 ? 0xff : c(am)) << 24 | c(rm) << 16 | c(gm) << 8 | c(bm)) | 0;
+      };
+      for (const p of pixels) {
+        expect(valueOf(outs[pixels.indexOf(p)]!), `0x${(p >>> 0).toString(16)}`).toBe(want(p, 0xff0000, 0xff00, 0xff, 0xff000000 | 0));
+      }
+      sameInBothModes(callers(), 'dcmSub', '(IIIIIIII)I', [[32, 0xff0000, 0xff00, 0xff, 0xff000000 | 0, 0x11223344, 0, 1]], [2]);
+      const D = '(IIIIIIII)I', K = 'direct_get_rgb';
+      expect(doneLeft('dcm', D, [32, 0xff0000, 0xff00, 0xff, 0xff000000 | 0, 0x11223344, 0, 1], K)).toEqual([1, 0]);
+      expect(doneLeft('dcm', D, [24, 0xff, 0xff00, 0xff0000, 0, 0x11223344, 0, 1], K)).toEqual([1, 0]);
+      expect(doneLeft('dcm', D, [16, 0xf800, 0x7e0, 0x1f, 0, 0x1234, 0, 1], K)).toEqual([0, 1]);
+      expect(doneLeft('dcm', D, [32, 0xff0000, 0xff00, 0xff, 0xff000000 | 0, 0x11223344, 1, 1], K)).toEqual([0, 1]);
+      expect(doneLeft('dcm', D, [32, 0xff0000, 0xff00, 0xff, 0xff000000 | 0, 0x11223344, 0, 0], K)).toEqual([0, 1]);
+      expect(doneLeft('dcmSub', D, [32, 0xff0000, 0xff00, 0xff, 0xff000000 | 0, 0x11223344, 0, 1], K)).toEqual([0, 1]);
+      expect(counted('direct_get_rgb').done - before.done).toBeGreaterThan(50);
+    }));
+
+    it('DataInputStream.readInt and readUnsignedShort over a ByteArrayInputStream: every position, exactly enough and one too few bytes, readBuffer and pos the same in both modes', () => withVerify('library', () => {
+      const ri = counted('dis_read_int'), rs = counted('dis_read_unsigned_short');
+      const tuples: number[][] = [];
+      // (len, mul, add, off, length, n)
+      for (const len of [0, 1, 2, 3, 4, 5, 7, 8, 9, 16]) {
+        for (const off of [0, 1, 2, 3, len - 1, len]) {
+          for (const n of [0, 1, 2, 3, 5]) tuples.push([len, 37, -3, off, len - off, n]);
+        }
+        tuples.push([len, 1, 0x80, 1, len - 2, 2], [len, 255, 0x7f, 0, INT_MAX, 4]);
+      }
+      sameInBothModes(callers(), 'disI', '(IIIIII)I', tuples, [3]);
+      sameInBothModes(callers(), 'disS', '(IIIIII)I', tuples, [3]);
+      sameInBothModes(callers(), 'disSubI', '(IIIIII)I', [[8, 1, 0, 0, 8, 2], [8, 1, 0, 0, 8, 3]], [2]);
+      expect(callsIn(callers(), 'disI', '(IIIIII)I', [8, 3, 1, 0, 8, 2])).toBe(false);
+      expect(callsIn(callers(), 'disS', '(IIIIII)I', [8, 3, 1, 1, 7, 3])).toBe(false);
+      expect(callsIn(callers(), 'disI', '(IIIIII)I', [8, 3, 1, 1, 7, 2])).toBe(true);
+      expect(callsIn(callers(), 'disS', '(IIIIII)I', [8, 3, 1, 3, 5, 3])).toBe(true);
+      expect(callsIn(callers(), 'disSubI', '(IIIIII)I', [8, 1, 0, 0, 8, 1])).toBe(true);
+      expect(counted('dis_read_int').done - ri.done).toBeGreaterThan(50);
+      expect(counted('dis_read_unsigned_short').done - rs.done).toBeGreaterThan(50);
+    }));
+
+    /** A DataInputStream over a ByteArrayInputStream of `buf` at `pos` to `count`, each field as given (null for none). */
+    const stream = (buf: readonly number[] | null, pos: number, count: number, readBuffer = 8, inCls = BAIS): Build => (jvm, keep) => {
+      const b = buf === null ? null : newArray(jvm, keep, 'B', buf);
+      const bais = newObject(jvm, keep, inCls, [['buf', '[B', b], ['pos', 'I', pos], ['count', 'I', count]]);
+      const rb = readBuffer < 0 ? null : newArray(jvm, keep, 'B', Array(readBuffer).fill(0x55));
+      const dis = newObject(jvm, keep, DIS, [['in', 'Ljava/io/InputStream;', bais], ['readBuffer', '[B', rb]]);
+      return { args: [dis], state: () => ({ pos: jvm.getField(bais, 'pos', 'I'), rb: rb === null ? null : [...bytes(rb)] }) };
+    };
+
+    it('DataInputStream reads on streams built from outside: pos and count at their edges, count past the buffer, no buffer, no readBuffer', () => withVerify('library', () => {
+      const buf = [0x80, 0x01, 0xfe, 0x7f, 0x00, 0xff, 0x10, 0x20];
+      const cases: Build[] = [];
+      for (const pos of [INT_MIN, -1, 0, 1, 4, 5, 6, 7, 8, 9, INT_MAX]) {
+        for (const count of [INT_MIN, -1, 0, 2, 4, 6, 8, 9, 12, INT_MAX]) cases.push(stream(buf, pos, count));
+      }
+      cases.push(stream(null, 0, 4), stream(buf, 0, 8, -1), stream(buf, 0, 8, 0), stream(buf, 2, 8, 2), stream([], 0, 0));
+      const wrong: string[] = [];
+      for (const name of ['ri', 'rs']) {
+        cases.forEach((b, i) => {
+          const out = built(name, `(L${DIS};)I`, b, i % 7 === 0 ? 1 : undefined);
+          if (JSON.stringify(out.ts) !== JSON.stringify(out.c)) wrong.push(`${name} case ${i}: TypeScript ${JSON.stringify(out.ts)}, C ${JSON.stringify(out.c)}`);
+        });
+      }
+      expect(wrong.slice(0, 6), `${wrong.length} differ`).toEqual([]);
+      expect(leavesBuilt('ri', `(L${DIS};)I`, stream(buf, 4, 8))).toBe(false);
+      expect(leavesBuilt('rs', `(L${DIS};)I`, stream(buf, 6, 8))).toBe(false);
+      expect(leavesBuilt('ri', `(L${DIS};)I`, stream(buf, 5, 8))).toBe(true);
+      expect(leavesBuilt('ri', `(L${DIS};)I`, stream(buf, 6, 12))).toBe(true);
+      expect(leavesBuilt('ri', `(L${DIS};)I`, stream(buf, -1, 8))).toBe(true);
+    }));
+
+    it('a byte stream whose monitor another thread holds: left to TypeScript, pos the same in both modes', () => withVerify('library', () => {
+      callers();
+      const buf = [1, 2, 3, 4, 5, 6, 7, 8];
+      const states: unknown[] = [];
+      for (const [jvm, run] of [
+        [tsJvm, (d: number) => runTs(callers().ts.methods.get(`ri(L${DIS};)I`)!, [d])],
+        [nJvm, (d: number) => {
+          const exits: number[] = [];
+          try {
+            executeMethodNative(nJvm, native, callers().nat.methods.get(`ri(L${DIS};)I`)!, [d], { observe: (e) => exits.push(e) });
+          } finally {
+            expect(exits).toContain(EXIT_CALL);
+          }
+        }],
+      ] as const) {
+        const k = keepAlive(jvm);
+        const b = stream(buf, 0, 8)(jvm, k.keep);
+        const bais = jvm.getField(b.args[0] as number, 'in', 'Ljava/io/InputStream;') as number;
+        const other = new JThread(nextId++, null);
+        expect(jvm.threads.monitorEnter(other, bais)).toBe(true);
+        const was = counted('dis_read_int');
+        let blocked = false;
+        try {
+          run(b.args[0] as number);
+        } catch (e) {
+          blocked = /wait|blocked/.test((e as Error).message);
+          if (!blocked) throw e;
+        }
+        if (jvm === nJvm) expect(counted('dis_read_int').done - was.done).toBe(0);
+        states.push({ blocked, state: b.state(), owner: monitorOf(bais)?.owner === other });
+        k.release();
+      }
+      expect(states[1]).toEqual(states[0]);
+    }));
+
+    it('Manifest.FastInputStream.readLine: LF, CR LF, CR alone, lines ending at the buffer\'s end, longer than len, len 0, refills; the same in both modes', () => withVerify('library', () => {
+      const before = counted('manifest_read_line');
+      const tuples: number[][] = [];
+      // (size, blen, off, len, times)
+      for (const size of [1, 2, 3, 4, 8, 512]) {
+        for (const [off, len] of [[0, 64], [5, 59], [0, 1], [0, 3], [2, 0], [0, 0], [60, 10], [-1, 4], [0, -1], [64, 0]]) tuples.push([size, 64, off!, len!, 6]);
+      }
+      const wrong: string[] = [];
+      LINES.forEach((_, k) => {
+        try {
+          sameInBothModes(callers(), `rl${k}`, '(IIIII)I', tuples, k % 4 === 0 ? [1, 5] : []);
+        } catch (e) {
+          wrong.push(`rl${k}: ${(e as Error).message}`);
+        }
+      });
+      expect(wrong.slice(0, 4), `${wrong.length} differ`).toEqual([]);
+      // a refill leaves; the reads from the buffer after it are finished in C
+      expect(callsIn(callers(), 'rl0', '(IIIII)I', [512, 64, 0, 64, 1])).toBe(true);
+      const after = counted('manifest_read_line');
+      expect(after.done - before.done).toBeGreaterThan(200);
+      expect(after.left - before.left).toBeGreaterThan(50);
+    }));
+
+    /** A BDRootWindow of `width` by `height` over a back buffer of `buf` (null for none). */
+    const root = (width: number, height: number, buf: readonly number[] | null): Build => (jvm, keep) => {
+      const b = buf === null ? null : newArray(jvm, keep, 'I', buf);
+      const w = newObject(jvm, keep, ROOT, [['width', 'I', width], ['height', 'I', height], ['backBuffer', '[I', b]]);
+      return { args: [w], state: () => (b === null ? null : [...ints(b)]) };
+    };
+
+    it('BDRootWindow.isBackBufferClear: cleared, one pixel set anywhere, sizes at their edges, short and missing buffers; the same in both modes', () => withVerify('library', () => {
+      const before = counted('back_buffer_clear');
+      const cases: Build[] = [];
+      for (const [w, h] of [[0, 0], [1, 1], [4, 3], [-1, 3], [3, -1], [-2, -3], [0x10000, 0x10000], [0x10001, 0x10000], [INT_MAX, 2], [INT_MIN, 1]] as const) {
+        const n = Math.max(0, Math.imul(w, h));
+        const len = Math.min(n, 64);
+        cases.push(root(w, h, Array(len).fill(0)), root(w, h, null), root(w, h, Array(len + 2).fill(0)), root(w, h, Array(Math.max(0, len - 1)).fill(0)));
+        for (const at of [0, len - 1, len >> 1]) if (at >= 0 && at < len) cases.push(root(w, h, Array.from({ length: len }, (_, i) => (i === at ? 0x00000001 : 0))));
+      }
+      cases.push(root(4, 3, [...Array(12).fill(0), 7]), root(4, 3, [0, 0, 0, INT_MIN, ...Array(8).fill(0)]));
+      const wrong: string[] = [];
+      cases.forEach((b, i) => {
+        const out = built('bb', `(L${ROOT};)I`, b, i % 6 === 0 ? 1 : undefined);
+        if (JSON.stringify(out.ts) !== JSON.stringify(out.c)) wrong.push(`case ${i}: TypeScript ${JSON.stringify(out.ts)}, C ${JSON.stringify(out.c)}`);
+      });
+      expect(wrong.slice(0, 6), `${wrong.length} differ`).toEqual([]);
+      expect(leavesBuilt('bb', `(L${ROOT};)I`, root(4, 3, Array(12).fill(0)))).toBe(false);
+      expect(leavesBuilt('bb', `(L${ROOT};)I`, root(4, 3, [0, 5, ...Array(10).fill(0)]))).toBe(false);
+      expect(leavesBuilt('bb', `(L${ROOT};)I`, root(-4, 3, null))).toBe(false);
+      expect(leavesBuilt('bb', `(L${ROOT};)I`, root(4, 3, null))).toBe(true);
+      expect(leavesBuilt('bb', `(L${ROOT};)I`, root(4, 3, Array(11).fill(0)))).toBe(true);
+      const after = counted('back_buffer_clear');
+      expect(after.done - before.done).toBeGreaterThan(20);
     }));
   });
 });

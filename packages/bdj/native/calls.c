@@ -1,17 +1,19 @@
 /*
- * Original code for Seikou: the loop's small C calls of the class library's arithmetic and string routines, none of
- * which allocates: HashMap.tableSizeFor, the jar manifest's ASCIICaseInsensitiveComparator.lowerCaseHashCode and
+ * Original code for Seikou: the loop's small C calls of the class library's routines, none of which allocates:
+ * HashMap.tableSizeFor, the jar manifest's ASCIICaseInsensitiveComparator.lowerCaseHashCode and
  * Attributes.Name.isValid, UnixFileSystem.normalize of a path it returns as it is, Integer.parseInt of a short decimal
  * number, BigInteger's mulAdd, addOne and destructiveMulAdd, ByteArrayAccess.b2iBig, and one block of SHA-1
- * (SHA.implCompress0). Each is written from what the Java method is documented and observed to do (the Java SE API
- * documentation where the method is public, and the results of the class library's own code compared with these in
- * tests/bdj/native-differential.test.ts) and from published algorithms (SHA-1 from FIPS 180-4; multi-word
+ * (SHA.implCompress0); and the reads of fields, streams and lists: ArrayList.get, DirectColorModel.getRGB(int),
+ * DataInputStream.readInt and readUnsignedShort over a ByteArrayInputStream, Manifest.FastInputStream.readLine within
+ * its buffer and BDRootWindow.isBackBufferClear. Each is written from what the Java method is documented and observed
+ * to do (the Java SE API documentation where the method is public, and the results of the class library's own code
+ * compared with these in tests/bdj/native-differential.test.ts) and from published algorithms (SHA-1 from FIPS 180-4;
  * multiply-and-add as schoolbook arithmetic), not from the class library's code or from the TypeScript intrinsics
  * derived from it. layout.json's entry of each C_CALL_ number states the cases it finishes; every other case is left to
  * TypeScript with nothing changed.
  *
- * Included in exports.c after loop.c (whose C_ARG, C_PARAM, c_done, object_class, string_fields, array_of and
- * int_field_ok it uses) and arrays.h, before draw.c.
+ * Included in exports.c after loop.c (whose C_ARG, C_PARAM, c_done, object_class, string_fields, array_of,
+ * int_field_ok, monitor_entry and block_move it uses) and arrays.h, before draw.c.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -258,4 +260,162 @@ int bdj_call_sha_compress(uint32_t args, uint32_t p, uint32_t first, uint32_t to
   bdj_set_u32(state + 16, bdj_u32(state + 16) + e);
   *work = 85;
   return BDJ_C_DONE;
+}
+
+/*
+ * The fields, the streams and the lists: ArrayList.get, DirectColorModel.getRGB(int), DataInputStream.readInt and
+ * readUnsignedShort over a ByteArrayInputStream, Manifest.FastInputStream.readLine within its buffer, and
+ * BDRootWindow.isBackBufferClear. Each reads its classes' ids and field offsets from its parameter table (c_params).
+ */
+
+/*
+ * The instance bytes of the object at `ref` when it is a live object of exactly the class `id` whose instance bytes all
+ * lie below the top; 0 otherwise (null included).
+ */
+static inline uint32_t call_exact(uint32_t first, uint32_t top, uint32_t ref, uint32_t id) {
+  uint32_t rec = ref == 0 ? 0 : object_class(first, top, ref);
+  if (rec == 0 || bdj_u32(ref + BDJ_OBJECT_CLASS) != id) return 0;
+  uint32_t size = bdj_u32(rec + BDJ_CLASS_INSTANCE_BYTES);
+  return BDJ_REF_OK(first, top, ref, size) ? size : 0;
+}
+
+/* Whether the parameters `from` to `to` of the table at `p` all name 4-byte fields inside an instance of `size` bytes. */
+static inline int call_fields_ok(uint32_t p, uint32_t from, uint32_t to, uint32_t size) {
+  for (uint32_t i = from; i <= to; i++) {
+    if (!int_field_ok(C_PARAM(p, i), size)) return 0;
+  }
+  return 1;
+}
+
+/*
+ * Whether the monitor of the object at `o` (its header tested) is free for the thread whose token is `token`, as
+ * intrinsics/common.ts monitorFree answers it, or more strictly: no monitor entry; or its entry, found as the loop finds
+ * it, owned by no thread or by this one, and no thread queued for it (MONITOR_QUEUED clear). An entry index the loop
+ * cannot find is not free.
+ */
+static inline int call_monitor_free(uint32_t o, uint32_t token) {
+  if (bdj_u32(o + BDJ_OBJECT_MONITOR) == 0) return 1;
+  uint32_t e = monitor_entry(o);
+  if (e == 0) return 0;
+  uint32_t owner = bdj_u32(e + BDJ_MONITOR_OWNER);
+  if (owner != 0 && (token == 0 || owner != token)) return 0;
+  return (bdj_u32(e + BDJ_MONITOR_FLAGS) & BDJ_MONITOR_QUEUED) == 0;
+}
+
+/* The address of element 0 of the byte[] at `ref`, its length in *n, when the kernels' array check passes it; else 0. */
+static inline uint32_t call_bytes(uint32_t ref, uint32_t *n) {
+  return bdj_array_length(ref, 1, n) == BDJ_KERNEL_OK ? ref + BDJ_OBJECT_HEADER_BYTES : 0;
+}
+
+int bdj_call_array_list_get(uint32_t args, uint32_t p, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t list = C_ARG(0), index = C_ARG(1);
+  uint32_t size = call_exact(first, top, list, C_PARAM(p, BDJ_C_PARAMS_ARRAY_LIST_GET_CLASS));
+  if (size == 0 || !call_fields_ok(p, BDJ_C_PARAMS_ARRAY_LIST_GET_ELEMENT_DATA, BDJ_C_PARAMS_ARRAY_LIST_GET_SIZE, size)) return BDJ_C_LEAVE;
+  uint32_t data = bdj_u32(list + C_PARAM(p, BDJ_C_PARAMS_ARRAY_LIST_GET_ELEMENT_DATA));
+  int32_t count = bdj_i32(list + C_PARAM(p, BDJ_C_PARAMS_ARRAY_LIST_GET_SIZE));
+  uint32_t n, table = bdj_u32(BDJ_HEAP_TABLE_CLASS);
+  if (data == 0 || !array_of(first, top, data, BDJ_CLASS_IS_REF_ARRAY, 4, &n)) return BDJ_C_LEAVE;
+  if (table != 0 && bdj_u32(data + BDJ_OBJECT_CLASS) == table) return BDJ_C_LEAVE;
+  /* index as unsigned: a negative one is past every size */
+  if (count <= 0 || index >= (uint32_t)count || index >= n) return BDJ_C_LEAVE;
+  *work = 1;
+  return c_done(args, bdj_u32(data + BDJ_OBJECT_HEADER_BYTES + 4u * index));
+}
+
+/* The lowest set bit of `mask` when it is 255 shifted left by 0 to 24, in *shift: 1; else 0. */
+static inline int byte_mask(uint32_t mask, uint32_t *shift) {
+  for (uint32_t s = 0; s <= 24; s++) {
+    if (mask == 255u << s) {
+      *shift = s;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int bdj_call_direct_get_rgb(uint32_t args, uint32_t p, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t cm = C_ARG(0), pixel = C_ARG(1);
+  uint32_t size = call_exact(first, top, cm, C_PARAM(p, BDJ_C_PARAMS_DIRECT_GET_RGB_CLASS));
+  if (size == 0 || !call_fields_ok(p, BDJ_C_PARAMS_DIRECT_GET_RGB_RED_MASK, BDJ_C_PARAMS_DIRECT_GET_RGB_SRGB, size)) return BDJ_C_LEAVE;
+#define FIELD(name) bdj_u32(cm + C_PARAM(p, BDJ_C_PARAMS_DIRECT_GET_RGB_##name))
+  if (FIELD(SRGB) != 1 || FIELD(LINEAR) != 0 || FIELD(PREMULTIPLIED) != 0) return BDJ_C_LEAVE;
+  uint32_t r, g, b, a = 0;
+  if (!byte_mask(FIELD(RED_MASK), &r) || !byte_mask(FIELD(GREEN_MASK), &g) || !byte_mask(FIELD(BLUE_MASK), &b)) return BDJ_C_LEAVE;
+  uint32_t alpha = FIELD(ALPHA_MASK), supports = FIELD(SUPPORTS_ALPHA);
+  if (alpha == 0 ? supports != 0 : supports != 1 || !byte_mask(alpha, &a)) return BDJ_C_LEAVE;
+#undef FIELD
+  uint32_t argb = (alpha == 0 ? 0xff000000u : ((pixel >> a) & 255u) << 24) | ((pixel >> r) & 255u) << 16 | ((pixel >> g) & 255u) << 8 | ((pixel >> b) & 255u);
+  *work = 1;
+  return c_done(args, argb);
+}
+
+int bdj_call_dis_read(uint32_t args, uint32_t p, uint32_t bytes, uint32_t token, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t d = C_ARG(0);
+  /* the DataInputStream, exactly, and its in: exactly a ByteArrayInputStream, its monitor free (read is synchronized) */
+  uint32_t dsize = call_exact(first, top, d, C_PARAM(p, BDJ_C_PARAMS_DIS_READ_CLASS));
+  if (dsize == 0 || !int_field_ok(C_PARAM(p, BDJ_C_PARAMS_DIS_READ_IN), dsize)) return BDJ_C_LEAVE;
+  uint32_t in = bdj_u32(d + C_PARAM(p, BDJ_C_PARAMS_DIS_READ_IN));
+  uint32_t isize = call_exact(first, top, in, C_PARAM(p, BDJ_C_PARAMS_DIS_READ_STREAM));
+  if (isize == 0 || !call_fields_ok(p, BDJ_C_PARAMS_DIS_READ_BUF, BDJ_C_PARAMS_DIS_READ_COUNT, isize) || !call_monitor_free(in, token)) return BDJ_C_LEAVE;
+  uint32_t n;
+  uint32_t buf = call_bytes(bdj_u32(in + C_PARAM(p, BDJ_C_PARAMS_DIS_READ_BUF)), &n);
+  int32_t pos = bdj_i32(in + C_PARAM(p, BDJ_C_PARAMS_DIS_READ_POS)), count = bdj_i32(in + C_PARAM(p, BDJ_C_PARAMS_DIS_READ_COUNT));
+  if (buf == 0 || pos < 0 || (int64_t)count - pos < (int64_t)bytes || (uint64_t)(uint32_t)pos + bytes > n) return BDJ_C_LEAVE;
+  uint32_t at = buf + (uint32_t)pos, v = 0;
+  for (uint32_t i = 0; i < bytes; i++) v = v << 8 | bdj_u8(at + i);
+  bdj_set_u32(in + C_PARAM(p, BDJ_C_PARAMS_DIS_READ_POS), (uint32_t)pos + bytes);
+  *work = bytes;
+  return c_done(args, v);
+}
+
+int bdj_call_manifest_read_line(uint32_t args, uint32_t p, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t s = C_ARG(0), b = C_ARG(1);
+  int32_t off = as_i32(C_ARG(2)), len = as_i32(C_ARG(3));
+  uint32_t size = call_exact(first, top, s, C_PARAM(p, BDJ_C_PARAMS_MANIFEST_READ_LINE_CLASS));
+  if (size == 0 || !call_fields_ok(p, BDJ_C_PARAMS_MANIFEST_READ_LINE_BUF, BDJ_C_PARAMS_MANIFEST_READ_LINE_POS, size)) return BDJ_C_LEAVE;
+  uint32_t bn, tn;
+  uint32_t to = call_bytes(b, &bn);
+  if (to == 0 || off < 0 || len < 0 || (int64_t)off + len > (int64_t)bn) return BDJ_C_LEAVE;
+  if (len == 0) return c_done(args, 0);
+  uint32_t buf = call_bytes(bdj_u32(s + C_PARAM(p, BDJ_C_PARAMS_MANIFEST_READ_LINE_BUF)), &tn);
+  int32_t pos = bdj_i32(s + C_PARAM(p, BDJ_C_PARAMS_MANIFEST_READ_LINE_POS)), count = bdj_i32(s + C_PARAM(p, BDJ_C_PARAMS_MANIFEST_READ_LINE_COUNT));
+  /* the bytes already buffered: an empty buffer is refilled from the stream under it */
+  if (buf == 0 || pos < 0 || pos >= count || (uint32_t)count > tn) return BDJ_C_LEAVE;
+  uint32_t avail = (uint32_t)(count - pos), n = (uint32_t)len < avail ? (uint32_t)len : avail;
+  uint32_t from = buf + (uint32_t)pos, k = 0;
+  int ended = 0;
+  /* a line ends at LF alone (a CR before it is a byte of the line, and a CR alone ends nothing) */
+  while (k < n) {
+    if (bdj_u8(from + k++) == '\n') {
+      ended = 1;
+      break;
+    }
+  }
+  /* neither a line's end nor len bytes in the buffer: the rest of the line needs a refill */
+  if (!ended && k < (uint32_t)len) return BDJ_C_LEAVE;
+  *work = k;
+  block_move(to + (uint32_t)off, from, k);
+  bdj_set_u32(s + C_PARAM(p, BDJ_C_PARAMS_MANIFEST_READ_LINE_POS), (uint32_t)pos + k);
+  return c_done(args, k);
+}
+
+int bdj_call_back_buffer_clear(uint32_t args, uint32_t p, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t w = C_ARG(0);
+  uint32_t rec = w == 0 ? 0 : object_class(first, top, w);
+  if (rec == 0 || !bdj_is_assignable(bdj_u32(w + BDJ_OBJECT_CLASS), C_PARAM(p, BDJ_C_PARAMS_BACK_BUFFER_CLEAR_CLASS))) return BDJ_C_LEAVE;
+  uint32_t size = bdj_u32(rec + BDJ_CLASS_INSTANCE_BYTES);
+  if (!call_fields_ok(p, BDJ_C_PARAMS_BACK_BUFFER_CLEAR_WIDTH, BDJ_C_PARAMS_BACK_BUFFER_CLEAR_BACK_BUFFER, size) || !BDJ_REF_OK(first, top, w, size)) return BDJ_C_LEAVE;
+  int32_t n = as_i32(bdj_u32(w + C_PARAM(p, BDJ_C_PARAMS_BACK_BUFFER_CLEAR_HEIGHT)) * bdj_u32(w + C_PARAM(p, BDJ_C_PARAMS_BACK_BUFFER_CLEAR_WIDTH)));
+  if (n <= 0) return c_done(args, 1);
+  uint32_t length;
+  uint32_t px = call_ints(bdj_u32(w + C_PARAM(p, BDJ_C_PARAMS_BACK_BUFFER_CLEAR_BACK_BUFFER)), &length);
+  if (px == 0 || (uint32_t)n > length) return BDJ_C_LEAVE;
+  for (uint32_t i = 0; i < (uint32_t)n; i++) {
+    if (bdj_u32(px + 4u * i) != 0) {
+      *work = i + 1;
+      return c_done(args, 0);
+    }
+  }
+  *work = (uint32_t)n;
+  return c_done(args, 1);
 }

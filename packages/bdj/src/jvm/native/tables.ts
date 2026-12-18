@@ -179,6 +179,43 @@ import {
   C_PARAMS_SHA_COMPRESS_STATE,
   C_PARAMS_SHA_COMPRESS_W,
   C_PARAMS_SHA_COMPRESS_WORDS,
+  C_CALL_ARRAY_LIST_GET,
+  C_PARAMS_ARRAY_LIST_GET_CLASS,
+  C_PARAMS_ARRAY_LIST_GET_ELEMENT_DATA,
+  C_PARAMS_ARRAY_LIST_GET_SIZE,
+  C_PARAMS_ARRAY_LIST_GET_WORDS,
+  C_CALL_DIRECT_GET_RGB,
+  C_PARAMS_DIRECT_GET_RGB_CLASS,
+  C_PARAMS_DIRECT_GET_RGB_RED_MASK,
+  C_PARAMS_DIRECT_GET_RGB_GREEN_MASK,
+  C_PARAMS_DIRECT_GET_RGB_BLUE_MASK,
+  C_PARAMS_DIRECT_GET_RGB_ALPHA_MASK,
+  C_PARAMS_DIRECT_GET_RGB_LINEAR,
+  C_PARAMS_DIRECT_GET_RGB_SUPPORTS_ALPHA,
+  C_PARAMS_DIRECT_GET_RGB_PREMULTIPLIED,
+  C_PARAMS_DIRECT_GET_RGB_SRGB,
+  C_PARAMS_DIRECT_GET_RGB_WORDS,
+  C_CALL_DIS_READ_INT,
+  C_CALL_DIS_READ_UNSIGNED_SHORT,
+  C_PARAMS_DIS_READ_CLASS,
+  C_PARAMS_DIS_READ_IN,
+  C_PARAMS_DIS_READ_STREAM,
+  C_PARAMS_DIS_READ_BUF,
+  C_PARAMS_DIS_READ_POS,
+  C_PARAMS_DIS_READ_COUNT,
+  C_PARAMS_DIS_READ_WORDS,
+  C_CALL_MANIFEST_READ_LINE,
+  C_PARAMS_MANIFEST_READ_LINE_CLASS,
+  C_PARAMS_MANIFEST_READ_LINE_BUF,
+  C_PARAMS_MANIFEST_READ_LINE_COUNT,
+  C_PARAMS_MANIFEST_READ_LINE_POS,
+  C_PARAMS_MANIFEST_READ_LINE_WORDS,
+  C_CALL_BACK_BUFFER_CLEAR,
+  C_PARAMS_BACK_BUFFER_CLEAR_CLASS,
+  C_PARAMS_BACK_BUFFER_CLEAR_WIDTH,
+  C_PARAMS_BACK_BUFFER_CLEAR_HEIGHT,
+  C_PARAMS_BACK_BUFFER_CLEAR_BACK_BUFFER,
+  C_PARAMS_BACK_BUFFER_CLEAR_WORDS,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -895,6 +932,75 @@ const shaParams = (f: ParamFinder): readonly number[] | undefined =>
     [C_PARAMS_SHA_COMPRESS_W, f.field(SHA, 'W', '[I')],
   ]));
 
+const ARRAY_LIST = 'java/util/ArrayList';
+
+/** C_CALL_ARRAY_LIST_GET's parameters: ArrayList's class id (the receiver's class exactly) and its elementData and size. */
+const arrayListParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_ARRAY_LIST_GET_WORDS, new Map([
+    [C_PARAMS_ARRAY_LIST_GET_CLASS, f.classId(ARRAY_LIST)],
+    [C_PARAMS_ARRAY_LIST_GET_ELEMENT_DATA, f.field(ARRAY_LIST, 'elementData', '[Ljava/lang/Object;')],
+    [C_PARAMS_ARRAY_LIST_GET_SIZE, f.field(ARRAY_LIST, 'size', 'I')],
+  ]));
+
+const DIRECT_COLOR_MODEL = 'java/awt/image/DirectColorModel';
+
+/**
+ * C_CALL_DIRECT_GET_RGB's parameters: DirectColorModel's class id (the receiver's class exactly), its four masks and
+ * is_LinearRGB, and the supportsAlpha, isAlphaPremultiplied and is_sRGB it inherits from ColorModel.
+ */
+const directRgbParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_DIRECT_GET_RGB_WORDS, new Map([
+    [C_PARAMS_DIRECT_GET_RGB_CLASS, f.classId(DIRECT_COLOR_MODEL)],
+    [C_PARAMS_DIRECT_GET_RGB_RED_MASK, f.field(DIRECT_COLOR_MODEL, 'red_mask', 'I')],
+    [C_PARAMS_DIRECT_GET_RGB_GREEN_MASK, f.field(DIRECT_COLOR_MODEL, 'green_mask', 'I')],
+    [C_PARAMS_DIRECT_GET_RGB_BLUE_MASK, f.field(DIRECT_COLOR_MODEL, 'blue_mask', 'I')],
+    [C_PARAMS_DIRECT_GET_RGB_ALPHA_MASK, f.field(DIRECT_COLOR_MODEL, 'alpha_mask', 'I')],
+    [C_PARAMS_DIRECT_GET_RGB_LINEAR, f.field(DIRECT_COLOR_MODEL, 'is_LinearRGB', 'Z')],
+    [C_PARAMS_DIRECT_GET_RGB_SUPPORTS_ALPHA, f.field(DIRECT_COLOR_MODEL, 'supportsAlpha', 'Z')],
+    [C_PARAMS_DIRECT_GET_RGB_PREMULTIPLIED, f.field(DIRECT_COLOR_MODEL, 'isAlphaPremultiplied', 'Z')],
+    [C_PARAMS_DIRECT_GET_RGB_SRGB, f.field(DIRECT_COLOR_MODEL, 'is_sRGB', 'Z')],
+  ]));
+
+const DATA_INPUT = 'java/io/DataInputStream';
+const BYTE_STREAM = 'java/io/ByteArrayInputStream';
+
+/**
+ * C_CALL_DIS_READ_INT's and C_CALL_DIS_READ_UNSIGNED_SHORT's parameters (each number its own table): DataInputStream's
+ * class id (the receiver's class exactly), the in it inherits from FilterInputStream, ByteArrayInputStream's class id
+ * (in's class exactly) and its buf, pos and count. They wait for ByteArrayInputStream to be linked.
+ */
+const dataInputParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_DIS_READ_WORDS, new Map([
+    [C_PARAMS_DIS_READ_CLASS, f.classId(DATA_INPUT)],
+    [C_PARAMS_DIS_READ_IN, f.field(DATA_INPUT, 'in', 'Ljava/io/InputStream;')],
+    [C_PARAMS_DIS_READ_STREAM, f.classId(BYTE_STREAM)],
+    [C_PARAMS_DIS_READ_BUF, f.field(BYTE_STREAM, 'buf', '[B')],
+    [C_PARAMS_DIS_READ_POS, f.field(BYTE_STREAM, 'pos', 'I')],
+    [C_PARAMS_DIS_READ_COUNT, f.field(BYTE_STREAM, 'count', 'I')],
+  ]));
+
+const MANIFEST_STREAM = 'java/util/jar/Manifest$FastInputStream';
+
+/** C_CALL_MANIFEST_READ_LINE's parameters: Manifest$FastInputStream's class id (the receiver's class exactly), its buf, count and pos. */
+const readLineParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_MANIFEST_READ_LINE_WORDS, new Map([
+    [C_PARAMS_MANIFEST_READ_LINE_CLASS, f.classId(MANIFEST_STREAM)],
+    [C_PARAMS_MANIFEST_READ_LINE_BUF, f.field(MANIFEST_STREAM, 'buf', '[B')],
+    [C_PARAMS_MANIFEST_READ_LINE_COUNT, f.field(MANIFEST_STREAM, 'count', 'I')],
+    [C_PARAMS_MANIFEST_READ_LINE_POS, f.field(MANIFEST_STREAM, 'pos', 'I')],
+  ]));
+
+const ROOT_WINDOW = 'java/awt/BDRootWindow';
+
+/** C_CALL_BACK_BUFFER_CLEAR's parameters: BDRootWindow's class id, the width and height it inherits, its backBuffer. */
+const backBufferParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_BACK_BUFFER_CLEAR_WORDS, new Map([
+    [C_PARAMS_BACK_BUFFER_CLEAR_CLASS, f.classId(ROOT_WINDOW)],
+    [C_PARAMS_BACK_BUFFER_CLEAR_WIDTH, f.field(ROOT_WINDOW, 'width', 'I')],
+    [C_PARAMS_BACK_BUFFER_CLEAR_HEIGHT, f.field(ROOT_WINDOW, 'height', 'I')],
+    [C_PARAMS_BACK_BUFFER_CLEAR_BACK_BUFFER, f.field(ROOT_WINDOW, 'backBuffer', '[I')],
+  ]));
+
 /** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
 const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/lang/Math.min(II)I', { n: C_CALL_MATH_MIN_INT, native: false }],
@@ -937,6 +1043,12 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/math/BigInteger.destructiveMulAdd([III)V', { n: C_CALL_BIG_DESTRUCTIVE_MUL_ADD, native: false }],
   ['sun/security/provider/ByteArrayAccess.b2iBig([BI[III)V', { n: C_CALL_B2I_BIG, native: false }],
   ['sun/security/provider/SHA.implCompress0([BI)V', { n: C_CALL_SHA_COMPRESS, native: false, params: shaParams }],
+  ['java/util/ArrayList.get(I)Ljava/lang/Object;', { n: C_CALL_ARRAY_LIST_GET, native: false, params: arrayListParams }],
+  ['java/awt/image/DirectColorModel.getRGB(I)I', { n: C_CALL_DIRECT_GET_RGB, native: false, params: directRgbParams }],
+  ['java/io/DataInputStream.readInt()I', { n: C_CALL_DIS_READ_INT, native: false, params: dataInputParams }],
+  ['java/io/DataInputStream.readUnsignedShort()I', { n: C_CALL_DIS_READ_UNSIGNED_SHORT, native: false, params: dataInputParams }],
+  ['java/util/jar/Manifest$FastInputStream.readLine([BII)I', { n: C_CALL_MANIFEST_READ_LINE, native: false, params: readLineParams }],
+  ['java/awt/BDRootWindow.isBackBufferClear()Z', { n: C_CALL_BACK_BUFFER_CLEAR, native: false, params: backBufferParams }],
 ]);
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */

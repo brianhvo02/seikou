@@ -32,7 +32,7 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_INFLATE_BYTES, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_CALL_SHA_COMPRESS, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_INFLATE_BYTES, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_CALL_SHA_COMPRESS, C_CALL_DIS_READ_INT, C_CALL_DIS_READ_UNSIGNED_SHORT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
   THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
@@ -963,6 +963,115 @@ describe('the class library\'s small routines, finished in C, in the loop', () =
     const before = count('sha_compress');
     expect(await run(CALLS, c.name, c.desc, argsOf(ROUTINES[8]!.live))).toBe('returned undefined');
     expect(count('sha_compress').done - before.done).toBe(1);
+  });
+});
+
+describe('the reads of fields, streams and lists, finished in C, in the loop', () => {
+  const CALLS = 'z/ReadCalls';
+  const AL = 'java/util/ArrayList', DCM = 'java/awt/image/DirectColorModel', DIS = 'java/io/DataInputStream';
+  const BAIS = 'java/io/ByteArrayInputStream', FIS = 'java/util/jar/Manifest$FastInputStream', ROOT = 'java/awt/BDRootWindow';
+  /** Each read: its class, name and descriptor, how it is called, its counter, and its arguments when live (references by name). */
+  const READS: readonly { cls: string; name: string; desc: string; how: 'special' | 'virtual'; count: string; live: readonly (string | number)[] }[] = [
+    { cls: AL, name: 'get', desc: '(I)Ljava/lang/Object;', how: 'virtual', count: 'array_list_get', live: ['list', 1] },
+    { cls: DCM, name: 'getRGB', desc: '(I)I', how: 'virtual', count: 'direct_get_rgb', live: ['model', 0x123456] },
+    { cls: DIS, name: 'readInt', desc: '()I', how: 'virtual', count: 'dis_read_int', live: ['dis'] },
+    { cls: DIS, name: 'readUnsignedShort', desc: '()I', how: 'virtual', count: 'dis_read_unsigned_short', live: ['dis'] },
+    { cls: FIS, name: 'readLine', desc: '([BII)I', how: 'virtual', count: 'manifest_read_line', live: ['fis', 'bytes', 0, 64] },
+    { cls: ROOT, name: 'isBackBufferClear', desc: '()Z', how: 'special', count: 'back_buffer_clear', live: ['root'] },
+  ];
+  const refs: Record<string, number> = {};
+
+  /** An object of `cls` with `fields` set, held for the file. */
+  const object = (cls: string, fields: readonly [string, string, JValue][]): number => {
+    const c = jvm.loader.loadBoot(cls)!;
+    const o = kept.keep(allocate(c.classId, c.instanceFields.length, false));
+    for (const [name, desc, v] of fields) jvm.setField(o, name, desc, v);
+    return o;
+  };
+
+  beforeAll(async () => {
+    jvm.loader.defineLibraryClass(CALLS, assembleClass(CALLS, READS.map((r) => caller(r.cls, r.name, r.desc, r.how).method) as never, [], 'sun/reflect/MagicAccessorImpl'));
+    const I = jvm.loader.arrayOf(jvm.loader.primitive('I'));
+    const elements = kept.keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.loadBoot('java/lang/Object')!), 4) as number);
+    setRefAt(elements, 1, kept.keep(jvm.heap.newString('element')));
+    refs.list = object(AL, [['elementData', '[Ljava/lang/Object;', elements], ['size', 'I', 2]]);
+    refs.model = object(DCM, [
+      ['red_mask', 'I', 0xff0000], ['green_mask', 'I', 0xff00], ['blue_mask', 'I', 0xff], ['alpha_mask', 'I', 0],
+      ['supportsAlpha', 'Z', 0], ['isAlphaPremultiplied', 'Z', 0], ['is_sRGB', 'Z', 1], ['is_LinearRGB', 'Z', 0],
+    ]);
+    refs.bais = object(BAIS, [['buf', '[B', kept.keep(jvm.heap.newArray(B(), 64) as number)], ['pos', 'I', 0], ['count', 'I', 64]]);
+    refs.dis = object(DIS, [['in', 'Ljava/io/InputStream;', refs.bais], ['readBuffer', '[B', kept.keep(jvm.heap.newArray(B(), 8) as number)]]);
+    refs.fis = object(FIS, [['buf', '[B', kept.keep(jvm.heap.newArray(B(), 128) as number)], ['pos', 'I', 0], ['count', 'I', 128]]);
+    refs.bytes = kept.keep(jvm.heap.newArray(B(), 64) as number);
+    refs.root = object(ROOT, [['width', 'I', 2], ['height', 'I', 2], ['backBuffer', '[I', kept.keep(jvm.heap.newArray(I, 4) as number)]]);
+  });
+
+  const count = (name: string): { done: number; left: number } => cCallCounts().get(name)!;
+  const argsOf = (live: readonly (string | number)[]): number[] => live.map((v) => (typeof v === 'string' ? refs[v]! : v));
+  /** The streams back at their start, so that every run has the bytes it reads. */
+  const rewind = (): void => {
+    jvm.setField(refs.bais!, 'pos', 'I', 0);
+    jvm.setField(refs.fis!, 'pos', 'I', 0);
+  };
+
+  it('finishes each read in C with live arguments', async () => {
+    for (const r of READS) {
+      rewind();
+      const before = count(r.count);
+      const c = caller(r.cls, r.name, r.desc, r.how);
+      expect(await run(CALLS, c.name, c.desc, argsOf(r.live)), r.name).toMatch(/^returned /);
+      expect([count(r.count).done - before.done, count(r.count).left - before.left], r.name).toEqual([1, 0]);
+    }
+    rewind();
+    const rgb = caller(DCM, 'getRGB', '(I)I', 'virtual');
+    expect(await run(CALLS, rgb.name, rgb.desc, [refs.model!, 0x123456])).toBe(`returned ${0xff123456 | 0}`);
+    const line = caller(FIS, 'readLine', '([BII)I', 'virtual');
+    expect(await run(CALLS, line.name, line.desc, [refs.fis!, refs.bytes!, 0, 64])).toBe('returned 64');
+    expect(jvm.getField(refs.fis!, 'pos', 'I')).toBe(64);
+  });
+
+  it('leaves a forged reference in every place a read takes one to TypeScript, which refuses it: VerifyError, C having finished nothing', async () => {
+    const forged = forgedValues();
+    for (const r of READS) {
+      const c = caller(r.cls, r.name, r.desc, r.how);
+      for (let at = 0; at < r.live.length; at++) {
+        if (typeof r.live[at] !== 'string') continue;
+        for (const [label, v] of forged) {
+          rewind();
+          const a = argsOf(r.live);
+          a[at] = v;
+          const before = count(r.count);
+          expect(await run(CALLS, c.name, c.desc, a), `${r.name}, argument ${at}: ${label}`).toMatch(/^java\.lang\.VerifyError: /);
+          expect(count(r.count).done - before.done, `${r.name}, argument ${at}: ${label}`).toBe(0);
+        }
+      }
+    }
+  });
+
+  it('readInt with no table, or readUnsignedShort\'s table, is left to TypeScript, which still reads', async () => {
+    const m = jvm.loader.loadBoot(DIS)!.methods.get('readInt()I')!;
+    const rec = methodRecordAt(m.id);
+    expect(U32[(rec + METHOD_C_CALL) >>> 2]).toBe(C_CALL_DIS_READ_INT);
+    const table = U32[(rec + METHOD_C_PARAMS) >>> 2]!;
+    expect(U32[table >>> 2]).toBe(C_CALL_DIS_READ_INT);
+    // the record is the table's only root: held here while it is forged away (a collection would free it)
+    kept.keep(table - TABLE_PAYLOAD);
+    const c = caller(DIS, 'readInt', '()I', 'virtual');
+    for (const [label, forge, undo] of [
+      ['no table', () => void (U32[(rec + METHOD_C_PARAMS) >>> 2] = 0), () => void (U32[(rec + METHOD_C_PARAMS) >>> 2] = table)],
+      ['another call\'s table', () => void (U32[table >>> 2] = C_CALL_DIS_READ_UNSIGNED_SHORT), () => void (U32[table >>> 2] = C_CALL_DIS_READ_INT)],
+    ] as const) {
+      rewind();
+      forge();
+      try {
+        const before = count('dis_read_int');
+        expect(await run(CALLS, c.name, c.desc, [refs.dis!]), label).toBe('returned 0');
+        expect([count('dis_read_int').done - before.done, count('dis_read_int').left - before.left], label).toEqual([0, 1]);
+        expect(jvm.getField(refs.bais!, 'pos', 'I'), label).toBe(4);
+      } finally {
+        undo();
+      }
+    }
   });
 });
 

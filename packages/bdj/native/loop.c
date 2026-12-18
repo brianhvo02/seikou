@@ -775,6 +775,37 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
       if (p == 0) return BDJ_C_LEAVE;
       return bdj_call_sha_compress(args, p, first, top, work);
     }
+    case BDJ_C_CALL_ARRAY_LIST_GET: {
+      /* (this, index) */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_ARRAY_LIST_GET_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_call_array_list_get(args, p, first, top, work);
+    }
+    case BDJ_C_CALL_DIRECT_GET_RGB: {
+      /* (this, pixel) */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_DIRECT_GET_RGB_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_call_direct_get_rgb(args, p, first, top, work);
+    }
+    case BDJ_C_CALL_DIS_READ_INT:
+    case BDJ_C_CALL_DIS_READ_UNSIGNED_SHORT: {
+      /* (this): the stream under it a ByteArrayInputStream whose monitor this thread may take */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_DIS_READ_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_call_dis_read(args, p, which == BDJ_C_CALL_DIS_READ_INT ? 4u : 2u, token, first, top, work);
+    }
+    case BDJ_C_CALL_MANIFEST_READ_LINE: {
+      /* (this, b, off, len) */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_MANIFEST_READ_LINE_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_call_manifest_read_line(args, p, first, top, work);
+    }
+    case BDJ_C_CALL_BACK_BUFFER_CLEAR: {
+      /* (this) */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_BACK_BUFFER_CLEAR_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_call_back_buffer_clear(args, p, first, top, work);
+    }
     default:
       return BDJ_C_LEAVE;
   }

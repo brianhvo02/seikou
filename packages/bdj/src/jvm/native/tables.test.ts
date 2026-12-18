@@ -69,6 +69,17 @@ import {
   C_CALL_B2I_BIG,
   C_CALL_SHA_COMPRESS,
   C_PARAMS_SHA_COMPRESS_WORDS,
+  C_CALL_ARRAY_LIST_GET,
+  C_PARAMS_ARRAY_LIST_GET_WORDS,
+  C_CALL_DIRECT_GET_RGB,
+  C_PARAMS_DIRECT_GET_RGB_WORDS,
+  C_CALL_DIS_READ_INT,
+  C_CALL_DIS_READ_UNSIGNED_SHORT,
+  C_PARAMS_DIS_READ_WORDS,
+  C_CALL_MANIFEST_READ_LINE,
+  C_PARAMS_MANIFEST_READ_LINE_WORDS,
+  C_CALL_BACK_BUFFER_CLEAR,
+  C_PARAMS_BACK_BUFFER_CLEAR_WORDS,
   C_PARAMS_RECTANGLE_INIT_WORDS,
   C_PARAMS_DRAW_SPAN_WORDS,
   C_PARAMS_DRAW_IMAGE_WORDS,
@@ -290,6 +301,12 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly 
   'java/math/BigInteger.destructiveMulAdd([III)V': [C_CALL_BIG_DESTRUCTIVE_MUL_ADD, false],
   'sun/security/provider/ByteArrayAccess.b2iBig([BI[III)V': [C_CALL_B2I_BIG, false],
   'sun/security/provider/SHA.implCompress0([BI)V': [C_CALL_SHA_COMPRESS, false],
+  'java/util/ArrayList.get(I)Ljava/lang/Object;': [C_CALL_ARRAY_LIST_GET, false],
+  'java/awt/image/DirectColorModel.getRGB(I)I': [C_CALL_DIRECT_GET_RGB, false],
+  'java/io/DataInputStream.readInt()I': [C_CALL_DIS_READ_INT, false],
+  'java/io/DataInputStream.readUnsignedShort()I': [C_CALL_DIS_READ_UNSIGNED_SHORT, false],
+  'java/util/jar/Manifest$FastInputStream.readLine([BII)I': [C_CALL_MANIFEST_READ_LINE, false],
+  'java/awt/BDRootWindow.isBackBufferClear()Z': [C_CALL_BACK_BUFFER_CLEAR, false],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */
@@ -1228,6 +1245,47 @@ describe('parameter tables of C calls, per Jvm', () => {
         C_CALL_SHA_COMPRESS, sha.classId, off('state', '[I'), off('W', '[I'),
       ]);
       expect(tablesFor(jvm)!.cParams.get(C_CALL_SHA_COMPRESS)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('gives the reads of fields, streams and lists their numbers with their classes\' ids and their fields\' offsets', () => {
+    const jvm = newJvm(native);
+    // stand-ins (always declining) for the class library's intrinsics these calls stand beside
+    jvm.natives.intrinsify(Object.fromEntries([
+      'java/util/ArrayList.get(I)Ljava/lang/Object;', 'java/awt/image/DirectColorModel.getRGB(I)I', 'java/io/DataInputStream.readInt()I',
+      'java/io/DataInputStream.readUnsignedShort()I', 'java/util/jar/Manifest$FastInputStream.readLine([BII)I',
+    ].map((k) => [k, () => DECLINE])));
+    try {
+      const cls = (n: string): JClass => jvm.loader.loadBoot(n)!;
+      const off = (c: string, n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * cls(c).findField(n, d)!.slot;
+      const table = (c: string, key: string, n: number, w: number): number[] => {
+        const m = cls(c).methods.get(key)!;
+        expect(word(methodRecordAt(m.id) + METHOD_C_CALL), key).toBe(n);
+        return words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), w);
+      };
+      const AL = 'java/util/ArrayList', DCM = 'java/awt/image/DirectColorModel', DIS = 'java/io/DataInputStream';
+      const BAIS = 'java/io/ByteArrayInputStream', FIS = 'java/util/jar/Manifest$FastInputStream', ROOT = 'java/awt/BDRootWindow';
+      // the byte stream the stream reads wait for, linked as a class the tables name
+      cls(BAIS);
+      expect(table(AL, 'get(I)Ljava/lang/Object;', C_CALL_ARRAY_LIST_GET, C_PARAMS_ARRAY_LIST_GET_WORDS)).toEqual([
+        C_CALL_ARRAY_LIST_GET, cls(AL).classId, off(AL, 'elementData', '[Ljava/lang/Object;'), off(AL, 'size', 'I'),
+      ]);
+      expect(table(DCM, 'getRGB(I)I', C_CALL_DIRECT_GET_RGB, C_PARAMS_DIRECT_GET_RGB_WORDS)).toEqual([
+        C_CALL_DIRECT_GET_RGB, cls(DCM).classId, off(DCM, 'red_mask', 'I'), off(DCM, 'green_mask', 'I'), off(DCM, 'blue_mask', 'I'),
+        off(DCM, 'alpha_mask', 'I'), off(DCM, 'is_LinearRGB', 'Z'), off(DCM, 'supportsAlpha', 'Z'), off(DCM, 'isAlphaPremultiplied', 'Z'),
+        off(DCM, 'is_sRGB', 'Z'),
+      ]);
+      const dis = [cls(DIS).classId, off(DIS, 'in', 'Ljava/io/InputStream;'), cls(BAIS).classId, off(BAIS, 'buf', '[B'), off(BAIS, 'pos', 'I'), off(BAIS, 'count', 'I')];
+      expect(table(DIS, 'readInt()I', C_CALL_DIS_READ_INT, C_PARAMS_DIS_READ_WORDS)).toEqual([C_CALL_DIS_READ_INT, ...dis]);
+      expect(table(DIS, 'readUnsignedShort()I', C_CALL_DIS_READ_UNSIGNED_SHORT, C_PARAMS_DIS_READ_WORDS)).toEqual([C_CALL_DIS_READ_UNSIGNED_SHORT, ...dis]);
+      expect(table(FIS, 'readLine([BII)I', C_CALL_MANIFEST_READ_LINE, C_PARAMS_MANIFEST_READ_LINE_WORDS)).toEqual([
+        C_CALL_MANIFEST_READ_LINE, cls(FIS).classId, off(FIS, 'buf', '[B'), off(FIS, 'count', 'I'), off(FIS, 'pos', 'I'),
+      ]);
+      expect(table(ROOT, 'isBackBufferClear()Z', C_CALL_BACK_BUFFER_CLEAR, C_PARAMS_BACK_BUFFER_CLEAR_WORDS)).toEqual([
+        C_CALL_BACK_BUFFER_CLEAR, cls(ROOT).classId, off(ROOT, 'width', 'I'), off(ROOT, 'height', 'I'), off(ROOT, 'backBuffer', '[I'),
+      ]);
     } finally {
       jvm.dispose();
     }
