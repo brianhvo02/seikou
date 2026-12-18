@@ -3808,44 +3808,44 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
   });
 
   describe('Rectangle(int,int,int,int)', () => {
-  beforeAll(bootLibraryPair, 120_000);
+    beforeAll(bootLibraryPair, 120_000);
 
-  it('Rectangle(int,int,int,int): every field on both interpreters, edges and seeded values, through a subclass\'s super too, and no exit', () => withVerify('library', () => {
-    const RECT = 'java/awt/Rectangle';
-    const INIT = m(RECT, '<init>', '(IIII)V');
-    const sub = defineBoth([
-      { name: '<init>', desc: '(IIII)V', access: 0x0001, maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: INIT }, RETURN] },
-    ], modeName('CSubRect'), [], RECT, { instanceFields: [['z', 'I']] });
-    const FIELDS = ['x', 'y', 'width', 'height'] as const;
-    const methods: AsmMethod[] = [];
-    for (const [prefix, cls] of [['r', RECT], ['s', sub.nat.name]] as const) {
-      FIELDS.forEach((f, k) => methods.push({
-        name: `${prefix}${k}`, desc: '(IIII)I', maxLocals: 4, maxStack: 6,
-        code: [NEW, { c: ['class', cls] }, DUP, ILOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, INVOKESPECIAL, { c: m(cls, '<init>', '(IIII)V') }, GETFIELD, { c: ['field', RECT, f, 'I'] }, IRETURN],
-      }));
-    }
-    const pair = defineBoth(methods, modeName('CRect'));
-    const nrect = nJvm.loader.loadBoot(RECT)!.methods.get('<init>(IIII)V')!;
-    expect(U32[(methodRecordAt(nrect.id) + METHOD_C_CALL) >>> 2]).toBe(C_CALL_RECTANGLE_INIT);
-    const r = rng(0x5ec7);
-    const quads: number[][] = [
-      [0, 0, 0, 0], [1, 2, 3, 4], [INT_MIN, INT_MAX, -1, 0], [INT_MAX, INT_MIN, INT_MAX, INT_MIN], [-5, -6, -7, -8],
-      ...EDGES.map((e) => [e, -e | 0, e ^ 0x55, ~e]),
-      ...Array.from({ length: 24 }, () => [randomInt(r), randomInt(r), randomInt(r), randomInt(r)]),
-    ];
-    const before = cCallCounts().get('rectangle_init')!;
-    for (const prefix of ['r', 's']) {
-      FIELDS.forEach((_f, k) => {
-        const outs = sameInBothModes(pair, `${prefix}${k}`, '(IIII)I', quads, k === 0 ? SLICES : [3]);
-        expect(outs.map((o) => (o.kind === "value" ? o.value : JSON.stringify(o))), `${prefix}${k}`).toEqual(quads.map((q) => q[k]));
-      });
-      expect(callsIn(pair, `${prefix}0`, '(IIII)I', [INT_MIN, 1, 2, INT_MAX]), prefix).toBe(false);
-      expect(callsIn(pair, `${prefix}3`, '(IIII)I', [7, 8, 9, -10]), prefix).toBe(false);
-    }
-    const after = cCallCounts().get('rectangle_init')!;
-    expect(after.done - before.done).toBeGreaterThan(0);
-    expect(after.left - before.left).toBe(0);
-  }));
+    it('sets each of the four fields as TypeScript does, on edge and seeded values, for a Rectangle and through a subclass\'s super(), finished in C with no exit', () => withVerify('library', () => {
+      const RECT = 'java/awt/Rectangle';
+      const INIT = m(RECT, '<init>', '(IIII)V');
+      const sub = defineBoth([
+        { name: '<init>', desc: '(IIII)V', access: 0x0001, maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: INIT }, RETURN] },
+      ], modeName('CSubRect'), [], RECT, { instanceFields: [['z', 'I']] });
+      const FIELDS = ['x', 'y', 'width', 'height'] as const;
+      const methods: AsmMethod[] = [];
+      for (const [prefix, cls] of [['r', RECT], ['s', sub.nat.name]] as const) {
+        FIELDS.forEach((f, k) => methods.push({
+          name: `${prefix}${k}`, desc: '(IIII)I', maxLocals: 4, maxStack: 6,
+          code: [NEW, { c: ['class', cls] }, DUP, ILOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, INVOKESPECIAL, { c: m(cls, '<init>', '(IIII)V') }, GETFIELD, { c: ['field', RECT, f, 'I'] }, IRETURN],
+        }));
+      }
+      const pair = defineBoth(methods, modeName('CRect'));
+      const nrect = nJvm.loader.loadBoot(RECT)!.methods.get('<init>(IIII)V')!;
+      expect(U32[(methodRecordAt(nrect.id) + METHOD_C_CALL) >>> 2]).toBe(C_CALL_RECTANGLE_INIT);
+      const r = rng(0x5ec7);
+      const quads: number[][] = [
+        [0, 0, 0, 0], [1, 2, 3, 4], [INT_MIN, INT_MAX, -1, 0], [INT_MAX, INT_MIN, INT_MAX, INT_MIN], [-5, -6, -7, -8],
+        ...EDGES.map((e) => [e, -e | 0, e ^ 0x55, ~e]),
+        ...Array.from({ length: 24 }, () => [randomInt(r), randomInt(r), randomInt(r), randomInt(r)]),
+      ];
+      const before = cCallCounts().get('rectangle_init')!;
+      for (const prefix of ['r', 's']) {
+        FIELDS.forEach((_f, k) => {
+          const outs = sameInBothModes(pair, `${prefix}${k}`, '(IIII)I', quads, k === 0 ? SLICES : [3]);
+          expect(outs.map((o) => (o.kind === 'value' ? o.value : JSON.stringify(o))), `${prefix}${k}`).toEqual(quads.map((q) => q[k]));
+        });
+        expect(callsIn(pair, `${prefix}0`, '(IIII)I', [INT_MIN, 1, 2, INT_MAX]), prefix).toBe(false);
+        expect(callsIn(pair, `${prefix}3`, '(IIII)I', [7, 8, 9, -10]), prefix).toBe(false);
+      }
+      const after = cCallCounts().get('rectangle_init')!;
+      expect(after.done - before.done).toBeGreaterThan(0);
+      expect(after.left - before.left).toBe(0);
+    }));
   });
 
   it('a call that touches n elements takes n / 8 instructions more, and a slice of any size still ends', () => {

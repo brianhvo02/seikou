@@ -32,7 +32,7 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
   THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
@@ -42,7 +42,7 @@ import { jvmInMode } from '../helpers/bdj-modes';
 import { apartFromJarSlot, nativeFixedData, readNativeModule } from '../helpers/bdj-native';
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
 import { cCallCounts } from '@seikou/bdj/jvm/native/kernels';
-import { methodRecordAt } from '@seikou/bdj/jvm/native/tables';
+import { methodRecordAt, tablesFor } from '@seikou/bdj/jvm/native/tables';
 
 const file = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const RT = file('../../packages/bdj-classlib/rt-bdj.jar');
@@ -413,6 +413,25 @@ describe('new Rectangle(x, y, width, height), finished in C through its paramete
     return ['x', 'y', 'width', 'height'].map((n) => U32[(o + OBJECT_HEADER_BYTES + 8 * cls.findField(n, 'I')!.slot) >>> 2]! | 0);
   };
   const rec = (): number => methodRecordAt(init.id);
+
+  it('gives the class library\'s constructor its number and a table of its fields\' offsets and its class, kept across collections', () => {
+    const cls = jvm.loader.loadBoot(RECT)!;
+    expect(init.intrinsic).toBeDefined();
+    const off = (n: string): number => OBJECT_HEADER_BYTES + 8 * cls.findField(n, 'I')!.slot;
+    const want = [C_CALL_RECTANGLE_INIT, off('x'), off('y'), off('width'), off('height'), cls.classId];
+    const tableWords = (at: number): number[] => Array.from({ length: C_PARAMS_RECTANGLE_INIT_WORDS }, (_, k) => U32[(at >>> 2) + k]!);
+    expect(U32[(rec() + METHOD_C_CALL) >>> 2]).toBe(C_CALL_RECTANGLE_INIT);
+    const table = U32[(rec() + METHOD_C_PARAMS) >>> 2]!;
+    expect(table).not.toBe(0);
+    expect(tableWords(table)).toEqual(want);
+    const t = tablesFor(jvm)!;
+    expect(t.cParams.get(C_CALL_RECTANGLE_INIT)).toBe(table);
+    expect(t.waitingCCalls.has(init.id)).toBe(false);
+    // no other method of the class names a table
+    for (const o of cls.methods.values()) if (o !== init) expect(U32[(methodRecordAt(o.id) + METHOD_C_PARAMS) >>> 2], o.nativeKey).toBe(0);
+    jvm.collect();
+    expect(tableWords(U32[(rec() + METHOD_C_PARAMS) >>> 2]!)).toEqual(want);
+  });
 
   it('finishes a live Rectangle in C, its four fields set', async () => {
     expect(U32[(rec() + METHOD_C_CALL) >>> 2]).toBe(C_CALL_RECTANGLE_INIT);

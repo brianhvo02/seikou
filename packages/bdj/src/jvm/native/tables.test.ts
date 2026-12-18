@@ -128,6 +128,7 @@ import {
   METHOD_VTABLE_INDEX,
   QUICK_WRONG_RETURN,
   TABLE_CHUNK_RECORDS,
+  TABLE_PAYLOAD,
   TABLE_UNRESOLVED,
 } from './layout';
 import { checkMethodCode } from './code-check';
@@ -147,9 +148,8 @@ import {
   tableMemory,
   tablesFor,
 } from './tables';
-import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../../../../../tests/helpers/jvm-asm';
+import { VirtualClock, assembleClass, keepAlive, type AsmMethod, type Const } from '../../../../../tests/helpers/jvm-asm';
 import { DECLINE } from '../natives/intrinsics/common';
-import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
 import { readNativeModule } from '../../../../../tests/helpers/bdj-native';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
@@ -1096,10 +1096,12 @@ describe('parameter tables of C calls, per Jvm', () => {
     return jvm;
   }
 
-  /** A stand-in java/awt/Rectangle whose instance fields are `fields` in that order, with the constructor the call stands for. */
+  /**
+   * A stand-in java/awt/Rectangle whose instance fields are `fields` in that order, with the constructor the call stands
+   * for as its one method (so that the class takes one method id).
+   */
   function rectangleBytes(fields: readonly string[]): Uint8Array {
     return assembleClass(RECT, [
-      init('java/lang/Object'),
       { name: '<init>', desc: '(IIII)V', access: PUBLIC, maxLocals: 5, code: [ALOAD_0, INVOKESPECIAL, { c: ['method', 'java/lang/Object', '<init>', '()V'] }, RETURN] },
     ], [], 'java/lang/Object', { instanceFields: fields.map((f) => [f, 'I'] as [string, string]) });
   }
@@ -1120,34 +1122,6 @@ describe('parameter tables of C calls, per Jvm', () => {
     }
     return out;
   }
-
-  it('gives the class library\'s Rectangle(int, int, int, int) its number and a table of its fields\' offsets and its class', () => {
-    const clock = new VirtualClock();
-    const jvm = new Jvm({
-      bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {},
-      native, typescriptThreads: true, extraIntrinsics: registerClassLibraryIntrinsics,
-    });
-    try {
-      const rect = jvm.loader.loadBoot(RECT)!;
-      const m = rect.methods.get('<init>(IIII)V')!;
-      expect(m.intrinsic).toBeDefined();
-      const r = methodRecordAt(m.id);
-      expect(word(r + METHOD_C_CALL)).toBe(C_CALL_RECTANGLE_INIT);
-      const table = word(r + METHOD_C_PARAMS);
-      expect(table).not.toBe(0);
-      expect(words(table, C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(wantWords(rect));
-      expect(tablesFor(jvm)!.cParams.get(C_CALL_RECTANGLE_INIT)).toBe(table);
-      expect(tablesFor(jvm)!.waitingCCalls.has(m.id)).toBe(false);
-      // no other method of the class names a table
-      for (const o of rect.methods.values()) if (o !== m) expect(word(methodRecordAt(o.id) + METHOD_C_PARAMS), o.nativeKey).toBe(0);
-      // kept across collections: still a table of the same words
-      collectNow();
-      expect(words(word(r + METHOD_C_PARAMS), C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(wantWords(rect));
-      checkRecords(jvm, native);
-    } finally {
-      jvm.dispose();
-    }
-  });
 
   it('keeps the number 0 while the table cannot be written, and gives it at the next class linked', () => {
     const jvm = standInJvm();
@@ -1186,42 +1160,66 @@ describe('parameter tables of C calls, per Jvm', () => {
     }
   });
 
-  it('never names one Jvm\'s table, or its class ids, in another\'s records: a class id reused after a dispose gets the new layout', () => {
+  it('never names one Jvm\'s table, or its class ids, in another\'s records: a Rectangle on the first one\'s class and method ids gets the new layout', () => {
     // a Jvm open throughout keeps the directories, so that the first Jvm's records stay there, dead
     const keeper = newJvm(native);
     const first = standInJvm();
+    const object1 = first.loader.loadBoot('java/lang/Object')!;
     const rect1 = first.loader.defineLibraryClass(RECT, rectangleBytes(['x', 'y', 'width', 'height']));
+    // Freed class ids and method ids are given out again last freed first, a class's method ids in their order. A
+    // disposed Jvm frees them in the order its classes were linked, so the second Jvm, which links Object first, takes
+    // the ids of the first Jvm's last class. A pad linked after Rectangle with Object's one class id and as many methods
+    // as Object leaves Rectangle's ids in the middle, where the second Jvm's Rectangle takes them back: its class id,
+    // and its one method id (the stand-in has one method).
+    const pad = first.loader.defineLibraryClass('t/Pad', assembleClass('t/Pad', Array.from({ length: object1.methods.size }, (_, k) => (
+      { name: `p${k}`, desc: '()V', access: PUBLIC | STATIC, maxLocals: 0, code: [RETURN] }
+    )), [], 'java/lang/Object'));
+    expect(pad.methods.size).toBe(object1.methods.size);
+    expect(rect1.methods.size).toBe(1);
     const m1 = rect1.methods.get('<init>(IIII)V')!;
-    const id1 = m1.id;
-    const table1 = word(methodRecordAt(id1) + METHOD_C_PARAMS);
+    const table1 = word(methodRecordAt(m1.id) + METHOD_C_PARAMS);
     const want1 = wantWords(rect1);
     expect(words(table1, C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(want1);
+    // the first table kept (by the Jvm open throughout) across the collection below, so that the second table is
+    // written elsewhere and an old address left in a record would still read as the first layout
+    const held = keepAlive(keeper);
+    held.keep(table1 - TABLE_PAYLOAD);
     const t1 = tablesFor(first)!;
     first.dispose();
     expect(t1.cParams.size).toBe(0);
     expect(t1.waitingCCalls.size).toBe(0);
     // the dead record names nothing
-    expect(word(methodRecordAt(id1) + METHOD_C_PARAMS)).toBe(0);
-    expect(word(methodRecordAt(id1) + METHOD_C_CALL)).toBe(0);
-    // the class ids and method ids are free again
+    expect(word(methodRecordAt(m1.id) + METHOD_C_PARAMS)).toBe(0);
+    expect(word(methodRecordAt(m1.id) + METHOD_C_CALL)).toBe(0);
+    // the class ids are free again once a collection finds none of the first Jvm's objects; the table is freed with them
     collectNow();
     const second = standInJvm();
     try {
+      second.loader.loadBoot('java/lang/Object');
       // the fields in another order, behind two more: another layout
       const rect2 = second.loader.defineLibraryClass(RECT, rectangleBytes(['pad', 'height', 'other', 'width', 'y', 'x']));
       const m2 = rect2.methods.get('<init>(IIII)V')!;
+      // the same ids as the first Jvm's Rectangle
+      expect(rect2.classId).toBe(rect1.classId);
+      expect(m2.id).toBe(m1.id);
       const table2 = word(methodRecordAt(m2.id) + METHOD_C_PARAMS);
       const want2 = wantWords(rect2);
+      expect(want2[5]).toBe(want1[5]);
       expect(want2.slice(1, 5)).not.toEqual(want1.slice(1, 5));
       expect(word(methodRecordAt(m2.id) + METHOD_C_CALL)).toBe(C_CALL_RECTANGLE_INIT);
       expect(words(table2, C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(want2);
-      // every live record that names a table names the second Jvm's, with its layout; the first table's address is
-      // named by none of them unless the second Jvm's table took its place
+      // the one live record that names a table is the second Jvm's, with its layout; the first table, still the first
+      // layout, is named by no live record
+      expect(table2).not.toBe(table1);
+      expect(words(table1, C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(want1);
       const live = liveTables();
       expect(live.map((l) => l.id)).toEqual([m2.id]);
-      for (const l of live) expect(l.words).toEqual(want2);
-      if (table2 !== table1) expect(live.some((l) => l.at === table1)).toBe(false);
+      expect(live[0]!.words).toEqual(want2);
+      expect(live[0]!.at).toBe(table2);
+      expect(live.some((l) => l.at === table1)).toBe(false);
+      expect(tablesFor(second)!.cParams.get(C_CALL_RECTANGLE_INIT)).toBe(table2);
     } finally {
+      held.release();
       second.dispose();
       keeper.dispose();
     }

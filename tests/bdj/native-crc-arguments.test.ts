@@ -14,7 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Jvm, JvmOptions } from '@seikou/bdj/jvm/jvm';
+import type { Jvm } from '@seikou/bdj/jvm/jvm';
 import { bytes } from '@seikou/bdj/jvm/object';
 import { HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_RESULT, HEAP_TOP, OBJECT_HEADER_BYTES } from '@seikou/bdj/jvm/native/layout';
 import { U32, allocate } from '@seikou/bdj/jvm/store';

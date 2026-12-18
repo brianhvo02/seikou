@@ -28,9 +28,9 @@
  * Memory. Every table (the two directories, their chunks of records, and each record's variable parts: display,
  * vtable, interface table, each interface's method table, code, exception table, ret targets, C call parameters) is
  * an object of one internal class, the heap's table class: an int[]-like object of 32-bit words whose elements the
- * collector does not trace. Tables point to each other by payload address (the object's start plus TABLE_PAYLOAD). One root source for the heap keeps
- * them: the directories, their chunks, and the tables every live record points to, with each live class's statics
- * object. A table is allocated like a class's statics object (store.ts allocateStatics): from the heap, else from its
+ * collector does not trace. Tables point to each other by payload address (the object's start plus TABLE_PAYLOAD).
+ * One root source for the heap keeps them: the directories, their chunks, and the tables every live record points to,
+ * with each live class's statics object. A table is allocated like a class's statics object (store.ts allocateStatics): from the heap, else from its
  * reserve, never by running a collection, so class linking can write tables wherever it happens (inside a native or
  * the interpreter's resolution); with not even the reserve left, NoRoomForTables, which the loader turns into
  * OutOfMemoryError. `codeFor` follows the same rule, and may be called wherever linking may.
@@ -38,8 +38,8 @@
  * C calls. A method the C loop finishes itself in its easy cases (METHOD_C_CALL, C_CALLS below) may read the fields
  * and ids of other classes from a parameter table (METHOD_C_PARAMS): a table of the method's own JVM, written once the
  * classes it names are linked (CCall.params), shared by that JVM's methods of the same call and by no other JVM's. A
- * class id is reused once a JVM is disposed, so a table never outlives its JVM: closing the tables forgets them, and the
- * dead records no longer keep them. Until a method's table is written its number is 0 and it waits in its JVM
+ * class id is reused once a JVM is disposed, so a table never outlives its JVM: closing the tables forgets them, and
+ * the dead records no longer keep them. Until a method's table is written its number is 0 and it waits in its JVM
  * (JvmTables.waitingCCalls), tried again whenever a class of the class loader's own is linked or initialised.
  *
  * Views. The block's views (U32, I32) are read afresh after every allocation: an allocation may grow the block and
@@ -747,8 +747,25 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */
 const NEEDED = new Set([...C_CALLS.values()].flatMap((c) => c.needs ?? []));
-/** Each call by its number (the calls sharing a number share their needs and parameters). */
-const CALL_BY_NUMBER: ReadonlyMap<number, CCall> = new Map([...C_CALLS.values()].map((c) => [c.n, c]));
+/**
+ * Each call by its number. The calls sharing a number must share their needs and their parameters, since a method
+ * waits, and its table is written, by number: two that differ throw here, when the module loads.
+ */
+const CALL_BY_NUMBER: ReadonlyMap<number, CCall> = byNumber(C_CALLS);
+
+/** `calls` by number; throws when two of one number differ in their needs or their parameters. */
+function byNumber(calls: ReadonlyMap<string, CCall>): ReadonlyMap<number, CCall> {
+  const out = new Map<number, CCall>();
+  for (const [key, c] of calls) {
+    const o = out.get(c.n);
+    if (o === undefined) {
+      out.set(c.n, c);
+    } else if (o.params !== c.params || (o.needs ?? []).join() !== (c.needs ?? []).join()) {
+      throw new Error(`C call ${c.n}: ${key} differs from another call of its number in its needs or its parameters`);
+    }
+  }
+  return out;
+}
 
 /**
  * A method's METHOD_C_CALL: its C call's number when its class is the class loader's own (no other loader's class of
