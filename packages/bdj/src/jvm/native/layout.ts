@@ -1401,10 +1401,11 @@ export const C_CALL_NORMALIZE = 30;
 /**
  * java/lang/Integer.parseInt(Ljava/lang/String;I)I (the intrinsic): given only once java/lang/Character,
  * java/lang/CharacterData and java/lang/CharacterDataLatin1 of the method's virtual machine are initialised (as
- * TypeScript's intrinsic requires; until then METHOD_C_CALL is 0). The radix 10 and the string a CLASS_IS_STRING
- * instance whose value is a char[] of an optional '-' and then 1 to 9 chars, each '0' to '9': its value, negated after
- * the '-'. The chars in work. Anything else (null, another radix, '+', no digits, ten digits or more, any other char, a
- * non-ASCII digit) is TypeScript's.
+ * TypeScript's intrinsic requires; until then METHOD_C_CALL is 0). A radix of 2 to 36 and the string a CLASS_IS_STRING
+ * instance whose value is a char[] of an optional '-' or '+' and then one or more chars, each an ASCII digit of the
+ * radix ('0' to '9', 'a' to 'z' or 'A' to 'Z' as 10 to 35), whose value is at most 2147483647 (2147483648 after the
+ * '-'): its value, negated after the '-'. The chars in work. Anything else (null, a radix outside 2 to 36, an empty
+ * string, a lone sign, any other char, a non-ASCII digit, a value past those bounds) is TypeScript's.
  */
 export const C_CALL_PARSE_INT = 31;
 

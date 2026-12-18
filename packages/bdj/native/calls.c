@@ -1,8 +1,8 @@
 /*
  * Original code for Seikou: the loop's small C calls of the class library's routines. These allocate nothing:
  * HashMap.tableSizeFor, the jar manifest's ASCIICaseInsensitiveComparator.lowerCaseHashCode and
- * Attributes.Name.isValid, UnixFileSystem.normalize of a path it returns as it is, Integer.parseInt of a short decimal
- * number, BigInteger's mulAdd, addOne and destructiveMulAdd, ByteArrayAccess.b2iBig, and one block of SHA-1
+ * Attributes.Name.isValid, UnixFileSystem.normalize of a path it returns as it is, Integer.parseInt of a number that
+ * fits an int in any radix, BigInteger's mulAdd, addOne and destructiveMulAdd, ByteArrayAccess.b2iBig, and one block of SHA-1
  * (SHA.implCompress0); and the reads of fields, streams and lists: ArrayList.get, DirectColorModel.getRGB(int),
  * DataInputStream.readInt and readUnsignedShort over a ByteArrayInputStream, Manifest.FastInputStream.readLine within
  * its buffer and BDRootWindow.isBackBufferClear. The last four allocate one object each: String(byte[], int, int,
@@ -108,19 +108,40 @@ int bdj_call_normalize(uint32_t args, uint32_t first, uint32_t top, uint32_t *wo
   return c_done(args, path);
 }
 
+/* The value of an ASCII digit or letter ('0' to '9' 0 to 9, 'a' to 'z' and 'A' to 'Z' 10 to 35); 36 for any other char. */
+static inline uint32_t ascii_digit_value(uint32_t c) {
+  if (c - '0' <= 9u) return c - '0';
+  if (c - 'a' <= 'z' - 'a') return c - 'a' + 10u;
+  if (c - 'A' <= 'Z' - 'A') return c - 'A' + 10u;
+  return 36u;
+}
+
 int bdj_call_parse_int(uint32_t args, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t radix = C_ARG(1);
   uint32_t at, n;
-  if (C_ARG(1) != 10u || !call_string_chars(first, top, C_ARG(0), &at, &n) || n == 0) return BDJ_C_LEAVE;
-  uint32_t i = bdj_u16(at) == '-' ? 1u : 0u;
-  if (n - i < 1u || n - i > 9u) return BDJ_C_LEAVE;
-  uint32_t value = 0;
-  for (uint32_t k = i; k < n; k++) {
-    uint32_t d = bdj_u16(at + 2u * k) - '0';
-    if (d > 9u) return BDJ_C_LEAVE;
-    value = value * 10u + d;
+  /* radix 2 to 36 (a negative one wraps past 34) */
+  if (radix - 2u > 34u || !call_string_chars(first, top, C_ARG(0), &at, &n) || n == 0) return BDJ_C_LEAVE;
+  uint32_t i = 0;
+  int negative = 0;
+  uint32_t c0 = bdj_u16(at);
+  if (c0 < '0') {
+    if (c0 == '-') negative = 1;
+    else if (c0 != '+') return BDJ_C_LEAVE;
+    /* a lone sign */
+    if (n == 1) return BDJ_C_LEAVE;
+    i = 1;
   }
+  uint64_t value = 0;
+  for (; i < n; i++) {
+    uint32_t d = ascii_digit_value(bdj_u16(at + 2u * i));
+    if (d >= radix) return BDJ_C_LEAVE;
+    value = value * radix + d;
+    /* past the magnitude of Integer.MIN_VALUE: an overflow whatever the sign */
+    if (value > 0x80000000u) return BDJ_C_LEAVE;
+  }
+  if (!negative && value > 0x7fffffffu) return BDJ_C_LEAVE;
   *work = n;
-  return c_done(args, i != 0 ? 0u - value : value);
+  return c_done(args, negative ? 0u - (uint32_t)value : (uint32_t)value);
 }
 
 int bdj_call_big_mul_add(uint32_t args, uint32_t *work) {

@@ -4983,6 +4983,19 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       const out: [number[], number][] = [];
       for (const t of ['0', '-0', '-', '', '+1', '2147483647', '-2147483648', '999999999', '-999999999', '1000000000', '000000001', '0000000001', '7', '-7', '12a', 'a12', '1 ', ' 1', '--1', '-+1', '1-']) out.push([s(t), 10]);
       out.push([[0xff11], 10], [[0x0661, 0x0662], 10], [s('ff'), 16], [s('10'), 16], [s('10'), 2], [s('10'), 36], [s('10'), 1], [s('10'), 37], [s('10'), 0], [s('-10'), 8]);
+      // every radix the twin serves, at its edges: both letter cases, the int's limits, overflows, signs, leading zeros
+      for (const t of ['ff', 'FF', 'fF', '7fffffff', '-7fffffff', '-80000000', '80000000', '-80000001', '+80000000', 'ffffffff', '100000000', '+1', '-1', '+', '-', '', '0000000000ff', '00000000000000000000007fffffff', 'g', 'G', '1g', 'z', '-0', '+0', 'ff ', '1_0', '0x10'])
+        out.push([s(t), 16]);
+      for (const t of ['2147483647', '-2147483648', '2147483648', '-2147483649', '+2147483647', '+2147483648', '0000000000000002147483647', '4294967296', '99999999999', '+1', '+-1'])
+        out.push([s(t), 10]);
+      for (const t of ['1111111111111111111111111111111', '-10000000000000000000000000000000', '10000000000000000000000000000000', '+1', '2', '-', '0000000000000000000000000000000000001'])
+        out.push([s(t), 2]);
+      for (const t of ['17777777777', '-20000000000', '20000000000', '+1', '8', '777'])
+        out.push([s(t), 8]);
+      for (const t of ['zik0zj', 'ZIK0ZJ', '-zik0zk', 'zik0zk', '-zik0zl', '+1', 'z', 'Z', 'zz', '{', '@', '[', '`', '/', ':'])
+        out.push([s(t), 36]);
+      for (const radix of [1, 37, -10, 3, 11, 35]) out.push([s('+1'), radix], [s('10'), radix]);
+      out.push([s('a'), 10], [s('A'), 11], [s('b'), 11], [s('y'), 35], [s('Z'), 35], [s('-'), 36], [s(''), 36], [[0x2d, 0xff11], 16], [[0x2b, 0x0661], 10]);
       for (let k = 0; k < 40; k++) {
         const digits = Array.from({ length: 1 + (r() % 10) }, () => 0x30 + (r() % 10));
         out.push([r() % 3 === 0 ? [0x2d, ...digits] : digits, 10]);
@@ -5018,7 +5031,7 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
         ] as Code,
       })),
       { name: 'nzNull', desc: '()I', maxLocals: 0, maxStack: 2, code: [GETSTATIC, { c: ['field', 'java/io/File', 'fs', 'Ljava/io/FileSystem;'] }, ACONST_NULL, INVOKEVIRTUAL, { c: NORMALIZE }, POP, ICONST_0_, IRETURN] },
-      ...NUMBERS.map(([codes, radix], k) => ({ name: `pi${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(codes), BIPUSH, radix, INVOKESTATIC, { c: PARSE_INT }, IRETURN] as Code })),
+      ...NUMBERS.map(([codes, radix], k) => ({ name: `pi${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(codes), BIPUSH, radix & 0xff, INVOKESTATIC, { c: PARSE_INT }, IRETURN] as Code })),
       { name: 'piNull', desc: '()I', maxLocals: 0, maxStack: 2, code: [ACONST_NULL, BIPUSH, 10, INVOKESTATIC, { c: PARSE_INT }, IRETURN] },
       // ma(outLen, outMul, outAdd, inLen, inMul, inAdd, offset, len, k): out's words folded, times 31, plus the carry
       { name: 'ma', desc: '(IIIIIIIII)I', maxLocals: 15, maxStack: 8, code: [
@@ -5148,15 +5161,34 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       expect(delta(before, counted('normalize'))[0]).toBeGreaterThan(0);
     }));
 
-    it('Integer.parseInt: one to nine decimal digits after an optional \'-\' finished in C; the rest (\'+\', ten digits, other radixes, other chars, null) left, values and exceptions equal', () => withVerify('library', () => {
+    /**
+     * What TypeScript's parseInt intrinsic serves, written out on its own: radix 2 to 36, an optional '-' or '+' then
+     * one or more ASCII digits of the radix, a value from Integer.MIN_VALUE to MAX_VALUE; null for what it declines.
+     */
+    const twinParseInt = (codes: readonly number[], radix: number): number | null => {
+      if (radix < 2 || radix > 36 || codes.length === 0) return null;
+      const sign = codes[0] === 0x2d ? -1 : codes[0] === 0x2b ? 1 : 0;
+      const digits = sign === 0 ? codes : codes.slice(1);
+      if (digits.length === 0) return null;
+      let value = 0n;
+      for (const c of digits) {
+        const d = c >= 0x30 && c <= 0x39 ? c - 0x30 : c >= 0x61 && c <= 0x7a ? c - 0x57 : c >= 0x41 && c <= 0x5a ? c - 0x37 : 99;
+        if (d >= radix) return null;
+        value = value * BigInt(radix) + BigInt(d);
+      }
+      const v = sign === -1 ? -value : value;
+      return v < -2147483648n || v > 2147483647n ? null : Number(v);
+    };
+
+    it('Integer.parseInt: every radix 2 to 36 with an optional sign, both letter cases and the int\'s limits finished in C; empty strings, lone signs, other chars, overflows, other radixes and null left, values and exceptions equal', () => withVerify('library', () => {
       const before = counted('parse_int');
       NUMBERS.forEach(([codes, radix], k) => {
         const text = String.fromCharCode(...codes);
         const out = sameInBothModes(callers(), `pi${k}`, '()I', [[]], k % 6 === 0 ? [1, 7] : [])[0]!;
-        const digits = text.startsWith('-') ? text.slice(1) : text;
-        const easy = radix === 10 && /^[0-9]{1,9}$/.test(digits);
-        if (easy) expect(out, text).toEqual({ kind: 'value', value: Number.parseInt(text, 10) | 0 });
-        expect(callsIn(callers(), `pi${k}`, '()I', []), `${text} (radix ${radix})`).toBe(!easy);
+        const served = twinParseInt(codes, radix);
+        if (served !== null) expect(out, `${text} (radix ${radix})`).toEqual({ kind: 'value', value: served });
+        else if (radix >= 2 && radix <= 36 && codes.every((c) => c < 128)) expect(out, `${text} (radix ${radix})`).toMatchObject({ kind: 'throw', cls: 'java/lang/NumberFormatException' });
+        expect(callsIn(callers(), `pi${k}`, '()I', []), `${text} (radix ${radix})`).toBe(served === null);
       });
       expect(sameInBothModes(callers(), 'piNull', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NumberFormatException' });
       expect(callsIn(callers(), 'piNull', '()I', [])).toBe(true);

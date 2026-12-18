@@ -4100,7 +4100,7 @@ typedef struct {
 } s_small;
 
 /* Stand-ins in check_small_c_calls' runs for what it allocates, resolved when a run starts. */
-enum { U_S = 0xf2000001u, U_CHARS, U_INTS, U_BYTES, U_FLOATS, U_SHA, U_SUB, U_STATE, U_W, U_PLAIN, U_TAIL, U_TOP_8, U_LOW, U_TABLE, U_OTHER_TABLE, U_S_MID, U_NUM, U_DIGITS };
+enum { U_S = 0xf2000001u, U_CHARS, U_INTS, U_BYTES, U_FLOATS, U_SHA, U_SUB, U_STATE, U_W, U_PLAIN, U_TAIL, U_TOP_8, U_LOW, U_TABLE, U_OTHER_TABLE, U_S_MID, U_NUM, U_DIGITS, U_LONG, U_LONG_DIGITS };
 
 /*
  * The C calls of the class library's small routines (calls.c), each through a caller laid out by hand whose five
@@ -4110,7 +4110,8 @@ enum { U_S = 0xf2000001u, U_CHARS, U_INTS, U_BYTES, U_FLOATS, U_SHA, U_SUB, U_ST
  * any C call.) With good arguments each finishes with its answer; with forged ones
  * each is left to TypeScript (EXIT_CALL at the callee, the objects and the top as they were): a String that is null, a
  * char[], no live object, past the top, misaligned or below the objects, whose fields lie past the top, whose value is
- * no char[] or has a forged length; a path with a doubled or a trailing '/'; another radix, a char that is no digit;
+ * no char[] or has a forged length; a path with a doubled or a trailing '/'; a radix outside 2 to 36, a char that is no
+ * digit of the radix, a lone sign, a value past the int's (radixes 8, 10, 16 and 36 and both letter cases finish);
  * arrays of the wrong kind (a byte[] or a float[] for an int[], an int[] for a byte[]), with a forged length, past the
  * top; indexes and lengths outside the arrays; an empty array for destructiveMulAdd; a length not of whole words; a
  * SHA receiver of a subclass or another class, a state or W too short or of the wrong kind, a field offset in the
@@ -4169,9 +4170,34 @@ __attribute__((noinline)) static void check_small_c_calls(uint32_t first) {
     {4, {U_NUM, 10}, U_DIGITS, BDJ_OBJECT_LENGTH, 1, 0, FINISHED, 1},
     {4, {U_NUM, 10}, U_DIGITS, BDJ_OBJECT_LENGTH, 0, 0, LEFT, 0},
     {4, {U_NUM, 10}, U_DIGITS, 20, 0x00330061u, 0, LEFT, 0},
-    {4, {U_NUM, 10}, U_DIGITS, 16, 0x0031002bu, 0, LEFT, 0},
-    {4, {U_NUM, 16}, 0, 0, 0, 0, LEFT, 0},
+    {4, {U_NUM, 10}, U_DIGITS, 16, 0x0031002bu, 0, FINISHED, 1345},
+    {4, {U_NUM, 16}, 0, 0, 0, 0, FINISHED, 0x12345},
+    {4, {U_NUM, 8}, 0, 0, 0, 0, FINISHED, 012345},
+    {4, {U_NUM, 36}, 0, 0, 0, 0, FINISHED, 1776965},
+    {4, {U_NUM, 2}, 0, 0, 0, 0, LEFT, 0},
+    {4, {U_NUM, 16}, U_DIGITS, 16, 0x00460066u, 0, FINISHED, 0xff345},
+    {4, {U_NUM, 16}, U_DIGITS, 20, 0x00470033u, 0, LEFT, 0},
+    {4, {U_NUM, 36}, U_DIGITS, 20, 0x00470033u, 0, FINISHED, 1777397},
+    {4, {U_NUM, 16}, U_DIGITS, 16, 0x0031007bu, 0, LEFT, 0},
+    {4, {U_NUM, 36}, U_DIGITS, 16, 0x00310040u, 0, LEFT, 0},
     {4, {U_NUM, 0}, 0, 0, 0, 0, LEFT, 0},
+    {4, {U_NUM, 1}, 0, 0, 0, 0, LEFT, 0},
+    {4, {U_NUM, 37}, 0, 0, 0, 0, LEFT, 0},
+    {4, {U_NUM, 0xfffffff6u}, 0, 0, 0, 0, LEFT, 0},
+    {4, {U_S, 36}, 0, 0, 0, 0, FINISHED, 29234652},
+    /* long's value is "-080000000" */
+    {4, {U_LONG, 16}, 0, 0, 0, 0, FINISHED, 0x80000000u},
+    {4, {U_LONG, 10}, 0, 0, 0, 0, FINISHED, 0xfb3b4c00u},
+    {4, {U_LONG, 36}, 0, 0, 0, 0, LEFT, 0},
+    {4, {U_LONG, 16}, U_LONG_DIGITS, 16, 0x00300030u, 0, LEFT, 0},
+    {4, {U_LONG, 16}, U_LONG_DIGITS, 16, 0x0030002bu, 0, LEFT, 0},
+    {4, {U_LONG, 10}, U_LONG_DIGITS, 16, 0x0030002bu, 0, FINISHED, 80000000},
+    {4, {U_LONG, 16}, U_LONG_DIGITS, 20, 0x00660037u, 0, FINISHED, 0x81000000u},
+    {4, {U_LONG, 16}, U_LONG_DIGITS, 32, 0x00310030u, 0, LEFT, 0},
+    {4, {U_LONG, 16}, U_LONG_DIGITS, 16, 0x002f002du, 0, LEFT, 0},
+    {4, {U_LONG, 16}, U_LONG_DIGITS, BDJ_OBJECT_LENGTH, 2, 0, FINISHED, 0},
+    {4, {U_LONG, 16}, U_LONG_DIGITS, BDJ_OBJECT_LENGTH, 1, 0, LEFT, 0},
+    {4, {U_LONG, 16}, U_LONG_DIGITS, BDJ_OBJECT_LENGTH, 0, 0, LEFT, 0},
     {4, {U_S, 10}, U_CHARS, 16, D12, 0, LEFT, 0},
     {4, {U_S, 10}, 0, 0, 0, 0, LEFT, 0},
     {4, {U_S, 16}, 0, 0, 0, 0, LEFT, 0},
@@ -4309,7 +4335,8 @@ __attribute__((noinline)) static void check_small_c_calls(uint32_t first) {
   uint32_t table = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W), other_table = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W);
   uint32_t s = bdj_alloc(32), chars = bdj_alloc(32), ints = bdj_alloc(32), bytes = bdj_alloc(24), floats = bdj_alloc(32);
   uint32_t sha = bdj_alloc(32), sub = bdj_alloc(40), state = bdj_alloc(40), w = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 320);
-  uint32_t num = bdj_alloc(32), digits = bdj_alloc(32), plain = bdj_alloc(16), tail = bdj_alloc(16);
+  uint32_t num = bdj_alloc(32), digits = bdj_alloc(32), long_num = bdj_alloc(32), long_digits = bdj_alloc(40);
+  uint32_t plain = bdj_alloc(16), tail = bdj_alloc(16);
   const uint32_t table_words[BDJ_C_PARAMS_SHA_COMPRESS_WORDS] = {BDJ_C_CALL_SHA_COMPRESS, SHA_ID, 16, 24};
   for (uint32_t i = 0; i < W; i++) {
     set_word(table + BDJ_TABLE_PAYLOAD + 4 * i, table_words[i]);
@@ -4357,11 +4384,17 @@ __attribute__((noinline)) static void check_small_c_calls(uint32_t first) {
   set_word(digits + BDJ_OBJECT_HEADER_BYTES, D12);
   set_word(digits + BDJ_OBJECT_HEADER_BYTES + 4, D34);
   set_word(digits + BDJ_OBJECT_HEADER_BYTES + 8, '5');
+  set_word(long_num + BDJ_OBJECT_CLASS, STRING_ID);
+  set_word(long_num + 16, long_digits);
+  set_word(long_digits + BDJ_OBJECT_CLASS, CHARS_ID);
+  set_word(long_digits + BDJ_OBJECT_LENGTH, 10);
+  const uint16_t min16[10] = {'-', '0', '8', '0', '0', '0', '0', '0', '0', '0'};
+  memcpy(block + long_digits + BDJ_OBJECT_HEADER_BYTES, min16, sizeof min16);
   set_word(plain + BDJ_OBJECT_CLASS, PLAIN_ID);
   set_word(tail + BDJ_OBJECT_CLASS, STRING_ID);
   uint32_t top = word(BDJ_HEAP_TOP);
   if (top != tail + 16) fail("the objects are not where the allocator puts them", top);
-  const uint32_t stand_in[18] = {s, chars, ints, bytes, floats, sha, sub, state, w, plain, tail, top - 8, first - 64, table, other_table, s + 4, num, digits};
+  const uint32_t stand_in[20] = {s, chars, ints, bytes, floats, sha, sub, state, w, plain, tail, top - 8, first - 64, table, other_table, s + 4, num, digits, long_num, long_digits};
   uint32_t span = top - table;
   static uint8_t initial[1024], before[1024];
   if (span > sizeof initial) fail("the objects take more than the check keeps", span);
@@ -4378,7 +4411,7 @@ __attribute__((noinline)) static void check_small_c_calls(uint32_t first) {
   for (unsigned r = 0; r < nruns; r++) {
     const s_small *run = &runs[r];
     unsigned k = run->k;
-#define RESOLVE(v) ((v) >= U_S && (v) <= U_DIGITS ? stand_in[(v) - U_S] : (v))
+#define RESOLVE(v) ((v) >= U_S && (v) <= U_LONG_DIGITS ? stand_in[(v) - U_S] : (v))
     memcpy(block + table, initial, span);
     uint32_t nc = 0;
     for (uint32_t i = 0; i < cases[k].nargs; i++) {
