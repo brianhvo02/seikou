@@ -730,6 +730,12 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
       if (p == 0) return BDJ_C_LEAVE;
       return (int)bdj_call_draw_image(args, p, token, first, top, work);
     }
+    case BDJ_C_CALL_INFLATE_BYTES: {
+      /* (this, handle, b, off, len): the inflaters' table, the stream and zlib in streams.c */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_INFLATE_BYTES_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return (int)bdj_call_inflate_bytes(args, p, first, top, work);
+    }
     default:
       return BDJ_C_LEAVE;
   }

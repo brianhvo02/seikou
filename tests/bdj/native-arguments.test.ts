@@ -32,7 +32,7 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_INFLATE_BYTES, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
   THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
@@ -727,6 +727,137 @@ describe('drawImageN(image, …), finished in C through its parameter table, in 
         undo();
       }
     }
+  });
+});
+
+describe('Inflater.inflateBytes, finished in C once its stream is open, in the loop', () => {
+  const INF = 'java/util/zip/Inflater';
+  const CALLS = 'z/InflateCalls';
+  const RAW = '(IJIII)I';
+  const DATA = new Uint8Array(6000).map((_, i) => (i * 7) ^ (i >> 5));
+  const Z = new Uint8Array(deflateRawSync(DATA));
+  let inflate: JMethod;
+
+  beforeAll(async () => {
+    jvm.loader.loadBoot('java/util/zip/ZStreamRef');
+    inflate = jvm.loader.loadBoot(INF)!.methods.get('inflateBytes(J[BII)I')!;
+    // every reference taken as an int (the code check knows no types); inflateBytes is private, so the caller has the
+    // class library's magic access
+    const m = (name: string, desc: string): object => ({ c: ['method', INF, name, desc] });
+    jvm.loader.defineLibraryClass(CALLS, assembleClass(CALLS, [
+      { name: 'mk', desc: '()I', maxLocals: 0, maxStack: 3, code: [0xbb, { c: ['class', INF] }, 0x59, 0x04, 0xb7, m('<init>', '(Z)V'), 0xac] },
+      { name: 'set', desc: '(IIII)V', maxLocals: 4, maxStack: 4, code: [0x15, 0, 0x15, 1, 0x15, 2, 0x15, 3, 0xb6, m('setInput', '([BII)V'), 0xb1] },
+      { name: 'inf', desc: '(IIII)I', maxLocals: 4, maxStack: 4, code: [0x15, 0, 0x15, 1, 0x15, 2, 0x15, 3, 0xb6, m('inflate', '([BII)I'), 0xac] },
+      { name: 'raw', desc: RAW, maxLocals: 6, maxStack: 6, code: [0x15, 0, 0x16, 1, 0x15, 3, 0x15, 4, 0x15, 5, 0xb7, m('inflateBytes', '(J[BII)I'), 0xac] },
+      { name: 'end', desc: '(I)V', maxLocals: 1, maxStack: 1, code: [0x15, 0, 0xb6, m('end', '()V'), 0xb1] },
+    ], [], 'sun/reflect/MagicAccessorImpl'));
+  });
+
+  const counts = (): { done: number; left: number } => cCallCounts().get('inflate_bytes')!;
+  const rec = (): number => methodRecordAt(inflate.id);
+  const byteArray = (n: number): JArray => kept.keep(jvm.heap.newArray(B(), n) as JArray);
+  /** A raw Inflater over Z, its first inflate done (which opens its C stream): the Inflater, its handle, the output so far and an output array of 64. */
+  async function opened(): Promise<{ o: number; h: bigint; got: number[]; out: JArray }> {
+    const o = kept.keep(Number(await jvm.callStatic(CALLS, 'mk', '()I', [])));
+    const input = byteArray(Z.length);
+    bytes(input).set(Z);
+    await jvm.callStatic(CALLS, 'set', '(IIII)V', [o, input, 0, Z.length]);
+    const out = byteArray(64);
+    const got: number[] = [];
+    const n = Number(await jvm.callStatic(CALLS, 'inf', '(IIII)I', [o, out, 0, 64]));
+    got.push(...bytes(out).subarray(0, n));
+    const h = jvm.getField(jvm.getField(o, 'zsRef', 'Ljava/util/zip/ZStreamRef;') as number, 'address', 'J') as bigint;
+    return { o, h, got, out };
+  }
+  /** Reads the rest of the stream through inflate: every call finished in C. */
+  async function rest(s: { o: number; got: number[]; out: JArray }): Promise<void> {
+    const before = counts();
+    for (let k = 0; k < 1000 && s.got.length < DATA.length; k++) {
+      const n = Number(await jvm.callStatic(CALLS, 'inf', '(IIII)I', [s.o, s.out, 0, 64]));
+      s.got.push(...bytes(s.out).subarray(0, n));
+    }
+    expect(Buffer.from(Uint8Array.from(s.got, (b) => b & 0xff)).equals(Buffer.from(DATA))).toBe(true);
+    expect(counts().left - before.left).toBe(0);
+    expect(counts().done - before.done).toBeGreaterThan(50);
+  }
+
+  it('gives the class library\'s inflateBytes its number and a table', () => {
+    expect(U32[(rec() + METHOD_C_CALL) >>> 2]).toBe(C_CALL_INFLATE_BYTES);
+    const table = U32[(rec() + METHOD_C_PARAMS) >>> 2]!;
+    expect(U32[table >>> 2]).toBe(C_CALL_INFLATE_BYTES);
+    expect(tablesFor(jvm)!.cParams.get(C_CALL_INFLATE_BYTES)).toBe(table);
+  });
+
+  it('leaves the first inflate (which opens the stream) to TypeScript and finishes every later one in C', async () => {
+    const before = counts();
+    const s = await opened();
+    expect([counts().done - before.done, counts().left - before.left]).toEqual([0, 1]);
+    await rest(s);
+    await jvm.callStatic(CALLS, 'end', '(I)V', [s.o]);
+  });
+
+  it('leaves a forged handle (0, never given out, ended, another receiver\'s) to TypeScript, C having changed nothing', async () => {
+    const s = await opened();
+    const other = await opened();
+    const ended = await opened();
+    await jvm.callStatic(CALLS, 'end', '(I)V', [ended.o]);
+    for (const [label, recv, h] of [['0', s.o, 0n], ['another receiver', other.o, s.h], ['ended', ended.o, ended.h], ['another receiver\'s own', s.o, other.h]] as const) {
+      const before = counts();
+      const off = jvm.getField(s.o, 'off', 'I');
+      // TypeScript's twin answers as it does (an ended handle names no stream, nor does 0, for which it opens one)
+      await run(CALLS, 'raw', RAW, [recv, h, byteArray(8), 0, 0]);
+      expect([counts().done - before.done, counts().left - before.left], label).toEqual([0, 1]);
+      if (recv === s.o && label !== '0') expect(jvm.getField(s.o, 'off', 'I'), label).toBe(off);
+    }
+    await jvm.callStatic(CALLS, 'end', '(I)V', [other.o]);
+  });
+
+  it('refuses a freed output array, one that is the middle of an object or past the top: VerifyError, C having written nothing, and the stream reads on', async () => {
+    const s = await opened();
+    const freed = allocate(jvm.loader.arrayOf(jvm.loader.primitive('I')).classId, 3001, false);
+    jvm.collect();
+    for (const forged of [freed, ints + 16, top() + (1 << 20)]) {
+      const before = counts();
+      expect(await run(CALLS, 'raw', RAW, [s.o, s.h, forged, 0, 8]), `${forged}`).toMatch(/^java\.lang\.VerifyError: /);
+      expect(counts().done - before.done, `${forged}`).toBe(0);
+    }
+    await rest(s);
+    await jvm.callStatic(CALLS, 'end', '(I)V', [s.o]);
+  });
+
+  it('leaves off and len outside buf to TypeScript (InternalError), and with no table or another call\'s table still inflates', async () => {
+    const s = await opened();
+    const off = jvm.getField(s.o, 'off', 'I') as number, len = jvm.getField(s.o, 'len', 'I') as number;
+    for (const [o2, l2] of [[Z.length, 1], [-1, 2], [0, Z.length + 1], [0x7fffffff, 0x7fffffff]] as const) {
+      jvm.setField(s.o, 'off', 'I', o2);
+      jvm.setField(s.o, 'len', 'I', l2);
+      const before = counts();
+      expect(await run(CALLS, 'raw', RAW, [s.o, s.h, s.out, 0, 64]), `${o2}, ${l2}`).toMatch(/^java\.lang\.InternalError: /);
+      expect([counts().done - before.done, counts().left - before.left], `${o2}, ${l2}`).toEqual([0, 1]);
+    }
+    jvm.setField(s.o, 'off', 'I', off);
+    jvm.setField(s.o, 'len', 'I', len);
+    const r = rec();
+    const table = U32[(r + METHOD_C_PARAMS) >>> 2]!;
+    // held here, so that a collection while 'no table' is forged does not free it (see drawImageN's)
+    kept.keep(table - TABLE_PAYLOAD);
+    for (const [label, forge, undo] of [
+      ['no table', () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = 0), () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = table)],
+      ['another call\'s table', () => void (U32[table >>> 2] = C_CALL_DRAW_SPAN), () => void (U32[table >>> 2] = C_CALL_INFLATE_BYTES)],
+    ] as const) {
+      forge();
+      try {
+        const before = counts();
+        const n = Number(await jvm.callStatic(CALLS, 'inf', '(IIII)I', [s.o, s.out, 0, 64]));
+        s.got.push(...bytes(s.out).subarray(0, n));
+        expect(n, label).toBe(64);
+        expect([counts().done - before.done, counts().left - before.left], label).toEqual([0, 1]);
+      } finally {
+        undo();
+      }
+    }
+    await rest(s);
+    await jvm.callStatic(CALLS, 'end', '(I)V', [s.o]);
   });
 });
 

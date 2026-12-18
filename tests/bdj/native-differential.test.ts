@@ -14,6 +14,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { constants as zlibConstants, deflateRawSync, deflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
@@ -22,13 +23,13 @@ import { memoryBacking } from '@seikou/bdj/jvm/block';
 import { Jvm, type VerifyMode } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, complete, execute, setBytecodeProfile, setUnwindObserver, type BytecodeProfile, type Frame } from '@seikou/bdj/jvm/interpreter';
-import { classOf, ints, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
+import { bytes, classOf, ints, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
 import { I32, STRESS, U32, classForId, collectNow, collectionCount, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, C_CALL_DRAW_IMAGE, C_CALL_INFLATE_BYTES, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { cCallCounts } from '@seikou/bdj/jvm/native/kernels';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
@@ -4483,6 +4484,306 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       ['copyInts', '(III)I', 3], ['copySame', '(III)I', 3], ['copyStrings', '(III)I', 3]] as const) {
       sameInBothModes(pair, name, desc, [...random(n), ...small(n)].map((t) => (name === 'gc' ? [t[0]!, t[1]!, Math.min(Math.abs(t[2]!), 200), t[3]!] : name === 'ap' ? [Math.min(t[0]!, 300)] : t)), [1, 7]);
     }
+  });
+
+  describe('Inflater.inflate', () => {
+    beforeAll(bootLibraryPair, 120_000);
+
+    const INF = 'java/util/zip/Inflater';
+    const L_INF = `L${INF};`;
+    const inf = (name: string, desc: string): Const => ['method', INF, name, desc];
+    /** The callers, of a class with the class library's magic access (inflateBytes is private). */
+    let callers: Pair | undefined;
+    const pairOf = (): Pair => (callers ??= defineBoth([
+      { name: 'mk', desc: `(Z)${L_INF}`, maxLocals: 1, maxStack: 3, code: [NEW, { c: ['class', INF] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: inf('<init>', '(Z)V') }, ARETURN] },
+      { name: 'set', desc: `(${L_INF}[BII)V`, maxLocals: 4, maxStack: 4, code: [ALOAD, 0, ALOAD, 1, ILOAD, 2, ILOAD, 3, INVOKEVIRTUAL, { c: inf('setInput', '([BII)V') }, RETURN] },
+      { name: 'inf', desc: `(${L_INF}[BII)I`, maxLocals: 4, maxStack: 4, code: [ALOAD, 0, ALOAD, 1, ILOAD, 2, ILOAD, 3, INVOKEVIRTUAL, { c: inf('inflate', '([BII)I') }, IRETURN] },
+      { name: 'raw', desc: `(${L_INF}J[BII)I`, maxLocals: 6, maxStack: 6, code: [ALOAD, 0, LLOAD, 1, ALOAD, 3, ILOAD, 4, ILOAD, 5, INVOKESPECIAL, { c: inf('inflateBytes', '(J[BII)I') }, IRETURN] },
+      ...([['adler', 'getAdler', 'I'], ['tin', 'getTotalIn', 'I'], ['tout', 'getTotalOut', 'I'], ['rem', 'getRemaining', 'I'], ['fin', 'finished', 'Z'], ['dict', 'needsDictionary', 'Z'], ['need', 'needsInput', 'Z']] as const)
+        .map(([name, call, t]) => ({ name, desc: `(${L_INF})I`, maxLocals: 1, maxStack: 1, code: [ALOAD, 0, INVOKEVIRTUAL, { c: inf(call, `()${t}`) }, IRETURN] })),
+      ...(['end', 'reset'] as const).map((name) => ({ name, desc: `(${L_INF})V`, maxLocals: 1, maxStack: 1, code: [ALOAD, 0, INVOKEVIRTUAL, { c: inf(name, '()V') }, RETURN] })),
+    ], modeName('CInflate'), [], 'sun/reflect/MagicAccessorImpl'));
+
+    /** One Jvm of the pair, driven call by call: each run's outcome, and for the C loop whether it left a call to TypeScript. */
+    class Side {
+      readonly kept: ReturnType<typeof keepAlive>;
+      constructor(readonly c: boolean) {
+        this.kept = keepAlive(c ? nJvm : tsJvm);
+      }
+      get jvm(): Jvm {
+        return this.c ? nJvm : tsJvm;
+      }
+      run(name: string, desc: string, args: readonly JValue[]): { out: Outcome; left: boolean } {
+        const p = pairOf();
+        if (!this.c) return { out: runTs(p.ts.methods.get(name + desc)!, args), left: false };
+        const exits: number[] = [];
+        const o = executeMethodNative(nJvm, native, p.nat.methods.get(name + desc)!, args, { thread: nThread, budget: 1e9, observe: (e) => exits.push(e) });
+        if (o.exit === 'rejected') throw new Error(`the code check rejected ${name}`);
+        const out: Outcome = o.exit === EXIT_THROW_NEW || o.exit === EXIT_THROW
+          ? { kind: 'throw', cls: o.exception!.cls, message: o.exception!.message, pc: o.pc }
+          : o.exit === EXIT_BUDGET ? { kind: 'budget', pc: o.pc } : { kind: 'value', value: o.value };
+        return { out, left: exits.includes(EXIT_CALL) };
+      }
+      int(name: string, o: number): number {
+        const r = this.run(name, `(${L_INF})I`, [o]).out;
+        if (r.kind !== 'value') throw new Error(`${name}: ${show(r)}`);
+        return r.value as number;
+      }
+      array(data: Uint8Array | number): number {
+        const n = typeof data === 'number' ? data : data.length;
+        const a = this.kept.keep(this.jvm.heap.newArray(this.jvm.loader.arrayOf(this.jvm.loader.primitive('B')), n));
+        if (typeof data !== 'number') bytes(a).set(data);
+        return a;
+      }
+      make(nowrap: boolean): number {
+        const r = this.run('mk', `(Z)${L_INF}`, [nowrap ? 1 : 0]).out;
+        if (r.kind !== 'value') throw new Error(show(r));
+        return this.kept.keep(r.value as number);
+      }
+      handle(o: number): bigint {
+        return this.jvm.getField(this.jvm.getField(o, 'zsRef', 'Ljava/util/zip/ZStreamRef;') as number, 'address', 'J') as bigint;
+      }
+    }
+
+    /** What reading one stream came to on one side: the bytes, each inflate's outcome and the state after it, and which calls were left. */
+    interface Reading {
+      out: number[];
+      steps: unknown[];
+      left: boolean[];
+      end: unknown;
+    }
+
+    /**
+     * Reads `z` through `given` or a new Inflater on `side`, `inChunk` bytes in and `outChunk` out at a time, as
+     * InflaterInputStream does; a new Inflater is ended after (its C stream given back, as the arena's slots are few).
+     */
+    function read(side: Side, z: Uint8Array, nowrap: boolean, inChunk: number, outChunk: number, given?: number): Reading {
+      const o = given ?? side.make(nowrap);
+      const input = side.array(z);
+      const output = side.array(outChunk);
+      const r: Reading = { out: [], steps: [], left: [], end: null };
+      let pos = 0;
+      let idle = 0;
+      for (let calls = 0; calls < 100_000; calls++) {
+        if (side.int('need', o) !== 0 && pos < z.length) {
+          const n = Math.min(inChunk, z.length - pos);
+          side.run('set', `(${L_INF}[BII)V`, [o, input, pos, n]);
+          pos += n;
+        }
+        const got = side.run('inf', `(${L_INF}[BII)I`, [o, output, 0, outChunk]);
+        r.left.push(got.left);
+        if (got.out.kind !== 'value') {
+          r.steps.push(got.out);
+          break;
+        }
+        const n = got.out.value as number;
+        for (let i = 0; i < n; i++) r.out.push(bytes(output)[i]! & 0xff);
+        // the whole state after every call while pieces are not single bytes (the state at the end otherwise)
+        const state = outChunk > 1 ? ['adler', 'tin', 'tout', 'rem', 'fin', 'dict'].map((g) => side.int(g, o)) : [0, 0, 0, 0, side.int('fin', o), side.int('dict', o)];
+        r.steps.push([n, ...state]);
+        if (state[4] !== 0 || state[5] !== 0) break;
+        // all the input given and nothing more coming out: a truncated stream, or one whose input zlib holds on to
+        if (n === 0 && pos >= z.length && (side.int('need', o) !== 0 || ++idle > 2)) break;
+        if (n !== 0) idle = 0;
+      }
+      r.end = ['adler', 'tin', 'tout', 'rem', 'fin', 'dict'].map((g) => side.int(g, o));
+      if (given === undefined) side.run('end', `(${L_INF})V`, [o]);
+      return r;
+    }
+
+    const u8 = (b: Uint8Array): Uint8Array => new Uint8Array(b.buffer, b.byteOffset, b.length);
+    const text = (n: number, seed: number): Uint8Array => {
+      const r = rng(seed);
+      const words = ['lantern', 'road', 'starfall', 'wanderer', 'menu', 'chapter', '\n'];
+      let s = '';
+      while (s.length < n) s += words[r() % words.length]! + ' ';
+      return new TextEncoder().encode(s.slice(0, n));
+    };
+    const DATA = text(260, 0x1f1a);
+    const STREAMS = (['stored', 'fixed', 'dynamic'] as const).flatMap((how) => [false, true].map((nowrap) => {
+      const opts = how === 'stored' ? { level: 0 } : how === 'fixed' ? { level: 6, strategy: zlibConstants.Z_FIXED } : { level: 9 };
+      return { how, nowrap, z: u8(nowrap ? deflateRawSync(DATA, opts) : deflateSync(DATA, opts)) };
+    }));
+    /** Calls a stream leaves to TypeScript at most when it is good: its first (which opens it), and a wrapped one's while its header is not through. */
+    const leftAtMost = (nowrap: boolean, inChunk: number): number => (nowrap ? 1 : inChunk === 1 ? 2 : 1);
+
+    it('the class library\'s inflateBytes gets the call number once its class is linked', () => withVerify('library', () => {
+      pairOf();
+      const nm = nJvm.loader.loadBoot(INF)!.methods.get('inflateBytes(J[BII)I')!;
+      expect(U32[(methodRecordAt(nm.id) + METHOD_C_CALL) >>> 2]).toBe(C_CALL_INFLATE_BYTES);
+    }));
+
+    it('stored, fixed and dynamic streams, wrapped and raw, 1, 5 or all bytes in and 1, 7 or 4,096 out: the bytes and final state of both interpreters, every call after the first finished in C', () => withVerify('library', () => {
+      const before = cCallCounts().get('inflate_bytes')!;
+      const ts = new Side(false), c = new Side(true);
+      try {
+        for (const s of STREAMS) {
+          for (const inChunk of [1, 5, s.z.length]) {
+            for (const outChunk of [1, 7, 4096]) {
+              const what = `${s.how}, ${s.nowrap ? 'raw' : 'wrapped'}, in ${inChunk}, out ${outChunk}`;
+              const a = read(ts, s.z, s.nowrap, inChunk, outChunk);
+              const b = read(c, s.z, s.nowrap, inChunk, outChunk);
+              expect(Buffer.from(b.out).equals(Buffer.from(DATA)), what).toBe(true);
+              expect(b.out, what).toEqual(a.out);
+              expect(b.end, what).toEqual(a.end);
+              // call by call where the output takes whatever is ready (the TypeScript inflater decodes ahead of C)
+              if (outChunk === 4096) expect(b.steps, what).toEqual(a.steps);
+              // the first call opens the stream in TypeScript; every later one is C's (a wrapped stream's second too
+              // while its header is not through)
+              expect(b.left[0], what).toBe(true);
+              expect(b.left.filter((l) => l).length, what).toBeLessThanOrEqual(leftAtMost(s.nowrap, inChunk));
+              ts.kept.release();
+              c.kept.release();
+            }
+          }
+        }
+      } finally {
+        ts.kept.release();
+        c.kept.release();
+      }
+      const after = cCallCounts().get('inflate_bytes')!;
+      expect(after.done - before.done).toBeGreaterThan(500);
+    }));
+
+    it('a corrupt stream throws DataFormatException with zlib\'s message on both interpreters, the C call leaving it; getAdler after it agrees', () => withVerify('library', () => {
+      const r = rng(0xc0bb);
+      let leftAtFault = 0;
+      for (let k = 0; k < 60; k++) {
+        const s = STREAMS[k % STREAMS.length]!;
+        const z = s.z.slice();
+        if (s.how === 'stored' && !s.nowrap) z[z.length - 1] = z[z.length - 1]! ^ 0x40;
+        else for (let n = 1 + (r() % 3); n > 0; n--) { const i = 2 + (r() % (z.length - 2)); z[i] = z[i]! ^ (1 << (r() % 8)); }
+        const ts = new Side(false), c = new Side(true);
+        try {
+          // whole output: the TypeScript inflater decodes ahead, so smaller pieces could see the fault a call early
+          const a = read(ts, z, s.nowrap, 64, 4096);
+          const b = read(c, z, s.nowrap, 64, 4096);
+          const what = `corrupt ${k} (${s.how}, ${s.nowrap ? 'raw' : 'wrapped'})`;
+          const last = (x: Reading): unknown => x.steps[x.steps.length - 1];
+          expect(last(b), what).toEqual(last(a));
+          expect(b.end, what).toEqual(a.end);
+          if ((last(b) as Outcome).kind === 'throw' && b.left.length > 1) {
+            expect((last(b) as { cls: string }).cls).toBe('java/util/zip/DataFormatException');
+            if (b.left[b.left.length - 1]) leftAtFault++;
+          }
+        } finally {
+          ts.kept.release();
+          c.kept.release();
+        }
+      }
+      // the fault found by inflate in the C call is handed to TypeScript, which reports it
+      expect(leftAtFault).toBeGreaterThan(10);
+    }));
+
+    it('a truncated stream and a preset dictionary end alike on both interpreters', () => withVerify('library', () => {
+      for (const [z, nowrap] of [[STREAMS[5]!.z.subarray(0, 300), true], [STREAMS[4]!.z.subarray(0, 300), false], [Uint8Array.of(0x78, 0xbb, 0x12, 0x34, 0x56, 0x78, 0x03, 0x00), false]] as const) {
+        const ts = new Side(false), c = new Side(true);
+        try {
+          for (const inChunk of [1, 5, 300]) {
+            const a = read(ts, z, nowrap, inChunk, 7);
+            const b = read(c, z, nowrap, inChunk, 7);
+            // the bytes and the state at the end (how much one call hands out mid-stream is each inflater's own)
+            expect([b.out, b.end]).toEqual([a.out, a.end]);
+          }
+        } finally {
+          ts.kept.release();
+          c.kept.release();
+        }
+      }
+    }));
+
+    it('reset between two streams: the second reads as a new Inflater would, finished in C after its header', () => withVerify('library', () => {
+      const ts = new Side(false), c = new Side(true);
+      try {
+        for (const [first, second] of [[STREAMS[4]!, STREAMS[2]!], [STREAMS[5]!, STREAMS[1]!]] as const) {
+          const ends: Reading[][] = [];
+          for (const side of [ts, c]) {
+            const o = side.make(first.nowrap);
+            const one = read(side, first.z, first.nowrap, 100, 4096, o);
+            side.run('reset', `(${L_INF})V`, [o]);
+            const two = read(side, second.z, second.nowrap, 100, 4096, o);
+            side.run('end', `(${L_INF})V`, [o]);
+            ends.push([one, two]);
+          }
+          const [[a1, a2], [b1, b2]] = ends as [[Reading, Reading], [Reading, Reading]];
+          expect([b1.out, b1.end, b2.out, b2.end]).toEqual([a1.out, a1.end, a2.out, a2.end]);
+          expect(Buffer.from(b2.out).equals(Buffer.from(DATA))).toBe(true);
+          // after the reset, a wrapped stream's first call (its header) is TypeScript's, a raw one's is C's
+          expect(b2.left.filter((l) => l).length).toBe(second.nowrap ? 0 : 1);
+        }
+      } finally {
+        ts.kept.release();
+        c.kept.release();
+      }
+    }));
+
+    it('two Inflaters interleaved each read their own stream in C', () => withVerify('library', () => {
+      const c = new Side(true);
+      try {
+        const [x, y] = [STREAMS[4]!, STREAMS[3]!];
+        const ox = c.make(x.nowrap), oy = c.make(y.nowrap);
+        const ix = c.array(x.z), iy = c.array(y.z), out = c.array(64);
+        c.run('set', `(${L_INF}[BII)V`, [ox, ix, 0, x.z.length]);
+        c.run('set', `(${L_INF}[BII)V`, [oy, iy, 0, y.z.length]);
+        const got: number[][] = [[], []];
+        const left = [0, 0];
+        for (let turn = 0; turn < 200; turn++) {
+          const k = turn % 2;
+          const o = k === 0 ? ox : oy;
+          if (c.int('fin', o) !== 0) continue;
+          const r = c.run('inf', `(${L_INF}[BII)I`, [o, out, 0, 64]);
+          if (r.left) left[k]!++;
+          for (let i = 0; i < (r.out as { value: number }).value; i++) got[k]!.push(bytes(out)[i]! & 0xff);
+        }
+        expect(Buffer.from(got[0]!).equals(Buffer.from(DATA))).toBe(true);
+        expect(Buffer.from(got[1]!).equals(Buffer.from(DATA))).toBe(true);
+        expect(left).toEqual([1, 1]);
+      } finally {
+        c.kept.release();
+      }
+    }));
+
+    it('forged: a handle of 0, one never given out, a stale one after end, and an off or len outside buf are left to TypeScript', () => withVerify('library', () => {
+      const RAW = `(${L_INF}J[BII)I`;
+      const c = new Side(true);
+      try {
+        const s = STREAMS[5]!;
+        const o = c.make(true);
+        const input = c.array(s.z), out = c.array(64);
+        c.run('set', `(${L_INF}[BII)V`, [o, input, 0, s.z.length]);
+        // the first call opens the stream; the second is C's
+        expect(c.run('inf', `(${L_INF}[BII)I`, [o, out, 0, 64]).left).toBe(true);
+        expect(c.run('inf', `(${L_INF}[BII)I`, [o, out, 0, 64]).left).toBe(false);
+        const h = c.handle(o);
+        expect(c.run('raw', RAW, [o, h, out, 0, 64]).left).toBe(false);
+        // another Inflater's object with this one's handle, and handles that name no stream
+        const other = c.make(true);
+        c.run('set', `(${L_INF}[BII)V`, [other, input, 0, s.z.length]);
+        for (const [what, recv, handle] of [['another receiver', other, h], ['0', o, 0n], ['never given out', o, h + 2n], ['another high word', o, h | (1n << 40n)]] as const) {
+          expect(c.run('raw', RAW, [recv, handle, out, 0, 64]).left, what).toBe(true);
+        }
+        // off and len outside buf (set as reflection could): TypeScript's InternalError
+        for (const [off, len] of [[s.z.length, 1], [-1, 2], [0, s.z.length + 1], [INT_MAX, INT_MAX]] as const) {
+          nJvm.setField(o, 'off', 'I', off);
+          nJvm.setField(o, 'len', 'I', len);
+          const r = c.run('raw', RAW, [o, h, out, 0, 64]);
+          expect(r.left, `off ${off}, len ${len}`).toBe(true);
+          expect(r.out.kind === 'throw' ? r.out.cls : '', `off ${off}, len ${len}`).toBe('java/lang/InternalError');
+        }
+        // an output range outside the array: TypeScript's ArrayIndexOutOfBoundsException
+        nJvm.setField(o, 'off', 'I', 0);
+        nJvm.setField(o, 'len', 'I', 0);
+        const oob = c.run('raw', RAW, [o, h, out, 60, 5]);
+        expect([oob.left, oob.out.kind === 'throw' ? oob.out.cls : '']).toEqual([true, 'java/lang/ArrayIndexOutOfBoundsException']);
+        // after end, the handle is stale: the call is TypeScript's
+        c.run('end', `(${L_INF})V`, [o]);
+        expect(c.run('raw', RAW, [o, h, out, 0, 64]).left).toBe(true);
+        c.run('end', `(${L_INF})V`, [o]);
+        c.run('end', `(${L_INF})V`, [other]);
+      } finally {
+        c.kept.release();
+      }
+    }));
   });
 
   it('a method of a class another loader defines, with the name and descriptor of one the loop finishes, is never given the C form', () => {

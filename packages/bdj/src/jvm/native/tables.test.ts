@@ -56,6 +56,8 @@ import {
   C_CALL_RECTANGLE_INIT,
   C_CALL_DRAW_SPAN,
   C_CALL_DRAW_IMAGE,
+  C_CALL_INFLATE_BYTES,
+  C_PARAMS_INFLATE_BYTES_WORDS,
   C_PARAMS_RECTANGLE_INIT_WORDS,
   C_PARAMS_DRAW_SPAN_WORDS,
   C_PARAMS_DRAW_IMAGE_WORDS,
@@ -266,6 +268,7 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly 
   'java/awt/Rectangle.<init>(IIII)V': [C_CALL_RECTANGLE_INIT, false],
   'java/awt/BDGraphicsBase.drawSpanN(IIII)V': [C_CALL_DRAW_SPAN, false],
   'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z': [C_CALL_DRAW_IMAGE, false],
+  'java/util/zip/Inflater.inflateBytes(J[BII)I': [C_CALL_INFLATE_BYTES, true],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */
@@ -1188,6 +1191,23 @@ describe('parameter tables of C calls, per Jvm', () => {
         cls(CONSUMER).classId, off(CONSUMER, 'status', 'I'),
       ]);
       expect(t.cParams.get(C_CALL_DRAW_IMAGE)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('gives inflateBytes its number with the Inflater class id and the offsets of its buf, off, len, finished and needDict', () => {
+    const jvm = newJvm(native);
+    try {
+      const INF = 'java/util/zip/Inflater';
+      const inf = jvm.loader.loadBoot(INF)!;
+      const m = inf.methods.get('inflateBytes(J[BII)I')!;
+      expect(word(methodRecordAt(m.id) + METHOD_C_CALL)).toBe(C_CALL_INFLATE_BYTES);
+      const off = (n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * inf.findField(n, d)!.slot;
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_INFLATE_BYTES_WORDS)).toEqual([
+        C_CALL_INFLATE_BYTES, inf.classId, off('buf', '[B'), off('off', 'I'), off('len', 'I'), off('finished', 'Z'), off('needDict', 'Z'),
+      ]);
+      expect(tablesFor(jvm)!.cParams.get(C_CALL_INFLATE_BYTES)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
     } finally {
       jvm.dispose();
     }

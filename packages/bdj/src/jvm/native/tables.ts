@@ -157,6 +157,14 @@ import {
   C_PARAMS_DRAW_IMAGE_CONSUMER,
   C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS,
   C_PARAMS_DRAW_IMAGE_WORDS,
+  C_CALL_INFLATE_BYTES,
+  C_PARAMS_INFLATE_BYTES_CLASS,
+  C_PARAMS_INFLATE_BYTES_BUF,
+  C_PARAMS_INFLATE_BYTES_OFF,
+  C_PARAMS_INFLATE_BYTES_LEN,
+  C_PARAMS_INFLATE_BYTES_FINISHED,
+  C_PARAMS_INFLATE_BYTES_NEED_DICT,
+  C_PARAMS_INFLATE_BYTES_WORDS,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -847,6 +855,22 @@ const drawImageParams = (f: ParamFinder): readonly number[] | undefined =>
     [C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS, f.field(IMAGE_CONSUMER, 'status', 'I')],
   ]));
 
+const INFLATER = 'java/util/zip/Inflater';
+
+/**
+ * C_CALL_INFLATE_BYTES's parameters: Inflater's class id (the receiver's class must be assignable to it, and its
+ * streams are entered under it in the inflaters' table) and the fields inflateBytes reads and writes.
+ */
+const inflateParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_INFLATE_BYTES_WORDS, new Map([
+    [C_PARAMS_INFLATE_BYTES_CLASS, f.classId(INFLATER)],
+    [C_PARAMS_INFLATE_BYTES_BUF, f.field(INFLATER, 'buf', '[B')],
+    [C_PARAMS_INFLATE_BYTES_OFF, f.field(INFLATER, 'off', 'I')],
+    [C_PARAMS_INFLATE_BYTES_LEN, f.field(INFLATER, 'len', 'I')],
+    [C_PARAMS_INFLATE_BYTES_FINISHED, f.field(INFLATER, 'finished', 'Z')],
+    [C_PARAMS_INFLATE_BYTES_NEED_DICT, f.field(INFLATER, 'needDict', 'Z')],
+  ]));
+
 /** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
 const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/lang/Math.min(II)I', { n: C_CALL_MATH_MIN_INT, native: false }],
@@ -878,6 +902,7 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/awt/Rectangle.<init>(IIII)V', { n: C_CALL_RECTANGLE_INIT, native: false, params: rectangleParams }],
   ['java/awt/BDGraphicsBase.drawSpanN(IIII)V', { n: C_CALL_DRAW_SPAN, native: false, params: drawSpanParams }],
   ['java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z', { n: C_CALL_DRAW_IMAGE, native: false, params: drawImageParams }],
+  ['java/util/zip/Inflater.inflateBytes(J[BII)I', { n: C_CALL_INFLATE_BYTES, native: true, params: inflateParams }],
 ]);
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */

@@ -263,6 +263,16 @@ uint32_t bdj_call_draw_span(uint32_t args, uint32_t params, uint32_t thread_toke
  */
 uint32_t bdj_call_draw_image(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work);
 
+/*
+ * The loop's C call C_CALL_INFLATE_BYTES, Inflater.inflateBytes(long, byte[], int, int) (streams.c): the arguments at
+ * `args` (this, the handle in one slot's two words, an unused slot, b, off, len), the parameter table at `params`
+ * (C_PARAMS_INFLATE_BYTES_WORDS words), the heap's objects between `first` and `top`. C_DONE with the bytes written as
+ * the result at `args` (c_done), the Inflater's off, len, finished and needDict fields stored, and the bytes read and
+ * written in *work; or C_LEAVE, in exactly the cases layout.json's C_CALL_INFLATE_BYTES names, with the stream and the
+ * fields as they were (or, for a fault zlib found, the stream in the mode that reports it again).
+ */
+uint32_t bdj_call_inflate_bytes(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+
 /* Adler-32 (zlib's adler32) continuing from `adler`, over a byte[]'s range as bdj_crc32, with the same answers. */
 int32_t bdj_adler32(uint32_t adler, uint32_t arr, int32_t off, int32_t len);
 

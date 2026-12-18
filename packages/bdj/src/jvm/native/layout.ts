@@ -1342,10 +1342,30 @@ export const C_CALL_DRAW_SPAN = 24;
 export const C_CALL_DRAW_IMAGE = 25;
 
 /**
+ * java/util/zip/Inflater.inflateBytes(J[BII)I (the native; this, the handle, b, off, len): its parameters
+ * C_PARAMS_INFLATE_BYTES_. The receiver a live object whose class is assignable to the parameters' Inflater, every
+ * field offset tested as C_CALL_RECTANGLE_INIT tests one and the receiver read only once it passes BDJ_REF_OK for all
+ * its instance bytes; the handle found in the inflaters' table (INFLATERS) under the parameters' Inflater class id as
+ * owner with the receiver as INFLATER_AT, its stream open and ready (its window array checked); a wrapped stream past
+ * its header (zlib's mode not HEAD nor DICTID) and not in zlib's BAD or MEM mode; the input (buf, off, len: nothing
+ * when buf is null) and the output (b, off, len) byte[] ranges passing the kernels' array checks. Then zlib inflates as
+ * bdj_inflate does, and when it answers Z_OK, Z_STREAM_END, Z_NEED_DICT (which a stream past its header does not
+ * answer) or Z_BUF_ERROR the call is finished: off and len advanced by the bytes read (when buf is not null), finished
+ * set on Z_STREAM_END and needDict on Z_NEED_DICT, the bytes written the result, the bytes read and written the work.
+ * When it answers Z_DATA_ERROR or Z_MEM_ERROR the call is left with zlib in its BAD or MEM mode, the bytes it wrote in
+ * b and the fields as they were: the native then finds that mode, which reads and writes nothing, and throws as it
+ * would have. Everything else is TypeScript's, the stream and the fields untouched: a stream not yet open (an
+ * Inflater's first inflate opens it), a handle of 0, one never given out, one ended, another JVM's or another
+ * receiver's, a wrapped stream in its header or asking for a dictionary, a range outside its array, a table missing or
+ * of another call.
+ */
+export const C_CALL_INFLATE_BYTES = 26;
+
+/**
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-export const C_CALL_COUNT = 26;
+export const C_CALL_COUNT = 27;
 
 /**
  * A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call.
@@ -1556,6 +1576,30 @@ export const C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS = 30;
 
 /** C_CALL_DRAW_IMAGE: the words of its parameter table, the call number included. */
 export const C_PARAMS_DRAW_IMAGE_WORDS = 31;
+
+/**
+ * C_CALL_INFLATE_BYTES: the class id of java/util/zip/Inflater, to which the receiver's class must be assignable and
+ * under which its stream is entered in the inflaters' table.
+ */
+export const C_PARAMS_INFLATE_BYTES_CLASS = 1;
+
+/** C_CALL_INFLATE_BYTES: the byte offset of Inflater's byte[] field buf. */
+export const C_PARAMS_INFLATE_BYTES_BUF = 2;
+
+/** C_CALL_INFLATE_BYTES: the byte offset of Inflater's int field off. */
+export const C_PARAMS_INFLATE_BYTES_OFF = 3;
+
+/** C_CALL_INFLATE_BYTES: the byte offset of Inflater's int field len. */
+export const C_PARAMS_INFLATE_BYTES_LEN = 4;
+
+/** C_CALL_INFLATE_BYTES: the byte offset of Inflater's boolean field finished. */
+export const C_PARAMS_INFLATE_BYTES_FINISHED = 5;
+
+/** C_CALL_INFLATE_BYTES: the byte offset of Inflater's boolean field needDict. */
+export const C_PARAMS_INFLATE_BYTES_NEED_DICT = 6;
+
+/** C_CALL_INFLATE_BYTES: the words of its parameter table, the call number included. */
+export const C_PARAMS_INFLATE_BYTES_WORDS = 7;
 
 // quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
 // EXIT_RESOLVE or EXIT_INIT_CLASS) rewrites the opcode word in place to one of these and the operand words to what C
@@ -2019,4 +2063,4 @@ export const INFLATE_MESSAGE_OTHER = 16;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x7d2f4827;
+export const LAYOUT_VERSION = 0x3fb5207e;

@@ -2880,6 +2880,237 @@ __attribute__((noinline)) static void check_streams(uint32_t first) {
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
+/*
+ * The inflateBytes C call (C_CALL_INFLATE_BYTES) called as the loop calls it, over Inflaters laid out by hand (buf,
+ * off, len, finished and needDict at 16 to 48, or a subclass's) whose streams are open on the host's memory and
+ * entered in the inflaters' table. Finished in C: a raw stream read in pieces to stream_text's bytes, the fields
+ * advanced, finished set at its end, the work the bytes read and written; a wrapped stream once its header is through.
+ * Left with the block untouched and the stream reading on after: a receiver null, an int[], dead, misaligned or at the
+ * top; the table's class id another's or dead; field offsets in the header, misaligned or past the instance; a handle
+ * of 0, never given out, of another high word, another JVM's (owner), another receiver's, an empty entry or a stream
+ * not open; an output null, an int[], dead or a range outside it; an input an int[] or a range outside it; a wrapped
+ * stream in its header; a stream in zlib's BAD mode. A corrupt stream left with zlib in BAD mode, which bdj_inflate
+ * then answers Z_DATA_ERROR reading nothing. No access at or past the top.
+ */
+__attribute__((noinline)) static void check_inflate_c_call(uint32_t first) {
+  enum { INF_ID = 3, SUB_ID, BYTES_ID, INTS_ID, DEAD_ID, OTHER_ID };
+  const uint32_t W = BDJ_C_PARAMS_INFLATE_BYTES_WORDS;
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t displays = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint32_t end = displays + 16;
+  static uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(displays, INF_ID);
+  set_word(displays + 4, INF_ID);
+  set_word(displays + 8, SUB_ID);
+  const struct { uint32_t id, bytes, display, super_id, depth; } kinds[] = {
+    {INF_ID, 56, displays, 0, 0}, {SUB_ID, 64, displays + 4, INF_ID, 1}, {OTHER_ID, 56, 0, 0, 0},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t c = bdj_class_record(kinds[k].id);
+    set_word(c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+    set_word(c + BDJ_CLASS_INSTANCE_BYTES, kinds[k].bytes);
+    set_word(c + BDJ_CLASS_DISPLAY, kinds[k].display);
+    set_word(c + BDJ_CLASS_SUPER, kinds[k].super_id);
+    set_word(c + BDJ_CLASS_DEPTH, kinds[k].depth);
+  }
+  set_word(bdj_class_record(BYTES_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(bdj_class_record(BYTES_ID) + BDJ_CLASS_ELEMENT_BYTES, 1);
+  set_word(bdj_class_record(INTS_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY);
+  set_word(bdj_class_record(INTS_ID) + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(BDJ_HEAP_TOP, end);
+  uint32_t zn = (uint32_t)sizeof STREAM_Z, rn = zn - 6;
+  uint32_t params = bdj_alloc(8 + 4 * W), args = bdj_alloc(8 * 6);
+  uint32_t inf = bdj_alloc(56), sub = bdj_alloc(64), wrapped = bdj_alloc(56), broken = bdj_alloc(56);
+  uint32_t raw = bdj_alloc(16 + rn), in = bdj_alloc(16 + zn), bad_in = bdj_alloc(16 + 64), out = bdj_alloc(16 + 3000 + 64);
+  uint32_t ints = bdj_alloc(16 + 64), dead = bdj_alloc(64), tail = bdj_alloc(16);
+  const uint32_t P = params + 8;
+  const uint32_t good[BDJ_C_PARAMS_INFLATE_BYTES_WORDS] = {BDJ_C_CALL_INFLATE_BYTES, INF_ID, 16, 24, 32, 40, 48};
+  for (uint32_t i = 0; i < W; i++) set_word(P + 4 * i, good[i]);
+  const uint32_t receivers[4] = {inf, sub, wrapped, broken};
+  for (unsigned k = 0; k < 4; k++) set_word(receivers[k] + BDJ_OBJECT_CLASS, k == 1 ? SUB_ID : INF_ID);
+  set_word(raw + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(raw + BDJ_OBJECT_LENGTH, rn);
+  memcpy(block + raw + 16, STREAM_Z + 2, rn);
+  set_word(in + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(in + BDJ_OBJECT_LENGTH, zn);
+  memcpy(block + in + 16, STREAM_Z, zn);
+  set_word(bad_in + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(bad_in + BDJ_OBJECT_LENGTH, 64);
+  for (uint32_t i = 0; i < 64; i++) block[bad_in + 16 + i] = (uint8_t)(0xff - i);
+  set_word(out + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(out + BDJ_OBJECT_LENGTH, 3000 + 64);
+  set_word(ints + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(ints + BDJ_OBJECT_LENGTH, 16);
+  set_word(dead + BDJ_OBJECT_CLASS, DEAD_ID);
+  set_word(tail + BDJ_OBJECT_CLASS, INF_ID);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != tail + 16) fail("the inflater objects are not where the allocator puts them", top);
+  /* the streams: 1 raw (inf's), 2 wrapped (wrapped's), 3 raw (broken's); 4 is never opened */
+  bdj_stream_memory(stream_take, stream_give);
+  if (bdj_inflate_open(1, 0, 1) != BDJ_KERNEL_OK || bdj_inflate_open(2, 0, 0) != BDJ_KERNEL_OK || bdj_inflate_open(3, 0, 1) != BDJ_KERNEL_OK) fail("the inflater streams did not open", 0);
+  /* the inflaters' table: each handle (low, high 7) under INF_ID, made by its receiver */
+  const uint32_t lows[4] = {0x1001, 0x1003, 0x1005, 0x1007};
+  const uint32_t ats[4] = {inf, wrapped, broken, inf};
+  const uint32_t streams[4] = {1, 2, 3, 4};
+  for (unsigned k = 0; k < 4; k++) {
+    uint32_t i = ((lows[k] ^ 7u * BDJ_INFLATER_HASH) * BDJ_INFLATER_HASH) >> BDJ_INFLATER_HASH_SHIFT;
+    while (word(BDJ_INFLATERS + i * BDJ_INFLATER_ENTRY_BYTES + BDJ_INFLATER_STREAM) != 0) i = (i + 1) & (BDJ_INFLATER_ENTRIES - 1);
+    uint32_t e = BDJ_INFLATERS + i * BDJ_INFLATER_ENTRY_BYTES;
+    set_word(e + BDJ_INFLATER_KEY_LOW, lows[k]);
+    set_word(e + BDJ_INFLATER_KEY_HIGH, 7);
+    set_word(e + BDJ_INFLATER_OWNER, INF_ID);
+    set_word(e + BDJ_INFLATER_AT, ats[k]);
+    set_word(e + BDJ_INFLATER_STREAM, streams[k]);
+  }
+  static uint8_t text[3000];
+  stream_text(text);
+  unsigned bad = 0, left = 0;
+  uint32_t got = 0;
+  uint32_t done_was = bdj_c_call_count(BDJ_C_CALL_INFLATE_BYTES, BDJ_C_DONE);
+  /* one call: (receiver, low, high, b, off, len) with the receiver's buf, off and len; its answer, result and work */
+  #define INFLATE_CALL(R, LO, HI, B, BOFF, BLEN, PARAMS, ANSWER, WORK) do { \
+      set_word(args, (R)); set_word(args + 4, 0); set_word(args + 8, (LO)); set_word(args + 12, (HI)); \
+      set_word(args + 24, (B)); set_word(args + 32, (uint32_t)(BOFF)); set_word(args + 40, (uint32_t)(BLEN)); \
+      bdj_trace_max = 0; (WORK) = 0; \
+      (ANSWER) = bdj_call_inflate_bytes(args, (PARAMS), first, top, &(WORK)); \
+      if (bdj_trace_max >= top) fail("the inflate call read or wrote at or past the top", 0); \
+    } while (0)
+  uint32_t answer, work;
+  /* inf: the raw stream, 50 bytes of input at a time, 100 of output */
+  set_word(inf + 16, raw);
+  set_word(inf + 24, 0);
+  set_word(inf + 32, 50);
+  /* left runs, each with the block (and so the stream, which no left run reaches with zlib) as it was */
+  typedef struct { uint32_t recv, low, high, b; int32_t boff, blen; uint32_t forge_at, forge_value, params; } f_run;
+  static f_run runs[48];
+  unsigned nruns = 0;
+  #define LEAVE(...) runs[nruns++] = (f_run){__VA_ARGS__}
+  LEAVE(0, 0x1001, 7, out, 0, 100, 0, 0, P);
+  LEAVE(ints, 0x1001, 7, out, 0, 100, 0, 0, P);
+  LEAVE(dead, 0x1001, 7, out, 0, 100, 0, 0, P);
+  LEAVE(inf + 4, 0x1001, 7, out, 0, 100, 0, 0, P);
+  LEAVE(tail, 0x1001, 7, out, 0, 100, 0, 0, P);
+  LEAVE(top, 0x1001, 7, out, 0, 100, 0, 0, P);
+  LEAVE(inf, 0x1001, 7, out, 0, 100, P + 4 * BDJ_C_PARAMS_INFLATE_BYTES_CLASS, OTHER_ID, P);
+  LEAVE(inf, 0x1001, 7, out, 0, 100, P + 4 * BDJ_C_PARAMS_INFLATE_BYTES_CLASS, DEAD_ID, P);
+  LEAVE(inf, 0x1001, 7, out, 0, 100, P + 4 * BDJ_C_PARAMS_INFLATE_BYTES_BUF, 8, P);
+  LEAVE(inf, 0x1001, 7, out, 0, 100, P + 4 * BDJ_C_PARAMS_INFLATE_BYTES_OFF, 26, P);
+  LEAVE(inf, 0x1001, 7, out, 0, 100, P + 4 * BDJ_C_PARAMS_INFLATE_BYTES_LEN, 56, P);
+  LEAVE(inf, 0x1001, 7, out, 0, 100, P + 4 * BDJ_C_PARAMS_INFLATE_BYTES_NEED_DICT, 54, P);
+  LEAVE(inf, 0, 0, out, 0, 100, 0, 0, P);
+  LEAVE(inf, 0x100b, 7, out, 0, 100, 0, 0, P);
+  LEAVE(inf, 0x1001, 8, out, 0, 100, 0, 0, P);
+  LEAVE(sub, 0x1001, 7, out, 0, 100, 0, 0, P);
+  LEAVE(inf, 0x1007, 7, out, 0, 100, 0, 0, P);
+  LEAVE(inf, 0x1001, 7, 0, 0, 100, 0, 0, P);
+  LEAVE(inf, 0x1001, 7, ints, 0, 8, 0, 0, P);
+  LEAVE(inf, 0x1001, 7, dead, 0, 8, 0, 0, P);
+  LEAVE(inf, 0x1001, 7, out, -1, 100, 0, 0, P);
+  LEAVE(inf, 0x1001, 7, out, 3000, 100, 0, 0, P);
+  LEAVE(inf, 0x1001, 7, out, 0, -1, 0, 0, P);
+  LEAVE(inf, 0x1001, 7, out, 0, 100, inf + 16, ints, P);
+  LEAVE(inf, 0x1001, 7, out, 0, 100, inf + 24, 0xffffffffu, P);
+  LEAVE(inf, 0x1001, 7, out, 0, 100, inf + 32, 0x7fffffffu, P);
+  LEAVE(wrapped, 0x1003, 7, out, 0, 100, 0, 0, P);
+  LEAVE(inf, 0x1001, 7, out, 0, 100, 0, 0, 0);
+  set_word(wrapped + 16, in);
+  set_word(wrapped + 24, 0);
+  set_word(wrapped + 32, 1);
+  static uint8_t before[8192];
+  uint32_t span = top - params;
+  if (span > sizeof before) fail("the inflater objects take more than the check keeps", span);
+  for (unsigned k = 0; k < nruns; k++) {
+    const f_run *r = &runs[k];
+    memcpy(before, block + params, span);
+    uint32_t table_hash = block_hash(BDJ_INFLATERS, BDJ_INFLATERS + BDJ_INFLATER_ENTRIES * BDJ_INFLATER_ENTRY_BYTES);
+    uint32_t forged_was = r->forge_at != 0 ? word(r->forge_at) : 0;
+    if (r->forge_at != 0) set_word(r->forge_at, r->forge_value);
+    INFLATE_CALL(r->recv, r->low, r->high, r->b, r->boff, r->blen, r->params, answer, work);
+    if (r->forge_at != 0) set_word(r->forge_at, forged_was);
+    /* the arguments are the check's own writes: everything else as it was */
+    if (answer != BDJ_C_LEAVE || memcmp(before, block + params, args - params) != 0 ||
+        memcmp(before + (args + 48 - params), block + args + 48, top - (args + 48)) != 0 ||
+        block_hash(BDJ_INFLATERS, BDJ_INFLATERS + BDJ_INFLATER_ENTRIES * BDJ_INFLATER_ENTRY_BYTES) != table_hash) {
+      fail("an inflate call it must leave was not left with the block as it was", k);
+      bad++;
+    } else {
+      left++;
+    }
+  }
+  /* the same call from another JVM: the entry's owner another class id */
+  uint32_t owned = 0;
+  for (unsigned k = 0; k < BDJ_INFLATER_ENTRIES; k++) {
+    uint32_t e = BDJ_INFLATERS + k * BDJ_INFLATER_ENTRY_BYTES;
+    if (word(e + BDJ_INFLATER_STREAM) != 0 && word(e + BDJ_INFLATER_KEY_LOW) == 0x1001) {
+      owned = e;
+      set_word(e + BDJ_INFLATER_OWNER, OTHER_ID);
+    }
+  }
+  INFLATE_CALL(inf, 0x1001, 7, out, 0, 100, P, answer, work);
+  if (owned == 0 || answer != BDJ_C_LEAVE || word(inf + 24) != 0) fail("another JVM's Inflater was not left", 0);
+  else left++;
+  set_word(owned + BDJ_INFLATER_OWNER, INF_ID);
+  /* the raw stream read whole in pieces, every call finished, fields advanced, finished set at its end */
+  unsigned calls = 0;
+  while (word(inf + 40) == 0 && calls++ < 10000) {
+    if (word(inf + 32) == 0) {
+      uint32_t at = word(inf + 24), n = rn - at < 50 ? rn - at : 50;
+      set_word(inf + 32, n);
+    }
+    uint32_t off_was = word(inf + 24), len_was = word(inf + 32);
+    uint32_t room = 3000 + 64 - got < 100 ? 3000 + 64 - got : 100;
+    uint32_t lo = out + 16 + got, before_lo = block_hash(raw, lo), before_hi = block_hash(lo + room, top);
+    INFLATE_CALL(inf, 0x1001, 7, out, got, room, P, answer, work);
+    uint32_t n = word(args), read = word(inf + 24) - off_was;
+    if (answer != BDJ_C_DONE || word(inf + 32) != len_was - read || work != read + n || block_hash(raw, lo) != before_lo || block_hash(lo + room, top) != before_hi) {
+      fail("a raw stream's inflate was not finished in C as it should be", calls);
+      bad++;
+      break;
+    }
+    got += n;
+  }
+  if (word(inf + 40) != 1 || got != 3000 || memcmp(block + out + 16, text, 3000) != 0 || word(inf + 48) != 0) fail("the raw stream did not inflate to its text through the C call", got);
+  /* the wrapped stream: left while its header is not through, finished once it is */
+  INFLATE_CALL(wrapped, 0x1003, 7, out, 0, 100, P, answer, work);
+  if (answer != BDJ_C_LEAVE) fail("a wrapped stream in its header was not left", 0);
+  if (bdj_inflate(2, in, 0, 2, out, 0, 100) != BDJ_KERNEL_OK) fail("the wrapped stream's header was refused", 0);
+  set_word(wrapped + 24, 2);
+  set_word(wrapped + 32, zn - 2);
+  INFLATE_CALL(wrapped, 0x1003, 7, out, 0, 3064, P, answer, work);
+  if (answer != BDJ_C_DONE || word(args) != 3000 || word(wrapped + 40) != 1 || word(wrapped + 32) != 0 || memcmp(block + out + 16, text, 3000) != 0) fail("a wrapped stream past its header was not finished in C", word(args));
+  /* a corrupt stream: left, zlib in BAD mode, the fields as they were; bdj_inflate then reads nothing */
+  set_word(broken + 16, bad_in);
+  set_word(broken + 24, 0);
+  set_word(broken + 32, 64);
+  INFLATE_CALL(broken, 0x1005, 7, out, 0, 100, P, answer, work);
+  if (answer != BDJ_C_LEAVE || word(broken + 24) != 0 || word(broken + 32) != 64 || work != 0) fail("a corrupt stream's inflate was not left", answer);
+  if (bdj_inflate(3, bad_in, 0, 64, out, 0, 100) != BDJ_KERNEL_OK || (int32_t)word(BDJ_HEAP_RESULT + BDJ_RESULT_ZLIB) != -3 ||
+      word(BDJ_HEAP_RESULT + BDJ_RESULT_IN) != 0 || word(BDJ_HEAP_RESULT + BDJ_RESULT_OUT) != 0) {
+    fail("a corrupt stream left by the C call was not found in zlib's BAD mode", 0);
+  }
+  memcpy(before, block + params, span);
+  INFLATE_CALL(broken, 0x1005, 7, out, 0, 100, P, answer, work);
+  if (answer != BDJ_C_LEAVE || memcmp(before, block + params, args - params) != 0 || memcmp(before + (args + 48 - params), block + args + 48, top - (args + 48)) != 0) fail("a stream in zlib's BAD mode was not left", 0);
+  else left++;
+  if (bdj_c_call_count(BDJ_C_CALL_INFLATE_BYTES, BDJ_C_DONE) != done_was) fail("a direct call of the inflate C call was counted", 0);
+  if (bad == 0 && failures == 0) {
+    printf("native-check: inflateBytes finished in C (a raw stream read whole in pieces, a wrapped one past its header); %u forged receivers, tables, handles, entries, arrays, ranges and states left with the block untouched; a corrupt stream left in zlib's BAD mode; no access at or past the top\n", left);
+  }
+  #undef LEAVE
+  #undef INFLATE_CALL
+  for (uint32_t h = 1; h <= 3; h++) bdj_inflate_close(h);
+  if (stream_live != 0) fail("an inflater stream's memory was not given back", stream_live);
+  bdj_stream_memory(0, 0);
+  memset(block + BDJ_INFLATERS, 0, BDJ_INFLATER_ENTRIES * BDJ_INFLATER_ENTRY_BYTES);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 /* One forged call of check_drawing: blend(dst, dst_at, dst_step, src, src_at, src_step, width, height, op), or bdj_fill
  * (dst, dst_at, width, op) when height is -9; and the code it must answer. */
 struct draw_case { uint32_t dst; int32_t dst_at, dst_step; uint32_t src; int32_t src_at, src_step, width, height; uint32_t op; int32_t code; };
@@ -3659,6 +3890,7 @@ int main(void) {
   check_collect(first);
   check_kernels(first);
   check_streams(first);
+  check_inflate_c_call(first);
   check_drawing(first);
   check_pixels(first);
   check_plane(first);
