@@ -101,6 +101,30 @@ import {
   C_PARAMS_RECTANGLE_INIT_WORDS,
   C_PARAMS_RECTANGLE_INIT_X,
   C_PARAMS_RECTANGLE_INIT_Y,
+  C_CALL_DRAW_SPAN,
+  C_PARAMS_DRAW_SPAN_GRAPHICS,
+  C_PARAMS_DRAW_SPAN_WIDTH,
+  C_PARAMS_DRAW_SPAN_BACK_BUFFER,
+  C_PARAMS_DRAW_SPAN_DIRTY,
+  C_PARAMS_DRAW_SPAN_COMPOSITE,
+  C_PARAMS_DRAW_SPAN_XOR_COLOR,
+  C_PARAMS_DRAW_SPAN_ACTUAL_CLIP,
+  C_PARAMS_DRAW_SPAN_AREA,
+  C_PARAMS_DRAW_SPAN_AREA_X0,
+  C_PARAMS_DRAW_SPAN_AREA_Y0,
+  C_PARAMS_DRAW_SPAN_AREA_X1,
+  C_PARAMS_DRAW_SPAN_AREA_Y1,
+  C_PARAMS_DRAW_SPAN_ALPHA_COMPOSITE,
+  C_PARAMS_DRAW_SPAN_RULE,
+  C_PARAMS_DRAW_SPAN_EXTRA_ALPHA,
+  C_PARAMS_DRAW_SPAN_COLOR,
+  C_PARAMS_DRAW_SPAN_COLOR_VALUE,
+  C_PARAMS_DRAW_SPAN_RECTANGLE,
+  C_PARAMS_DRAW_SPAN_RECT_X,
+  C_PARAMS_DRAW_SPAN_RECT_Y,
+  C_PARAMS_DRAW_SPAN_RECT_WIDTH,
+  C_PARAMS_DRAW_SPAN_RECT_HEIGHT,
+  C_PARAMS_DRAW_SPAN_WORDS,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -714,6 +738,41 @@ const rectangleParams = (f: ParamFinder): readonly number[] | undefined =>
     [C_PARAMS_RECTANGLE_INIT_CLASS, f.classId(RECTANGLE)],
   ]));
 
+const GRAPHICS = 'java/awt/BDGraphicsBase';
+const AREA = 'java/awt/Area';
+const ALPHA_COMPOSITE = 'java/awt/AlphaComposite';
+const COLOR = 'java/awt/Color';
+
+/**
+ * C_CALL_DRAW_SPAN's parameters: the fields drawSpanN's intrinsic reads of BDGraphicsBase, its dirty Area, its
+ * AlphaComposite, its XOR Color and its clip Rectangle, and the class ids of those five classes.
+ */
+const drawSpanParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_DRAW_SPAN_WORDS, new Map([
+    [C_PARAMS_DRAW_SPAN_GRAPHICS, f.classId(GRAPHICS)],
+    [C_PARAMS_DRAW_SPAN_WIDTH, f.field(GRAPHICS, 'width', 'I')],
+    [C_PARAMS_DRAW_SPAN_BACK_BUFFER, f.field(GRAPHICS, 'backBuffer', '[I')],
+    [C_PARAMS_DRAW_SPAN_DIRTY, f.field(GRAPHICS, 'dirty', `L${AREA};`)],
+    [C_PARAMS_DRAW_SPAN_COMPOSITE, f.field(GRAPHICS, 'composite', `L${ALPHA_COMPOSITE};`)],
+    [C_PARAMS_DRAW_SPAN_XOR_COLOR, f.field(GRAPHICS, 'xorColor', `L${COLOR};`)],
+    [C_PARAMS_DRAW_SPAN_ACTUAL_CLIP, f.field(GRAPHICS, 'actualClip', `L${RECTANGLE};`)],
+    [C_PARAMS_DRAW_SPAN_AREA, f.classId(AREA)],
+    [C_PARAMS_DRAW_SPAN_AREA_X0, f.field(AREA, 'x0', 'I')],
+    [C_PARAMS_DRAW_SPAN_AREA_Y0, f.field(AREA, 'y0', 'I')],
+    [C_PARAMS_DRAW_SPAN_AREA_X1, f.field(AREA, 'x1', 'I')],
+    [C_PARAMS_DRAW_SPAN_AREA_Y1, f.field(AREA, 'y1', 'I')],
+    [C_PARAMS_DRAW_SPAN_ALPHA_COMPOSITE, f.classId(ALPHA_COMPOSITE)],
+    [C_PARAMS_DRAW_SPAN_RULE, f.field(ALPHA_COMPOSITE, 'rule', 'I')],
+    [C_PARAMS_DRAW_SPAN_EXTRA_ALPHA, f.field(ALPHA_COMPOSITE, 'extraAlpha', 'F')],
+    [C_PARAMS_DRAW_SPAN_COLOR, f.classId(COLOR)],
+    [C_PARAMS_DRAW_SPAN_COLOR_VALUE, f.field(COLOR, 'value', 'I')],
+    [C_PARAMS_DRAW_SPAN_RECTANGLE, f.classId(RECTANGLE)],
+    [C_PARAMS_DRAW_SPAN_RECT_X, f.field(RECTANGLE, 'x', 'I')],
+    [C_PARAMS_DRAW_SPAN_RECT_Y, f.field(RECTANGLE, 'y', 'I')],
+    [C_PARAMS_DRAW_SPAN_RECT_WIDTH, f.field(RECTANGLE, 'width', 'I')],
+    [C_PARAMS_DRAW_SPAN_RECT_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
+  ]));
+
 /** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
 const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/lang/Math.min(II)I', { n: C_CALL_MATH_MIN_INT, native: false }],
@@ -743,6 +802,7 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/util/zip/CRC32.updateBytes(I[BII)I', { n: C_CALL_CRC32_UPDATE_BYTES, native: true }],
   ['sun/awt/image/PNGImageDecoder.update_crc(I[BII)I', { n: C_CALL_PNG_UPDATE_CRC, native: false }],
   ['java/awt/Rectangle.<init>(IIII)V', { n: C_CALL_RECTANGLE_INIT, native: false, params: rectangleParams }],
+  ['java/awt/BDGraphicsBase.drawSpanN(IIII)V', { n: C_CALL_DRAW_SPAN, native: false, params: drawSpanParams }],
 ]);
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */

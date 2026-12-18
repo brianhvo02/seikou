@@ -22,13 +22,13 @@ import { memoryBacking } from '@seikou/bdj/jvm/block';
 import { Jvm, type VerifyMode } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, complete, execute, setBytecodeProfile, setUnwindObserver, type BytecodeProfile, type Frame } from '@seikou/bdj/jvm/interpreter';
-import { classOf, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
+import { classOf, ints, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
 import { I32, STRESS, U32, classForId, collectNow, collectionCount, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { cCallCounts } from '@seikou/bdj/jvm/native/kernels';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
@@ -3845,6 +3845,262 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       const after = cCallCounts().get('rectangle_init')!;
       expect(after.done - before.done).toBeGreaterThan(0);
       expect(after.left - before.left).toBe(0);
+    }));
+  });
+
+  describe('drawSpanN(x, y, length, colour)', () => {
+    beforeAll(bootLibraryPair, 120_000);
+
+    const GB = 'java/awt/BDGraphicsBase';
+    const KEY = 'drawSpanN(IIII)V';
+    const DRAW = m(GB, 'drawSpanN', '(IIII)V');
+    const DIRTY_F: Const = ['field', GB, 'dirty', 'Ljava/awt/Area;'];
+    const DESC = `(L${GB};IIII)V`;
+    /** A graphics object's state for one case, built afresh in each Jvm. */
+    interface Spec {
+      readonly cls: string;
+      readonly width: number;
+      readonly buf: readonly number[] | null;
+      readonly clip: readonly [number, number, number, number] | null;
+      readonly clipCls?: string;
+      readonly area: readonly [number, number, number, number] | null;
+      readonly composite: readonly [rule: number, alpha: number] | null;
+      readonly xor: number | null;
+      readonly xorCls?: string;
+    }
+    let pair: Pair;
+    /** Color subclasses: one overriding getRGB (the twin declines), one not; and a subclass of Rectangle. */
+    let ownRgb: string, plainColor: string, subRect: string;
+
+    /** The callers, of a class with the class library's magic access (drawSpanN is private), and the subclasses. */
+    function setUp(): void {
+      if (pair !== undefined) return;
+      for (const name of ['java/awt/BDGraphics', 'java/awt/Area', 'java/awt/AlphaComposite', 'java/awt/Color', GB]) {
+        expect(tsJvm.loader.loadBoot(name), name).not.toBeNull();
+        expect(nJvm.loader.loadBoot(name), name).not.toBeNull();
+      }
+      const color = (name: string, override: boolean): string => {
+        defineBoth(override ? [{ name: 'getRGB', desc: '()I', access: 0x0001, maxLocals: 1, maxStack: 1, code: [0x13, { c: ['int', 0x12345678] }, IRETURN] }] : [], name, [], 'java/awt/Color');
+        return name;
+      };
+      ownRgb = color(modeName('CSpanOwnRgb'), true);
+      plainColor = color(modeName('CSpanPlainColor'), false);
+      subRect = modeName('CSpanSubRect');
+      defineBoth([], subRect, [], 'java/awt/Rectangle');
+      pair = defineBoth([
+        { name: 'd', desc: DESC, maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: DRAW }, RETURN] },
+        // the same call with the dirty area's monitor taken by the caller around it
+        { name: 'held', desc: DESC, maxLocals: 5, maxStack: 6, code: [
+          ALOAD, 0, GETFIELD, { c: DIRTY_F }, MONITORENTER,
+          ALOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: DRAW },
+          ALOAD, 0, GETFIELD, { c: DIRTY_F }, MONITOREXIT, RETURN,
+        ] },
+      ], modeName('CSpan'), [], 'sun/reflect/MagicAccessorImpl');
+    }
+
+    /** The objects of `s` in `jvm`, kept by `keep`: the graphics object, its back buffer and its dirty area. */
+    function build(jvm: Jvm, keep: <T>(v: T) => T, s: Spec): { g: number; buf: number | null; area: number | null } {
+      const obj = (cls: string, fields: readonly [string, string, JValue][]): number => {
+        const o = keep(jvm.heap.newObject(jvm.loader.loadBoot(cls)!));
+        for (const [name, desc, v] of fields) jvm.setField(o, name, desc, v);
+        return o;
+      };
+      let buf: number | null = null;
+      if (s.buf !== null) {
+        buf = keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), s.buf.length));
+        ints(buf).set(s.buf);
+      }
+      const clip = s.clip === null ? null : obj(s.clipCls ?? 'java/awt/Rectangle', [['x', 'I', s.clip[0]], ['y', 'I', s.clip[1]], ['width', 'I', s.clip[2]], ['height', 'I', s.clip[3]]]);
+      const area = s.area === null ? null : obj('java/awt/Area', [['x0', 'I', s.area[0]], ['y0', 'I', s.area[1]], ['x1', 'I', s.area[2]], ['y1', 'I', s.area[3]]]);
+      const comp = s.composite === null ? null : obj('java/awt/AlphaComposite', [['rule', 'I', s.composite[0]], ['extraAlpha', 'F', s.composite[1]]]);
+      const xor = s.xor === null ? null : obj(s.xorCls ?? 'java/awt/Color', [['value', 'I', s.xor]]);
+      const g = obj(s.cls, [
+        ['width', 'I', s.width], ['backBuffer', '[I', buf], ['actualClip', 'Ljava/awt/Rectangle;', clip], ['dirty', 'Ljava/awt/Area;', area],
+        ['composite', 'Ljava/awt/AlphaComposite;', comp], ['xorColor', 'Ljava/awt/Color;', xor],
+      ]);
+      return { g, buf, area };
+    }
+
+    /** The back buffer's pixels and the dirty area's four ints. */
+    function stateOf(jvm: Jvm, o: { buf: number | null; area: number | null }): unknown {
+      return {
+        buf: o.buf === null ? null : [...ints(o.buf)],
+        area: o.area === null ? null : ['x0', 'y0', 'x1', 'y1'].map((f) => jvm.getField(o.area!, f, 'I')),
+      };
+    }
+
+    /** Runs `name` on `s` and `args` in both modes (natively in slices of `slice` too): outcomes and states. */
+    function both(name: string, s: Spec, args: readonly number[], slice?: number): { ts: unknown; c: unknown } {
+      const tk = keepAlive(tsJvm), nk = keepAlive(nJvm);
+      try {
+        const a = build(tsJvm, tk.keep, s);
+        const ta = runTs(pair.ts.methods.get(name + DESC)!, [a.g, ...args]);
+        const b = build(nJvm, nk.keep, s);
+        const nb = runNative(pair.nat.methods.get(name + DESC)!, [b.g, ...args], 1e9, slice);
+        const strip = (o: Outcome): Outcome => (o.kind === 'value' ? { kind: 'value', value: o.value } : o);
+        return { ts: { out: strip(ta), state: stateOf(tsJvm, a) }, c: { out: strip(nb), state: stateOf(nJvm, b) } };
+      } finally {
+        tk.release();
+        nk.release();
+      }
+    }
+
+    /** Whether the native run of `name` on a fresh `s` makes an EXIT_CALL (the call left to TypeScript). */
+    function leaves(name: string, s: Spec, args: readonly number[]): boolean {
+      const nk = keepAlive(nJvm);
+      try {
+        const b = build(nJvm, nk.keep, s);
+        return exitsOf(pair.nat.methods.get(name + DESC)!, [b.g, ...args]).includes(EXIT_CALL);
+      } finally {
+        nk.release();
+      }
+    }
+
+    const W = 7, H = 4;
+    const base: Spec = {
+      cls: 'java/awt/BDGraphics', width: W, buf: Array.from({ length: W * H }, (_, i) => ((i * 0x01030507) ^ 0x80402010) | 0),
+      clip: [0, 0, W, H], area: [INT_MAX, INT_MAX, -1, -1], composite: [3, 1], xor: null,
+    };
+    const pixel = (r: () => number): number => {
+      const a = [0, 255, r() % 256][r() % 3]!;
+      return ((a << 24) | (r() & 0xffffff)) | 0;
+    };
+
+    it('the class library\'s drawSpanN gets the call number once its classes are linked', () => withVerify('library', () => {
+      setUp();
+      const nm = nJvm.loader.loadBoot(GB)!.methods.get(KEY)!;
+      expect(U32[(methodRecordAt(nm.id) + METHOD_C_CALL) >>> 2]).toBe(C_CALL_DRAW_SPAN);
+    }));
+
+    it('pixels, dirty area and outcomes equal in both modes over seeded spans, clips, buffers, colours and composites', () => withVerify('library', () => {
+      setUp();
+      const before = cCallCounts().get('draw_span')!;
+      const wrong: string[] = [];
+      const edge = [0, 1, -1, 2, INT_MIN, INT_MAX, INT_MIN + 1, INT_MAX - 1, W, W - 1, H, -W];
+      let thrown = 0, drawn = 0;
+      for (let i = 0; i < 300; i++) {
+        const r = rng(0xd5a0 + i);
+        const width = 1 + (r() % 12), height = 1 + (r() % 5);
+        const pick = <T,>(xs: readonly T[]): T => xs[r() % xs.length]!;
+        const near = (lo: number, hi: number): number => lo + (r() % (hi - lo + 1));
+        const s: Spec = {
+          cls: r() % 4 === 0 ? GB : 'java/awt/BDGraphics',
+          width,
+          buf: r() % 25 === 0 ? null : Array.from({ length: width * height - (r() % 8 === 0 ? 1 + (r() % 4) : 0) }, () => pixel(r)),
+          clip: r() % 30 === 0 ? null : r() % 8 === 0 ? [pick(edge), near(-5, 5), pick(edge), near(-5, 20)] : r() % 2 === 0 ? [0, 0, width, height] : [near(-5, width), near(-2, height), near(-3, width + 5), near(-1, height + 2)],
+          area: r() % 2 === 0 ? [INT_MAX, INT_MAX, -1, -1] : [near(0, 10), near(0, 3), near(0, 50), near(0, 8)],
+          composite: r() % 30 === 0 ? null : [pick([1, 2, 3, 3, 3, 2, near(0, 12)]), pick([1, 0.5, Math.fround((r() % 1000) / 999), 0, Math.fround(0.3)])],
+          xor: r() % 8 === 0 ? (r() | 0) : null,
+        };
+        // mostly inside the buffer
+        const x = r() % 8 === 0 ? pick(edge) : r() % 10 < 7 ? near(0, width - 1) : near(-6, width + 4);
+        const y = r() % 8 === 0 ? pick(edge) : r() % 10 < 8 ? near(0, height - 1) : near(-3, height + 3);
+        const len = r() % 5 === 0 ? pick(edge) : pick([near(-3, width + 6), near(1, width), 1, 0, INT_MAX]);
+        const args = [x, y, len, pixel(r)];
+        const out = both('d', s, args, i % 10 === 0 ? 1 + (i % 7) : undefined);
+        if (JSON.stringify(out.ts) !== JSON.stringify(out.c)) wrong.push(`case ${i} (${args.join(', ')}): TypeScript ${JSON.stringify(out.ts)}, C ${JSON.stringify(out.c)}`);
+        if ((out.ts as { out: Outcome }).out.kind === 'throw') thrown++;
+        const after = (out.ts as { state: { buf: number[] | null } }).state.buf;
+        if (after !== null && s.buf !== null && after.some((v, k) => v !== s.buf![k])) drawn++;
+      }
+      expect(wrong.slice(0, 6), `${wrong.length} differ`).toEqual([]);
+      // exceptions and drawing both occur
+      expect(thrown).toBeGreaterThan(3);
+      expect(drawn).toBeGreaterThan(25);
+      // most calls finished in C (a span clipped to nothing included), some left
+      const after = cCallCounts().get('draw_span')!;
+      expect(after.done - before.done).toBeGreaterThan(150);
+      expect(after.left - before.left).toBeGreaterThan(10);
+    }));
+
+    it('edges: spans outside the clip and the buffer, empty and negative lengths, INT_MIN and INT_MAX, each rule, the XOR colour', () => withVerify('library', () => {
+      setUp();
+      const cases: [Spec, number[]][] = [];
+      const coords = [INT_MIN, INT_MIN + 1, -W, -1, 0, 1, W - 1, W, INT_MAX - 1, INT_MAX];
+      for (const x of coords) for (const len of [INT_MIN, -1, 0, 1, 3, W, INT_MAX]) cases.push([base, [x, 1, len, 0x80ff8040]]);
+      for (const y of coords) cases.push([base, [2, y, 3, 0x11223344]]);
+      const clips: [number, number, number, number][] = [
+        [2, 1, 3, 2], [INT_MAX, 0, INT_MAX, H], [INT_MIN, INT_MIN, INT_MAX, INT_MAX], [-5, -5, INT_MAX, INT_MAX], [0, 0, -1, H], [0, 0, W, 0], [0, 0, 0, 0], [3, 0, INT_MIN, H],
+      ];
+      for (const clip of clips) for (const x of [INT_MIN, -1, 0, 2, 5, INT_MAX]) for (const len of [1, 4, INT_MAX]) cases.push([{ ...base, clip }, [x, 1, len, 0x7f102030]]);
+      for (const rule of [0, 1, 2, 3, 4, 9, 12]) for (const alpha of [0, 0.25, 1]) cases.push([{ ...base, composite: [rule, alpha] }, [1, 2, 4, 0xc0102030 | 0]]);
+      for (const xor of [0, -1, 0x00ff00ff]) cases.push([{ ...base, xor }, [0, 3, W, 0x0f0f0f0f]]);
+      cases.push([{ ...base, xor: 5, xorCls: ownRgb }, [0, 0, 3, 1]], [{ ...base, xor: 5, xorCls: plainColor }, [0, 0, 3, 1]]);
+      cases.push([{ ...base, clipCls: subRect }, [1, 1, 3, 2]], [{ ...base, buf: base.buf!.slice(0, W * H - 2) }, [3, H - 1, 4, 9]], [{ ...base, width: INT_MAX }, [1, 2, 3, 4]], [{ ...base, width: -W }, [1, 2, 3, 4]]);
+      cases.push([{ ...base, buf: null }, [1, 1, 2, 3]], [{ ...base, area: null }, [1, 1, 2, 3]], [{ ...base, composite: null }, [1, 1, 2, 3]], [{ ...base, clip: null }, [1, 1, 2, 3]], [{ ...base, area: [0, 0, 100, 100] }, [1, 1, 2, 3]]);
+      const wrong: string[] = [];
+      cases.forEach(([s, args], i) => {
+        const out = both('d', s, args, i % 9 === 0 ? 2 : undefined);
+        if (JSON.stringify(out.ts) !== JSON.stringify(out.c)) wrong.push(`case ${i} (${args.join(', ')}): TypeScript ${JSON.stringify(out.ts)}, C ${JSON.stringify(out.c)}`);
+      });
+      expect(wrong.slice(0, 6), `${wrong.length} of ${cases.length} differ`).toEqual([]);
+    }));
+
+    it('finishes the plain cases in C with no exit, and leaves to TypeScript what its twin declines or does another way', () => withVerify('library', () => {
+      setUp();
+      // each warmed (resolved, quickened) first
+      both('d', base, [0, 0, 1, 1]);
+      both('held', base, [0, 0, 1, 1]);
+      const done: [string, Spec, number[]][] = [
+        ['SRC_OVER', base, [1, 1, 4, 0x80ff0000 | 0]],
+        ['SRC', { ...base, composite: [2, 0.5] }, [0, 0, W, 0x11223344]],
+        ['CLEAR', { ...base, composite: [1, 1] }, [2, 3, 3, 5]],
+        ['XOR', { ...base, xor: 0x00ffff00 }, [0, 2, 5, 7]],
+        ['clipped to nothing', base, [W + 3, 0, 4, 1]],
+        ['a negative length', base, [1, 1, -4, 1]],
+        ['an abstract graphics class itself', { ...base, cls: GB }, [1, 1, 2, 1]],
+        ['a dirty area at INT_MIN', { ...base, area: [INT_MIN, INT_MIN, INT_MIN, INT_MIN] }, [1, 1, 2, 1]],
+      ];
+      for (const [label, s, args] of done) expect(leaves('d', s, args), label).toBe(false);
+      // the caller holding the dirty area's monitor itself: free for it
+      expect(leaves('held', base, [1, 1, 2, 3]), 'held by the caller').toBe(false);
+      const left: [string, Spec, number[]][] = [
+        ['another rule', { ...base, composite: [9, 1] }, [1, 1, 2, 3]],
+        ['a Color overriding getRGB', { ...base, xor: 5, xorCls: ownRgb }, [1, 1, 2, 3]],
+        ['a Color subclass', { ...base, xor: 5, xorCls: plainColor }, [1, 1, 2, 3]],
+        ['a Rectangle subclass', { ...base, clipCls: subRect }, [1, 1, 2, 3]],
+        ['a short back buffer', { ...base, buf: base.buf!.slice(0, W * H - 2) }, [3, H - 1, 4, 9]],
+        ['no back buffer', { ...base, buf: null }, [1, 1, 2, 3]],
+        ['no clip', { ...base, clip: null }, [1, 1, 2, 3]],
+        ['no composite', { ...base, composite: null }, [1, 1, 2, 3]],
+      ];
+      for (const [label, s, args] of left) expect(leaves('d', s, args), label).toBe(true);
+    }));
+
+    it('a dirty area whose monitor another thread holds: left to TypeScript, the pixels and the area the same in both modes', () => withVerify('library', () => {
+      setUp();
+      const args = [1, 2, 4, 0x80204060 | 0];
+      const states: unknown[] = [];
+      for (const [jvm, run] of [
+        [tsJvm, (g: number) => runTs(pair.ts.methods.get('d' + DESC)!, [g, ...args])],
+        [nJvm, (g: number) => {
+          const exits: number[] = [];
+          try {
+            // a thread of its own: this one is left waiting for the monitor
+            executeMethodNative(nJvm, native, pair.nat.methods.get('d' + DESC)!, [g, ...args], { observe: (e) => exits.push(e) });
+          } finally {
+            expect(exits).toContain(EXIT_CALL);
+          }
+        }],
+      ] as const) {
+        const k = keepAlive(jvm);
+        const o = build(jvm, k.keep, base);
+        const other = new JThread(nextId++, null);
+        expect(jvm.threads.monitorEnter(other, o.area!)).toBe(true);
+        const was = cCallCounts().get('draw_span')!;
+        let blocked = false;
+        try {
+          run(o.g);
+        } catch (e) {
+          blocked = /wait|blocked/.test((e as Error).message);
+          if (!blocked) throw e;
+        }
+        if (jvm === nJvm) expect(cCallCounts().get('draw_span')!.done - was.done).toBe(0);
+        states.push({ blocked, state: stateOf(jvm, o), owner: monitorOf(o.area!)?.owner === other });
+        // the monitor stays the other thread's: the objects are let go with it
+        k.release();
+      }
+      expect(states[1]).toEqual(states[0]);
     }));
   });
 

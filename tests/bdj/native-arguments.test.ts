@@ -32,7 +32,7 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  C_CALL_DRAW_SPAN, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
   THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
@@ -483,6 +483,111 @@ describe('new Rectangle(x, y, width, height), finished in C through its paramete
     expect(await run(CALLS, 'mk', '(IIIII)V', [rect, 21, 22, 23, 24])).toBe('returned undefined');
     expect(fields(rect)).toEqual([21, 22, 23, 24]);
     expect(counts().done - before.done).toBe(1);
+  });
+});
+
+describe('drawSpanN(x, y, length, colour), finished in C through its parameter table, in the loop', () => {
+  const GB = 'java/awt/BDGraphicsBase';
+  const CALLS = 'z/SpanCalls';
+  const W = 6, H = 3;
+  let draw: JMethod;
+
+  beforeAll(() => {
+    for (const name of ['java/awt/BDGraphics', 'java/awt/Area', 'java/awt/AlphaComposite', 'java/awt/Color', 'java/awt/Rectangle']) jvm.loader.loadBoot(name);
+    // the receiver taken as an int (the code check knows no types), then the four ints; drawSpanN is private, so the
+    // caller has the class library's magic access
+    jvm.loader.defineLibraryClass(CALLS, assembleClass(CALLS, [{
+      name: 'span', desc: '(IIIII)V', maxLocals: 5, maxStack: 5,
+      code: [0x1a, 0x1b, 0x1c, 0x1d, 0x15, 4, 0xb7, { c: ['method', GB, 'drawSpanN', '(IIII)V'] }, RETURN],
+    }], [], 'sun/reflect/MagicAccessorImpl'));
+    draw = jvm.loader.loadBoot(GB)!.methods.get('drawSpanN(IIII)V')!;
+  });
+
+  const counts = (): { done: number; left: number } => cCallCounts().get('draw_span')!;
+  const rec = (): number => methodRecordAt(draw.id);
+  const obj = (cls: string, fields: readonly [string, string, JValue][]): number => {
+    const o = kept.keep(jvm.heap.newObject(jvm.loader.loadBoot(cls)!));
+    for (const [name, desc, v] of fields) jvm.setField(o, name, desc, v);
+    return o;
+  };
+  const intArray = (n: number): JArray => kept.keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), n) as JArray);
+  /** A graphics object over a back buffer of `n` ints (W × H by default), SRC with extra alpha 1, clipped to W × H. */
+  function graphics(n = W * H): { g: number; buf: JArray } {
+    const buf = intArray(n);
+    const g = obj('java/awt/BDGraphics', [
+      ['width', 'I', W], ['backBuffer', '[I', buf],
+      ['actualClip', 'Ljava/awt/Rectangle;', obj('java/awt/Rectangle', [['width', 'I', W], ['height', 'I', H]])],
+      ['dirty', 'Ljava/awt/Area;', obj('java/awt/Area', [['x0', 'I', 0x7fffffff], ['y0', 'I', 0x7fffffff], ['x1', 'I', -1], ['y1', 'I', -1]])],
+      ['composite', 'Ljava/awt/AlphaComposite;', obj('java/awt/AlphaComposite', [['rule', 'I', 2], ['extraAlpha', 'F', 1]])],
+    ]);
+    return { g, buf };
+  }
+  const pixels = (a: JArray): number[] => [...new Int32Array(U32.buffer, a + OBJECT_HEADER_BYTES, U32[(a + OBJECT_LENGTH) >>> 2]!)];
+
+  it('gives the class library\'s drawSpanN its number and a table', () => {
+    expect(draw.intrinsic).toBeDefined();
+    expect(U32[(rec() + METHOD_C_CALL) >>> 2]).toBe(C_CALL_DRAW_SPAN);
+    const table = U32[(rec() + METHOD_C_PARAMS) >>> 2]!;
+    expect(table).not.toBe(0);
+    expect(U32[table >>> 2]).toBe(C_CALL_DRAW_SPAN);
+    expect(tablesFor(jvm)!.cParams.get(C_CALL_DRAW_SPAN)).toBe(table);
+  });
+
+  it('finishes a live graphics object\'s span in C', async () => {
+    const { g, buf } = graphics();
+    const before = counts();
+    expect(await run(CALLS, 'span', '(IIIII)V', [g, 1, 2, 3, 0x11223344])).toBe('returned undefined');
+    expect([counts().done - before.done, counts().left - before.left]).toEqual([1, 0]);
+    expect(pixels(buf)).toEqual(Array.from({ length: W * H }, (_, i) => (i >= 2 * W + 1 && i < 2 * W + 4 ? 0x11223344 : 0)));
+  });
+
+  it('leaves a back buffer shorter than width × height says to TypeScript, whose bytecode throws, C having written nothing', async () => {
+    const { g, buf } = graphics(W * H - 2);
+    const before = counts();
+    expect(await run(CALLS, 'span', '(IIIII)V', [g, 1, 2, 5, 0x11223344])).toMatch(/^java\.lang\.ArrayIndexOutOfBoundsException/);
+    expect([counts().done - before.done, counts().left - before.left]).toEqual([0, 1]);
+    // what the bytecode wrote before it threw, as Java does
+    expect(pixels(buf).slice(0, 2 * W + 1)).toEqual(new Array(2 * W + 1).fill(0));
+  });
+
+  it('leaves a zero-filled byte[] receiver to TypeScript, its elements untouched by C', async () => {
+    const zeros = kept.keep(jvm.heap.newArray(B(), 256) as JArray);
+    const before = counts();
+    const out = await run(CALLS, 'span', '(IIIII)V', [zeros, 0, 0, 1, 1]);
+    expect([counts().done - before.done, counts().left - before.left]).toEqual([0, 1]);
+    expect([...bytes(zeros)].every((b) => b === 0)).toBe(true);
+    expect(out).toMatch(/^(returned undefined|java\.lang\.\w+(Error|Exception))/);
+  });
+
+  it('leaves a freed receiver, and one that is the middle of an object or past the top, to TypeScript, which refuses it: VerifyError', async () => {
+    const freed = allocate(jvm.loader.arrayOf(jvm.loader.primitive('I')).classId, 3001, false);
+    jvm.collect();
+    expect(startBit(freed)).toBe(false);
+    for (const forged of [freed, ints + 16, top() + (1 << 20)]) {
+      const before = counts();
+      expect(await run(CALLS, 'span', '(IIIII)V', [forged, 0, 0, 1, 1]), String(forged)).toMatch(/^java\.lang\.VerifyError: /);
+      expect([counts().done - before.done, counts().left - before.left], String(forged)).toEqual([0, 1]);
+    }
+  });
+
+  it('with no table, or a table of another call, leaves the call to TypeScript, which still draws', async () => {
+    const r = rec();
+    const table = U32[(r + METHOD_C_PARAMS) >>> 2]!;
+    for (const [label, forge, undo] of [
+      ['no table', () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = 0), () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = table)],
+      ['another call\'s table', () => void (U32[table >>> 2] = C_CALL_RECTANGLE_INIT), () => void (U32[table >>> 2] = C_CALL_DRAW_SPAN)],
+    ] as const) {
+      const { g, buf } = graphics();
+      forge();
+      try {
+        const before = counts();
+        expect(await run(CALLS, 'span', '(IIIII)V', [g, 0, 0, 2, 7]), label).toBe('returned undefined');
+        expect([counts().done - before.done, counts().left - before.left], label).toEqual([0, 1]);
+        expect(pixels(buf).slice(0, 3), label).toEqual([7, 7, 0]);
+      } finally {
+        undo();
+      }
+    }
   });
 });
 

@@ -1255,10 +1255,32 @@
 #define BDJ_C_CALL_RECTANGLE_INIT 23
 
 /*
+ * java/awt/BDGraphicsBase.drawSpanN(IIII)V (the intrinsic; x, y, length, rgb): its parameters C_PARAMS_DRAW_SPAN_,
+ * every field offset tested as C_CALL_RECTANGLE_INIT tests one against its object's class's CLASS_INSTANCE_BYTES, and
+ * every object read only once it passes BDJ_REF_OK for all its instance bytes. The receiver a live object whose class
+ * is assignable to BDGraphicsBase; its actualClip exactly a java/awt/Rectangle. The span's clip is the intersection of
+ * the clip rectangle with (x, y, length, 1): left and top the larger of the two, right and bottom the smaller of the
+ * two, in 64 bits. Finished with nothing drawn (work 0) when that is empty (right <= left or bottom <= top) or starts
+ * at a negative column or row. Otherwise finished, the pixels counted in work, when also: the backBuffer a live int[]
+ * (the kernels' array check); the dirty area exactly a java/awt/Area whose monitor is free for the calling thread (no
+ * OBJECT_MONITOR entry, or its entry, found as the loop's own monitor code finds it, owned by no thread or by the
+ * caller's THREAD_TOKEN, with MONITOR_QUEUED clear); y * width + the clipped left (32-bit, wrapping) not negative and
+ * the clipped span inside the back buffer; and either an xorColor exactly a java/awt/Color, whose value xored with rgb
+ * is xored into each pixel, or no xorColor and a composite exactly a java/awt/AlphaComposite whose rule is CLEAR (the
+ * pixels set to 0), SRC (set to rgb with its alpha scaled by extraAlpha, as applyComposite) or SRC_OVER (that colour
+ * blended over each, as alphaBlend). Then the dirty area takes the span: x0 and y0 the smaller, x1 and y1 the larger of
+ * theirs and the span's last column and row. Everything else is TypeScript's: a null clip, back buffer, dirty area or
+ * composite, any of them of another class (a subclass of Rectangle, Area, AlphaComposite or Color included, even one
+ * that does not override getRGB), the dirty area's monitor held by another thread or with threads queued, a span
+ * outside the back buffer, another composite rule, a table missing or of another call.
+ */
+#define BDJ_C_CALL_DRAW_SPAN 24
+
+/*
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-#define BDJ_C_CALL_COUNT 24
+#define BDJ_C_CALL_COUNT 25
 
 /* A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call. */
 #define BDJ_C_LEAVE 0
@@ -1304,6 +1326,75 @@
 
 /* C_CALL_RECTANGLE_INIT: the words of its parameter table, the call number included. */
 #define BDJ_C_PARAMS_RECTANGLE_INIT_WORDS 6
+
+/* C_CALL_DRAW_SPAN: the class id of java/awt/BDGraphicsBase, to which the receiver's class must be assignable. */
+#define BDJ_C_PARAMS_DRAW_SPAN_GRAPHICS 1
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's int field width. */
+#define BDJ_C_PARAMS_DRAW_SPAN_WIDTH 2
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's int[] field backBuffer. */
+#define BDJ_C_PARAMS_DRAW_SPAN_BACK_BUFFER 3
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's java/awt/Area field dirty. */
+#define BDJ_C_PARAMS_DRAW_SPAN_DIRTY 4
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's java/awt/AlphaComposite field composite. */
+#define BDJ_C_PARAMS_DRAW_SPAN_COMPOSITE 5
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's java/awt/Color field xorColor. */
+#define BDJ_C_PARAMS_DRAW_SPAN_XOR_COLOR 6
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's java/awt/Rectangle field actualClip. */
+#define BDJ_C_PARAMS_DRAW_SPAN_ACTUAL_CLIP 7
+
+/* C_CALL_DRAW_SPAN: the class id of java/awt/Area, the dirty area's class exactly. */
+#define BDJ_C_PARAMS_DRAW_SPAN_AREA 8
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Area's int field x0. */
+#define BDJ_C_PARAMS_DRAW_SPAN_AREA_X0 9
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Area's int field y0. */
+#define BDJ_C_PARAMS_DRAW_SPAN_AREA_Y0 10
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Area's int field x1. */
+#define BDJ_C_PARAMS_DRAW_SPAN_AREA_X1 11
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Area's int field y1. */
+#define BDJ_C_PARAMS_DRAW_SPAN_AREA_Y1 12
+
+/* C_CALL_DRAW_SPAN: the class id of java/awt/AlphaComposite, the composite's class exactly. */
+#define BDJ_C_PARAMS_DRAW_SPAN_ALPHA_COMPOSITE 13
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/AlphaComposite's int field rule. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RULE 14
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/AlphaComposite's float field extraAlpha. */
+#define BDJ_C_PARAMS_DRAW_SPAN_EXTRA_ALPHA 15
+
+/* C_CALL_DRAW_SPAN: the class id of java/awt/Color, the xorColor's class exactly. */
+#define BDJ_C_PARAMS_DRAW_SPAN_COLOR 16
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Color's int field value. */
+#define BDJ_C_PARAMS_DRAW_SPAN_COLOR_VALUE 17
+
+/* C_CALL_DRAW_SPAN: the class id of java/awt/Rectangle, the clip's class exactly. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RECTANGLE 18
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Rectangle's int field x. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RECT_X 19
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Rectangle's int field y. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RECT_Y 20
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Rectangle's int field width. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RECT_WIDTH 21
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Rectangle's int field height. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RECT_HEIGHT 22
+
+/* C_CALL_DRAW_SPAN: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_DRAW_SPAN_WORDS 23
 
 /*
  * quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
@@ -1773,6 +1864,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xddb2588au
+#define BDJ_LAYOUT_VERSION 0x5d316d1cu
 
 #endif

@@ -54,7 +54,9 @@ import {
   C_CALL_CRC32_UPDATE_BYTES,
   C_CALL_PNG_UPDATE_CRC,
   C_CALL_RECTANGLE_INIT,
+  C_CALL_DRAW_SPAN,
   C_PARAMS_RECTANGLE_INIT_WORDS,
+  C_PARAMS_DRAW_SPAN_WORDS,
   C_CALL_INT_BITS_TO_FLOAT,
   C_CALL_OBJECT_HASH_CODE,
   C_CALL_STRING_FROM_CHARS,
@@ -260,6 +262,7 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly 
   'java/util/zip/CRC32.updateBytes(I[BII)I': [C_CALL_CRC32_UPDATE_BYTES, true],
   'sun/awt/image/PNGImageDecoder.update_crc(I[BII)I': [C_CALL_PNG_UPDATE_CRC, false],
   'java/awt/Rectangle.<init>(IIII)V': [C_CALL_RECTANGLE_INIT, false],
+  'java/awt/BDGraphicsBase.drawSpanN(IIII)V': [C_CALL_DRAW_SPAN, false],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */
@@ -1122,6 +1125,36 @@ describe('parameter tables of C calls, per Jvm', () => {
     }
     return out;
   }
+
+  it('gives drawSpanN(IIII) its number once the five classes its table names are linked, with their fields\' offsets and their ids', () => {
+    const jvm = newJvm(native);
+    try {
+      const GB = 'java/awt/BDGraphicsBase', AREA = 'java/awt/Area', COMP = 'java/awt/AlphaComposite', COLOR = 'java/awt/Color';
+      const gb = jvm.loader.loadBoot(GB)!;
+      const m = gb.methods.get('drawSpanN(IIII)V')!;
+      expect(m.intrinsic).toBeDefined();
+      const t = tablesFor(jvm)!;
+      const number = (): number => word(methodRecordAt(m.id) + METHOD_C_CALL);
+      for (const name of [AREA, COMP, COLOR, RECT]) {
+        // waiting while any class the table names is not linked
+        expect(number(), name).toBe([AREA, COMP, COLOR, RECT].every((n) => t.bootClasses.has(n)) ? C_CALL_DRAW_SPAN : 0);
+        jvm.loader.loadBoot(name);
+      }
+      expect(number()).toBe(C_CALL_DRAW_SPAN);
+      const cls = (n: string): JClass => jvm.loader.loadBoot(n)!;
+      const off = (c: string, n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * cls(c).findField(n, d)!.slot;
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_DRAW_SPAN_WORDS)).toEqual([
+        C_CALL_DRAW_SPAN, gb.classId, off(GB, 'width', 'I'), off(GB, 'backBuffer', '[I'), off(GB, 'dirty', `L${AREA};`),
+        off(GB, 'composite', `L${COMP};`), off(GB, 'xorColor', `L${COLOR};`), off(GB, 'actualClip', `L${RECT};`),
+        cls(AREA).classId, off(AREA, 'x0', 'I'), off(AREA, 'y0', 'I'), off(AREA, 'x1', 'I'), off(AREA, 'y1', 'I'),
+        cls(COMP).classId, off(COMP, 'rule', 'I'), off(COMP, 'extraAlpha', 'F'), cls(COLOR).classId, off(COLOR, 'value', 'I'),
+        cls(RECT).classId, off(RECT, 'x', 'I'), off(RECT, 'y', 'I'), off(RECT, 'width', 'I'), off(RECT, 'height', 'I'),
+      ]);
+      expect(t.cParams.get(C_CALL_DRAW_SPAN)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
+    } finally {
+      jvm.dispose();
+    }
+  });
 
   it('keeps the number 0 while the table cannot be written, and gives it at the next class linked', () => {
     const jvm = standInJvm();

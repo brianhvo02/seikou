@@ -152,3 +152,124 @@ int32_t bdj_fill(uint32_t dst, int32_t at, int32_t length, uint32_t op, int32_t 
   }
   return BDJ_KERNEL_OK;
 }
+
+/*
+ * The loop's C call for drawSpanN(int x, int y, int length, int rgb) (layout.json's C_CALL_DRAW_SPAN): the tests on
+ * the Java objects graphics.ts's drawSpanColor makes, then bdj_fill, then the dirty area's Area.add. This file comes
+ * after loop.c in the module's one translation unit (exports.c), so it reads the arguments and the parameter table
+ * through loop.c's own helpers (C_ARG, C_PARAM, object_class, int_field_ok, monitor_entry); loop.c reaches it through
+ * its declaration in bdj.h. Where drawSpanColor declines, takes a slower path or reads an object of a class it does not
+ * name exactly, the answer is C_LEAVE with nothing changed: every test comes before the first write.
+ */
+
+/* AlphaComposite's rules drawSpanN draws (the Java API's constant values). */
+#define DRAW_RULE_CLEAR 1
+#define DRAW_RULE_SRC 2
+#define DRAW_RULE_SRC_OVER 3
+
+/*
+ * The instance bytes of the object at `ref` when it is a live object of exactly the class `id` whose instance bytes
+ * all lie below the top; 0 otherwise (null included).
+ */
+static inline uint32_t draw_exact(uint32_t first, uint32_t top, uint32_t ref, uint32_t id) {
+  uint32_t rec = ref == 0 ? 0 : object_class(first, top, ref);
+  if (rec == 0 || bdj_u32(ref + BDJ_OBJECT_CLASS) != id) return 0;
+  uint32_t size = bdj_u32(rec + BDJ_CLASS_INSTANCE_BYTES);
+  return BDJ_REF_OK(first, top, ref, size) ? size : 0;
+}
+
+/* Whether the parameters `from` to `to` of the table at `p` all name 4-byte fields inside an instance of `size` bytes. */
+static inline int draw_fields_ok(uint32_t p, uint32_t from, uint32_t to, uint32_t size) {
+  for (uint32_t i = from; i <= to; i++) {
+    if (!int_field_ok(C_PARAM(p, i), size)) return 0;
+  }
+  return 1;
+}
+
+/*
+ * Whether the monitor of the object at `o` (its header tested) is free for the thread whose token is `token`, as
+ * intrinsics/common.ts monitorFree answers it, or more strictly: no monitor entry; or its entry, found as the loop finds
+ * it, owned by no thread or by this one, and no thread queued for it (MONITOR_QUEUED clear). An entry index the loop
+ * cannot find is not free.
+ */
+static inline int draw_monitor_free(uint32_t o, uint32_t token) {
+  if (bdj_u32(o + BDJ_OBJECT_MONITOR) == 0) return 1;
+  uint32_t e = monitor_entry(o);
+  if (e == 0) return 0;
+  uint32_t owner = bdj_u32(e + BDJ_MONITOR_OWNER);
+  if (owner != 0 && (token == 0 || owner != token)) return 0;
+  return (bdj_u32(e + BDJ_MONITOR_FLAGS) & BDJ_MONITOR_QUEUED) == 0;
+}
+
+uint32_t bdj_call_draw_span(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t g = C_ARG(0);
+  int32_t x = as_i32(C_ARG(1)), y = as_i32(C_ARG(2)), length = as_i32(C_ARG(3));
+  uint32_t rgb = C_ARG(4);
+  const uint32_t p = params;
+  /* the receiver: assignable to BDGraphicsBase, its fields inside it */
+  uint32_t grec = g == 0 ? 0 : object_class(first, top, g);
+  if (grec == 0 || !bdj_is_assignable(bdj_u32(g + BDJ_OBJECT_CLASS), C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_GRAPHICS))) return BDJ_C_LEAVE;
+  uint32_t gsize = bdj_u32(grec + BDJ_CLASS_INSTANCE_BYTES);
+  if (!draw_fields_ok(p, BDJ_C_PARAMS_DRAW_SPAN_WIDTH, BDJ_C_PARAMS_DRAW_SPAN_ACTUAL_CLIP, gsize) || !BDJ_REF_OK(first, top, g, gsize)) return BDJ_C_LEAVE;
+  /* the clip: exactly a Rectangle; the span's intersection with it, in 64 bits */
+  uint32_t clip = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_ACTUAL_CLIP));
+  uint32_t csize = draw_exact(first, top, clip, C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RECTANGLE));
+  if (csize == 0 || !draw_fields_ok(p, BDJ_C_PARAMS_DRAW_SPAN_RECT_X, BDJ_C_PARAMS_DRAW_SPAN_RECT_HEIGHT, csize)) return BDJ_C_LEAVE;
+  int64_t cx = bdj_i32(clip + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RECT_X)), cy = bdj_i32(clip + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RECT_Y));
+  int64_t cr = cx + bdj_i32(clip + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RECT_WIDTH)), cb = cy + bdj_i32(clip + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RECT_HEIGHT));
+  int64_t left = cx > x ? cx : x, upper = cy > y ? cy : y;
+  int64_t right = cr < (int64_t)x + length ? cr : (int64_t)x + length, lower = cb < (int64_t)y + 1 ? cb : (int64_t)y + 1;
+  if (right <= left || lower <= upper || left < 0 || upper < 0) {
+    *work = 0;
+    return BDJ_C_DONE;
+  }
+  /* not empty: the row is y, the width at most length's */
+  int32_t sx = (int32_t)left, sw = (int32_t)(right - left);
+  /* the back buffer, a live int[] */
+  uint32_t buf = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_BACK_BUFFER));
+  uint32_t n;
+  if (buf == 0 || bdj_int_array_length(buf, &n) != BDJ_KERNEL_OK) return BDJ_C_LEAVE;
+  /* the dirty area: exactly an Area, its monitor free for this thread */
+  uint32_t dirty = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_DIRTY));
+  uint32_t dsize = draw_exact(first, top, dirty, C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_AREA));
+  if (dsize == 0 || !draw_fields_ok(p, BDJ_C_PARAMS_DRAW_SPAN_AREA_X0, BDJ_C_PARAMS_DRAW_SPAN_AREA_Y1, dsize) || !draw_monitor_free(dirty, thread_token)) return BDJ_C_LEAVE;
+  /* the span inside the back buffer, its start y * width + x wrapping as Java's int arithmetic */
+  int32_t start = (int32_t)((uint32_t)y * (uint32_t)bdj_i32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_WIDTH)) + (uint32_t)sx);
+  if (start < 0 || (int64_t)start + sw > (int64_t)n) return BDJ_C_LEAVE;
+  /* the colour: the XOR colour, exactly a Color; else the composite, exactly an AlphaComposite of a rule drawn here */
+  uint32_t op, colour;
+  uint32_t xor = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_XOR_COLOR));
+  if (xor != 0) {
+    uint32_t xsize = draw_exact(first, top, xor, C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COLOR));
+    if (xsize == 0 || !int_field_ok(C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COLOR_VALUE), xsize)) return BDJ_C_LEAVE;
+    op = BDJ_BLEND_XOR;
+    colour = bdj_u32(xor + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COLOR_VALUE)) ^ rgb;
+  } else {
+    uint32_t comp = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COMPOSITE));
+    uint32_t ksize = draw_exact(first, top, comp, C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_ALPHA_COMPOSITE));
+    if (ksize == 0 || !draw_fields_ok(p, BDJ_C_PARAMS_DRAW_SPAN_RULE, BDJ_C_PARAMS_DRAW_SPAN_EXTRA_ALPHA, ksize)) return BDJ_C_LEAVE;
+    int32_t rule = bdj_i32(comp + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RULE));
+    float extra = bits_float(bdj_u32(comp + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_EXTRA_ALPHA)));
+    if (rule == DRAW_RULE_CLEAR) {
+      op = BDJ_BLEND_SRC;
+      colour = 0;
+    } else if (rule == DRAW_RULE_SRC || rule == DRAW_RULE_SRC_OVER) {
+      op = rule == DRAW_RULE_SRC ? BDJ_BLEND_SRC : BDJ_BLEND_SRC_OVER;
+      colour = draw_composite(rgb, extra);
+    } else {
+      return BDJ_C_LEAVE;
+    }
+  }
+  /* every test passed: the fill cannot refuse (its array and range are the ones tested above) */
+  if (bdj_fill(buf, start, sw, op, (int32_t)colour) != BDJ_KERNEL_OK) return BDJ_C_LEAVE;
+  /* Area.add of (sx, y, sw, 1): every part is not negative here, so it always takes the span */
+  uint32_t ax0 = dirty + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_AREA_X0), ay0 = dirty + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_AREA_Y0);
+  uint32_t ax1 = dirty + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_AREA_X1), ay1 = dirty + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_AREA_Y1);
+  int32_t last = (int32_t)((uint32_t)sx + (uint32_t)sw - 1u);
+  if (bdj_i32(ax0) > sx) bdj_set_u32(ax0, (uint32_t)sx);
+  if (bdj_i32(ax1) < last) bdj_set_u32(ax1, (uint32_t)last);
+  if (bdj_i32(ay0) > y) bdj_set_u32(ay0, (uint32_t)y);
+  if (bdj_i32(ay1) < y) bdj_set_u32(ay1, (uint32_t)y);
+  *work = (uint32_t)sw;
+  return BDJ_C_DONE;
+}

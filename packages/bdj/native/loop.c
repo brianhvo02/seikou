@@ -430,7 +430,8 @@ static inline int c_done_wide(uint32_t args, uint64_t v) {
 
 /*
  * The call whose C call number is `which`, of the method whose live record is `cm`, made by a method whose live record
- * is `caller`, its argument slots in place from the block address `args` (the receiver first; 8 bytes a slot, read
+ * is `caller` on the thread whose monitor token is `token` (THREAD_TOKEN; 0 when the loop takes no monitor for it),
+ * its argument slots in place from the block address `args` (the receiver first; 8 bytes a slot, read
  * through C_ARG and C_ARG_HIGH; a long's or a double's two words in the slot of its first half, the next slot unused).
  * Every argument a case uses is read into a local before anything is written. Answers:
  *   C_DONE, finished: the result, if the method has one, written at `args` (c_done for one slot, c_done_wide for a
@@ -441,7 +442,7 @@ static inline int c_done_wide(uint32_t args, uint64_t v) {
  *     as C_LEAVE).
  * A call that allocates does so through bdj_alloc, last but for its stores, so that one finding no room changes nothing.
  */
-static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t args, uint32_t first, uint32_t top, uint32_t *work) {
+static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, uint32_t args, uint32_t first, uint32_t top, uint32_t *work) {
   switch (which) {
     case BDJ_C_CALL_MATH_MIN_INT: {
       uint32_t x = C_ARG(0), y = C_ARG(1);
@@ -715,6 +716,12 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t args, u
       bdj_set_u32(r + oh, h);
       *work = 4;
       return BDJ_C_DONE;
+    }
+    case BDJ_C_CALL_DRAW_SPAN: {
+      /* (this, x, y, length, rgb): every test and the drawing in draw.c, beside the kernels it draws with */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_DRAW_SPAN_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return (int)bdj_call_draw_span(args, p, token, first, top, work);
     }
     default:
       return BDJ_C_LEAVE;
@@ -1974,7 +1981,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       uint32_t nargs = which == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
       if (which != 0 && which < BDJ_C_CALL_COUNT && nargs <= sp && depth < BDJ_THREAD_MAX_FRAMES) {
         uint32_t work = 0;
-        int answer = c_call(which, cm, m, vals_off + (sp - nargs) * BDJ_SLOT_BYTES, first, top, &work);
+        int answer = c_call(which, cm, m, token, vals_off + (sp - nargs) * BDJ_SLOT_BYTES, first, top, &work);
         c_call_counts[which][(uint32_t)answer < 3 ? (uint32_t)answer : BDJ_C_LEAVE]++;
         if (answer == BDJ_C_DONE) {
           /* a call may have allocated */

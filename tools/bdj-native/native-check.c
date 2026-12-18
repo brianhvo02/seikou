@@ -1286,6 +1286,285 @@ __attribute__((noinline)) static void check_param_c_calls(uint32_t first) {
 }
 
 /*
+ * The drawSpanN(IIII) C call (C_CALL_DRAW_SPAN) through a caller laid out by hand, span(g, x, y, length, rgb), over a
+ * graphics object of 3 rows of 6 pixels (or of a subclass), its clip, dirty area, composite and XOR colour of their
+ * exact classes. Finished in C: the plain span (SRC), through a subclass, with the dirty area's monitor held by the
+ * calling thread itself, with an XOR colour, into a back buffer shorter than the rows but holding the span, and spans
+ * clipped to nothing (nothing changed, even over a float[] back buffer, which is not read). Left to TypeScript with the
+ * block untouched: a receiver that is an int[], of another class, dead, misaligned or at the top; a back buffer that is
+ * null, a float[], dead, past the top, the middle of an object, too short for the span or with a forged length; a clip
+ * or dirty area null, of another class, dead or past the top; no
+ * composite, another rule, an XOR colour of another class; the dirty area's monitor held by another thread, queued,
+ * or an index whose entry is another object's; a width that makes the start negative; no table, another call's, a
+ * short one, and field offsets in the header, misaligned or past the instance. No access of any run is made at or
+ * past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_span_c_call(uint32_t first) {
+  enum { G_ID = 3, SUBG_ID, AREA_ID, COMP_ID, COLOR_ID, RECT_ID, INTS_ID, FLOATS_ID, TABLE_ID, CALLER_ID, DEAD_ID };
+  const uint32_t TOKEN = 7, OTHER = 9, W = BDJ_C_PARAMS_DRAW_SPAN_WORDS, GW = 6, GH = 3;
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t displays = (code + 4 * 16 + 7) & ~7u, monitors = displays + 32, rec = monitors + 4 * BDJ_MONITOR_ENTRY_BYTES;
+  uint32_t values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  static uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(BDJ_HEAP_MONITORS, monitors);
+  set_word(BDJ_HEAP_MONITORS_CAPACITY, 4);
+  /* displays: the graphics class [G], its subclass [G, SUBG] */
+  set_word(displays, G_ID);
+  set_word(displays + 4, G_ID);
+  set_word(displays + 8, SUBG_ID);
+  /* instances: graphics (width, backBuffer, dirty, composite, xorColor, actualClip at 16 to 56), Area (x0 to y1),
+     AlphaComposite (rule, extraAlpha), Color (value), Rectangle (x to height) */
+  const struct { uint32_t id, flags, bytes, display, super_id, depth; } kinds[] = {
+    {G_ID, BDJ_CLASS_IS_LIVE, 64, displays, 0, 0},
+    {SUBG_ID, BDJ_CLASS_IS_LIVE, 72, displays + 4, G_ID, 1},
+    {AREA_ID, BDJ_CLASS_IS_LIVE, 48, 0, 0, 0},
+    {COMP_ID, BDJ_CLASS_IS_LIVE, 32, 0, 0, 0},
+    {COLOR_ID, BDJ_CLASS_IS_LIVE, 24, 0, 0, 0},
+    {RECT_ID, BDJ_CLASS_IS_LIVE, 48, 0, 0, 0},
+    {CALLER_ID, BDJ_CLASS_IS_LIVE, 16, 0, 0, 0},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t c = bdj_class_record(kinds[k].id);
+    set_word(c + BDJ_CLASS_FLAGS, kinds[k].flags);
+    set_word(c + BDJ_CLASS_INSTANCE_BYTES, kinds[k].bytes);
+    set_word(c + BDJ_CLASS_DISPLAY, kinds[k].display);
+    set_word(c + BDJ_CLASS_SUPER, kinds[k].super_id);
+    set_word(c + BDJ_CLASS_DEPTH, kinds[k].depth);
+  }
+  set_word(bdj_class_record(INTS_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY);
+  set_word(bdj_class_record(INTS_ID) + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(bdj_class_record(FLOATS_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(bdj_class_record(FLOATS_ID) + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(bdj_class_record(TABLE_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(bdj_class_record(TABLE_ID) + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  uint32_t mc = bdj_method_record(1), callee = bdj_method_record(2);
+  /* span(g, x, y, length, rgb): iload 0 to 4, invokespecial drawSpanN (quick), return */
+  const uint32_t caller_words[] = {0x15, 0, 0x15, 1, 0x15, 2, 0x15, 3, 0x15, 4, BDJ_QUICK_INVOKESPECIAL, 2, 0, 0xb1};
+  const uint32_t nc = sizeof caller_words / 4;
+  for (uint32_t i = 0; i < nc; i++) set_word(code + 4 * i, caller_words[i]);
+  set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | BDJ_METHOD_RETURNS_VOID);
+  set_word(mc + BDJ_METHOD_CLASS, CALLER_ID);
+  set_word(mc + BDJ_METHOD_CODE, code);
+  set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 5);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 5);
+  set_word(mc + BDJ_METHOD_SHAPE, 5);
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 10);
+  set_word(callee + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_RETURNS_VOID);
+  set_word(callee + BDJ_METHOD_CLASS, G_ID);
+  set_word(callee + BDJ_METHOD_ARG_SLOTS, 5);
+  set_word(callee + BDJ_METHOD_SHAPE, 5);
+  set_word(callee + BDJ_METHOD_C_CALL, BDJ_C_CALL_DRAW_SPAN);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_TOKEN, TOKEN);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(BDJ_HEAP_TOP, end);
+  /* the tables (good, another call's, short), then the objects */
+  uint32_t t_good = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W), t_other = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W), t_short = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W);
+  uint32_t g = bdj_alloc(64), sub = bdj_alloc(72), area = bdj_alloc(48), comp = bdj_alloc(32), color = bdj_alloc(24), clip = bdj_alloc(48);
+  uint32_t buf = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 4 * GW * GH), shortbuf = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 4 * (GW * GH - 2));
+  uint32_t floats = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 4 * GW * GH), dead = bdj_alloc(64), tail = bdj_alloc(16);
+  const uint32_t P = t_good + BDJ_TABLE_PAYLOAD;
+  const uint32_t good_words[BDJ_C_PARAMS_DRAW_SPAN_WORDS] = {
+    BDJ_C_CALL_DRAW_SPAN, G_ID, 16, 24, 32, 40, 48, 56, AREA_ID, 16, 24, 32, 40, COMP_ID, 16, 24, COLOR_ID, 16, RECT_ID, 16, 24, 32, 40,
+  };
+  const uint32_t tables[3] = {t_good, t_other, t_short};
+  for (uint32_t k = 0; k < 3; k++) {
+    set_word(tables[k] + BDJ_OBJECT_CLASS, TABLE_ID);
+    set_word(tables[k] + BDJ_OBJECT_LENGTH, k == 2 ? W - 1 : W);
+    for (uint32_t i = 0; i < W; i++) set_word(tables[k] + BDJ_TABLE_PAYLOAD + 4 * i, good_words[i]);
+  }
+  set_word(t_other + BDJ_TABLE_PAYLOAD, BDJ_C_CALL_RECTANGLE_INIT);
+  /* the graphics object and its subclass's: SRC at extra alpha 1, clipped to 6 x 3, an empty dirty area */
+  const uint32_t gs[2] = {g, sub};
+  for (unsigned k = 0; k < 2; k++) {
+    set_word(gs[k] + BDJ_OBJECT_CLASS, k == 0 ? G_ID : SUBG_ID);
+    set_word(gs[k] + 16, GW);
+    set_word(gs[k] + 24, buf);
+    set_word(gs[k] + 32, area);
+    set_word(gs[k] + 40, comp);
+    set_word(gs[k] + 48, 0);
+    set_word(gs[k] + 56, clip);
+  }
+  set_word(area + BDJ_OBJECT_CLASS, AREA_ID);
+  set_word(area + 16, 0x7fffffff);
+  set_word(area + 24, 0x7fffffff);
+  set_word(area + 32, 0xffffffffu);
+  set_word(area + 40, 0xffffffffu);
+  set_word(comp + BDJ_OBJECT_CLASS, COMP_ID);
+  set_word(comp + 16, 2);
+  set_word(comp + 24, 0x3f800000u);
+  set_word(color + BDJ_OBJECT_CLASS, COLOR_ID);
+  set_word(color + 16, 0x00ff00ffu);
+  set_word(clip + BDJ_OBJECT_CLASS, RECT_ID);
+  set_word(clip + 32, GW);
+  set_word(clip + 40, GH);
+  set_word(buf + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(buf + BDJ_OBJECT_LENGTH, GW * GH);
+  set_word(shortbuf + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(shortbuf + BDJ_OBJECT_LENGTH, GW * GH - 2);
+  set_word(floats + BDJ_OBJECT_CLASS, FLOATS_ID);
+  set_word(floats + BDJ_OBJECT_LENGTH, GW * GH);
+  set_word(dead + BDJ_OBJECT_CLASS, DEAD_ID);
+  /* a graphics object at the top whose fields would lie past it */
+  set_word(tail + BDJ_OBJECT_CLASS, G_ID);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != tail + 16) fail("the span objects are not where the allocator puts them", top);
+  /* the monitor table: entry 1 is the dirty area's (filled per run), entry 2 another object's */
+  set_word(monitors + 2 * BDJ_MONITOR_ENTRY_BYTES + BDJ_MONITOR_OBJECT, color);
+  /* each run: the receiver, the table, up to three words forged for it (address, value), the x and the length, and
+     whether it finishes (1), finishes with nothing drawn (2) or is left (0) */
+  typedef struct { uint32_t recv, table, at[3], value[3]; int32_t x, len; int finish; } s_run;
+  const uint32_t ME = monitors + BDJ_MONITOR_ENTRY_BYTES;
+  /* in static storage: the frame stays under the module's limit */
+  static s_run runs[64];
+  unsigned nruns = 0;
+  runs[nruns++] = (s_run){g, P, {0}, {0}, 1, 3, 1};
+  runs[nruns++] = (s_run){sub, P, {0}, {0}, 1, 3, 1};
+  /* the dirty area's monitor: this thread's, not queued */
+  runs[nruns++] = (s_run){g, P, {area + BDJ_OBJECT_MONITOR, ME + BDJ_MONITOR_OWNER, ME + BDJ_MONITOR_OBJECT}, {1, TOKEN, area}, 1, 3, 1};
+  /* clipped to nothing, and nothing past the clip read: the back buffer forged to a float[] */
+  runs[nruns++] = (s_run){g, P, {g + 24}, {floats}, 7, 3, 2};
+  runs[nruns++] = (s_run){g, P, {0}, {0}, 1, -2, 2};
+  /* receivers */
+  runs[nruns++] = (s_run){buf, P, {0}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){color, P, {0}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){dead, P, {0}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){g + 4, P, {0}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){tail, P, {0}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){top, P, {0}, {0}, 1, 3, 0};
+  /* the back buffer */
+  runs[nruns++] = (s_run){g, P, {g + 24}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 24}, {floats}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 24}, {dead}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 24}, {top}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 24}, {buf + 4}, 1, 3, 0};
+  /* a short back buffer: the span inside it finished, one past its end (a width of 12 rows it further) left */
+  runs[nruns++] = (s_run){g, P, {g + 24}, {shortbuf}, 1, 3, 1};
+  runs[nruns++] = (s_run){g, P, {g + 24, g + 16}, {shortbuf, 12}, 1, 4, 0};
+  runs[nruns++] = (s_run){g, P, {buf + BDJ_OBJECT_LENGTH}, {0xffffffffu}, 1, 3, 0};
+  /* the clip and the dirty area */
+  runs[nruns++] = (s_run){g, P, {g + 56}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 56}, {area}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 56}, {top}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 32}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 32}, {clip}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 32}, {dead}, 1, 3, 0};
+  /* the colour */
+  runs[nruns++] = (s_run){g, P, {g + 40}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 40}, {color}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {comp + 16}, {9}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 48}, {clip}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {g + 48}, {color}, 1, 3, 1};
+  /* the monitor: another thread's, queued, an entry of another object, an index past the table */
+  runs[nruns++] = (s_run){g, P, {area + BDJ_OBJECT_MONITOR, ME + BDJ_MONITOR_OWNER, ME + BDJ_MONITOR_OBJECT}, {1, OTHER, area}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {area + BDJ_OBJECT_MONITOR, ME + BDJ_MONITOR_FLAGS, ME + BDJ_MONITOR_OBJECT}, {1, BDJ_MONITOR_QUEUED, area}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {area + BDJ_OBJECT_MONITOR}, {2}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {area + BDJ_OBJECT_MONITOR}, {9}, 1, 3, 0};
+  /* a width making the start negative */
+  runs[nruns++] = (s_run){g, P, {g + 16}, {0x80000000u}, 1, 3, 0};
+  /* the tables */
+  runs[nruns++] = (s_run){g, 0, {0}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, t_other + BDJ_TABLE_PAYLOAD, {0}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, t_short + BDJ_TABLE_PAYLOAD, {0}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P + 8, {0}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, top + 64, {0}, {0}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {P + 4 * BDJ_C_PARAMS_DRAW_SPAN_WIDTH}, {8}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {P + 4 * BDJ_C_PARAMS_DRAW_SPAN_BACK_BUFFER}, {26}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {P + 4 * BDJ_C_PARAMS_DRAW_SPAN_ACTUAL_CLIP}, {64}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {P + 4 * BDJ_C_PARAMS_DRAW_SPAN_AREA_Y1}, {48}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {P + 4 * BDJ_C_PARAMS_DRAW_SPAN_EXTRA_ALPHA}, {32}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {P + 4 * BDJ_C_PARAMS_DRAW_SPAN_RECT_HEIGHT}, {48}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {P + 4 * BDJ_C_PARAMS_DRAW_SPAN_GRAPHICS}, {AREA_ID}, 1, 3, 0};
+  runs[nruns++] = (s_run){g, P, {P + 4 * BDJ_C_PARAMS_DRAW_SPAN_RECTANGLE}, {AREA_ID}, 1, 3, 0};
+  static uint8_t pristine[2048], before[2048];
+  uint32_t span = top - t_good;
+  if (span > sizeof pristine) fail("the span objects take more than the check keeps", span);
+  memcpy(pristine, block + t_good, span);
+  uint8_t monitors_was[4 * BDJ_MONITOR_ENTRY_BYTES];
+  memcpy(monitors_was, block + monitors, sizeof monitors_was);
+  const uint32_t rgb = 0x11223344u;
+  unsigned passed = 0, want_done = 0;
+  if (nruns > sizeof runs / sizeof runs[0]) fail("the span runs overflow their array", nruns);
+  uint32_t done_was = bdj_c_call_count(BDJ_C_CALL_DRAW_SPAN, BDJ_C_DONE), left_was = bdj_c_call_count(BDJ_C_CALL_DRAW_SPAN, BDJ_C_LEAVE);
+  for (unsigned k = 0; k < nruns; k++) {
+    const s_run *run = &runs[k];
+    memcpy(block + t_good, pristine, span);
+    memcpy(block + monitors, monitors_was, sizeof monitors_was);
+    for (unsigned i = 0; i < 3; i++) if (run->at[i] != 0) set_word(run->at[i], run->value[i]);
+    set_word(callee + BDJ_METHOD_C_PARAMS, run->table);
+    values_table(values, 64);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, 5);
+    set_word(frames + BDJ_FRAME_END, 10);
+    set_word(frames + BDJ_FRAME_FLAGS, 0);
+    const uint32_t a[5] = {run->recv, (uint32_t)run->x, 1, (uint32_t)run->len, rgb};
+    for (uint32_t i = 0; i < 5; i++) {
+      set_word(values + i * BDJ_SLOT_BYTES, a[i]);
+      set_word(values + i * BDJ_SLOT_BYTES + 4, 0);
+    }
+    memcpy(before, block + t_good, span);
+    uint8_t mon_before[sizeof monitors_was];
+    memcpy(mon_before, block + monitors, sizeof mon_before);
+    bdj_trace_max = 0;
+    int32_t exit = bdj_run(rec, 1000);
+    if (bdj_trace_max >= top) fail("the span call read or wrote at or past the top", k);
+    int same = memcmp(before, block + t_good, span) == 0 && memcmp(mon_before, block + monitors, sizeof mon_before) == 0 && word(BDJ_HEAP_TOP) == top;
+    if (run->finish == 1) {
+      want_done++;
+      /* row 1, columns 1 to 3 set to the colour (SRC at alpha 1, or xored with the XOR colour); the dirty area (1, 1)-(3, 1) */
+      uint32_t b = word(run->recv + 24), v = word(run->recv + 48) != 0 ? 0x00ff00ffu ^ rgb : rgb;
+      int ok = exit == BDJ_EXIT_RETURNED && word(area + 16) == 1 && word(area + 24) == 1 && word(area + 32) == 3 && word(area + 40) == 1;
+      for (uint32_t i = 0; i < word(b + BDJ_OBJECT_LENGTH); i++) {
+        uint32_t want = i >= GW + 1 && i < GW + 4 ? v : 0;
+        if (word(b + BDJ_OBJECT_HEADER_BYTES + 4 * i) != want) ok = 0;
+      }
+      if (!ok) fail("drawSpanN was not finished in C", k);
+      passed++;
+    } else if (run->finish == 2) {
+      want_done++;
+      if (exit != BDJ_EXIT_RETURNED || !same) fail("drawSpanN clipped to nothing changed the block or was not finished", k);
+      passed++;
+    } else if (exit == BDJ_EXIT_CALL && word(rec + BDJ_THREAD_EXIT_B) == 2 && same) {
+      passed++;
+    } else {
+      fail("a drawSpanN call it must leave was not left to TypeScript as it was", k);
+    }
+  }
+  if (bdj_c_call_count(BDJ_C_CALL_DRAW_SPAN, BDJ_C_DONE) - done_was != want_done ||
+      bdj_c_call_count(BDJ_C_CALL_DRAW_SPAN, BDJ_C_LEAVE) - left_was != nruns - want_done) {
+    fail("the span call's answers were not counted", 0);
+  }
+  if (passed == nruns) {
+    printf("native-check: drawSpanN(x, y, length, rgb) finished in C through its parameter table (a graphics object and a subclass's, the dirty area's monitor the caller's own, an XOR colour, spans clipped to nothing); %u forged receivers, fields, monitors and tables left to TypeScript, the block untouched, no access at or past the top\n", nruns - want_done);
+  } else {
+    fail("not every run of the span call passed", passed);
+  }
+  memcpy(block, header, sizeof header);
+  values_untable(values);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
+/*
  * A native's marker frame pushed by the loop and popped by bdj_native_done, over a caller laid out by hand: caller(a,
  * b) calls native n(a, b) (static, (II)I), its arguments in slots 2 and 3 above its locals, and returns what it
  * answers. The loop pushes the marker (the words threads-native.ts pushNativeMarker writes) and exits EXIT_CALL;
@@ -3043,6 +3322,7 @@ int main(void) {
   check_native_marker(first);
   check_more_c_calls(first);
   check_param_c_calls(first);
+  check_span_c_call(first);
   check_free_spans(first);
   check_collect(first);
   check_kernels(first);
