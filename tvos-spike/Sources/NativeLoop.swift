@@ -165,6 +165,11 @@ enum NativeLoop {
         ("adler32", { c, _, _, n, a, _ in
             JSValueMakeNumber(c, Double(bdj_adler32(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), Int32(bitPattern: u32(arg(c, n, a, 2))), Int32(bitPattern: u32(arg(c, n, a, 3))))))
         }),
+        ("fnv64", { c, _, _, n, a, _ in
+            JSValueMakeNumber(c, Double(bdj_fnv64(u32(arg(c, n, a, 0)), Int32(bitPattern: u32(arg(c, n, a, 1))), Int32(bitPattern: u32(arg(c, n, a, 2))))))
+        }),
+        ("c_call_count", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_c_call_count(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1))))) }),
+        ("inflate_adler", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_adler(u32(arg(c, n, a, 0))))) }),
         ("inflate_open", { c, _, _, n, a, _ in
             JSValueMakeNumber(c, Double(bdj_inflate_open(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), u32(arg(c, n, a, 2)))))
         }),

@@ -251,6 +251,9 @@ final class Bench: ObservableObject {
         ctx.setObject(resumeFn, forKeyedSubscript: "vtResume" as NSString)
         ctx.setObject(clockFn, forKeyedSubscript: "vtClock" as NSString)
         ctx.setObject(statusFn, forKeyedSubscript: "vtStatus" as NSString)
+        // --bdj-verify-off: every JVM made without verify mode off, as BDJ_VERIFY=off in the tools (the package reads
+        // only process.env.BDJ_VERIFY here; nothing else in the bundles keys on process but BDJ_NATIVE and the stress modes)
+        if args.contains("--bdj-verify-off") { ctx.evaluateScript("globalThis.process = { env: { BDJ_VERIFY: 'off' } };") }
         ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real'; globalThis.DISC = '\(args.firstIndex(of: "--disc").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "")'; globalThis.AUDIO = \(args.firstIndex(of: "--audio").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? -1); globalThis.DEMO = \(ProcessInfo.processInfo.arguments.contains("--demo"));")
         guard let url = Bundle.main.url(forResource: script, withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("no \(script).js") }
         var info = utsname(); uname(&info)

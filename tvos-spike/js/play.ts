@@ -10,6 +10,7 @@ import { loadFreeType } from '../../packages/engine/src/fonts/freetype';
 import { registerClassLibraryIntrinsics } from '../../packages/bdj-classlib/intrinsics/index';
 import { runBdjWorker, type BdjPort } from '../../packages/bdj/src/bdj-worker';
 import { seikouBdjProvider } from '../../packages/bdj/src/provider';
+import { verifyRequested } from '../../packages/bdj/src/jvm/jvm';
 import { MemoryBdjStore } from '../../packages/bdj/src/store/bdj-store';
 import { GraphicsPlaneReader, GraphicsPlaneWriter } from '../../packages/bdj/src/graphics-plane';
 import { runtimeHeapSizes } from '../../packages/bdj/src/runtime';
@@ -117,6 +118,7 @@ let bdjHandle = (): any => null;
  */
 const bdjNative = appNative();
 say(typeof bdjNative === 'string' ? `BD-J: TypeScript mode (${bdjNative})` : 'BD-J: native mode (the C loop, natives in C)');
+say(`BD-J: verifier ${verifyRequested() ?? 'on (default)'}`);
 /** Whether the heap is on the app's block yet (the first BD-J boot lays it, hostModule; one heap a process). */
 let nativeHeap = false;
 /** host.c's marks (host.h HOST_MARK_): Java's slices and the time between them told apart in the exit counters. */
@@ -240,8 +242,9 @@ function bdjWorker(): any {
       // environment.ts), as the Mac host's disc bench does
       if (m?.type === 'boot' && typeof bdjNative !== 'string' && !nativeHeap) {
         const t0 = now();
-        const module = hostModule(bdjNative, runtimeHeapSizes(m.memory));
-        g.process = { env: { BDJ_NATIVE: '1' } };
+        let module: ReturnType<typeof hostModule>;
+        try { module = hostModule(bdjNative, runtimeHeapSizes(m.memory)); } catch (e) { say(`BD-J: the heap could not go on the app's block: ${String((e as Error)?.stack ?? e).slice(0, 600)}`); throw e; }
+        g.process = { env: { ...(g.process?.env ?? {}), BDJ_NATIVE: '1' } };
         nativeHeap = true;
         bdjNative.stats_start();
         say(`BD-J: the heap on the app's block in ${(now() - t0).toFixed(0)} ms, ${(module.memory.buffer.byteLength / 1048576).toFixed(0)} MB open; plane copy ${module.planeCopy ? 'in C' : 'ABSENT'}, inflate state in ${module.hostStreams ? 'host memory' : 'the heap'}`);
