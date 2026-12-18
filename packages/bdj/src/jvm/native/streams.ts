@@ -23,6 +23,15 @@
  * STREAMS_COLLECT_AT more streams than were open just after the last collection are open. Asking ends the running
  * thread's slice at its next call or return, so the collection runs before the slots left are gone.
  *
+ * An Inflater's stream is found by the Inflater's handle (the long its natives are handed, which Inflater.init gives out
+ * before there is a stream) in the header's inflaters' table (INFLATERS, layout.json's "inflater entry"), where
+ * openInflaterStream enters it with the JVM it belongs to and the Inflater itself, and from which closing the stream, by
+ * any road, takes it out. The table is this file's to write and the C loop's to read, so that the loop finds an
+ * Inflater's stream from its handle as the natives do; the Inflater's Adler-32 is the C stream's own (streamAdler). Its
+ * linear probing is kept free of holes by moving entries back when one is taken out, so a probe ends at the first empty
+ * entry. An Inflater whose stream opens with the table three quarters full has its stream closed again at once, and runs
+ * on the TypeScript inflater.
+ *
  * One more stream per JVM belongs to no Inflater: jarInflater's, through which the class loader reads the class
  * library's jars. It is opened by the first read after byte[]'s class is made, with two byte[] of JAR_CHUNK_BYTES that
  * the entries are copied through (they are JavaScript arrays outside the module's memory), and it stays open, with its
@@ -43,8 +52,9 @@ import type { EntryInflater } from '../zip';
 import { HEADER_BYTES } from '../block';
 import { I32, U32, U8, addHeapRoots, allocate, askForCollection, collectionCount, heapGeneration, onHeapDiscard } from '../store';
 import {
-  HEAP_RESULT, HEAP_STREAM_SLOTS, INFLATE_MESSAGE_OTHER, INFLATE_WINDOW_BYTES, JAR_CHUNK_BYTES, KERNEL_OK, RESULT_IN, RESULT_MESSAGE, RESULT_OUT, RESULT_SUM,
-  RESULT_ZLIB, STREAMS_COLLECT_AT, STREAMS_MAX,
+  HEAP_RESULT, HEAP_STREAM_SLOTS, INFLATE_MESSAGE_OTHER, INFLATE_WINDOW_BYTES, INFLATERS, INFLATER_AT, INFLATER_ENTRIES, INFLATER_ENTRY_BYTES, INFLATER_HASH,
+  INFLATER_HASH_SHIFT, INFLATER_KEY_HIGH, INFLATER_KEY_LOW, INFLATER_OWNER, INFLATER_STREAM, JAR_CHUNK_BYTES, KERNEL_OK, RESULT_IN, RESULT_MESSAGE, RESULT_OUT,
+  RESULT_SUM, RESULT_ZLIB, STREAMS_COLLECT_AT, STREAMS_MAX,
 } from './layout';
 import type { NativeModule } from './module';
 import { countKernel } from './kernels';
@@ -103,6 +113,17 @@ export interface InflateAnswer {
   message: string | null;
 }
 
+/** The Inflater a stream serves, as its entry in the inflaters' table holds it. */
+interface InflaterKey {
+  /** The Inflater's handle's low and high words. */
+  readonly low: number;
+  readonly high: number;
+  /** The class id of its JVM's java/util/zip/Inflater (INFLATER_OWNER). */
+  readonly owner: number;
+  /** The Inflater's reference (INFLATER_AT). */
+  readonly at: number;
+}
+
 /** A stream as this file keeps it. */
 class Stream implements NativeStream {
   constructor(
@@ -113,6 +134,8 @@ class Stream implements NativeStream {
     readonly window: number,
   ) {}
   open = true;
+  /** The Inflater the stream serves, entered in the inflaters' table; null for a stream that serves none. */
+  inflater: InflaterKey | null = null;
 }
 
 /**
@@ -143,6 +166,8 @@ let foundDeadSeen = 0;
 /** Whether the streams asked for a collection that has not run yet; how many asked-for opens make the next ask. */
 let asking = false;
 let step = STEP_LEAST;
+/** The entries in use in the inflaters' table. */
+let inflaterEntries = 0;
 
 /** Starts afresh when the heap's block is another than the one the streams were made in. */
 function sameBlock(): void {
@@ -160,6 +185,7 @@ function sameBlock(): void {
   foundDeadSeen = 0;
   asking = false;
   step = STEP_LEAST;
+  inflaterEntries = 0;
   const mine = g;
   addHeapRoots({
     roots: (exact) => {
@@ -188,6 +214,7 @@ function closeAll(): void {
   freeHandles = [];
   nextHandle = 1;
   openCount = 0;
+  inflaterEntries = 0;
 }
 
 /** Takes in the collections run since the streams last looked: the count they start from again, and the next step. */
@@ -318,6 +345,7 @@ export function closeStream(s: NativeStream): void {
   if (!(s instanceof Stream) || !s.open) return;
   s.open = false;
   if (generation !== heapGeneration() || streams[s.handle] !== s) return;
+  if (s.inflater !== null) takeEntry(s.inflater);
   s.module.inflateClose(s.handle);
   streams[s.handle] = undefined;
   freeHandles.push(s.handle);
@@ -331,6 +359,113 @@ export function closeStream(s: NativeStream): void {
 export function closeDeadStream(s: NativeStream): void {
   if (s instanceof Stream && s.open && generation === heapGeneration() && streams[s.handle] === s) foundDead++;
   closeStream(s);
+}
+
+/** The word of field `field` of entry `i` of the inflaters' table, in U32. */
+const entryWord = (i: number, field: number): number => (INFLATERS + i * INFLATER_ENTRY_BYTES + field) >>> 2;
+
+/** The entry a probe for the handle `low`, `high` starts at (layout.json's INFLATER_HASH). */
+const homeOf = (low: number, high: number): number => Math.imul(low ^ Math.imul(high, INFLATER_HASH), INFLATER_HASH) >>> INFLATER_HASH_SHIFT;
+
+/** The entry of the inflaters' table holding the handle `low`, `high` of the JVM `owner`; -1 when none does. */
+function findEntry(low: number, high: number, owner: number): number {
+  for (let k = 0, i = homeOf(low, high); k < INFLATER_ENTRIES; k++, i = (i + 1) & (INFLATER_ENTRIES - 1)) {
+    if (U32[entryWord(i, INFLATER_STREAM)] === 0) return -1;
+    if (U32[entryWord(i, INFLATER_KEY_LOW)] === low && U32[entryWord(i, INFLATER_KEY_HIGH)] === high && U32[entryWord(i, INFLATER_OWNER)] === owner) return i;
+  }
+  return -1;
+}
+
+/** Enters `key` with the stream `handle` in the inflaters' table: false, with nothing written, when it is three quarters full. */
+function putEntry(key: InflaterKey, handle: number): boolean {
+  if (inflaterEntries >= (INFLATER_ENTRIES >>> 2) * 3) return false;
+  let i = homeOf(key.low, key.high);
+  while (U32[entryWord(i, INFLATER_STREAM)] !== 0) i = (i + 1) & (INFLATER_ENTRIES - 1);
+  U32[entryWord(i, INFLATER_KEY_LOW)] = key.low;
+  U32[entryWord(i, INFLATER_KEY_HIGH)] = key.high;
+  U32[entryWord(i, INFLATER_OWNER)] = key.owner;
+  U32[entryWord(i, INFLATER_AT)] = key.at;
+  U32[entryWord(i, INFLATER_STREAM)] = handle;
+  inflaterEntries++;
+  return true;
+}
+
+/**
+ * Takes `key`'s entry out of the inflaters' table, moving back each entry after it in its run that a probe would no
+ * longer reach past the hole (so that every probe still ends at the first empty entry); nothing when it has none.
+ */
+function takeEntry(key: InflaterKey): void {
+  let hole = findEntry(key.low, key.high, key.owner);
+  if (hole < 0) return;
+  const mask = INFLATER_ENTRIES - 1;
+  for (let j = (hole + 1) & mask; U32[entryWord(j, INFLATER_STREAM)] !== 0; j = (j + 1) & mask) {
+    const home = homeOf(U32[entryWord(j, INFLATER_KEY_LOW)]!, U32[entryWord(j, INFLATER_KEY_HIGH)]!);
+    // the entry at j stays where it is when its home lies cyclically in (hole, j]
+    if (((j - home) & mask) < ((j - hole) & mask)) continue;
+    for (let w = 0; w < INFLATER_ENTRY_BYTES; w += 4) U32[entryWord(hole, w)] = U32[entryWord(j, w)]!;
+    hole = j;
+  }
+  for (let w = 0; w < INFLATER_ENTRY_BYTES; w += 4) U32[entryWord(hole, w)] = 0;
+  inflaterEntries--;
+}
+
+/** The words of an Inflater's handle. */
+const keyWords = (handle: bigint): [number, number] => [Number(handle & 0xffffffffn), Number((handle >> 32n) & 0xffffffffn)];
+
+/**
+ * Opens a stream (openStream) for the Inflater at `at` whose handle is `handle`, in `jvm`, whose
+ * java/util/zip/Inflater's class id is `owner`, and enters it in the inflaters' table: the stream, or null with nothing
+ * kept when openStream opens none or the table is three quarters full (the stream closed again then).
+ */
+export function openInflaterStream(jvm: Jvm, handle: bigint, nowrap: boolean, owner: number, at: number): NativeStream | null {
+  const s = openStream(jvm, nowrap) as Stream | null;
+  if (s === null) return null;
+  const [low, high] = keyWords(handle);
+  const key: InflaterKey = { low, high, owner, at };
+  if (!putEntry(key, s.handle)) {
+    closeStream(s);
+    return null;
+  }
+  s.inflater = key;
+  return s;
+}
+
+/** The open stream the inflaters' table holds for the handle `handle` of the JVM whose Inflater class id is `owner`; null for none. */
+export function inflaterStream(handle: bigint, owner: number): NativeStream | null {
+  if (generation !== heapGeneration() || inflaterEntries === 0) return null;
+  const [low, high] = keyWords(handle);
+  const i = findEntry(low, high, owner);
+  if (i < 0) return null;
+  const s = streams[U32[entryWord(i, INFLATER_STREAM)]!];
+  return s !== undefined && s.open && s.inflater !== null && s.inflater.low === low && s.inflater.high === high && s.inflater.owner === owner ? s : null;
+}
+
+/**
+ * The Adler-32 Java's Inflater.getAdler answers for `s` (the C stream's own, packages/bdj/native/streams.c), unsigned;
+ * throws for a stream not open or one C refuses.
+ */
+export function streamAdler(s: NativeStream): number {
+  const st = own(s);
+  const code = st.module.inflateAdler(st.handle);
+  if (code !== KERNEL_OK) throw new Error(`inflate stream ${st.handle}: C refused its Adler-32 (${code})`);
+  return U32[(HEAP_RESULT + RESULT_SUM) >>> 2]!;
+}
+
+/**
+ * After a collection's sweep: closes each open stream of `owner` (a JVM's disposal token) that serves an Inflater the
+ * sweep freed (`live` false for its reference), as closeDeadStream. Allocates nothing in the heap.
+ */
+export function closeDeadInflaterStreams(owner: object, live: (at: number) => boolean): void {
+  if (generation !== heapGeneration()) return;
+  for (const s of streams) if (s !== undefined && s.owner === owner && s.inflater !== null && !live(s.inflater.at)) closeDeadStream(s);
+}
+
+/** How many streams of `owner` (a JVM's disposal token) serve an Inflater. */
+export function inflaterStreamCount(owner: object): number {
+  if (generation !== heapGeneration()) return 0;
+  let n = 0;
+  for (const s of streams) if (s !== undefined && s.owner === owner && s.inflater !== null) n++;
+  return n;
 }
 
 /** Closes every open stream that belongs to `owner` (a JVM's disposal token). */

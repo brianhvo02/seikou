@@ -21,7 +21,7 @@ import { I32, U32, U8, collectDue, resetHeap } from '@seikou/bdj/jvm/store';
 import { ZipArchive, adler32, crc32, inflateAll } from '@seikou/bdj/jvm/zip';
 import { DataFormat, ZInflater } from '@seikou/bdj/jvm/natives/zip';
 import {
-  kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, kernelFnv64, kernelPixelsDirect, kernelPixelsIndexed, kernelPngRow, planeRowsCopy, resetKernelCounts, resultWord,
+  cCallCounts, kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, kernelFnv64, kernelPixelsDirect, kernelPixelsIndexed, kernelPngRow, planeRowsCopy, resetKernelCounts, resultWord,
 } from '@seikou/bdj/jvm/native/kernels';
 import { GraphicsPlaneWriter, PLANE_HEIGHT, PLANE_LAYOUT, PLANE_WIDTH, createGraphicsPlane } from '@seikou/bdj/graphics-plane';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
@@ -38,6 +38,7 @@ import {
   KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_COUNT, RESULT_SUM, STREAM_ARENA, STREAM_ARENA_BYTES, STREAM_SLOTS,
   STREAM_SLOT_BYTES, STREAMS_COLLECT_AT, STREAMS_MAX, TABLE_PAYLOAD, NATIVE_AREA,
 } from '@seikou/bdj/jvm/native/layout';
+import * as layout from '@seikou/bdj/jvm/native/layout';
 import type { NativeModule, WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { VirtualClock, keepAlive } from '../helpers/jvm-asm';
 import { jvmInMode } from '../helpers/bdj-modes';
@@ -101,6 +102,23 @@ beforeAll(() => {
 afterAll(() => {
   jvm.dispose();
   resetHeap();
+});
+
+describe('the C calls\' counts', () => {
+  it('one row for each C_CALL_ number, named without its prefix, each the module\'s own counts; none past the numbers', () => {
+    const calls = Object.entries(layout).filter(([k, v]) => k.startsWith('C_CALL_') && k !== 'C_CALL_COUNT' && typeof v === 'number') as [string, number][];
+    expect(calls.length).toBe(layout.C_CALL_COUNT - 1);
+    const counts = cCallCounts();
+    expect([...counts.keys()].sort()).toEqual(calls.map(([k]) => k.slice('C_CALL_'.length).toLowerCase()).sort());
+    expect(counts.get('arraycopy')).toBeDefined();
+    expect(counts.get('string_char_at')).toBeDefined();
+    for (const [k, which] of calls) {
+      const row = counts.get(k.slice('C_CALL_'.length).toLowerCase())!;
+      expect(row).toEqual({ done: m.cCallCount(which, layout.C_DONE), left: m.cCallCount(which, layout.C_LEAVE), bytecode: m.cCallCount(which, layout.C_BYTECODE) });
+    }
+    // no number at or past the count, and no fourth answer
+    expect([m.cCallCount(layout.C_CALL_COUNT, layout.C_DONE), m.cCallCount(0xffffffff, layout.C_LEAVE), m.cCallCount(layout.C_CALL_ARRAYCOPY, 3), m.cCallCount(layout.C_CALL_ARRAYCOPY, 0xffffffff)]).toEqual([0, 0, 0, 0]);
+  });
 });
 
 describe('CRC-32 and Adler-32', () => {

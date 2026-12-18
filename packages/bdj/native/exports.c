@@ -28,6 +28,7 @@ BDJ_EXPORT("bdj_method_record") uint32_t bdj_method_record(uint32_t id);
 BDJ_EXPORT("bdj_slot_check") uint32_t bdj_slot_check(uint32_t thread, uint32_t at, uint32_t n, uint32_t ref, uint32_t mode);
 BDJ_EXPORT("bdj_run") int32_t bdj_run(uint32_t thread, int32_t budget);
 BDJ_EXPORT("bdj_native_done") uint32_t bdj_native_done(uint32_t thread, uint32_t slots, uint32_t lo, uint32_t hi);
+BDJ_EXPORT("bdj_c_call_count") uint32_t bdj_c_call_count(uint32_t which, uint32_t answer);
 BDJ_EXPORT("bdj_fmod") double bdj_fmod(double x, double y);
 BDJ_EXPORT("bdj_fmodf") float bdj_fmodf(float x, float y);
 BDJ_EXPORT("bdj_collect") uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_count);
@@ -37,6 +38,7 @@ BDJ_EXPORT("bdj_fnv64") int32_t bdj_fnv64(uint32_t arr, int32_t off, int32_t len
 BDJ_EXPORT("bdj_inflate_open") int32_t bdj_inflate_open(uint32_t handle, uint32_t window, uint32_t nowrap);
 BDJ_EXPORT("bdj_inflate") int32_t bdj_inflate(uint32_t handle, uint32_t in, int32_t in_off, int32_t in_len, uint32_t out, int32_t out_off, int32_t out_len);
 BDJ_EXPORT("bdj_inflate_reset") int32_t bdj_inflate_reset(uint32_t handle);
+BDJ_EXPORT("bdj_inflate_adler") int32_t bdj_inflate_adler(uint32_t handle);
 BDJ_EXPORT("bdj_inflate_close") int32_t bdj_inflate_close(uint32_t handle);
 BDJ_EXPORT("bdj_blend") int32_t bdj_blend(uint32_t dst, int32_t dst_at, int32_t dst_step, uint32_t src, int32_t src_at, int32_t src_step,
                                           int32_t width, int32_t height, uint32_t op, uint32_t extra_alpha_bits, int32_t xor_value);
@@ -58,6 +60,10 @@ BDJ_EXPORT("bdj_plane_copy") int32_t bdj_plane_copy(uint32_t *plane, int32_t pla
 #include "streams.c"
 #include "pixels.c"
 #include "plane.c"
+/* calls.c uses loop.c's C call helpers and arrays.h */
+#include "calls.c"
+/* draw.c uses helpers loop.c defines (C_ARG, C_PARAM, c_done, object_class, int_field_ok, monitor_free, java_d2i):
+   it must stay included after loop.c */
 #include "draw.c"
 
 uint32_t bdj_class_record(uint32_t id) {

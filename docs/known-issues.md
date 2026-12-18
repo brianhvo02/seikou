@@ -797,6 +797,40 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   - **The C module is still off in browsers** (above), so a browser runs the verified bytecode in the TypeScript
     interpreter.
   *Revisit if* a disc shows the `bdj-verify` notice, or start-up time is weighed again.
+- **The C loop finishes some calls itself, and what it leaves to TypeScript** (spec
+  `docs/superpowers/specs/2026-12-17-bdj-c-calls-design.md`). With the C module on, the loop serves 46 calls of the
+  class library without handing them back to JavaScript (26 of them since 2026-12-17: drawing spans and images, the
+  two CRCs, `Inflater.inflateBytes`, string, stream, list and big-integer routines and four that allocate once); each has a
+  TypeScript twin that stays the definition, and the two are compared by differential tests. What stays open:
+  - **The PNG decoder's CRC in C computes the standard CRC and does not read the class's own `crc_table`.** The
+    TypeScript twin falls back to that private table when it is not the standard one, so code that altered it would
+    get other CRCs on the C loop than on the TypeScript interpreter. The table is a private static of a trusted boot
+    class and no class library build alters it.
+  - **The inflate streams' table costs 20 KiB in every heap's header, even where the C module is off,** and at most
+    64 streams run in C; an `Inflater` opened beyond that inflates in TypeScript, as every one did before. The table
+    maps the handle `Inflater.init` gives out (before any stream exists) to its C stream. *Revisit if* the heap's
+    header is weighed again: size the table to the stream slots.
+  - **`Unsafe.compareAndSwapLong` stays in TypeScript.** Its twin answers false without storing when the field is
+    an `int`, `float` or `double`, and C cannot tell a long field from the offset alone. A narrower call on one known
+    class (`AtomicLong`'s value) could come later.
+  - **Large objects go back to TypeScript after some collections.** `bdj_alloc` refuses any size over 256 bytes
+    while the large free list is not empty, so a long `String` from bytes, a long `copyOfRange` or a large array's
+    `clone` is left to TypeScript then (with an exit), though it is still correct.
+  - **Neither interpreter checks an array's element kind on a store.** The C loop's element stores and the
+    TypeScript interpreter's `iastore` (through `checkIndex`) test the index against the array's length but not that
+    the array is an `int[]`, so a `byte[]` passed where an `int[]` is expected is written past its end. Verified disc
+    code cannot reach this: the type checker refuses such code, and the class library's private helpers that take
+    arrays are not accessible to a disc. Unverified class-library code, a test's stand-in, a forged slot, or
+    `BDJ_VERIFY=off|count` can. It was so before these calls moved into C and was left as found. *Owner's call*
+    whether to add the check to both interpreters.
+  - **What still leaves the loop.** On the Mac host with the JIT off, the calls handed back to TypeScript fell from
+    1,492 to 689 ms of BDJ_DISC_A's Java start-up, 972 to 592 ms of BDJ_DISC_B's and 631 to 389 ms of its menu change
+    (Java's time 2,592 to 1,892, 1,942 to 1,558 and 999 to 834 ms; the spec's section 8). What is left is the
+    class loader's natives (`defineClass1` alone about 60 to 75 ms a start-up), each first call into the disc's own
+    code (about 100 ms a start-up), `String.intern`, reflection, stack traces, synchronized `StringBuffer.append`
+    and, in a menu change, `Object.notifyAll` and `Object.wait` (177 ms of the change's 389). Resolution (`RESOLVE`,
+    575 to 619 ms a start-up) is now as large as every handed-back call together. *Revisit when* the Apple TV
+    measurement picks the next of resolution, the scheduler, the hooks or the verifier's cost.
 - **Some of BD-J's drawing and image work stays in TypeScript with the C module on.** Only the common cases moved
   into C: the `DirectColorModel` with eight contiguous bits a component (and no premultiplied alpha) and the
   `IndexColorModel`; 8-bit PNG rows (RGBA, RGB, palette and grey); and the SRC, SRC_OVER and XOR rules. Other colour

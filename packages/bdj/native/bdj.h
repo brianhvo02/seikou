@@ -209,6 +209,13 @@ int32_t bdj_run(uint32_t thread, int32_t budget);
 uint32_t bdj_native_done(uint32_t thread, uint32_t slots, uint32_t lo, uint32_t hi);
 
 /*
+ * How many times the loop's C call number `which` (a C_CALL_ value) has answered `answer` (C_LEAVE, C_DONE or
+ * C_BYTECODE) since the module was instantiated (loop.c, which counts every answer c_call gives the loop); 0 for a
+ * number from C_CALL_COUNT up or another answer.
+ */
+uint32_t bdj_c_call_count(uint32_t which, uint32_t answer);
+
+/*
  * The remainder of x / y with the quotient truncated to an integer, exactly, as Java's drem and frem and C's fmod
  * define it (fmod.c): the module's own, since no library is linked.
  */
@@ -229,6 +236,50 @@ uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_cou
  * bdj_array_span: KERNEL_BAD_ARRAY) or the range is not inside it (KERNEL_BAD_RANGE). A `len` of 0 answers `crc`.
  */
 int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len);
+
+/*
+ * The CRC-32 register continued from `crc` over the `len` bytes from index `off` of the byte[] at `arr`, checked as
+ * bdj_crc32 checks them: KERNEL_OK with the CRC-32 (zlib's crc32, with its inversions) in *out, or a refusal with *out
+ * untouched. The loop's CRC calls use it; writes nothing in the block.
+ */
+int32_t bdj_crc32_of(uint32_t crc, uint32_t arr, int32_t off, int32_t len, uint32_t *out);
+
+/*
+ * The loop's C call C_CALL_DRAW_SPAN, BDGraphicsBase.drawSpanN(int x, int y, int length, int rgb) (draw.c): its
+ * argument slots in place from the block address `args` (the receiver first, 8 bytes a slot), its parameter table at
+ * `params` (c_params answered it, for C_PARAMS_DRAW_SPAN_WORDS words), the calling thread's monitor token
+ * `thread_token` (its THREAD_TOKEN, never 0), and the objects' bounds `first` and `top` (BDJ_REF_OK). C_DONE with the
+ * span drawn, the dirty area grown and the pixels drawn in *work, or C_LEAVE with nothing changed, in exactly the
+ * cases layout.json's C_CALL_DRAW_SPAN names.
+ */
+uint32_t bdj_call_draw_span(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work);
+
+/*
+ * The loop's C call C_CALL_BACK_BUFFER_CLEAR, BDRootWindow.isBackBufferClear() (draw.c): the receiver's slot at `args`,
+ * its parameter table at `params` (C_PARAMS_BACK_BUFFER_CLEAR_WORDS words), the objects' bounds `first` and `top`.
+ * C_DONE with the boolean written at `args` (c_done) and the pixels read in *work, or C_LEAVE with nothing changed, in
+ * exactly the cases layout.json's C_CALL_BACK_BUFFER_CLEAR names.
+ */
+int bdj_call_back_buffer_clear(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+
+/*
+ * The loop's C call C_CALL_DRAW_IMAGE, BDGraphicsBase.drawImageN(Image, dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY,
+ * Color bg, ImageObserver) (draw.c), its arguments as bdj_call_draw_span's (14 slots; the parameter table of
+ * C_PARAMS_DRAW_IMAGE_WORDS words). C_DONE with the boolean result written at `args` (c_done), the image drawn and the
+ * dirty area grown where it draws, and the pixels drawn in *work; or C_LEAVE with nothing changed, in exactly the cases
+ * layout.json's C_CALL_DRAW_IMAGE names.
+ */
+uint32_t bdj_call_draw_image(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work);
+
+/*
+ * The loop's C call C_CALL_INFLATE_BYTES, Inflater.inflateBytes(long, byte[], int, int) (streams.c): the arguments at
+ * `args` (this, the handle in one slot's two words, an unused slot, b, off, len), the parameter table at `params`
+ * (C_PARAMS_INFLATE_BYTES_WORDS words), the heap's objects between `first` and `top`. C_DONE with the bytes written as
+ * the result at `args` (c_done), the Inflater's off, len, finished and needDict fields stored, and the bytes read and
+ * written in *work; or C_LEAVE, in exactly the cases layout.json's C_CALL_INFLATE_BYTES names, with the stream and the
+ * fields as they were (or, for a fault zlib found, the stream in the mode that reports it again).
+ */
+uint32_t bdj_call_inflate_bytes(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
 
 /* Adler-32 (zlib's adler32) continuing from `adler`, over a byte[]'s range as bdj_crc32, with the same answers. */
 int32_t bdj_adler32(uint32_t adler, uint32_t arr, int32_t off, int32_t len);
@@ -264,10 +315,17 @@ int32_t bdj_inflate_open(uint32_t handle, uint32_t window, uint32_t nowrap);
 int32_t bdj_inflate(uint32_t handle, uint32_t in, int32_t in_off, int32_t in_len, uint32_t out, int32_t out_off, int32_t out_len);
 
 /*
- * Starts open stream `handle` again (zlib's inflateReset, keeping its window): KERNEL_OK, or KERNEL_BAD_STREAM as
- * bdj_inflate answers it.
+ * Starts open stream `handle` again (zlib's inflateReset, keeping its window), its Adler-32 for Java back to 1:
+ * KERNEL_OK, or KERNEL_BAD_STREAM as bdj_inflate answers it.
  */
 int32_t bdj_inflate_reset(uint32_t handle);
+
+/*
+ * The Adler-32 Java's Inflater.getAdler answers for open stream `handle` (streams.c, struct bdj_stream's adler: 1
+ * after the open or a reset, else the RESULT_SUM of the last inflate Java took the answer of) into RESULT_SUM:
+ * KERNEL_OK; KERNEL_BAD_STREAM, writing nothing, for a handle not open.
+ */
+int32_t bdj_inflate_adler(uint32_t handle);
 
 /*
  * Closes open stream `handle`: zlib's inflateEnd, its slot or native entry freed, natively its memory given back (a

@@ -42,12 +42,20 @@
 #include "zlib/inftrees.h"
 #include "zlib/inflate.h"
 
-int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len) {
+int32_t bdj_crc32_of(uint32_t crc, uint32_t arr, int32_t off, int32_t len, uint32_t *out) {
   uint32_t at;
   uint32_t code = bdj_array_span(arr, 1, off, len, &at);
   if (code != BDJ_KERNEL_OK) return (int32_t)code;
   /* zlib's uLong is 64 bits wide natively: the CRC is its low 32 */
-  bdj_result(BDJ_RESULT_SUM, (uint32_t)crc32((uLong)crc, (const Bytef *)bdj_addr(at), (uInt)len));
+  *out = (uint32_t)crc32((uLong)crc, (const Bytef *)bdj_addr(at), (uInt)len);
+  return BDJ_KERNEL_OK;
+}
+
+int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len) {
+  uint32_t sum;
+  int32_t code = bdj_crc32_of(crc, arr, off, len, &sum);
+  if (code != BDJ_KERNEL_OK) return code;
+  bdj_result(BDJ_RESULT_SUM, sum);
   return BDJ_KERNEL_OK;
 }
 
@@ -85,6 +93,13 @@ struct bdj_stream {
   /* 1 for a raw stream (no zlib wrapper), 0 for a wrapped one */
   uint32_t nowrap;
   z_stream z;
+  /*
+   * The Adler-32 Java's Inflater.getAdler answers (bdj_inflate_adler): 1 at the open and after a reset; after each
+   * inflate whose answer Java takes (Z_OK, Z_STREAM_END, Z_NEED_DICT, Z_BUF_ERROR, or Z_DATA_ERROR for a wrong
+   * trailer) the call's RESULT_SUM; after any other answer (a fault inside the data, Z_MEM_ERROR) as it was, though
+   * zlib's own sum may have taken in the bytes that call wrote. The one copy of it: TypeScript keeps none.
+   */
+  uint32_t adler;
 };
 
 #define BDJ_ALIGN8(n) (((uint32_t)(n) + 7u) & ~7u)
@@ -99,6 +114,8 @@ _Static_assert(BDJ_STREAM_ARENA_BYTES == BDJ_STREAM_SLOTS * BDJ_STREAM_SLOT_BYTE
 _Static_assert(BDJ_STREAM_ARENA % 8 == 0 && BDJ_STREAM_ARENA + BDJ_STREAM_ARENA_BYTES <= BDJ_HEAP_HEADER_BYTES, "the arena lies in the header");
 _Static_assert(BDJ_STREAM_SLOTS < BDJ_STREAMS_MAX, "the arena's handles are among the handles");
 _Static_assert(BDJ_INFLATE_WINDOW_BYTES == 1u << BDJ_WINDOW_BITS, "the window is zlib's for 15 window bits");
+_Static_assert(BDJ_INFLATERS + BDJ_INFLATER_ENTRIES * BDJ_INFLATER_ENTRY_BYTES <= BDJ_HEAP_HEADER_BYTES, "the inflaters' table lies in the header");
+_Static_assert((BDJ_INFLATER_ENTRIES & (BDJ_INFLATER_ENTRIES - 1)) == 0 && (BDJ_INFLATER_ENTRIES >> (32 - BDJ_INFLATER_HASH_SHIFT)) == 1, "the inflaters' table is a power of two its hash's shift spans");
 
 /*
  * zlib's messages for a corrupt stream, in the order RESULT_MESSAGE numbers them from 1 (packages/bdj/src/jvm/native/
@@ -242,6 +259,7 @@ int32_t bdj_inflate_open(uint32_t handle, uint32_t window, uint32_t nowrap) {
   for (uint32_t i = 0; i < BDJ_STREAM_SLOT_BYTES; i++) bytes[i] = 0;
   s->window = window;
   s->nowrap = nowrap;
+  s->adler = 1;
   s->z.zalloc = bdj_zalloc;
   s->z.zfree = bdj_zfree;
   s->z.opaque = (voidpf)s;
@@ -258,24 +276,18 @@ int32_t bdj_inflate_open(uint32_t handle, uint32_t window, uint32_t nowrap) {
   return BDJ_KERNEL_OK;
 }
 
-int32_t bdj_inflate(uint32_t handle, uint32_t in, int32_t in_off, int32_t in_len, uint32_t out, int32_t out_off, int32_t out_len) {
-  struct bdj_stream *s;
-  uint32_t code = bdj_stream_ready(handle, &s);
-  if (code != BDJ_KERNEL_OK) return (int32_t)code;
-  uint32_t in_at = 0;
-  if (in != 0) {
-    code = bdj_array_span(in, 1, in_off, in_len, &in_at);
-    if (code != BDJ_KERNEL_OK) return (int32_t)code;
-  } else if (in_len != 0) {
-    return BDJ_KERNEL_BAD_ARRAY;
-  }
-  uint32_t out_at;
-  code = bdj_array_span(out, 1, out_off, out_len, &out_at);
-  if (code != BDJ_KERNEL_OK) return (int32_t)code;
-
+/*
+ * zlib's inflate of `in_len` bytes at `in_at` (0: none) into `out_len` bytes at `out_at` on the ready stream `s`, as
+ * Java's Inflater asks it (Z_PARTIAL_FLUSH; a wrapped stream's header first on its own, so that one asking for a
+ * dictionary answers Z_NEED_DICT before its DICTID): zlib's answer, the bytes read and written in *consumed and
+ * *written, the sum Java's getAdler then answers in *sum and the message's number (RESULT_MESSAGE) in *message. Keeps
+ * that sum as the stream's adler when Java takes the answer; keeps nothing of the input or output past the call.
+ */
+static int bdj_inflate_run(struct bdj_stream *s, uint32_t in_at, int32_t in_len, uint32_t out_at, int32_t out_len,
+                           uint32_t *consumed, uint32_t *written, uint32_t *sum, uint32_t *message) {
   z_stream *z = &s->z;
   struct inflate_state *st = bdj_inflate_state(s);
-  z->next_in = in != 0 ? (z_const Bytef *)bdj_addr(in_at) : Z_NULL;
+  z->next_in = in_at != 0 ? (z_const Bytef *)bdj_addr(in_at) : Z_NULL;
   z->avail_in = (uInt)in_len;
   z->next_out = (Bytef *)bdj_addr(out_at);
   z->avail_out = (uInt)out_len;
@@ -300,24 +312,117 @@ int32_t bdj_inflate(uint32_t handle, uint32_t in, int32_t in_off, int32_t in_len
     }
     ret = asked ? Z_NEED_DICT : inflate(z, Z_PARTIAL_FLUSH);
   }
-  bdj_result(BDJ_RESULT_IN, (uint32_t)in_len - (uint32_t)z->avail_in);
-  bdj_result(BDJ_RESULT_OUT, (uint32_t)out_len - (uint32_t)z->avail_out);
-  bdj_result(BDJ_RESULT_SUM, s->nowrap || ret == Z_NEED_DICT ? 1u : (uint32_t)z->adler);
-  bdj_result(BDJ_RESULT_ZLIB, (uint32_t)ret);
-  bdj_result(BDJ_RESULT_MESSAGE, ret == Z_DATA_ERROR ? bdj_message_index(z->msg) : 0u);
-  /* nothing of the input or output is kept past the call */
+  *sum = s->nowrap || ret == Z_NEED_DICT ? 1u : (uint32_t)z->adler;
+  *message = ret == Z_DATA_ERROR ? bdj_message_index(z->msg) : 0u;
+  *consumed = (uint32_t)in_len - (uint32_t)z->avail_in;
+  *written = (uint32_t)out_len - (uint32_t)z->avail_out;
+  /* the sum Java sees (struct bdj_stream's adler): "incorrect data check" is the last of BDJ_INFLATE_MESSAGES */
+  if (ret == Z_OK || ret == Z_STREAM_END || ret == Z_NEED_DICT || ret == Z_BUF_ERROR || (ret == Z_DATA_ERROR && *message == BDJ_INFLATE_MESSAGE_OTHER - 1)) s->adler = *sum;
   z->next_in = Z_NULL;
   z->next_out = Z_NULL;
   z->avail_in = 0;
   z->avail_out = 0;
+  return ret;
+}
+
+int32_t bdj_inflate(uint32_t handle, uint32_t in, int32_t in_off, int32_t in_len, uint32_t out, int32_t out_off, int32_t out_len) {
+  struct bdj_stream *s;
+  uint32_t code = bdj_stream_ready(handle, &s);
+  if (code != BDJ_KERNEL_OK) return (int32_t)code;
+  uint32_t in_at = 0;
+  if (in != 0) {
+    code = bdj_array_span(in, 1, in_off, in_len, &in_at);
+    if (code != BDJ_KERNEL_OK) return (int32_t)code;
+  } else if (in_len != 0) {
+    return BDJ_KERNEL_BAD_ARRAY;
+  }
+  uint32_t out_at;
+  code = bdj_array_span(out, 1, out_off, out_len, &out_at);
+  if (code != BDJ_KERNEL_OK) return (int32_t)code;
+  uint32_t consumed, written, sum, message;
+  int ret = bdj_inflate_run(s, in != 0 ? in_at : 0, in_len, out_at, out_len, &consumed, &written, &sum, &message);
+  bdj_result(BDJ_RESULT_IN, consumed);
+  bdj_result(BDJ_RESULT_OUT, written);
+  bdj_result(BDJ_RESULT_SUM, sum);
+  bdj_result(BDJ_RESULT_ZLIB, (uint32_t)ret);
+  bdj_result(BDJ_RESULT_MESSAGE, message);
   return BDJ_KERNEL_OK;
+}
+
+/*
+ * The stream handle of the inflaters' table's entry for the Inflater handle (low, high) of the JVM whose Inflater
+ * class id is `owner`, made by the Inflater `at`'s first inflate: 0 when there is none (linear probing from the
+ * handle's hash, as packages/bdj/src/jvm/native/streams.ts enters it, stops at an empty entry).
+ */
+static uint32_t bdj_inflater_stream(uint32_t low, uint32_t high, uint32_t owner, uint32_t at) {
+  uint32_t i = ((low ^ high * BDJ_INFLATER_HASH) * BDJ_INFLATER_HASH) >> BDJ_INFLATER_HASH_SHIFT;
+  for (uint32_t k = 0; k < BDJ_INFLATER_ENTRIES; k++, i = (i + 1) & (BDJ_INFLATER_ENTRIES - 1)) {
+    uint32_t e = BDJ_INFLATERS + i * BDJ_INFLATER_ENTRY_BYTES;
+    uint32_t stream = bdj_u32(e + BDJ_INFLATER_STREAM);
+    if (stream == 0) return 0;
+    if (bdj_u32(e + BDJ_INFLATER_KEY_LOW) == low && bdj_u32(e + BDJ_INFLATER_KEY_HIGH) == high && bdj_u32(e + BDJ_INFLATER_OWNER) == owner) {
+      return bdj_u32(e + BDJ_INFLATER_AT) == at ? stream : 0;
+    }
+  }
+  return 0;
+}
+
+uint32_t bdj_call_inflate_bytes(uint32_t args, uint32_t p, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t r = C_ARG(0), low = C_ARG(1), high = C_ARG_HIGH(1), b = C_ARG(3);
+  int32_t b_off = (int32_t)C_ARG(4), b_len = (int32_t)C_ARG(5);
+  uint32_t cls = C_PARAM(p, BDJ_C_PARAMS_INFLATE_BYTES_CLASS);
+  /* the receiver: assignable to this JVM's Inflater, its fields inside it */
+  uint32_t rec = r == 0 ? 0 : object_class(first, top, r);
+  if (rec == 0 || bdj_live_class(cls) == 0 || !bdj_is_assignable(bdj_u32(r + BDJ_OBJECT_CLASS), cls)) return BDJ_C_LEAVE;
+  uint32_t size = bdj_u32(rec + BDJ_CLASS_INSTANCE_BYTES);
+  uint32_t f_buf = C_PARAM(p, BDJ_C_PARAMS_INFLATE_BYTES_BUF), f_off = C_PARAM(p, BDJ_C_PARAMS_INFLATE_BYTES_OFF);
+  uint32_t f_len = C_PARAM(p, BDJ_C_PARAMS_INFLATE_BYTES_LEN), f_fin = C_PARAM(p, BDJ_C_PARAMS_INFLATE_BYTES_FINISHED);
+  uint32_t f_dict = C_PARAM(p, BDJ_C_PARAMS_INFLATE_BYTES_NEED_DICT);
+  if (!int_field_ok(f_buf, size) || !int_field_ok(f_off, size) || !int_field_ok(f_len, size) || !int_field_ok(f_fin, size) || !int_field_ok(f_dict, size)) return BDJ_C_LEAVE;
+  if (!BDJ_REF_OK(first, top, r, size)) return BDJ_C_LEAVE;
+  /* the stream: this JVM's entry for the handle, made by this receiver; open, ready, past a wrapped header, not failed */
+  uint32_t handle = bdj_inflater_stream(low, high, cls, r);
+  struct bdj_stream *s;
+  if (handle == 0 || bdj_stream_ready(handle, &s) != BDJ_KERNEL_OK) return BDJ_C_LEAVE;
+  int mode = bdj_inflate_state(s)->mode;
+  if ((!s->nowrap && (mode == HEAD || mode == DICTID)) || mode == BAD || mode == MEM) return BDJ_C_LEAVE;
+  /* the input the fields name (none when buf is null) and the output, each inside its byte[] */
+  uint32_t buf = bdj_u32(r + f_buf);
+  int32_t in_off = bdj_i32(r + f_off), in_len = bdj_i32(r + f_len);
+  uint32_t in_at = 0, out_at;
+  if (buf != 0 && bdj_array_span(buf, 1, in_off, in_len, &in_at) != BDJ_KERNEL_OK) return BDJ_C_LEAVE;
+  if (buf == 0) in_len = 0;
+  if (bdj_array_span(b, 1, b_off, b_len, &out_at) != BDJ_KERNEL_OK) return BDJ_C_LEAVE;
+  uint32_t consumed, written, sum, message;
+  int ret = bdj_inflate_run(s, buf != 0 ? in_at : 0, in_len, out_at, b_len, &consumed, &written, &sum, &message);
+  /* a fault stays in zlib's BAD or MEM mode, which the native finds again, reading and writing nothing */
+  if (ret != Z_OK && ret != Z_STREAM_END && ret != Z_NEED_DICT && ret != Z_BUF_ERROR) return BDJ_C_LEAVE;
+  if (buf != 0) {
+    bdj_set_u32(r + f_off, (uint32_t)in_off + consumed);
+    bdj_set_u32(r + f_len, (uint32_t)in_len - consumed);
+  }
+  if (ret == Z_STREAM_END) bdj_set_u32(r + f_fin, 1);
+  if (ret == Z_NEED_DICT) bdj_set_u32(r + f_dict, 1);
+  *work = consumed + written;
+  bdj_set_u64(args, written);
+  return BDJ_C_DONE;
 }
 
 int32_t bdj_inflate_reset(uint32_t handle) {
   struct bdj_stream *s;
   uint32_t code = bdj_stream_ready(handle, &s);
   if (code != BDJ_KERNEL_OK) return (int32_t)code;
-  return inflateReset(&s->z) == Z_OK ? BDJ_KERNEL_OK : BDJ_KERNEL_BAD_STREAM;
+  if (inflateReset(&s->z) != Z_OK) return BDJ_KERNEL_BAD_STREAM;
+  s->adler = 1;
+  return BDJ_KERNEL_OK;
+}
+
+int32_t bdj_inflate_adler(uint32_t handle) {
+  struct bdj_stream *s;
+  uint32_t code = bdj_stream_find(handle, &s);
+  if (code != BDJ_KERNEL_OK) return (int32_t)code;
+  bdj_result(BDJ_RESULT_SUM, s->adler);
+  return BDJ_KERNEL_OK;
 }
 
 int32_t bdj_inflate_close(uint32_t handle) {

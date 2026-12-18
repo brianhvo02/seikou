@@ -26,14 +26,21 @@
  * only once they are, so every class the loader can return has a live record, and every method it declares one.
  *
  * Memory. Every table (the two directories, their chunks of records, and each record's variable parts: display,
- * vtable, interface table, each interface's method table, code, exception table, ret targets) is an object of one internal class,
- * the heap's table class: an int[]-like object of 32-bit words whose elements the collector does not trace. Tables
- * point to each other by payload address (the object's start plus TABLE_PAYLOAD). One root source for the heap keeps
- * them: the directories, their chunks, and the tables every live record points to, with each live class's statics
- * object. A table is allocated like a class's statics object (store.ts allocateStatics): from the heap, else from its
+ * vtable, interface table, each interface's method table, code, exception table, ret targets, C call parameters) is
+ * an object of one internal class, the heap's table class: an int[]-like object of 32-bit words whose elements the
+ * collector does not trace. Tables point to each other by payload address (the object's start plus TABLE_PAYLOAD).
+ * One root source for the heap keeps them: the directories, their chunks, and the tables every live record points to,
+ * with each live class's statics object. A table is allocated like a class's statics object (store.ts allocateStatics): from the heap, else from its
  * reserve, never by running a collection, so class linking can write tables wherever it happens (inside a native or
  * the interpreter's resolution); with not even the reserve left, NoRoomForTables, which the loader turns into
  * OutOfMemoryError. `codeFor` follows the same rule, and may be called wherever linking may.
+ *
+ * C calls. A method the C loop finishes itself in its easy cases (METHOD_C_CALL, C_CALLS below) may read the fields
+ * and ids of other classes from a parameter table (METHOD_C_PARAMS): a table of the method's own JVM, written once the
+ * classes it names are linked (CCall.params), shared by that JVM's methods of the same call and by no other JVM's. A
+ * class id is reused once a JVM is disposed, so a table never outlives its JVM: closing the tables forgets them, and
+ * the dead records no longer keep them. Until a method's table is written its number is 0 and it waits in its JVM
+ * (JvmTables.waitingCCalls), tried again whenever a class of the class loader's own is linked or initialised.
  *
  * Views. The block's views (U32, I32) are read afresh after every allocation: an allocation may grow the block and
  * replace them.
@@ -85,6 +92,144 @@ import {
   C_CALL_OBJECT_HASH_CODE,
   C_CALL_INT_BITS_TO_FLOAT,
   C_CALL_FLOAT_TO_RAW_INT_BITS,
+  C_CALL_CRC32_UPDATE_BYTES,
+  C_CALL_PNG_UPDATE_CRC,
+  C_CALL_RECTANGLE_INIT,
+  C_PARAMS_RECTANGLE_INIT_CLASS,
+  C_PARAMS_RECTANGLE_INIT_HEIGHT,
+  C_PARAMS_RECTANGLE_INIT_WIDTH,
+  C_PARAMS_RECTANGLE_INIT_WORDS,
+  C_PARAMS_RECTANGLE_INIT_X,
+  C_PARAMS_RECTANGLE_INIT_Y,
+  C_CALL_DRAW_SPAN,
+  C_PARAMS_DRAW_SPAN_GRAPHICS,
+  C_PARAMS_DRAW_SPAN_WIDTH,
+  C_PARAMS_DRAW_SPAN_BACK_BUFFER,
+  C_PARAMS_DRAW_SPAN_DIRTY,
+  C_PARAMS_DRAW_SPAN_COMPOSITE,
+  C_PARAMS_DRAW_SPAN_XOR_COLOR,
+  C_PARAMS_DRAW_SPAN_ACTUAL_CLIP,
+  C_PARAMS_DRAW_SPAN_AREA,
+  C_PARAMS_DRAW_SPAN_AREA_X0,
+  C_PARAMS_DRAW_SPAN_AREA_Y0,
+  C_PARAMS_DRAW_SPAN_AREA_X1,
+  C_PARAMS_DRAW_SPAN_AREA_Y1,
+  C_PARAMS_DRAW_SPAN_ALPHA_COMPOSITE,
+  C_PARAMS_DRAW_SPAN_RULE,
+  C_PARAMS_DRAW_SPAN_EXTRA_ALPHA,
+  C_PARAMS_DRAW_SPAN_COLOR,
+  C_PARAMS_DRAW_SPAN_COLOR_VALUE,
+  C_PARAMS_DRAW_SPAN_RECTANGLE,
+  C_PARAMS_DRAW_SPAN_RECT_X,
+  C_PARAMS_DRAW_SPAN_RECT_Y,
+  C_PARAMS_DRAW_SPAN_RECT_WIDTH,
+  C_PARAMS_DRAW_SPAN_RECT_HEIGHT,
+  C_PARAMS_DRAW_SPAN_WORDS,
+  C_CALL_DRAW_IMAGE,
+  C_PARAMS_DRAW_IMAGE_GRAPHICS,
+  C_PARAMS_DRAW_IMAGE_WIDTH,
+  C_PARAMS_DRAW_IMAGE_BACK_BUFFER,
+  C_PARAMS_DRAW_IMAGE_DIRTY,
+  C_PARAMS_DRAW_IMAGE_COMPOSITE,
+  C_PARAMS_DRAW_IMAGE_XOR_COLOR,
+  C_PARAMS_DRAW_IMAGE_ACTUAL_CLIP,
+  C_PARAMS_DRAW_IMAGE_ORIGIN_X,
+  C_PARAMS_DRAW_IMAGE_ORIGIN_Y,
+  C_PARAMS_DRAW_IMAGE_AREA,
+  C_PARAMS_DRAW_IMAGE_AREA_X0,
+  C_PARAMS_DRAW_IMAGE_AREA_Y0,
+  C_PARAMS_DRAW_IMAGE_AREA_X1,
+  C_PARAMS_DRAW_IMAGE_AREA_Y1,
+  C_PARAMS_DRAW_IMAGE_ALPHA_COMPOSITE,
+  C_PARAMS_DRAW_IMAGE_RULE,
+  C_PARAMS_DRAW_IMAGE_EXTRA_ALPHA,
+  C_PARAMS_DRAW_IMAGE_COLOR,
+  C_PARAMS_DRAW_IMAGE_COLOR_VALUE,
+  C_PARAMS_DRAW_IMAGE_RECTANGLE,
+  C_PARAMS_DRAW_IMAGE_RECT_X,
+  C_PARAMS_DRAW_IMAGE_RECT_Y,
+  C_PARAMS_DRAW_IMAGE_RECT_WIDTH,
+  C_PARAMS_DRAW_IMAGE_RECT_HEIGHT,
+  C_PARAMS_DRAW_IMAGE_IMAGE,
+  C_PARAMS_DRAW_IMAGE_IMAGE_WIDTH,
+  C_PARAMS_DRAW_IMAGE_IMAGE_HEIGHT,
+  C_PARAMS_DRAW_IMAGE_IMAGE_BACK_BUFFER,
+  C_PARAMS_DRAW_IMAGE_CONSUMER,
+  C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS,
+  C_PARAMS_DRAW_IMAGE_WORDS,
+  C_CALL_INFLATE_BYTES,
+  C_PARAMS_INFLATE_BYTES_CLASS,
+  C_PARAMS_INFLATE_BYTES_BUF,
+  C_PARAMS_INFLATE_BYTES_OFF,
+  C_PARAMS_INFLATE_BYTES_LEN,
+  C_PARAMS_INFLATE_BYTES_FINISHED,
+  C_PARAMS_INFLATE_BYTES_NEED_DICT,
+  C_PARAMS_INFLATE_BYTES_WORDS,
+  C_CALL_TABLE_SIZE_FOR,
+  C_CALL_LOWER_CASE_HASH,
+  C_CALL_NAME_IS_VALID,
+  C_CALL_NORMALIZE,
+  C_CALL_PARSE_INT,
+  C_CALL_BIG_MUL_ADD,
+  C_CALL_BIG_ADD_ONE,
+  C_CALL_BIG_DESTRUCTIVE_MUL_ADD,
+  C_CALL_B2I_BIG,
+  C_CALL_SHA_COMPRESS,
+  C_PARAMS_SHA_COMPRESS_CLASS,
+  C_PARAMS_SHA_COMPRESS_STATE,
+  C_PARAMS_SHA_COMPRESS_W,
+  C_PARAMS_SHA_COMPRESS_WORDS,
+  C_CALL_ARRAY_LIST_GET,
+  C_PARAMS_ARRAY_LIST_GET_CLASS,
+  C_PARAMS_ARRAY_LIST_GET_ELEMENT_DATA,
+  C_PARAMS_ARRAY_LIST_GET_SIZE,
+  C_PARAMS_ARRAY_LIST_GET_WORDS,
+  C_CALL_DIRECT_GET_RGB,
+  C_PARAMS_DIRECT_GET_RGB_CLASS,
+  C_PARAMS_DIRECT_GET_RGB_RED_MASK,
+  C_PARAMS_DIRECT_GET_RGB_GREEN_MASK,
+  C_PARAMS_DIRECT_GET_RGB_BLUE_MASK,
+  C_PARAMS_DIRECT_GET_RGB_ALPHA_MASK,
+  C_PARAMS_DIRECT_GET_RGB_LINEAR,
+  C_PARAMS_DIRECT_GET_RGB_SUPPORTS_ALPHA,
+  C_PARAMS_DIRECT_GET_RGB_PREMULTIPLIED,
+  C_PARAMS_DIRECT_GET_RGB_SRGB,
+  C_PARAMS_DIRECT_GET_RGB_WORDS,
+  C_CALL_DIS_READ_INT,
+  C_CALL_DIS_READ_UNSIGNED_SHORT,
+  C_PARAMS_DIS_READ_CLASS,
+  C_PARAMS_DIS_READ_IN,
+  C_PARAMS_DIS_READ_STREAM,
+  C_PARAMS_DIS_READ_BUF,
+  C_PARAMS_DIS_READ_POS,
+  C_PARAMS_DIS_READ_COUNT,
+  C_PARAMS_DIS_READ_WORDS,
+  C_CALL_MANIFEST_READ_LINE,
+  C_PARAMS_MANIFEST_READ_LINE_CLASS,
+  C_PARAMS_MANIFEST_READ_LINE_BUF,
+  C_PARAMS_MANIFEST_READ_LINE_COUNT,
+  C_PARAMS_MANIFEST_READ_LINE_POS,
+  C_PARAMS_MANIFEST_READ_LINE_WORDS,
+  C_CALL_BACK_BUFFER_CLEAR,
+  C_PARAMS_BACK_BUFFER_CLEAR_CLASS,
+  C_PARAMS_BACK_BUFFER_CLEAR_WIDTH,
+  C_PARAMS_BACK_BUFFER_CLEAR_HEIGHT,
+  C_PARAMS_BACK_BUFFER_CLEAR_BACK_BUFFER,
+  C_PARAMS_BACK_BUFFER_CLEAR_WORDS,
+  C_CALL_STRING_FROM_BYTES,
+  C_PARAMS_STRING_FROM_BYTES_CHARS,
+  C_PARAMS_STRING_FROM_BYTES_WORDS,
+  C_CALL_COPY_OF_RANGE_CHARS,
+  C_PARAMS_COPY_OF_RANGE_CHARS_CHARS,
+  C_PARAMS_COPY_OF_RANGE_CHARS_WORDS,
+  C_CALL_CLONE_ARRAY,
+  C_CALL_RECTANGLE_INTERSECTION,
+  C_PARAMS_RECTANGLE_INTERSECTION_CLASS,
+  C_PARAMS_RECTANGLE_INTERSECTION_X,
+  C_PARAMS_RECTANGLE_INTERSECTION_Y,
+  C_PARAMS_RECTANGLE_INTERSECTION_WIDTH,
+  C_PARAMS_RECTANGLE_INTERSECTION_HEIGHT,
+  C_PARAMS_RECTANGLE_INTERSECTION_WORDS,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -112,6 +257,7 @@ import {
   HEAP_TOP,
   METHOD_ARG_SLOTS,
   METHOD_C_CALL,
+  METHOD_C_PARAMS,
   METHOD_CLASS,
   METHOD_CODE,
   METHOD_CODE_LENGTH,
@@ -192,8 +338,18 @@ export class JvmTables {
   closed = false;
   /** The class loader's own classes some C call waits for that are initialised (tableClassInitialised). */
   readonly initialisedBoot = new Set<string>();
-  /** The methods whose C call waits for classes to be initialised: method id to the call's number. */
+  /**
+   * The methods whose C call waits, for classes to be initialised (CCall.needs) or for its parameters (CCall.params):
+   * method id to the call's number. Tried again when a class of the class loader's own is linked or initialised.
+   */
   readonly waitingCCalls = new Map<number, number>();
+  /** The parameter tables written for this JVM (METHOD_C_PARAMS): call number to the table's address. */
+  readonly cParams = new Map<number, number>();
+  /**
+   * The class loader's own classes (of the boot jars, not arrays or primitives) and the arrays of primitives whose
+   * records this JVM has written, by name ('[C' for char[]): what a call's parameters are found in (ParamFinder).
+   */
+  readonly bootClasses = new Map<string, JClass>();
 
   /** `native` is the module whose memory the heap lives on. */
   constructor(readonly native: NativeModule) {}
@@ -601,11 +757,18 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
   ]);
   s.classOwners[cls.classId] = t;
   t.classIds.push(cls.classId);
+  // the class loader's own classes, and the arrays of primitives (whose ids some calls' parameters name)
+  if ((cls.fromBootJars && cls.loader === null && !array && !cls.isPrimitive) || (array && cls.componentType!.isPrimitive)) {
+    t.bootClasses.set(cls.name, cls);
+    // a call waiting for this class's fields or id may have them now
+    retryWaitingCCalls(t);
+  }
 }
 
 /** Writes method `m`'s record, id `id`, whose place exists: `ifaceSlot` its slot among its interface's methods, else -1. */
 function writeMethodRecord(t: JvmTables, id: number, m: JMethod, ifaceSlot: number): void {
   const code = m.code;
+  const call = cCallOf(m, t);
   writeRecord(methodRecordAt(id), METHOD_RECORD_BYTES, [
     METHOD_FLAGS, methodFlags(m),
     METHOD_CLASS, m.cls.classId,
@@ -618,8 +781,27 @@ function writeMethodRecord(t: JvmTables, id: number, m: JMethod, ifaceSlot: numb
     METHOD_INTERFACE, ifaceSlot >= 0 ? m.cls.classId : 0,
     METHOD_INTERFACE_SLOT, ifaceSlot,
     METHOD_SHAPE, methodShape(m),
-    METHOD_C_CALL, cCallOf(m, t),
+    METHOD_C_CALL, call,
+    // only a table already written for the JVM: none is allocated here (a call waiting for one gets it in retryWaitingCCalls)
+    METHOD_C_PARAMS, call === 0 ? 0 : (t.cParams.get(call) ?? 0),
   ]);
+}
+
+/**
+ * What a call's parameters are resolved against: the class loader's own classes whose records the method's JVM has
+ * written (JvmTables.bootClasses). Each answers undefined (or false) for a class not linked yet.
+ */
+export interface ParamFinder {
+  /**
+   * The byte offset in an instance of `className`'s instance field `name` of descriptor `desc` (OBJECT_HEADER_BYTES
+   * plus 8 bytes a slot, as object.ts addresses a field); undefined when the class is not linked yet or has no such
+   * instance field.
+   */
+  field(className: string, name: string, desc: string): number | undefined;
+  /** The class id of `className` in the JVM; undefined when it is not linked yet. */
+  classId(className: string): number | undefined;
+  /** Whether `className` is linked and initialised (its static initialiser has run). */
+  initialised(className: string): boolean;
 }
 
 /** What a C call stands beside: its number, whether it is a native (else an intrinsic), and the boot classes it waits for. */
@@ -628,7 +810,231 @@ interface CCall {
   readonly native: boolean;
   /** The class loader's own classes that must be initialised first (the intrinsic declines until they are). */
   readonly needs?: readonly string[];
+  /**
+   * The call's parameters (words 1 onwards of its parameter table, METHOD_C_PARAMS), in the order layout.json's
+   * C_PARAMS_<CALL>_ indexes give, resolved in the method's JVM; undefined while any of them cannot be (the method then
+   * keeps number 0 and waits).
+   */
+  readonly params?: (find: ParamFinder) => readonly number[] | undefined;
 }
+
+/**
+ * The parameters of a call from `values` (index from layout.json's C_PARAMS_ entries to its value): the words from 1
+ * to `words` - 1 in index order; undefined when any is undefined.
+ */
+function paramWords(words: number, values: ReadonlyMap<number, number | undefined>): readonly number[] | undefined {
+  const out: number[] = [];
+  for (let i = 1; i < words; i++) {
+    const v = values.get(i);
+    if (v === undefined) return undefined;
+    out.push(v);
+  }
+  return out;
+}
+
+const RECTANGLE = 'java/awt/Rectangle';
+
+/** C_CALL_RECTANGLE_INIT's parameters: java/awt/Rectangle's four int fields and its class id. */
+const rectangleParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_RECTANGLE_INIT_WORDS, new Map([
+    [C_PARAMS_RECTANGLE_INIT_X, f.field(RECTANGLE, 'x', 'I')],
+    [C_PARAMS_RECTANGLE_INIT_Y, f.field(RECTANGLE, 'y', 'I')],
+    [C_PARAMS_RECTANGLE_INIT_WIDTH, f.field(RECTANGLE, 'width', 'I')],
+    [C_PARAMS_RECTANGLE_INIT_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
+    [C_PARAMS_RECTANGLE_INIT_CLASS, f.classId(RECTANGLE)],
+  ]));
+
+const GRAPHICS = 'java/awt/BDGraphicsBase';
+const AREA = 'java/awt/Area';
+const ALPHA_COMPOSITE = 'java/awt/AlphaComposite';
+const COLOR = 'java/awt/Color';
+
+/**
+ * C_CALL_DRAW_SPAN's parameters: the fields drawSpanN's intrinsic reads of BDGraphicsBase, its dirty Area, its
+ * AlphaComposite, its XOR Color and its clip Rectangle, and the class ids of those five classes.
+ */
+const drawSpanParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_DRAW_SPAN_WORDS, new Map([
+    [C_PARAMS_DRAW_SPAN_GRAPHICS, f.classId(GRAPHICS)],
+    [C_PARAMS_DRAW_SPAN_WIDTH, f.field(GRAPHICS, 'width', 'I')],
+    [C_PARAMS_DRAW_SPAN_BACK_BUFFER, f.field(GRAPHICS, 'backBuffer', '[I')],
+    [C_PARAMS_DRAW_SPAN_DIRTY, f.field(GRAPHICS, 'dirty', `L${AREA};`)],
+    [C_PARAMS_DRAW_SPAN_COMPOSITE, f.field(GRAPHICS, 'composite', `L${ALPHA_COMPOSITE};`)],
+    [C_PARAMS_DRAW_SPAN_XOR_COLOR, f.field(GRAPHICS, 'xorColor', `L${COLOR};`)],
+    [C_PARAMS_DRAW_SPAN_ACTUAL_CLIP, f.field(GRAPHICS, 'actualClip', `L${RECTANGLE};`)],
+    [C_PARAMS_DRAW_SPAN_AREA, f.classId(AREA)],
+    [C_PARAMS_DRAW_SPAN_AREA_X0, f.field(AREA, 'x0', 'I')],
+    [C_PARAMS_DRAW_SPAN_AREA_Y0, f.field(AREA, 'y0', 'I')],
+    [C_PARAMS_DRAW_SPAN_AREA_X1, f.field(AREA, 'x1', 'I')],
+    [C_PARAMS_DRAW_SPAN_AREA_Y1, f.field(AREA, 'y1', 'I')],
+    [C_PARAMS_DRAW_SPAN_ALPHA_COMPOSITE, f.classId(ALPHA_COMPOSITE)],
+    [C_PARAMS_DRAW_SPAN_RULE, f.field(ALPHA_COMPOSITE, 'rule', 'I')],
+    [C_PARAMS_DRAW_SPAN_EXTRA_ALPHA, f.field(ALPHA_COMPOSITE, 'extraAlpha', 'F')],
+    [C_PARAMS_DRAW_SPAN_COLOR, f.classId(COLOR)],
+    [C_PARAMS_DRAW_SPAN_COLOR_VALUE, f.field(COLOR, 'value', 'I')],
+    [C_PARAMS_DRAW_SPAN_RECTANGLE, f.classId(RECTANGLE)],
+    [C_PARAMS_DRAW_SPAN_RECT_X, f.field(RECTANGLE, 'x', 'I')],
+    [C_PARAMS_DRAW_SPAN_RECT_Y, f.field(RECTANGLE, 'y', 'I')],
+    [C_PARAMS_DRAW_SPAN_RECT_WIDTH, f.field(RECTANGLE, 'width', 'I')],
+    [C_PARAMS_DRAW_SPAN_RECT_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
+  ]));
+
+const IMAGE = 'java/awt/BDImage';
+const IMAGE_CONSUMER = 'java/awt/BDImageConsumer';
+
+/**
+ * C_CALL_DRAW_IMAGE's parameters: drawSpanN's (the graphics object's fields with its originX and originY, its dirty
+ * Area's, AlphaComposite's, XOR Color's and clip Rectangle's, and their class ids), then BDImage's width, height and
+ * backBuffer, BDImageConsumer's status, and those two classes' ids.
+ */
+const drawImageParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_DRAW_IMAGE_WORDS, new Map([
+    [C_PARAMS_DRAW_IMAGE_GRAPHICS, f.classId(GRAPHICS)],
+    [C_PARAMS_DRAW_IMAGE_WIDTH, f.field(GRAPHICS, 'width', 'I')],
+    [C_PARAMS_DRAW_IMAGE_BACK_BUFFER, f.field(GRAPHICS, 'backBuffer', '[I')],
+    [C_PARAMS_DRAW_IMAGE_DIRTY, f.field(GRAPHICS, 'dirty', `L${AREA};`)],
+    [C_PARAMS_DRAW_IMAGE_COMPOSITE, f.field(GRAPHICS, 'composite', `L${ALPHA_COMPOSITE};`)],
+    [C_PARAMS_DRAW_IMAGE_XOR_COLOR, f.field(GRAPHICS, 'xorColor', `L${COLOR};`)],
+    [C_PARAMS_DRAW_IMAGE_ACTUAL_CLIP, f.field(GRAPHICS, 'actualClip', `L${RECTANGLE};`)],
+    [C_PARAMS_DRAW_IMAGE_ORIGIN_X, f.field(GRAPHICS, 'originX', 'I')],
+    [C_PARAMS_DRAW_IMAGE_ORIGIN_Y, f.field(GRAPHICS, 'originY', 'I')],
+    [C_PARAMS_DRAW_IMAGE_AREA, f.classId(AREA)],
+    [C_PARAMS_DRAW_IMAGE_AREA_X0, f.field(AREA, 'x0', 'I')],
+    [C_PARAMS_DRAW_IMAGE_AREA_Y0, f.field(AREA, 'y0', 'I')],
+    [C_PARAMS_DRAW_IMAGE_AREA_X1, f.field(AREA, 'x1', 'I')],
+    [C_PARAMS_DRAW_IMAGE_AREA_Y1, f.field(AREA, 'y1', 'I')],
+    [C_PARAMS_DRAW_IMAGE_ALPHA_COMPOSITE, f.classId(ALPHA_COMPOSITE)],
+    [C_PARAMS_DRAW_IMAGE_RULE, f.field(ALPHA_COMPOSITE, 'rule', 'I')],
+    [C_PARAMS_DRAW_IMAGE_EXTRA_ALPHA, f.field(ALPHA_COMPOSITE, 'extraAlpha', 'F')],
+    [C_PARAMS_DRAW_IMAGE_COLOR, f.classId(COLOR)],
+    [C_PARAMS_DRAW_IMAGE_COLOR_VALUE, f.field(COLOR, 'value', 'I')],
+    [C_PARAMS_DRAW_IMAGE_RECTANGLE, f.classId(RECTANGLE)],
+    [C_PARAMS_DRAW_IMAGE_RECT_X, f.field(RECTANGLE, 'x', 'I')],
+    [C_PARAMS_DRAW_IMAGE_RECT_Y, f.field(RECTANGLE, 'y', 'I')],
+    [C_PARAMS_DRAW_IMAGE_RECT_WIDTH, f.field(RECTANGLE, 'width', 'I')],
+    [C_PARAMS_DRAW_IMAGE_RECT_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
+    [C_PARAMS_DRAW_IMAGE_IMAGE, f.classId(IMAGE)],
+    [C_PARAMS_DRAW_IMAGE_IMAGE_WIDTH, f.field(IMAGE, 'width', 'I')],
+    [C_PARAMS_DRAW_IMAGE_IMAGE_HEIGHT, f.field(IMAGE, 'height', 'I')],
+    [C_PARAMS_DRAW_IMAGE_IMAGE_BACK_BUFFER, f.field(IMAGE, 'backBuffer', '[I')],
+    [C_PARAMS_DRAW_IMAGE_CONSUMER, f.classId(IMAGE_CONSUMER)],
+    [C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS, f.field(IMAGE_CONSUMER, 'status', 'I')],
+  ]));
+
+const INFLATER = 'java/util/zip/Inflater';
+
+/**
+ * C_CALL_INFLATE_BYTES's parameters: Inflater's class id (the receiver's class must be assignable to it, and its
+ * streams are entered under it in the inflaters' table) and the fields inflateBytes reads and writes.
+ */
+const inflateParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_INFLATE_BYTES_WORDS, new Map([
+    [C_PARAMS_INFLATE_BYTES_CLASS, f.classId(INFLATER)],
+    [C_PARAMS_INFLATE_BYTES_BUF, f.field(INFLATER, 'buf', '[B')],
+    [C_PARAMS_INFLATE_BYTES_OFF, f.field(INFLATER, 'off', 'I')],
+    [C_PARAMS_INFLATE_BYTES_LEN, f.field(INFLATER, 'len', 'I')],
+    [C_PARAMS_INFLATE_BYTES_FINISHED, f.field(INFLATER, 'finished', 'Z')],
+    [C_PARAMS_INFLATE_BYTES_NEED_DICT, f.field(INFLATER, 'needDict', 'Z')],
+  ]));
+
+const SHA = 'sun/security/provider/SHA';
+
+/** C_CALL_SHA_COMPRESS's parameters: SHA's class id (the receiver's class exactly) and the offsets of its state and W. */
+const shaParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_SHA_COMPRESS_WORDS, new Map([
+    [C_PARAMS_SHA_COMPRESS_CLASS, f.classId(SHA)],
+    [C_PARAMS_SHA_COMPRESS_STATE, f.field(SHA, 'state', '[I')],
+    [C_PARAMS_SHA_COMPRESS_W, f.field(SHA, 'W', '[I')],
+  ]));
+
+const ARRAY_LIST = 'java/util/ArrayList';
+
+/** C_CALL_ARRAY_LIST_GET's parameters: ArrayList's class id (the receiver's class exactly) and its elementData and size. */
+const arrayListParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_ARRAY_LIST_GET_WORDS, new Map([
+    [C_PARAMS_ARRAY_LIST_GET_CLASS, f.classId(ARRAY_LIST)],
+    [C_PARAMS_ARRAY_LIST_GET_ELEMENT_DATA, f.field(ARRAY_LIST, 'elementData', '[Ljava/lang/Object;')],
+    [C_PARAMS_ARRAY_LIST_GET_SIZE, f.field(ARRAY_LIST, 'size', 'I')],
+  ]));
+
+const DIRECT_COLOR_MODEL = 'java/awt/image/DirectColorModel';
+
+/**
+ * C_CALL_DIRECT_GET_RGB's parameters: DirectColorModel's class id (the receiver's class exactly), its four masks and
+ * is_LinearRGB, and the supportsAlpha, isAlphaPremultiplied and is_sRGB it inherits from ColorModel.
+ */
+const directRgbParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_DIRECT_GET_RGB_WORDS, new Map([
+    [C_PARAMS_DIRECT_GET_RGB_CLASS, f.classId(DIRECT_COLOR_MODEL)],
+    [C_PARAMS_DIRECT_GET_RGB_RED_MASK, f.field(DIRECT_COLOR_MODEL, 'red_mask', 'I')],
+    [C_PARAMS_DIRECT_GET_RGB_GREEN_MASK, f.field(DIRECT_COLOR_MODEL, 'green_mask', 'I')],
+    [C_PARAMS_DIRECT_GET_RGB_BLUE_MASK, f.field(DIRECT_COLOR_MODEL, 'blue_mask', 'I')],
+    [C_PARAMS_DIRECT_GET_RGB_ALPHA_MASK, f.field(DIRECT_COLOR_MODEL, 'alpha_mask', 'I')],
+    [C_PARAMS_DIRECT_GET_RGB_LINEAR, f.field(DIRECT_COLOR_MODEL, 'is_LinearRGB', 'Z')],
+    [C_PARAMS_DIRECT_GET_RGB_SUPPORTS_ALPHA, f.field(DIRECT_COLOR_MODEL, 'supportsAlpha', 'Z')],
+    [C_PARAMS_DIRECT_GET_RGB_PREMULTIPLIED, f.field(DIRECT_COLOR_MODEL, 'isAlphaPremultiplied', 'Z')],
+    [C_PARAMS_DIRECT_GET_RGB_SRGB, f.field(DIRECT_COLOR_MODEL, 'is_sRGB', 'Z')],
+  ]));
+
+const DATA_INPUT = 'java/io/DataInputStream';
+const BYTE_STREAM = 'java/io/ByteArrayInputStream';
+
+/**
+ * C_CALL_DIS_READ_INT's and C_CALL_DIS_READ_UNSIGNED_SHORT's parameters (each number its own table): DataInputStream's
+ * class id (the receiver's class exactly), the in it inherits from FilterInputStream, ByteArrayInputStream's class id
+ * (in's class exactly) and its buf, pos and count. They wait for ByteArrayInputStream to be linked.
+ */
+const dataInputParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_DIS_READ_WORDS, new Map([
+    [C_PARAMS_DIS_READ_CLASS, f.classId(DATA_INPUT)],
+    [C_PARAMS_DIS_READ_IN, f.field(DATA_INPUT, 'in', 'Ljava/io/InputStream;')],
+    [C_PARAMS_DIS_READ_STREAM, f.classId(BYTE_STREAM)],
+    [C_PARAMS_DIS_READ_BUF, f.field(BYTE_STREAM, 'buf', '[B')],
+    [C_PARAMS_DIS_READ_POS, f.field(BYTE_STREAM, 'pos', 'I')],
+    [C_PARAMS_DIS_READ_COUNT, f.field(BYTE_STREAM, 'count', 'I')],
+  ]));
+
+const MANIFEST_STREAM = 'java/util/jar/Manifest$FastInputStream';
+
+/** C_CALL_MANIFEST_READ_LINE's parameters: Manifest$FastInputStream's class id (the receiver's class exactly), its buf, count and pos. */
+const readLineParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_MANIFEST_READ_LINE_WORDS, new Map([
+    [C_PARAMS_MANIFEST_READ_LINE_CLASS, f.classId(MANIFEST_STREAM)],
+    [C_PARAMS_MANIFEST_READ_LINE_BUF, f.field(MANIFEST_STREAM, 'buf', '[B')],
+    [C_PARAMS_MANIFEST_READ_LINE_COUNT, f.field(MANIFEST_STREAM, 'count', 'I')],
+    [C_PARAMS_MANIFEST_READ_LINE_POS, f.field(MANIFEST_STREAM, 'pos', 'I')],
+  ]));
+
+const ROOT_WINDOW = 'java/awt/BDRootWindow';
+
+/** C_CALL_BACK_BUFFER_CLEAR's parameters: BDRootWindow's class id, the width and height it inherits, its backBuffer. */
+const backBufferParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_BACK_BUFFER_CLEAR_WORDS, new Map([
+    [C_PARAMS_BACK_BUFFER_CLEAR_CLASS, f.classId(ROOT_WINDOW)],
+    [C_PARAMS_BACK_BUFFER_CLEAR_WIDTH, f.field(ROOT_WINDOW, 'width', 'I')],
+    [C_PARAMS_BACK_BUFFER_CLEAR_HEIGHT, f.field(ROOT_WINDOW, 'height', 'I')],
+    [C_PARAMS_BACK_BUFFER_CLEAR_BACK_BUFFER, f.field(ROOT_WINDOW, 'backBuffer', '[I')],
+  ]));
+
+const CHARS = '[C';
+
+/** C_CALL_STRING_FROM_BYTES's parameters: the class id of char[], the new value's class. */
+const stringFromBytesParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_STRING_FROM_BYTES_WORDS, new Map([[C_PARAMS_STRING_FROM_BYTES_CHARS, f.classId(CHARS)]]));
+
+/** C_CALL_COPY_OF_RANGE_CHARS's parameters: the class id of char[], the original's class exactly and the copy's. */
+const copyOfRangeParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_COPY_OF_RANGE_CHARS_WORDS, new Map([[C_PARAMS_COPY_OF_RANGE_CHARS_CHARS, f.classId(CHARS)]]));
+
+/** C_CALL_RECTANGLE_INTERSECTION's parameters: java/awt/Rectangle's class id (both operands' class exactly, and the result's) and its four int fields. */
+const intersectionParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_RECTANGLE_INTERSECTION_WORDS, new Map([
+    [C_PARAMS_RECTANGLE_INTERSECTION_CLASS, f.classId(RECTANGLE)],
+    [C_PARAMS_RECTANGLE_INTERSECTION_X, f.field(RECTANGLE, 'x', 'I')],
+    [C_PARAMS_RECTANGLE_INTERSECTION_Y, f.field(RECTANGLE, 'y', 'I')],
+    [C_PARAMS_RECTANGLE_INTERSECTION_WIDTH, f.field(RECTANGLE, 'width', 'I')],
+    [C_PARAMS_RECTANGLE_INTERSECTION_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
+  ]));
 
 /** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
 const C_CALLS: ReadonlyMap<string, CCall> = new Map([
@@ -656,19 +1062,64 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/lang/Object.hashCode()I', { n: C_CALL_OBJECT_HASH_CODE, native: true }],
   ['java/lang/Float.intBitsToFloat(I)F', { n: C_CALL_INT_BITS_TO_FLOAT, native: true }],
   ['java/lang/Float.floatToRawIntBits(F)I', { n: C_CALL_FLOAT_TO_RAW_INT_BITS, native: true }],
+  ['java/util/zip/CRC32.updateBytes(I[BII)I', { n: C_CALL_CRC32_UPDATE_BYTES, native: true }],
+  ['sun/awt/image/PNGImageDecoder.update_crc(I[BII)I', { n: C_CALL_PNG_UPDATE_CRC, native: false }],
+  ['java/awt/Rectangle.<init>(IIII)V', { n: C_CALL_RECTANGLE_INIT, native: false, params: rectangleParams }],
+  ['java/awt/BDGraphicsBase.drawSpanN(IIII)V', { n: C_CALL_DRAW_SPAN, native: false, params: drawSpanParams }],
+  ['java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z', { n: C_CALL_DRAW_IMAGE, native: false, params: drawImageParams }],
+  ['java/util/zip/Inflater.inflateBytes(J[BII)I', { n: C_CALL_INFLATE_BYTES, native: true, params: inflateParams }],
+  ['java/util/HashMap.tableSizeFor(I)I', { n: C_CALL_TABLE_SIZE_FOR, native: false }],
+  ['sun/misc/ASCIICaseInsensitiveComparator.lowerCaseHashCode(Ljava/lang/String;)I', { n: C_CALL_LOWER_CASE_HASH, native: false }],
+  ['java/util/jar/Attributes$Name.isValid(Ljava/lang/String;)Z', { n: C_CALL_NAME_IS_VALID, native: false }],
+  ['java/io/UnixFileSystem.normalize(Ljava/lang/String;)Ljava/lang/String;', { n: C_CALL_NORMALIZE, native: false }],
+  ['java/lang/Integer.parseInt(Ljava/lang/String;I)I', { n: C_CALL_PARSE_INT, native: false, needs: ['java/lang/Character', 'java/lang/CharacterData', 'java/lang/CharacterDataLatin1'] }],
+  ['java/math/BigInteger.mulAdd([I[IIII)I', { n: C_CALL_BIG_MUL_ADD, native: false }],
+  ['java/math/BigInteger.addOne([IIII)I', { n: C_CALL_BIG_ADD_ONE, native: false }],
+  ['java/math/BigInteger.destructiveMulAdd([III)V', { n: C_CALL_BIG_DESTRUCTIVE_MUL_ADD, native: false }],
+  ['sun/security/provider/ByteArrayAccess.b2iBig([BI[III)V', { n: C_CALL_B2I_BIG, native: false }],
+  ['sun/security/provider/SHA.implCompress0([BI)V', { n: C_CALL_SHA_COMPRESS, native: false, params: shaParams }],
+  ['java/util/ArrayList.get(I)Ljava/lang/Object;', { n: C_CALL_ARRAY_LIST_GET, native: false, params: arrayListParams }],
+  ['java/awt/image/DirectColorModel.getRGB(I)I', { n: C_CALL_DIRECT_GET_RGB, native: false, params: directRgbParams }],
+  ['java/io/DataInputStream.readInt()I', { n: C_CALL_DIS_READ_INT, native: false, params: dataInputParams }],
+  ['java/io/DataInputStream.readUnsignedShort()I', { n: C_CALL_DIS_READ_UNSIGNED_SHORT, native: false, params: dataInputParams }],
+  ['java/util/jar/Manifest$FastInputStream.readLine([BII)I', { n: C_CALL_MANIFEST_READ_LINE, native: false, params: readLineParams }],
+  ['java/awt/BDRootWindow.isBackBufferClear()Z', { n: C_CALL_BACK_BUFFER_CLEAR, native: false, params: backBufferParams }],
+  ['java/lang/String.<init>([BIILjava/lang/String;)V', { n: C_CALL_STRING_FROM_BYTES, native: false, needs: ['java/lang/StringCoding', 'java/lang/StringCoding$StringDecoder', 'sun/nio/cs/UTF_8'], params: stringFromBytesParams }],
+  ['java/util/Arrays.copyOfRange([CII)[C', { n: C_CALL_COPY_OF_RANGE_CHARS, native: false, needs: ['java/lang/Math'], params: copyOfRangeParams }],
+  ['java/lang/Object.clone()Ljava/lang/Object;', { n: C_CALL_CLONE_ARRAY, native: true }],
+  ['java/awt/Rectangle.intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;', { n: C_CALL_RECTANGLE_INTERSECTION, native: false, params: intersectionParams }],
 ]);
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */
 const NEEDED = new Set([...C_CALLS.values()].flatMap((c) => c.needs ?? []));
-const NEEDS_BY_NUMBER = new Map([...C_CALLS.values()].filter((c) => c.needs !== undefined).map((c) => [c.n, c.needs!]));
+/**
+ * Each call by its number. The calls sharing a number must share their needs and their parameters, since a method
+ * waits, and its table is written, by number: two that differ throw here, when the module loads.
+ */
+const CALL_BY_NUMBER: ReadonlyMap<number, CCall> = byNumber(C_CALLS);
+
+/** `calls` by number; throws when two of one number differ in their needs or their parameters. */
+function byNumber(calls: ReadonlyMap<string, CCall>): ReadonlyMap<number, CCall> {
+  const out = new Map<number, CCall>();
+  for (const [key, c] of calls) {
+    const o = out.get(c.n);
+    if (o === undefined) {
+      out.set(c.n, c);
+    } else if (o.params !== c.params || (o.needs ?? []).join() !== (c.needs ?? []).join()) {
+      throw new Error(`C call ${c.n}: ${key} differs from another call of its number in its needs or its parameters`);
+    }
+  }
+  return out;
+}
 
 /**
  * A method's METHOD_C_CALL: its C call's number when its class is the class loader's own (no other loader's class of
  * the same name), its class, name and descriptor are exactly the call's, it is not synchronized, and the TypeScript
  * definition the C form stands beside is there (the intrinsic, or the native, which an intrinsic must not replace);
  * else 0. The string and builder calls also need their classes' CLASS_STRING_FIELDS, which the loop tests itself. A
- * call that waits for classes (CCall.needs) is 0 until all of them are initialised in `t`'s virtual machine (always
- * without `t`): the method is noted in `t`, and tableClassInitialised gives it the number then. In the stress mode,
+ * call that waits for classes (CCall.needs) is 0 until all of them are initialised in `t`'s virtual machine, and a
+ * call with parameters (CCall.params) until `t` has its parameter table (always 0 without `t`): the method is noted in
+ * `t`, and retryWaitingCCalls gives it the number then. In the stress mode,
  * Unsafe's put and compare-and-swap of a reference are 0, so that TypeScript's native stores the reference, checking it.
  */
 export function cCallOf(m: JMethod, t?: JvmTables): number {
@@ -677,8 +1128,10 @@ export function cCallOf(m: JMethod, t?: JvmTables): number {
   if (c === undefined || m.nativeKey !== `${m.cls.name}.${m.name}${m.desc}`) return 0;
   if (STRESS && (c.n === C_CALL_UNSAFE_PUT_OBJECT || c.n === C_CALL_UNSAFE_CAS_OBJECT)) return 0;
   if (c.native ? !m.isNative || m.intrinsic !== undefined : m.intrinsic === undefined) return 0;
-  if (c.needs !== undefined && (t === undefined || !c.needs.every((name) => t.initialisedBoot.has(name)))) {
-    // given once the classes are initialised (tableClassInitialised)
+  const waits = (c.needs !== undefined && (t === undefined || !c.needs.every((name) => t.initialisedBoot.has(name)))) ||
+    (c.params !== undefined && (t === undefined || !t.cParams.has(c.n)));
+  if (waits) {
+    // given once the classes are initialised and the parameters written (retryWaitingCCalls)
     if (t !== undefined && m.id !== 0) t.waitingCCalls.set(m.id, c.n);
     return 0;
   }
@@ -735,9 +1188,9 @@ export function tableLoneMethod(t: JvmTables, m: JMethod): void {
 }
 
 /**
- * Marks a class's record initialised (its static initialiser has run). For a class some C call waits for (the class
- * loader's own java/lang/Math, java/util/Arrays), the methods of its virtual machine waiting on it take their C call
- * once everything they wait for is initialised.
+ * Marks a class's record initialised (its static initialiser has run). For a class of the class loader's own, the
+ * methods of its virtual machine whose C call waits take it once everything they wait for is there
+ * (retryWaitingCCalls).
  */
 export function tableClassInitialised(cls: JClass): void {
   const at = classRecordAt(cls.classId);
@@ -746,16 +1199,64 @@ export function tableClassInitialised(cls: JClass): void {
   const flags = U32[w]!;
   if ((flags & CLASS_IS_LIVE) === 0) return;
   U32[w] = flags | CLASS_IS_INITIALISED;
-  if (!cls.fromBootJars || !NEEDED.has(cls.name)) return;
+  if (!cls.fromBootJars) return;
+  const t = state?.classOwners[cls.classId];
+  if (t === undefined) return;
+  if (NEEDED.has(cls.name)) t.initialisedBoot.add(cls.name);
+  retryWaitingCCalls(t);
+}
+
+/** What `t`'s calls' parameters are resolved against: its class loader's own linked classes (JvmTables.bootClasses). */
+function finderOf(t: JvmTables): ParamFinder {
+  return {
+    field(className, name, desc) {
+      const f = t.bootClasses.get(className)?.findField(name, desc);
+      if (!f || f.isStatic) return undefined;
+      return OBJECT_HEADER_BYTES + 8 * f.slot;
+    },
+    classId: (className) => t.bootClasses.get(className)?.classId,
+    initialised: (className) => t.bootClasses.get(className)?.state === 'initialized',
+  };
+}
+
+/**
+ * Gives each method of `t` whose C call waits its number, once what it waits for is there: the classes it needs
+ * initialised, and its parameter table, written here on the first such method of its call (a table object of the
+ * call number then its parameters, allocated from the heap but never from its reserve and never by a collection) and
+ * shared by the JVM's later ones. A method whose parameters cannot be resolved yet, or whose table finds no room, stays
+ * waiting, for the next class linked or initialised. Throws nothing; changes only methods whose records are live and
+ * `t`'s.
+ */
+function retryWaitingCCalls(t: JvmTables): void {
   const s = state;
-  const t = s?.classOwners[cls.classId];
-  if (s === null || t === undefined) return;
-  t.initialisedBoot.add(cls.name);
+  if (s === null || t.closed || t.waitingCCalls.size === 0) return;
+  let finder: ParamFinder | null = null;
   for (const [id, n] of t.waitingCCalls) {
-    if (!NEEDS_BY_NUMBER.get(n)!.every((name) => t.initialisedBoot.has(name))) continue;
-    t.waitingCCalls.delete(id);
+    const c = CALL_BY_NUMBER.get(n)!;
+    if (c.needs !== undefined && !c.needs.every((name) => t.initialisedBoot.has(name))) continue;
     const rec = s.methodOwners[id] === t ? methodRecordAt(id) : 0;
-    if (rec !== 0 && (U32[(rec + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) !== 0) U32[(rec + METHOD_C_CALL) >>> 2] = n;
+    if (rec === 0 || (U32[(rec + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) === 0) {
+      t.waitingCCalls.delete(id);
+      continue;
+    }
+    let table = 0;
+    if (c.params !== undefined) {
+      table = t.cParams.get(n) ?? 0;
+      if (table === 0) {
+        const words = c.params((finder ??= finderOf(t)));
+        if (words === undefined) continue;
+        // the record is live and stays so while `t` is open, so the table is kept from here on (eachKept)
+        table = tableObject(words.length + 1, false);
+        if (table === 0) continue;
+        fill(table, [n, ...words]);
+        t.cParams.set(n, table);
+      }
+    }
+    t.waitingCCalls.delete(id);
+    // the views afresh: the allocation may have grown the block
+    U32[(rec + METHOD_C_PARAMS) >>> 2] = table;
+    U32[(rec + METHOD_C_CALL) >>> 2] = n;
+    keptChanged();
   }
 }
 
@@ -897,6 +1398,10 @@ export function closeTables(t: JvmTables): void {
   }
   t.classIds.length = 0;
   t.methodIds.length = 0;
+  // the parameter tables were the JVM's alone: its dead records name them no more, and the next collection frees them
+  t.cParams.clear();
+  t.bootClasses.clear();
+  t.waitingCCalls.clear();
   // the last JVM gone: every record is dead, and the directories go too (the heap of no JVM keeps nothing), made
   // afresh for the next JVM
   if (--s.open > 0) return;
@@ -1089,6 +1594,8 @@ function keptIn(directoryWord: number, capacityWord: number, isClass: boolean, i
   const bytes = isClass ? CLASS_RECORD_BYTES : METHOD_RECORD_BYTES;
   const live = isClass ? CLASS_IS_LIVE : METHOD_IS_LIVE;
   const capacity = u32[capacityWord >>> 2]!;
+  // the parameter tables the methods of one call share, each visited once
+  const params = new Set<number>();
   for (let c = 0; c < capacity; c++) {
     const base = u32[(directory >>> 2) + c]!;
     if (base === 0) continue;
@@ -1120,6 +1627,11 @@ function keptIn(directoryWord: number, capacityWord: number, isClass: boolean, i
         if (p !== 0) visit(p - TABLE_PAYLOAD);
         p = u32[w + (METHOD_RET_TARGETS >>> 2)]!;
         if (p !== 0) visit(p - TABLE_PAYLOAD);
+        p = u32[w + (METHOD_C_PARAMS >>> 2)]!;
+        if (p !== 0 && !params.has(p)) {
+          params.add(p);
+          visit(p - TABLE_PAYLOAD);
+        }
       }
     }
   }

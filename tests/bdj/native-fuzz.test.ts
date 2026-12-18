@@ -46,7 +46,8 @@
  * an independent check gives, and the block must then equal a model on which graphics-plane.ts's loop copied the rows
  * of every call that was not refused, with its count of opaque pixels in RESULT_COUNT, nothing else.
  * Every part that compares the block across calls leaves out the module's C stack, which any export may write (a
- * frame of a function clang did not inline), and only it: where it lies is read from the module (nativeStackRange).
+ * frame of a function clang did not inline), and the loop's C call counters, and only them: where they lie is read from
+ * the module (nativeStackRange, nativeFixedData).
  *
  * BDJ_FUZZ_METHODS sets how many methods (default 20,000), BDJ_FUZZ_OBJECT_METHODS how many of the second kind
  * (default 5,000), BDJ_FUZZ_CALL_METHODS how many of the third (default 1,200) and BDJ_FUZZ_REF_CALL_METHODS how many of its natives' (default 400), BDJ_FUZZ_SEED the seed.
@@ -70,7 +71,7 @@ import type { JValue } from '@seikou/bdj/jvm/values';
 import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, PIXELS_BYTES, PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, KERNEL_BAD_ARGUMENT, NATIVE_AREA, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, PIXELS_BYTES, PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, KERNEL_BAD_ARGUMENT, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_RESULT, RESULT_BYTES, RESULT_COUNT, STREAM_SLOT_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
@@ -83,7 +84,7 @@ import { adler32, crc32 } from '@seikou/bdj/jvm/zip';
 import { closeStream, openStream, type NativeStream } from '@seikou/bdj/jvm/native/streams';
 import { createNativeThread, growNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, slotAddress } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../helpers/jvm-asm';
-import { apartFromJarSlot, nativeStackRange, readNativeModule } from '../helpers/bdj-native';
+import { apartFromJarSlot, nativeFixedData, nativeStackRange, readNativeModule } from '../helpers/bdj-native';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const BOOT = [
@@ -344,15 +345,19 @@ let jvm: Jvm;
 let thread: JThread;
 /**
  * Where the module's C stack lies, [from, to) (nativeStackRange): every export may write there, a frame of a function
- * clang did not inline included, so the parts that compare the block across calls leave this range out, and only it.
+ * clang did not inline included, so the parts that compare the block across calls leave this range out (and, of the
+ * module's data, only the C call counters: fixedData).
  */
 let stack: readonly [number, number];
+/** The module's static data that no call changes: below its stack, its C call counters left out (nativeFixedData). */
+let fixedData: (readonly [number, number])[];
 
 /** A heap, module, virtual machine and native thread of their own, made afresh. */
 async function freshHeap(): Promise<void> {
   resetHeap();
   const bytes = readNativeModule();
   stack = nativeStackRange(bytes);
+  fixedData = nativeFixedData(bytes);
   native = await loadNativeModule(bytes, heapBlockSizes(SIZES));
   createHeapOn(SIZES, backingOf(native.memory));
   const clock = new VirtualClock();
@@ -1255,12 +1260,12 @@ describe('random call graphs and exception tables through the driver', () => {
     };
     const wrong: string[] = [];
     let ran = 0;
-    // the header past the allocator's words: the result area, the C module's static data (below its stack), the stream
-    // arena
+    // the header past the allocator's words: the result area, the C module's static data (below its stack, its C call
+    // counters left out), the stream arena
     const header = (): number => {
       let h = 0x811c9dc5;
       // the class path's stream slot aside: every class the JVM loads changes it
-      for (const [from, to] of apartFromJarSlot(jvm, [[HEAP_STARTS, HEAP_MARKS_BYTES + 4], [NATIVE_AREA, stack[0]], [STREAM_ARENA, HEAP_HEADER_BYTES]])) {
+      for (const [from, to] of apartFromJarSlot(jvm, [[HEAP_STARTS, HEAP_MARKS_BYTES + 4], ...fixedData, [STREAM_ARENA, HEAP_HEADER_BYTES]])) {
         for (let i = from; i < to; i++) h = Math.imul(h ^ U8[i]!, 0x01000193);
       }
       return h >>> 0;

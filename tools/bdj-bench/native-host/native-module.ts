@@ -31,6 +31,8 @@ export interface HostNative {
   /** bdj_run through host.c's counters (host_run). */
   run(thread: number, budget: number): number;
   native_done(thread: number, slots: number, lo: number, hi: number): number;
+  /** bdj_c_call_count: how many times a C call number has given an answer (loop.c's counters). */
+  c_call_count(which: number, answer: number): number;
   fmod(x: number, y: number): number;
   fmodf(x: number, y: number): number;
   /** Zeroes host.c's counters and turns them on. */
@@ -59,6 +61,8 @@ export interface HostNative {
   inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
   /** bdj_inflate_reset: starts a stream again; a KERNEL_ code. */
   inflate_reset(handle: number): number;
+  /** bdj_inflate_adler: a stream's Adler-32 as Java's Inflater.getAdler answers it, in the result area; a KERNEL_ code. */
+  inflate_adler(handle: number): number;
   /** bdj_inflate_close: closes a stream, its memory given back to the host; a KERNEL_ code. */
   inflate_close(handle: number): number;
   /** bdj_blend: rows of an int[] drawn into an int[] (draw.c); a KERNEL_ code. */
@@ -137,6 +141,7 @@ export function hostModule(n: HostNative, sizes: HeapSizes = configuredHeapSizes
       bdj_slot_check: n.slot_check,
       bdj_run: n.run,
       bdj_native_done: n.native_done,
+      bdj_c_call_count: n.c_call_count,
       bdj_fmod: n.fmod,
       bdj_fmodf: n.fmodf,
       bdj_collect: n.collect,
@@ -146,6 +151,7 @@ export function hostModule(n: HostNative, sizes: HeapSizes = configuredHeapSizes
       bdj_inflate_open: n.inflate_open,
       bdj_inflate: n.inflate,
       bdj_inflate_reset: n.inflate_reset,
+      bdj_inflate_adler: n.inflate_adler,
       bdj_inflate_close: n.inflate_close,
       bdj_blend: n.blend,
       bdj_fill: n.fill,

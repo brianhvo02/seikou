@@ -1,8 +1,9 @@
 /*
  * Original code for Seikou: java.util.zip and java.util.jar natives of the BD-J virtual machine. ZipFile handles
  * stand for ZipArchives read whole from the Vfs. An Inflater's handle stands for a stream of zlib's inflate in the C
- * module (native/streams.ts) when the JVM has one and the stream can be opened, else for a ZInflater over zip.ts's
- * inflateRaw coroutine; a Deflater's for zip.ts's DeflateEncoder; each with the zlib wrapper (RFC 1950) when nowrap is
+ * module (native/streams.ts, which finds the stream by the handle in the header's inflaters' table, and keeps its
+ * Adler-32 in the stream's own state) when the JVM has one and the stream can be opened, else for a ZInflater over
+ * zip.ts's inflateRaw coroutine; a Deflater's for zip.ts's DeflateEncoder; each with the zlib wrapper (RFC 1950) when nowrap is
  * false. The fields the JDK's C code updates (off, len, finished, needDict, setParams) are updated the same way, and a
  * corrupt stream's DataFormatException carries zlib's message whichever inflater ran.
  *
@@ -16,9 +17,9 @@ import type { Jvm } from '../jvm';
 import type { Vfs } from '../vfs';
 import { DeflateEncoder, ZipArchive, ZipError, adler32, crc32, inflateRaw } from '../zip';
 import type { InflateCoroutine, ZipEntry } from '../zip';
-import { arrayLength, bytes, classOf, getInt, getRef, setInt } from '../object';
-import { INFLATE_MESSAGES, closeDeadStream, closeStream, openStream, streamInflate, streamReset } from '../native/streams';
 import type { NativeStream } from '../native/streams';
+import { arrayLength, bytes, classOf, getInt, getRef, setInt } from '../object';
+import { closeDeadInflaterStreams, closeStream, inflaterStream, inflaterStreamCount, openInflaterStream, streamAdler, streamInflate, streamReset } from '../native/streams';
 import { perClass, slotOf } from './intrinsics/common';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
@@ -43,25 +44,27 @@ interface Handles {
   /** zip_util's cache of open zips: an open of a file that is open already, and unchanged, shares its handle. */
   readonly open: Map<string, bigint>;
   readonly entries: Map<bigint, ZipEntry>;
+  /** The Inflaters on the TypeScript inflater, by handle (those with a C stream are the inflaters' table's). */
   readonly inflaters: Map<bigint, InflaterEntry>;
   readonly deflaters: Map<bigint, ZDeflater>;
+  /** The class id of the JVM's java/util/zip/Inflater (the class loader's own), once asked for: what its C streams are entered under. */
+  inflaterClass: number;
 }
 
 /**
- * An Inflater's native state, made by its first `inflateBytes` (the first of its natives handed the Inflater: `init`
- * only gives out the handle, which carries nowrap, and an Inflater never inflated has no state at all). It records the
- * Inflater (`at`) and opens its stream: one in the C module when the JVM has one and it can be opened, else a ZInflater
- * (`ts`) for the stream's life. It goes at `end`, at the JVM's disposal, or at the first collection that finds the
- * Inflater at `at` dead (the class library never ends the Inflater of a PNG decode, and finalizers do not run).
+ * The native state of an Inflater on the TypeScript inflater, made by its first `inflateBytes` (the first of its natives
+ * handed the Inflater: `init` only gives out the handle, which carries nowrap, and an Inflater never inflated has no
+ * state at all) when the JVM has no C module or no C stream can be opened for it (native/streams.ts openInflaterStream,
+ * which records the Inflater and its handle in the inflaters' table otherwise). It records the Inflater (`at`) and its
+ * ZInflater (`ts`) for the stream's life. It goes at `end`, at the JVM's disposal, or at the first collection that
+ * finds the Inflater at `at` dead (the class library never ends the Inflater of a PNG decode, and finalizers do not
+ * run); a C stream goes at the same times (closeDeadInflaterStreams).
  */
 interface InflaterEntry {
   readonly nowrap: boolean;
   /** The Inflater's reference. */
   readonly at: number;
-  stream: NativeStream | null;
-  ts: ZInflater | null;
-  /** The C stream's Adler-32 after its last call. */
-  adler: number;
+  ts: ZInflater;
 }
 
 /** The slots of the Inflater fields inflateBytes reads and writes, by the Inflater's class. */
@@ -79,36 +82,43 @@ const Z_NEED_DICT = 2;
 const Z_DATA_ERROR = -3;
 const Z_MEM_ERROR = -4;
 const Z_BUF_ERROR = -5;
-/** zlib's message for a stream whose Adler-32 trailer is not its data's. */
-const CHECK_FAILED = INFLATE_MESSAGES[15]!;
 
 const perVm = new WeakMap<Jvm, Handles>();
 
 function handles(jvm: Jvm): Handles {
   let h = perVm.get(jvm);
   if (!h) {
-    perVm.set(jvm, (h = { next: 1n, zips: new Map(), open: new Map(), entries: new Map(), inflaters: new Map(), deflaters: new Map() }));
+    perVm.set(jvm, (h = { next: 1n, zips: new Map(), open: new Map(), entries: new Map(), inflaters: new Map(), deflaters: new Map(), inflaterClass: 0 }));
     const inflaters = h.inflaters;
-    jvm.natives.afterSweep((live) => dropDeadInflaters(inflaters, live));
+    const owner = jvm.owner;
+    jvm.natives.afterSweep((live) => {
+      dropDeadInflaters(inflaters, live);
+      closeDeadInflaterStreams(owner, live);
+    });
   }
   return h;
 }
 
+/** The class id the JVM's Inflaters' C streams are entered under: its java/util/zip/Inflater's. */
+function inflaterClassOf(jvm: Jvm, h: Handles): number {
+  if (h.inflaterClass === 0) h.inflaterClass = jvm.bootClass('java/util/zip/Inflater').classId;
+  return h.inflaterClass;
+}
+
+/** The C stream of the Inflater whose handle is `addr`, when the JVM has a C module and the Inflater one open; else null. */
+function cStreamOf(jvm: Jvm, h: Handles, addr: bigint): NativeStream | null {
+  return jvm.module === undefined ? null : inflaterStream(addr, inflaterClassOf(jvm, h));
+}
+
 /**
- * After a collection's sweep: forgets every Inflater the sweep freed and closes its stream, which gives back its slot
- * (or the host's memory) and stops keeping its window, so the next collection frees the window. Liveness is the
- * Inflater's own: `at` is the object inflateBytes was first called on, and a hook runs after every sweep, before
- * anything is allocated, so the memory at a dead `at` cannot yet be another object's. A live Inflater's entry, stream
- * and window are not touched. The window outlives its Inflater by one collection: the stream's root source kept it
- * through the sweep that freed the Inflater, as C's slot still pointed at it, and only the close here lets it go.
- * Allocates nothing in the heap (the C module's close allocates nothing either).
+ * After a collection's sweep: forgets every Inflater on the TypeScript inflater the sweep freed (its C streams are
+ * closed beside this, by closeDeadInflaterStreams, which gives back each one's slot, or the host's memory, and stops
+ * keeping its window, so the next collection frees the window). Liveness is the Inflater's own: `at` is the object
+ * inflateBytes was first called on, and a hook runs after every sweep, before anything is allocated, so the memory at
+ * a dead `at` cannot yet be another object's. A live Inflater's state is not touched. Allocates nothing in the heap.
  */
 function dropDeadInflaters(inflaters: Map<bigint, InflaterEntry>, live: (at: number) => boolean): void {
-  for (const [id, e] of inflaters) {
-    if (live(e.at)) continue;
-    if (e.stream !== null) closeDeadStream(e.stream);
-    inflaters.delete(id);
-  }
+  for (const [id, e] of inflaters) if (!live(e.at)) inflaters.delete(id);
 }
 
 /**
@@ -124,7 +134,7 @@ export function openZipStats(jvm: Jvm): { readonly handles: number; readonly byt
   for (const z of zips?.values() ?? []) if (!vfsOwn.has(z.archive.bytes.buffer)) buffers.add(z.archive.bytes.buffer);
   let bytes = 0;
   for (const b of buffers) bytes += b.byteLength;
-  return { handles: zips?.size ?? 0, bytes, inflaters: h?.inflaters.size ?? 0 };
+  return { handles: zips?.size ?? 0, bytes, inflaters: (h?.inflaters.size ?? 0) + inflaterStreamCount(jvm.owner) };
 }
 
 const latin1 = (b: Uint8Array): string => String.fromCharCode(...b);
@@ -480,29 +490,29 @@ export function registerZipNatives(natives: NativeTable): void {
       if (bad) return bad;
       const h = handles(jvm);
       const o = self as JObject;
-      let e = h.inflaters.get(addr as bigint);
-      if (!e) {
+      const id = addr as bigint;
+      let stream = cStreamOf(jvm, h, id);
+      let e = stream === null ? h.inflaters.get(id) : undefined;
+      if (stream === null && e === undefined) {
         // an ended Inflater never gets here (Java's ensureOpen throws first): this is the Inflater's first inflate
-        e = { nowrap: ((addr as bigint) & 1n) === 1n, at: o, stream: null, ts: null, adler: 1 };
-        h.inflaters.set(addr as bigint, e);
-        if (jvm.module !== undefined) e.stream = openStream(jvm, e.nowrap);
-        if (e.stream === null) e.ts = new ZInflater(e.nowrap);
+        const nowrap = (id & 1n) === 1n;
+        if (jvm.module !== undefined) stream = openInflaterStream(jvm, id, nowrap, inflaterClassOf(jvm, h), o);
+        if (stream === null) h.inflaters.set(id, (e = { nowrap, at: o, ts: new ZInflater(nowrap) }));
       }
       const slots = inflaterSlots(classOf(o));
       const buf = getRef(o, slots.buf) as JArray | null;
       const inOff = getInt(o, slots.off);
       const inLen = getInt(o, slots.len);
-      if (e.stream !== null) {
-        const a = streamInflate(e.stream, buf, buf === null ? 0 : inOff, buf === null ? 0 : inLen, b as JArray, off as number, len as number);
+      if (stream !== null) {
+        const a = streamInflate(stream, buf, buf === null ? 0 : inOff, buf === null ? 0 : inLen, b as JArray, off as number, len as number);
         // C refuses, having written nothing, a forged window, an input range the Inflater's buf, off and len fields name
         // that is not inside a byte[] (reflection can set them), and an output that is no byte[]: Java sees InternalError.
         // Otherwise zlib answers nothing but these for a stream set up as this one is
         if (a.code !== 0) return jvm.throwNew('java/lang/InternalError', `inflate: the C module refused the call (${a.code})`);
         if (a.zlib === Z_DATA_ERROR) {
           if (a.message === null) return jvm.throwNew('java/lang/InternalError', 'inflate: zlib ended with a message not on the list');
-          // getAdler then answers what ZInflater's does: the sum over every byte inflated when the trailer is wrong, the
-          // sum before this call for a fault inside the data
-          if (a.message === CHECK_FAILED) e.adler = a.adler;
+          // getAdler then answers what ZInflater's does (the C stream keeps it so): the sum over every byte inflated when
+          // the trailer is wrong, the sum before this call for a fault inside the data
           return jvm.throwNew('java/util/zip/DataFormatException', a.message);
         }
         if (a.zlib === Z_MEM_ERROR) return jvm.throwNew('java/lang/OutOfMemoryError');
@@ -512,10 +522,9 @@ export function registerZipNatives(natives: NativeTable): void {
         setInt(o, slots.len, inLen - consumed);
         if (a.zlib === Z_STREAM_END) setInt(o, slots.finished, 1);
         if (a.zlib === Z_NEED_DICT) setInt(o, slots.needDict, 1);
-        e.adler = a.adler;
         return a.written;
       }
-      const inf = e.ts!;
+      const inf = e!.ts;
       const last = inf.last;
       if (!(last && last.buf === buf && last.off === inOff && last.len === inLen && inf.remaining === inLen) && inLen > 0 && buf !== null) {
         inf.give(bytesOf(buf, inOff, inLen).slice());
@@ -536,21 +545,21 @@ export function registerZipNatives(natives: NativeTable): void {
       return n;
     },
     'java/util/zip/Inflater.getAdler(J)I': (ctx, addr) => {
-      const e = handles(ctx.jvm).inflaters.get(addr as bigint);
-      return ((e?.stream ? e.adler : e?.ts?.adler) ?? 1) | 0;
+      const h = handles(ctx.jvm);
+      const stream = cStreamOf(ctx.jvm, h, addr as bigint);
+      return (stream !== null ? streamAdler(stream) : (h.inflaters.get(addr as bigint)?.ts.adler ?? 1)) | 0;
     },
     'java/util/zip/Inflater.reset(J)V': (ctx, addr) => {
-      const e = handles(ctx.jvm).inflaters.get(addr as bigint);
-      if (!e) return;
-      if (e.stream !== null) {
-        streamReset(e.stream);
-        e.adler = 1;
-      } else if (e.ts !== null) e.ts = new ZInflater(e.nowrap);
+      const h = handles(ctx.jvm);
+      const stream = cStreamOf(ctx.jvm, h, addr as bigint);
+      const e = h.inflaters.get(addr as bigint);
+      if (stream !== null) streamReset(stream);
+      else if (e !== undefined) e.ts = new ZInflater(e.nowrap);
     },
     'java/util/zip/Inflater.end(J)V': (ctx, addr) => {
       const h = handles(ctx.jvm);
-      const e = h.inflaters.get(addr as bigint);
-      if (e?.stream) closeStream(e.stream);
+      const stream = cStreamOf(ctx.jvm, h, addr as bigint);
+      if (stream !== null) closeStream(stream);
       h.inflaters.delete(addr as bigint);
     },
 
