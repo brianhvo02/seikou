@@ -464,6 +464,9 @@ describe('new Rectangle(x, y, width, height), finished in C through its paramete
   it('with no table, or a table of another call, leaves the call to TypeScript, which still sets the fields', async () => {
     const r = rec();
     const table = U32[(r + METHOD_C_PARAMS) >>> 2]!;
+    // the record is the table's only root: while 'no table' is forged, a collection (the stress mode makes one at
+    // every slice) would free the table and the undo write a freed address back; held here, it stays the same table
+    kept.keep(table - TABLE_PAYLOAD);
     for (const [label, forge, undo] of [
       ['no table', () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = 0), () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = table)],
       ['another call\'s table', () => void (U32[table >>> 2] = C_CALL_PNG_UPDATE_CRC), () => void (U32[table >>> 2] = C_CALL_RECTANGLE_INIT)],
@@ -573,6 +576,9 @@ describe('drawSpanN(x, y, length, colour), finished in C through its parameter t
   it('with no table, or a table of another call, leaves the call to TypeScript, which still draws', async () => {
     const r = rec();
     const table = U32[(r + METHOD_C_PARAMS) >>> 2]!;
+    // the record is the table's only root: while 'no table' is forged, a collection (the stress mode makes one at
+    // every slice) would free the table and the undo write a freed address back; held here, it stays the same table
+    kept.keep(table - TABLE_PAYLOAD);
     for (const [label, forge, undo] of [
       ['no table', () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = 0), () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = table)],
       ['another call\'s table', () => void (U32[table >>> 2] = C_CALL_RECTANGLE_INIT), () => void (U32[table >>> 2] = C_CALL_DRAW_SPAN)],
