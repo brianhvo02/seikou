@@ -1,6 +1,7 @@
 # BD-J: calls the C loop serves itself
 
-Status: design approved by the owner on 2026-12-17; plan in `docs/superpowers/plans/2026-12-17-bdj-c-calls.md`.
+Status: built (design approved by the owner on 2026-12-17; plan in `docs/superpowers/plans/2026-12-17-bdj-c-calls.md`).
+Measured in section 8. The library check on the C loop and the Apple TV measurement are run with the owner.
 
 ## 1. Why
 
@@ -198,3 +199,92 @@ what follows: the scheduler's waits and wake-ups, resolution, the hooks, or the 
 
 The parameter block's exact layout; how the counter is stored and read; the order inside steps 5 and 6; which edge
 cases of each target are **leave** (anything the TypeScript twin handles by a slow path may be).
+
+## 8. Measured
+
+On the Mac host (Apple M5 Max, macOS 26.6) with JavaScriptCore's JIT off and the C loop, on 2026-12-17:
+`ENGINE=c KEY=ok sh tools/bdj-bench/native-host/run.sh disc <alias>`, three runs of each disc on each side, the
+sides alternating, one run at a time, each started with the 1-minute load average under 2 (1.1 to 1.7). "Before" is
+the code at the stage's start (`a62bf2a9`, which holds only this design on top of `main`); "after" is the stage as
+built. Medians of the three runs; the runs of a side lie within 2.5% of each other in Java's time and within 0.4% in
+`CALL` exits. BDJ_DISC_A's run ends "timed out" with no change window, as before the stage: it has a start-up only.
+
+| | BDJ_DISC_A start-up | BDJ_DISC_B start-up | BDJ_DISC_B, the change after `ok` |
+|---|---|---|---|
+| Java's time | 2,592 → **1,892 ms** (−27%) | 1,942 → **1,558 ms** (−20%) | 999 → **834 ms** (−17%) |
+| inside the C loop | 199 → 291 ms | 148 → 143 ms | 108 → 177 ms |
+| after a `CALL` exit | 1,492 ms (268,069) → **689 ms (95,541)** | 972 ms (209,234) → **592 ms (82,338)** | 631 ms (109,276) → **389 ms (46,349)** |
+| after a `RESOLVE` exit | 608 → 619 ms (61,181 both) | 570 → 575 ms (57,726 → 57,729) | 21 → 22 ms |
+| after a `HOOK` exit | 136 → 129 ms (23,447 both) | 108 → 101 ms (25,215 both) | 82 → 82 ms (10,434 both) |
+
+Over the three windows the `CALL` time fell by 1,425 ms (3,095 to 1,670), the figure section 2 set as the upper
+bound (about 1.4 s), and Java's time by 1,249 ms. Part of the work moved into the loop rather than vanishing: the
+time inside the C loop rose by 92 ms on BDJ_DISC_A's start-up and 69 ms on BDJ_DISC_B's change, which are the
+drawing- and inflate-heavy windows. `RESOLVE` and `HOOK` did not change, as nothing in this stage touched them.
+
+The stage's calls, done / left to TypeScript (medians of the three runs; the counts are the same in every run):
+
+| call | A start-up | B start-up | B change |
+|---|---|---|---|
+| `BDGraphicsBase.drawSpanN(IIII)` | 27,550 / 0 | 1,080 / 0 | 10,878 / 0 |
+| `BDGraphicsBase.drawImageN` | 240 / 0 | — | 129 / 0 |
+| `Rectangle.<init>(IIII)` | 5,048 / 0 | 10 / 0 | 5,427 / 0 |
+| `Rectangle.intersection` | 1,562 / 0 | 3 / 0 | 1,911 / 0 |
+| `CRC32.updateBytes` | 267 / 0 | 298 / 0 | 24 / 0 |
+| `PNGImageDecoder.update_crc` | 119 / 0 | — | 84 / 0 |
+| `Inflater.inflateBytes` | 26,802 / 15 | 1,088 / 5 | 16,152 / 13 |
+| `DataInputStream.readInt` | 14,994 / 909 | 15,711 / 909 | — |
+| `DataInputStream.readUnsignedShort` | 7,066 / 720 | 11,350 / 720 | — |
+| `Manifest$FastInputStream.readLine` | 12,694 / 50 | 17,784 / 56 | 4,446 / 14 |
+| `String(byte[], int, int, String)` | 10,604 / 4 | 14,855 / 4 | 3,714 / 0 |
+| `Arrays.copyOfRange([CII)` | 3,914 / 34 | 3,469 / 34 | 2,638 / 40 |
+| `Object.clone` of an array | 2,420 / 346 | 2,270 / 292 | 633 / 241 |
+| `BigInteger.mulAdd`, `addOne`, `destructiveMulAdd` | 6,528, 6,528, 2,358 / 0 | 4,352, 4,352, 2,358 / 0 | 1,088, 1,088, 8 / 0 |
+| `SHA.implCompress0`, `ByteArrayAccess.b2iBig` | 2,149 each / 0 | 2,732 each / 0 | 683 each / 0 |
+| `HashMap.tableSizeFor` | 4,328 / 0 | 6,021 / 0 | 1,496 / 0 |
+| `lowerCaseHashCode`, `Attributes$Name.isValid` | 4,268, 4,260 / 0 | 5,960, 5,952 / 0 | 1,488 each / 0 |
+| `UnixFileSystem.normalize` | 2,427 / 29 | 2,505 / 24 | 312 / 0 |
+| `Integer.parseInt(String, int)` | 2,850 / 0 | 2,680 / 0 | 19 / 0 |
+| `DirectColorModel.getRGB(I)` | 3,041 / 0 | — | 3,346 / 0 |
+| `ArrayList.get` | 1,514 / 0 | 1,115 / 0 | 993 / 0 |
+| `BDRootWindow.isBackBufferClear` | 2 / 0 | 1 / 0 | — |
+
+The **run the bytecode** answer serves what three existing calls decline: `append(String)` 7,952 / 7,228 / 1,919
+times in the three windows, `HashMap.hash` 6,306 / 8,115 / 1,925, `String(char[], int, int)` 2,181 / 2,876 / 2; each
+now leaves the loop only on the method's first call, before its code is written.
+
+What each step contributed, from the single runs after each step (the host's load differed between them, so the
+times are rough; the exit counts are exact):
+
+| step | `CALL` exits saved (A start-up; B start-up; B change) | `CALL` time saved |
+|---|---|---|
+| the convention, counters | none | none |
+| the two CRCs | 383; 209; 186 | within noise |
+| `Rectangle.<init>` and `drawSpanN` | 32,921; 1,093; 16,391 | A 290 ms, B change 44 ms |
+| `drawImageN` | 283; 21; 89 | within noise |
+| `Inflater.inflateBytes` | 26,846; 1,057; 16,164 | A 166 ms, B change 100 ms |
+| run the bytecode | 16,439; 18,259; 3,846 | 13; 32; 8 ms |
+| the no-allocation set (two steps) | 74,476; 82,891; 17,154 | 255; 220; 66 ms |
+| the one-allocation set | 18,492; 20,600; 8,939 | 91; 91; 41 ms |
+| `parseInt` in every radix | about 2,700 on each start-up | within noise |
+
+What stays in TypeScript, and why:
+
+- `Unsafe.compareAndSwapLong` (1,837 exits, 8 ms on A's start-up): its twin answers false without storing when the
+  field is not a `long`, and C cannot tell the field's type from an offset. Dropped from step 5 by its own rule.
+- The left cases above: a `DataInputStream` over a stream that is not exactly a `ByteArrayInputStream`, a
+  `readLine` that needs a refill, each `Inflater`'s opening call, a clone that is not of an array (a class's own
+  `super.clone()`), and any object over 256 bytes while the allocator's large free list is not empty
+  (`docs/known-issues.md`).
+- Section 3's list, now the largest of what is left. Of the `CALL` time after the stage (689, 592 and 389 ms), the
+  largest targets are the class loader's natives (`defineClass1` 62 and 76 ms on the two start-ups, `forName0`,
+  `findBootstrapClass`, `findLoadedClass0`, `getDeclaredFields0`), each method of the disc's own code entered for
+  the first time (about 100 ms a start-up, one bucket), `String.intern` (29 to 31 ms a start-up, 18 ms in the
+  change), reflection (`invoke0` 16 to 18 ms), stack traces (`getStackTraceElement`, `fillInStackTrace`, together 21
+  to 28 ms), `StringBuffer.append(String)` (synchronized: 19 to 23 ms) and, in BDJ_DISC_B's change, the scheduler:
+  `Object.notifyAll` 97 ms and `Object.wait(J)` 80 ms, 46% of that window's `CALL` time.
+
+So what comes next, by these figures: at start-up `RESOLVE` (575 to 619 ms) now costs as much as all the handed-back
+calls together, and the class loader's calls are the largest of those; in a menu change the scheduler's waits and
+wake-ups are. The choice among resolution, the scheduler, the hooks and the verifier's own cost waits for the same
+measurement on the Apple TV, with the owner.
