@@ -165,6 +165,20 @@ import {
   C_PARAMS_INFLATE_BYTES_FINISHED,
   C_PARAMS_INFLATE_BYTES_NEED_DICT,
   C_PARAMS_INFLATE_BYTES_WORDS,
+  C_CALL_TABLE_SIZE_FOR,
+  C_CALL_LOWER_CASE_HASH,
+  C_CALL_NAME_IS_VALID,
+  C_CALL_NORMALIZE,
+  C_CALL_PARSE_INT,
+  C_CALL_BIG_MUL_ADD,
+  C_CALL_BIG_ADD_ONE,
+  C_CALL_BIG_DESTRUCTIVE_MUL_ADD,
+  C_CALL_B2I_BIG,
+  C_CALL_SHA_COMPRESS,
+  C_PARAMS_SHA_COMPRESS_CLASS,
+  C_PARAMS_SHA_COMPRESS_STATE,
+  C_PARAMS_SHA_COMPRESS_W,
+  C_PARAMS_SHA_COMPRESS_WORDS,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -871,6 +885,16 @@ const inflateParams = (f: ParamFinder): readonly number[] | undefined =>
     [C_PARAMS_INFLATE_BYTES_NEED_DICT, f.field(INFLATER, 'needDict', 'Z')],
   ]));
 
+const SHA = 'sun/security/provider/SHA';
+
+/** C_CALL_SHA_COMPRESS's parameters: SHA's class id (the receiver's class exactly) and the offsets of its state and W. */
+const shaParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_SHA_COMPRESS_WORDS, new Map([
+    [C_PARAMS_SHA_COMPRESS_CLASS, f.classId(SHA)],
+    [C_PARAMS_SHA_COMPRESS_STATE, f.field(SHA, 'state', '[I')],
+    [C_PARAMS_SHA_COMPRESS_W, f.field(SHA, 'W', '[I')],
+  ]));
+
 /** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
 const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/lang/Math.min(II)I', { n: C_CALL_MATH_MIN_INT, native: false }],
@@ -903,6 +927,16 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/awt/BDGraphicsBase.drawSpanN(IIII)V', { n: C_CALL_DRAW_SPAN, native: false, params: drawSpanParams }],
   ['java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z', { n: C_CALL_DRAW_IMAGE, native: false, params: drawImageParams }],
   ['java/util/zip/Inflater.inflateBytes(J[BII)I', { n: C_CALL_INFLATE_BYTES, native: true, params: inflateParams }],
+  ['java/util/HashMap.tableSizeFor(I)I', { n: C_CALL_TABLE_SIZE_FOR, native: false }],
+  ['sun/misc/ASCIICaseInsensitiveComparator.lowerCaseHashCode(Ljava/lang/String;)I', { n: C_CALL_LOWER_CASE_HASH, native: false }],
+  ['java/util/jar/Attributes$Name.isValid(Ljava/lang/String;)Z', { n: C_CALL_NAME_IS_VALID, native: false }],
+  ['java/io/UnixFileSystem.normalize(Ljava/lang/String;)Ljava/lang/String;', { n: C_CALL_NORMALIZE, native: false }],
+  ['java/lang/Integer.parseInt(Ljava/lang/String;I)I', { n: C_CALL_PARSE_INT, native: false, needs: ['java/lang/Character', 'java/lang/CharacterData', 'java/lang/CharacterDataLatin1'] }],
+  ['java/math/BigInteger.mulAdd([I[IIII)I', { n: C_CALL_BIG_MUL_ADD, native: false }],
+  ['java/math/BigInteger.addOne([IIII)I', { n: C_CALL_BIG_ADD_ONE, native: false }],
+  ['java/math/BigInteger.destructiveMulAdd([III)V', { n: C_CALL_BIG_DESTRUCTIVE_MUL_ADD, native: false }],
+  ['sun/security/provider/ByteArrayAccess.b2iBig([BI[III)V', { n: C_CALL_B2I_BIG, native: false }],
+  ['sun/security/provider/SHA.implCompress0([BI)V', { n: C_CALL_SHA_COMPRESS, native: false, params: shaParams }],
 ]);
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */

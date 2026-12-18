@@ -1,5 +1,5 @@
 bdj.wasm: the BD-J virtual machine's C code (exports.c, alloc.c, collect.c, loop.c, fmod.c, arrays.h, streams.c,
-pixels.c, plane.c, draw.c, bdj.h, tables.h, threads.h, and layout.h generated from layout.json), with zlib 1.3.1's inflate side (zlib/),
+pixels.c, plane.c, draw.c, calls.c, bdj.h, calls.h, tables.h, threads.h, and layout.h generated from layout.json), with zlib 1.3.1's inflate side (zlib/),
 for Seikou's BD-J. check-module.mjs and build.sh build and check it.
 
 Seikou's own code is original, LGPL-3.0-or-later (LICENSE and COPYING in the package). It holds nothing from any
@@ -8,7 +8,11 @@ Virtual Machine Specification and Seikou's own TypeScript interpreter, and the f
 Seikou's own long division on the operands' bits, written from the definition of the operation. The pixel kernels
 (pixels.c) are written from the behaviour java.awt.image.DirectColorModel.getRGB and IndexColorModel.getRGB specify
 and from the PNG specification, not from the class library's code (OpenJDK's, in packages/bdj-classlib, whose own
-hooks call them through a helper). The drawing kernels
+hooks call them through a helper). The class library's small routines the loop finishes in C (calls.c: HashMap's
+tableSizeFor, lowerCaseHashCode, Attributes.Name's isValid, UnixFileSystem's normalize, Integer.parseInt, BigInteger's
+mulAdd, addOne and destructiveMulAdd, ByteArrayAccess's b2iBig and SHA's block compression) are each written from the
+method's documented and observed behaviour and from published algorithms (SHA-1 from FIPS 180-4, the BigInteger
+routines from schoolbook multiplication and addition), not from the class library's code. The drawing kernels
 (draw.c) derive from libbluray's BDGraphicsBase, as src/jvm/natives/intrinsics/graphics.ts does, and keep its
 licence, LGPL-2.1-or-later (text in ../LICENSES/LGPL-2.1.txt), with their porting and copyright lines and an entry in
 packages/bdj/NOTICE. So does the plane copy (plane.c, libbluray's _updateGraphic through src/graphics-plane.ts's

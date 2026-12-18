@@ -58,6 +58,17 @@ import {
   C_CALL_DRAW_IMAGE,
   C_CALL_INFLATE_BYTES,
   C_PARAMS_INFLATE_BYTES_WORDS,
+  C_CALL_TABLE_SIZE_FOR,
+  C_CALL_LOWER_CASE_HASH,
+  C_CALL_NAME_IS_VALID,
+  C_CALL_NORMALIZE,
+  C_CALL_PARSE_INT,
+  C_CALL_BIG_MUL_ADD,
+  C_CALL_BIG_ADD_ONE,
+  C_CALL_BIG_DESTRUCTIVE_MUL_ADD,
+  C_CALL_B2I_BIG,
+  C_CALL_SHA_COMPRESS,
+  C_PARAMS_SHA_COMPRESS_WORDS,
   C_PARAMS_RECTANGLE_INIT_WORDS,
   C_PARAMS_DRAW_SPAN_WORDS,
   C_PARAMS_DRAW_IMAGE_WORDS,
@@ -269,6 +280,16 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly 
   'java/awt/BDGraphicsBase.drawSpanN(IIII)V': [C_CALL_DRAW_SPAN, false],
   'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z': [C_CALL_DRAW_IMAGE, false],
   'java/util/zip/Inflater.inflateBytes(J[BII)I': [C_CALL_INFLATE_BYTES, true],
+  'java/util/HashMap.tableSizeFor(I)I': [C_CALL_TABLE_SIZE_FOR, false],
+  'sun/misc/ASCIICaseInsensitiveComparator.lowerCaseHashCode(Ljava/lang/String;)I': [C_CALL_LOWER_CASE_HASH, false],
+  'java/util/jar/Attributes$Name.isValid(Ljava/lang/String;)Z': [C_CALL_NAME_IS_VALID, false],
+  'java/io/UnixFileSystem.normalize(Ljava/lang/String;)Ljava/lang/String;': [C_CALL_NORMALIZE, false],
+  'java/lang/Integer.parseInt(Ljava/lang/String;I)I': [C_CALL_PARSE_INT, false, ['java/lang/Character', 'java/lang/CharacterData', 'java/lang/CharacterDataLatin1']],
+  'java/math/BigInteger.mulAdd([I[IIII)I': [C_CALL_BIG_MUL_ADD, false],
+  'java/math/BigInteger.addOne([IIII)I': [C_CALL_BIG_ADD_ONE, false],
+  'java/math/BigInteger.destructiveMulAdd([III)V': [C_CALL_BIG_DESTRUCTIVE_MUL_ADD, false],
+  'sun/security/provider/ByteArrayAccess.b2iBig([BI[III)V': [C_CALL_B2I_BIG, false],
+  'sun/security/provider/SHA.implCompress0([BI)V': [C_CALL_SHA_COMPRESS, false],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */
@@ -1191,6 +1212,22 @@ describe('parameter tables of C calls, per Jvm', () => {
         cls(CONSUMER).classId, off(CONSUMER, 'status', 'I'),
       ]);
       expect(t.cParams.get(C_CALL_DRAW_IMAGE)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('gives SHA.implCompress0 its number with the SHA class id and the offsets of its state and W', () => {
+    const jvm = newJvm(native);
+    try {
+      const sha = jvm.loader.loadBoot('sun/security/provider/SHA')!;
+      const off = (n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * sha.findField(n, d)!.slot;
+      const m = sha.methods.get('implCompress0([BI)V')!;
+      expect(word(methodRecordAt(m.id) + METHOD_C_CALL)).toBe(C_CALL_SHA_COMPRESS);
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_SHA_COMPRESS_WORDS)).toEqual([
+        C_CALL_SHA_COMPRESS, sha.classId, off('state', '[I'), off('W', '[I'),
+      ]);
+      expect(tablesFor(jvm)!.cParams.get(C_CALL_SHA_COMPRESS)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
     } finally {
       jvm.dispose();
     }

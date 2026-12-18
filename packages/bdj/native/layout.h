@@ -1391,10 +1391,98 @@
 #define BDJ_C_CALL_INFLATE_BYTES 26
 
 /*
+ * java/util/HashMap.tableSizeFor(I)I (the intrinsic): always: n = cap - 1 in 32-bit wrapping arithmetic, every bit
+ * below n's highest set bit set (n |= n >>> 1, 2, 4, 8, 16), then 1 when n is negative, 2^30 (MAXIMUM_CAPACITY) when n
+ * is at least 2^30, else n + 1: the smallest power of two at least cap for cap from 1 to 2^30, 1 for cap at most 0 but
+ * INT_MIN, and 2^30 above 2^30 and for INT_MIN.
+ */
+#define BDJ_C_CALL_TABLE_SIZE_FOR 27
+
+/*
+ * sun/misc/ASCIICaseInsensitiveComparator.lowerCaseHashCode(Ljava/lang/String;)I (the intrinsic): the argument a
+ * CLASS_IS_STRING instance whose value is a char[]: h = 31 * h + c over its chars from the first, from 0, where c is
+ * the char with 'A' to 'Z' taken to 'a' to 'z' and every other char as it is; nothing is cached. The chars in work.
+ * Null and anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_LOWER_CASE_HASH 28
+
+/*
+ * java/util/jar/Attributes$Name.isValid(Ljava/lang/String;)Z (the intrinsic): the argument as C_CALL_LOWER_CASE_HASH's:
+ * 1 when its length is 1 to 70 and every char is an ASCII letter, an ASCII digit, '_' or '-', else 0. The chars read in
+ * work. Null and anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_NAME_IS_VALID 29
+
+/*
+ * java/io/UnixFileSystem.normalize(Ljava/lang/String;)Ljava/lang/String; (the intrinsic; this, pathname): the receiver
+ * a live object and the path as C_CALL_LOWER_CASE_HASH's argument, when the path needs no change: no two '/' next to
+ * each other and no '/' at its end (the empty path included): the path itself answered. The chars read in work. A path
+ * with a doubled or a trailing '/' ("/" itself included: the bytecode answers its own "/"), null and anything else is
+ * TypeScript's.
+ */
+#define BDJ_C_CALL_NORMALIZE 30
+
+/*
+ * java/lang/Integer.parseInt(Ljava/lang/String;I)I (the intrinsic): given only once java/lang/Character,
+ * java/lang/CharacterData and java/lang/CharacterDataLatin1 of the method's virtual machine are initialised (as
+ * TypeScript's intrinsic requires; until then METHOD_C_CALL is 0). The radix 10 and the string a CLASS_IS_STRING
+ * instance whose value is a char[] of an optional '-' and then 1 to 9 chars, each '0' to '9': its value, negated after
+ * the '-'. The chars in work. Anything else (null, another radix, '+', no digits, ten digits or more, any other char, a
+ * non-ASCII digit) is TypeScript's.
+ */
+#define BDJ_C_CALL_PARSE_INT 31
+
+/*
+ * java/math/BigInteger.mulAdd([I[IIII)I (the intrinsic; out, in, offset, len, k): out and in live int[]s (the kernels'
+ * array check); len at least 0 and at most in's length; offset at least 0 and at most out's length - 1; len at most
+ * out's length - offset. From o = out's length - offset - 1, for j from len - 1 down to 0: p = in[j] * k + out[o] +
+ * carry, all unsigned 32-bit words in 64 bits; out[o] takes p's low word and o steps down; carry is p's high word. The
+ * final carry answered; len in work. Anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_BIG_MUL_ADD 32
+
+/*
+ * java/math/BigInteger.addOne([IIII)I (the intrinsic; a, offset, mlen, carry): a a live int[] (the kernels' array
+ * check) and o = a's length - 1 - mlen - offset (32-bit, wrapping) inside it: t = a[o] + carry as unsigned 32-bit words
+ * in 64 bits, a[o] takes its low word; 0 answered when t has no high word; else, while --mlen is at least 0: 1 answered
+ * when --o is negative, else a[o] incremented and 0 answered when it is not 0; then 1. The words touched in work.
+ * Anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_BIG_ADD_ONE 33
+
+/*
+ * java/math/BigInteger.destructiveMulAdd([III)V (the intrinsic; x, y, z): x a live int[] (the kernels' array check) of
+ * length at least 1: the big-endian magnitude x multiplied in place by y and z added to it, y and z unsigned 32-bit
+ * words, what carries past x's first word dropped. Twice x's length in work. An empty x (the bytecode's index of -1)
+ * and anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_BIG_DESTRUCTIVE_MUL_ADD 34
+
+/*
+ * sun/security/provider/ByteArrayAccess.b2iBig([BI[III)V (the intrinsic; in, inOfs, out, outOfs, len): in a live byte[]
+ * and out a live int[] (the kernels' array checks), len at least 0 and a multiple of 4, inOfs to inOfs + len inside in
+ * and outOfs to outOfs + len / 4 inside out: each 4 bytes of in from inOfs, the first the most significant, stored as
+ * an int at out[outOfs], outOfs stepping up. The bytes read in work. Anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_B2I_BIG 35
+
+/*
+ * sun/security/provider/SHA.implCompress0([BI)V (the intrinsic; this, buf, ofs): its parameters C_PARAMS_SHA_COMPRESS_.
+ * The receiver a live object exactly of the parameters' class, read only once it passes BDJ_REF_OK for all its instance
+ * bytes, its two field offsets tested as C_CALL_RECTANGLE_INIT tests one; its state a live int[] of at least 5 and its
+ * W a live int[] of at least 80 (the kernels' array checks). One block of SHA-1 (FIPS 180-4, 6.1.2) from the 16 words
+ * already in W[0] to W[15] (the method's caller put the block's bytes there; buf and ofs are not read): W[16] to W[79]
+ * expanded in W, where they stay, and the five working words added into state[0] to state[4]. 80 plus 5 in work.
+ * Anything else is TypeScript's: null or short arrays, another class (a subclass included), a table missing or of
+ * another call.
+ */
+#define BDJ_C_CALL_SHA_COMPRESS 36
+
+/*
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-#define BDJ_C_CALL_COUNT 27
+#define BDJ_C_CALL_COUNT 37
 
 /* A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call. */
 #define BDJ_C_LEAVE 0
@@ -1410,7 +1498,9 @@
  * A C call's answer: nothing changed, and the method's own bytecode is to run as an ordinary call, given only where
  * TypeScript's twin declines the same call. The loop enters the bytecode as it enters a plain method when METHOD_CODE
  * is not 0 and the method has none of METHOD_IS_NATIVE, METHOD_IS_ABSTRACT, METHOD_CODE_REJECTED and
- * METHOD_IS_SYNCHRONIZED; otherwise it treats the answer as C_LEAVE.
+ * METHOD_IS_SYNCHRONIZED; otherwise it treats the answer as C_LEAVE. The counters (bdj_c_call_count) count answers, not
+ * calls run: a C_BYTECODE answer the loop then treats as C_LEAVE is counted as C_BYTECODE, and a call the loop makes
+ * again (after EXIT_NEEDS_STACK, whose push found no room) is counted again.
  */
 #define BDJ_C_BYTECODE 2
 
@@ -1631,6 +1721,18 @@
 
 /* C_CALL_INFLATE_BYTES: the words of its parameter table, the call number included. */
 #define BDJ_C_PARAMS_INFLATE_BYTES_WORDS 7
+
+/* C_CALL_SHA_COMPRESS: the class id of sun/security/provider/SHA, the receiver's class exactly. */
+#define BDJ_C_PARAMS_SHA_COMPRESS_CLASS 1
+
+/* C_CALL_SHA_COMPRESS: the byte offset of SHA's int[] field state. */
+#define BDJ_C_PARAMS_SHA_COMPRESS_STATE 2
+
+/* C_CALL_SHA_COMPRESS: the byte offset of SHA's int[] field W. */
+#define BDJ_C_PARAMS_SHA_COMPRESS_W 3
+
+/* C_CALL_SHA_COMPRESS: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_SHA_COMPRESS_WORDS 4
 
 /*
  * quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
@@ -2100,6 +2202,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0x3fb5207eu
+#define BDJ_LAYOUT_VERSION 0x14487577u
 
 #endif

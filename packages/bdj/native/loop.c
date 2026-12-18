@@ -80,6 +80,7 @@
 #include "bdj.h"
 #include "tables.h"
 #include "threads.h"
+#include "calls.h"
 
 /*
  * A slot of the values area by index, and the code's word at `at`. In a native build each address is the block's base
@@ -748,6 +749,31 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
       uint32_t p = c_params(cm, which, BDJ_C_PARAMS_INFLATE_BYTES_WORDS, first, top);
       if (p == 0) return BDJ_C_LEAVE;
       return (int)bdj_call_inflate_bytes(args, p, first, top, work);
+    }
+    /* the class library's small routines, in calls.c */
+    case BDJ_C_CALL_TABLE_SIZE_FOR:
+      return bdj_call_table_size_for(args);
+    case BDJ_C_CALL_LOWER_CASE_HASH:
+      return bdj_call_lower_case_hash(args, first, top, work);
+    case BDJ_C_CALL_NAME_IS_VALID:
+      return bdj_call_name_is_valid(args, first, top, work);
+    case BDJ_C_CALL_NORMALIZE:
+      return bdj_call_normalize(args, first, top, work);
+    case BDJ_C_CALL_PARSE_INT:
+      return bdj_call_parse_int(args, first, top, work);
+    case BDJ_C_CALL_BIG_MUL_ADD:
+      return bdj_call_big_mul_add(args, work);
+    case BDJ_C_CALL_BIG_ADD_ONE:
+      return bdj_call_big_add_one(args, work);
+    case BDJ_C_CALL_BIG_DESTRUCTIVE_MUL_ADD:
+      return bdj_call_big_destructive_mul_add(args, work);
+    case BDJ_C_CALL_B2I_BIG:
+      return bdj_call_b2i_big(args, work);
+    case BDJ_C_CALL_SHA_COMPRESS: {
+      /* (this, buf, ofs): the receiver's state and W through the parameter table */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_SHA_COMPRESS_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_call_sha_compress(args, p, first, top, work);
     }
     default:
       return BDJ_C_LEAVE;
@@ -2002,8 +2028,9 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
        * any size ends, at the next instruction). Each answer is counted. A call at the frame limit is TypeScript's,
        * which throws StackOverflowError there as the method's own frame would; so is any call c_call leaves. One whose
        * bytecode c_call answers is to run (C_BYTECODE) is entered below as a plain method is, when its code is written
-       * (METHOD_CODE not 0) and it is not native, abstract, rejected or synchronized; its intrinsic, which declines
-       * that call, is not asked. Otherwise it is TypeScript's, as one c_call leaves.
+       * (METHOD_CODE not 0) and it is not native, abstract, rejected or synchronized. It is entered although it has an
+       * intrinsic (METHOD_HAS_INTRINSIC), the one way the loop enters such a method's bytecode: its intrinsic, which
+       * declines that call, is not asked. Otherwise it is TypeScript's, as one c_call leaves.
        */
       uint32_t which = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_C_CALL);
       uint32_t nargs = which == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);

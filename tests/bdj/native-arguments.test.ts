@@ -22,7 +22,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vites
 import type { Jvm, JvmOptions } from '@seikou/bdj/jvm/jvm';
 import type { JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, PendingThrow } from '@seikou/bdj/jvm/interpreter';
-import { bytes, setRefAt } from '@seikou/bdj/jvm/object';
+import { bytes, ints as intsOf, setRefAt } from '@seikou/bdj/jvm/object';
 import { DATA_VALUES, STRESS, U32, U8, allocate } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import type { JArray, JValue } from '@seikou/bdj/jvm/values';
@@ -32,7 +32,7 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_INFLATE_BYTES, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_INFLATE_BYTES, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_CALL_SHA_COMPRESS, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
   THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
@@ -858,6 +858,111 @@ describe('Inflater.inflateBytes, finished in C once its stream is open, in the l
     }
     await rest(s);
     await jvm.callStatic(CALLS, 'end', '(I)V', [s.o]);
+  });
+});
+
+describe('the class library\'s small routines, finished in C, in the loop', () => {
+  const CALLS = 'z/SmallCalls';
+  const UFS = 'java/io/UnixFileSystem';
+  const SHA = 'sun/security/provider/SHA';
+  /** Each routine: its class, name and descriptor, how it is called, its counter, and its arguments when live (references by name). */
+  const ROUTINES: readonly { cls: string; name: string; desc: string; how: 'static' | 'special' | 'virtual'; count: string; live: readonly (string | number)[] }[] = [
+    { cls: 'sun/misc/ASCIICaseInsensitiveComparator', name: 'lowerCaseHashCode', desc: '(Ljava/lang/String;)I', how: 'static', count: 'lower_case_hash', live: ['string'] },
+    { cls: 'java/util/jar/Attributes$Name', name: 'isValid', desc: '(Ljava/lang/String;)Z', how: 'static', count: 'name_is_valid', live: ['string'] },
+    { cls: UFS, name: 'normalize', desc: '(Ljava/lang/String;)Ljava/lang/String;', how: 'virtual', count: 'normalize', live: ['fs', 'string'] },
+    { cls: 'java/lang/Integer', name: 'parseInt', desc: '(Ljava/lang/String;I)I', how: 'static', count: 'parse_int', live: ['digits', 10] },
+    { cls: 'java/math/BigInteger', name: 'mulAdd', desc: '([I[IIII)I', how: 'static', count: 'big_mul_add', live: ['ints', 'ints', 0, 4, 3] },
+    { cls: 'java/math/BigInteger', name: 'addOne', desc: '([IIII)I', how: 'static', count: 'big_add_one', live: ['ints', 0, 1, 1] },
+    { cls: 'java/math/BigInteger', name: 'destructiveMulAdd', desc: '([III)V', how: 'static', count: 'big_destructive_mul_add', live: ['ints', 3, 1] },
+    { cls: 'sun/security/provider/ByteArrayAccess', name: 'b2iBig', desc: '([BI[III)V', how: 'static', count: 'b2i_big', live: ['bytes', 0, 'ints', 0, 16] },
+    { cls: SHA, name: 'implCompress0', desc: '([BI)V', how: 'special', count: 'sha_compress', live: ['sha', 'bytes', 0] },
+  ];
+  const refs: Record<string, number> = {};
+  let compress: JMethod;
+
+  beforeAll(async () => {
+    // every reference taken as an int (the code check knows no types); several of the routines are private, so the
+    // callers have the class library's magic access
+    jvm.loader.defineLibraryClass(CALLS, assembleClass(CALLS, [
+      ...ROUTINES.map((r) => caller(r.cls, r.name, r.desc, r.how).method),
+      { name: 'tsf', desc: '(I)I', maxLocals: 1, maxStack: 1, code: [0x15, 0, 0xb8, { c: ['method', 'java/util/HashMap', 'tableSizeFor', '(I)I'] }, IRETURN] },
+    ] as never, [], 'sun/reflect/MagicAccessorImpl'));
+    const I = jvm.loader.arrayOf(jvm.loader.primitive('I'));
+    refs.string = kept.keep(jvm.heap.newString('Manifest-Version'));
+    refs.digits = kept.keep(jvm.heap.newString('-12345'));
+    refs.ints = kept.keep(jvm.heap.newArray(I, 4) as number);
+    refs.bytes = kept.keep(jvm.heap.newArray(B(), 64) as number);
+    const ufs = jvm.loader.loadBoot(UFS)!;
+    refs.fs = kept.keep(allocate(ufs.classId, ufs.instanceFields.length, false));
+    const sha = jvm.loader.loadBoot(SHA)!;
+    refs.sha = kept.keep(allocate(sha.classId, sha.instanceFields.length, false));
+    jvm.setField(refs.sha, 'state', '[I', jvm.heap.newArray(I, 5));
+    jvm.setField(refs.sha, 'W', '[I', jvm.heap.newArray(I, 80));
+    compress = sha.methods.get('implCompress0([BI)V')!;
+  });
+
+  const count = (name: string): { done: number; left: number } => cCallCounts().get(name)!;
+  const argsOf = (live: readonly (string | number)[]): number[] => live.map((v) => (typeof v === 'string' ? refs[v]! : v));
+  const callerOf = (r: (typeof ROUTINES)[number]): { name: string; desc: string } => caller(r.cls, r.name, r.desc, r.how);
+
+  it('finishes each routine in C with live arguments', async () => {
+    expect(await run(CALLS, 'tsf', '(I)I', [100])).toBe('returned 128');
+    for (const r of ROUTINES) {
+      const before = count(r.count);
+      const c = callerOf(r);
+      const out = await run(CALLS, c.name, c.desc, argsOf(r.live));
+      expect(out, r.name).toMatch(/^returned /);
+      expect([count(r.count).done - before.done, count(r.count).left - before.left], r.name).toEqual([1, 0]);
+    }
+    expect(await run(CALLS, callerOf(ROUTINES[3]!).name, callerOf(ROUTINES[3]!).desc, argsOf(ROUTINES[3]!.live))).toBe('returned -12345');
+    expect(await run(CALLS, callerOf(ROUTINES[1]!).name, callerOf(ROUTINES[1]!).desc, argsOf(ROUTINES[1]!.live))).toBe('returned 1');
+  });
+
+  it('leaves a forged reference in every place a routine reads one to TypeScript, which refuses it: VerifyError, C having finished nothing', async () => {
+    const forged = forgedValues();
+    for (const r of ROUTINES) {
+      const c = callerOf(r);
+      for (let at = 0; at < r.live.length; at++) {
+        // implCompress0's block is not read (W[0..15] already hold it), so a forged one goes nowhere
+        if (typeof r.live[at] !== 'string' || (r.name === 'implCompress0' && at === 1)) continue;
+        for (const [label, v] of forged) {
+          const a = argsOf(r.live);
+          a[at] = v;
+          const before = count(r.count);
+          expect(await run(CALLS, c.name, c.desc, a), `${r.name}, argument ${at}: ${label}`).toMatch(/^java\.lang\.VerifyError: /);
+          expect(count(r.count).done - before.done, `${r.name}, argument ${at}: ${label}`).toBe(0);
+        }
+      }
+    }
+  });
+
+  it('SHA.implCompress0 with no table, or a table of another call, is left to TypeScript, which still compresses', async () => {
+    const rec = methodRecordAt(compress.id);
+    expect(U32[(rec + METHOD_C_CALL) >>> 2]).toBe(C_CALL_SHA_COMPRESS);
+    const table = U32[(rec + METHOD_C_PARAMS) >>> 2]!;
+    expect(U32[table >>> 2]).toBe(C_CALL_SHA_COMPRESS);
+    // the record is the table's only root: held here while it is forged away (a collection would free it)
+    kept.keep(table - TABLE_PAYLOAD);
+    const c = callerOf(ROUTINES[8]!);
+    const state = (): number[] => [...intsOf(jvm.getField(refs.sha!, 'state', '[I') as JArray)];
+    for (const [label, forge, undo] of [
+      ['no table', () => void (U32[(rec + METHOD_C_PARAMS) >>> 2] = 0), () => void (U32[(rec + METHOD_C_PARAMS) >>> 2] = table)],
+      ['another call\'s table', () => void (U32[table >>> 2] = C_CALL_PNG_UPDATE_CRC), () => void (U32[table >>> 2] = C_CALL_SHA_COMPRESS)],
+    ] as const) {
+      const was = state();
+      forge();
+      try {
+        const before = count('sha_compress');
+        expect(await run(CALLS, c.name, c.desc, argsOf(ROUTINES[8]!.live)), label).toBe('returned undefined');
+        expect([count('sha_compress').done - before.done, count('sha_compress').left - before.left], label).toEqual([0, 1]);
+        expect(state(), label).not.toEqual(was);
+      } finally {
+        undo();
+      }
+    }
+    const before = count('sha_compress');
+    expect(await run(CALLS, c.name, c.desc, argsOf(ROUTINES[8]!.live))).toBe('returned undefined');
+    expect(count('sha_compress').done - before.done).toBe(1);
   });
 });
 

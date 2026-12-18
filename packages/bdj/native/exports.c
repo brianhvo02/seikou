@@ -60,6 +60,8 @@ BDJ_EXPORT("bdj_plane_copy") int32_t bdj_plane_copy(uint32_t *plane, int32_t pla
 #include "streams.c"
 #include "pixels.c"
 #include "plane.c"
+/* calls.c uses loop.c's C call helpers and arrays.h */
+#include "calls.c"
 /* draw.c uses helpers loop.c defines (C_ARG, C_PARAM, c_done, object_class, int_field_ok, monitor_entry, java_d2i):
    it must stay included after loop.c */
 #include "draw.c"

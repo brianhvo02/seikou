@@ -13,6 +13,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { constants as zlibConstants, deflateRawSync, deflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
@@ -29,9 +30,9 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, C_CALL_DRAW_IMAGE, C_CALL_INFLATE_BYTES, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, C_CALL_B2I_BIG, C_CALL_BIG_ADD_ONE, C_CALL_BIG_DESTRUCTIVE_MUL_ADD, C_CALL_BIG_MUL_ADD, C_CALL_LOWER_CASE_HASH, C_CALL_NAME_IS_VALID, C_CALL_NORMALIZE, C_CALL_PARSE_INT, C_CALL_SHA_COMPRESS, C_CALL_TABLE_SIZE_FOR, C_CALL_DRAW_IMAGE, C_CALL_INFLATE_BYTES, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
-import { cCallCounts } from '@seikou/bdj/jvm/native/kernels';
+import { cCallCounts, type CCallCount } from '@seikou/bdj/jvm/native/kernels';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, pushNativeMarker, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, keepAlive, type AsmClassOptions, type AsmMethod, type Const } from '../helpers/jvm-asm';
@@ -4925,6 +4926,364 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     const cls = nJvm.loader.define('java/lang/System', bytes, loaderObj, null);
     expect(cls.loader).toBe(loaderObj);
     for (const method of cls.methods.values()) expect(U32[(methodRecordAt(method.id) + METHOD_C_CALL) >>> 2], method.name).toBe(0);
+  });
+
+  describe('the class library\'s small routines: tableSizeFor, the manifest\'s strings, normalize, parseInt, BigInteger, b2iBig, SHA-1', () => {
+    beforeAll(bootLibraryPair, 120_000);
+
+    const IALOAD_ = 0x2e, BALOAD_ = 0x33, IASTORE_ = 0x4f, BASTORE_ = 0x54, ARRAYLENGTH_ = 0xbe, IF_ICMPGE_ = 0xa2, IXOR_ = 0x82;
+    const T_INT = 10, T_BYTE = 8, ISTORE_ = 0x36;
+    const HASHMAP = 'java/util/HashMap', BIG = 'java/math/BigInteger', BAA = 'sun/security/provider/ByteArrayAccess', SHA_ = 'sun/security/provider/SHA';
+    const TABLE_SIZE_FOR = m(HASHMAP, 'tableSizeFor', '(I)I');
+    const LOWER_HASH = m('sun/misc/ASCIICaseInsensitiveComparator', 'lowerCaseHashCode', '(Ljava/lang/String;)I');
+    const IS_VALID = m('java/util/jar/Attributes$Name', 'isValid', '(Ljava/lang/String;)Z');
+    const NORMALIZE = m('java/io/FileSystem', 'normalize', '(Ljava/lang/String;)Ljava/lang/String;');
+    const PARSE_INT = m('java/lang/Integer', 'parseInt', '(Ljava/lang/String;I)I');
+    const MUL_ADD = m(BIG, 'mulAdd', '([I[IIII)I');
+    const ADD_ONE = m(BIG, 'addOne', '([IIII)I');
+    const DMA = m(BIG, 'destructiveMulAdd', '([III)V');
+    const B2I = m(BAA, 'b2iBig', '([BI[III)V');
+    const COMPRESS0 = m(SHA_, 'implCompress0', '([BI)V');
+
+    /** `for (i = 0; i < n; i++) body`, locals i and n. */
+    const loop = (i: number, n: number, body: Code): Code => {
+      const inner: Code = [...body, IINC, i, 1];
+      const b = bytesOf(inner);
+      return [ICONST_0_, ISTORE_, i, ILOAD, i, ILOAD, n, IF_ICMPGE_, ...be2(3 + b + 3), ...inner, GOTO_, ...be2((-(4 + 3 + b)) & 0xffff)];
+    };
+    /** A new array of `type` (T_INT or T_BYTE), its length in local `len`, into local `a`, element i set to i * local `mul` + local `add`. */
+    const filled = (type: number, len: number, a: number, i: number, mul: number, add: number): Code => [
+      ILOAD, len, NEWARRAY_, type, ASTORE, a,
+      ...loop(i, len, [ALOAD, a, ILOAD, i, ILOAD, i, ILOAD, mul, IMUL, ILOAD, add, IADD, type === T_INT ? IASTORE_ : BASTORE_]),
+    ];
+    /** h = h * 31 + a[i] over the array in local `a` (int[] or byte[]), its length into local `n`. */
+    const fold = (a: number, h: number, i: number, n: number, bytes = false): Code => [
+      ALOAD, a, ARRAYLENGTH_, ISTORE_, n,
+      ...loop(i, n, [ILOAD, h, BIPUSH, 31, IMUL, ALOAD, a, ILOAD, i, bytes ? BALOAD_ : IALOAD_, IADD, ISTORE_, h]),
+    ];
+
+    /** Strings as char codes for the string calls: manifest names, edges of each char class, the limits on length, non-ASCII. */
+    const STRING_SET: readonly (readonly number[])[] = (() => {
+      const s = (t: string): number[] => [...t].map((c) => c.charCodeAt(0));
+      const r = rng(0x57a1);
+      const pool = s('aAzZ09_-.:/ @[`{/\\');
+      const random = Array.from({ length: 12 }, (_, k) => Array.from({ length: 1 + (r() % (k < 6 ? 12 : 75)) }, () => pool[r() % pool.length]!));
+      return [
+        [], s('a'), s('Z'), s('Manifest-Version'), s('Created-By'), s('SHA1-Digest'), s('x_y-Z09'), s('Main Class'), s('Name:'),
+        s('ABCXYZ@[`{'), [0x40], [0x5b], [0x60], [0x7b], [0x2f], [0x3a], [0xe9], [0x540d], [0xd83d, 0xde00], [0xff21], [0x0130],
+        Array(70).fill(0x41), Array(71).fill(0x61), [...Array(69).fill(0x30), 0x2e], ...random,
+      ];
+    })();
+
+    /** Digit strings for parseInt, and what else a number can look like. */
+    const NUMBERS: readonly [readonly number[], number][] = (() => {
+      const s = (t: string): number[] => [...t].map((c) => c.charCodeAt(0));
+      const r = rng(0x9a75);
+      const out: [number[], number][] = [];
+      for (const t of ['0', '-0', '-', '', '+1', '2147483647', '-2147483648', '999999999', '-999999999', '1000000000', '000000001', '0000000001', '7', '-7', '12a', 'a12', '1 ', ' 1', '--1', '-+1', '1-']) out.push([s(t), 10]);
+      out.push([[0xff11], 10], [[0x0661, 0x0662], 10], [s('ff'), 16], [s('10'), 16], [s('10'), 2], [s('10'), 36], [s('10'), 1], [s('10'), 37], [s('10'), 0], [s('-10'), 8]);
+      for (let k = 0; k < 40; k++) {
+        const digits = Array.from({ length: 1 + (r() % 10) }, () => 0x30 + (r() % 10));
+        out.push([r() % 3 === 0 ? [0x2d, ...digits] : digits, 10]);
+      }
+      return out;
+    })();
+    const PATHS: readonly (readonly number[])[] = (() => {
+      const s = (t: string): number[] => [...t].map((c) => c.charCodeAt(0));
+      const r = rng(0x7a75);
+      const pool = s('//a.b');
+      return [
+        ...['', '/', '//', 'a', '/a', '/a/b', 'a/', '/a/b/', '/a//b', 'a///', '/usr/lib/x.jar', '/BDMV/JAR/00000.jar', '\\', 'a\\b', './a', '../', '/é/'].map(s),
+        ...Array.from({ length: 16 }, () => Array.from({ length: 1 + (r() % 9) }, () => pool[r() % pool.length]!)),
+      ];
+    })();
+
+    let made: Pair | undefined;
+    /** The callers, of a class with the class library's magic access (several of the routines are private). */
+    const callers = (): Pair => (made ??= defineBoth([
+      { name: 'tsf', desc: '(I)I', maxLocals: 1, maxStack: 1, code: [ILOAD, 0, INVOKESTATIC, { c: TABLE_SIZE_FOR }, IRETURN] },
+      ...STRING_SET.flatMap((codes, k) => [
+        { name: `lh${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(codes), INVOKESTATIC, { c: LOWER_HASH }, IRETURN] },
+        { name: `iv${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(codes), INVOKESTATIC, { c: IS_VALID }, IRETURN] },
+      ]),
+      { name: 'lhNull', desc: '()I', maxLocals: 0, maxStack: 1, code: [ACONST_NULL, INVOKESTATIC, { c: LOWER_HASH }, IRETURN] },
+      { name: 'ivNull', desc: '()I', maxLocals: 0, maxStack: 1, code: [ACONST_NULL, INVOKESTATIC, { c: IS_VALID }, IRETURN] },
+      // the normalized path's hash * 2, plus 1 when it is the argument itself
+      ...PATHS.map((codes, k) => ({
+        name: `nz${k}`, desc: '()I', maxLocals: 2, maxStack: 8,
+        code: [
+          ...str(codes), ASTORE, 0, GETSTATIC, { c: ['field', 'java/io/File', 'fs', 'Ljava/io/FileSystem;'] }, ALOAD, 0, INVOKEVIRTUAL, { c: NORMALIZE }, ASTORE, 1,
+          ALOAD, 1, INVOKEVIRTUAL, { c: HASH }, ICONST_0_ + 2, IMUL, ALOAD, 1, ALOAD, 0, IF_ACMPNE, 0, 7, ICONST_0_ + 1, GOTO_, 0, 4, ICONST_0_, IADD, IRETURN,
+        ] as Code,
+      })),
+      { name: 'nzNull', desc: '()I', maxLocals: 0, maxStack: 2, code: [GETSTATIC, { c: ['field', 'java/io/File', 'fs', 'Ljava/io/FileSystem;'] }, ACONST_NULL, INVOKEVIRTUAL, { c: NORMALIZE }, POP, ICONST_0_, IRETURN] },
+      ...NUMBERS.map(([codes, radix], k) => ({ name: `pi${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(codes), BIPUSH, radix, INVOKESTATIC, { c: PARSE_INT }, IRETURN] as Code })),
+      { name: 'piNull', desc: '()I', maxLocals: 0, maxStack: 2, code: [ACONST_NULL, BIPUSH, 10, INVOKESTATIC, { c: PARSE_INT }, IRETURN] },
+      // ma(outLen, outMul, outAdd, inLen, inMul, inAdd, offset, len, k): out's words folded, times 31, plus the carry
+      { name: 'ma', desc: '(IIIIIIIII)I', maxLocals: 15, maxStack: 8, code: [
+        ...filled(T_INT, 0, 9, 11, 1, 2), ...filled(T_INT, 3, 10, 11, 4, 5),
+        ALOAD, 9, ALOAD, 10, ILOAD, 6, ILOAD, 7, ILOAD, 8, INVOKESTATIC, { c: MUL_ADD }, ISTORE_, 13,
+        ICONST_0_, ISTORE_, 12, ...fold(9, 12, 11, 14), ILOAD, 12, BIPUSH, 31, IMUL, ILOAD, 13, IADD, IRETURN,
+      ] },
+      // the same with out and in one array
+      { name: 'maSame', desc: '(IIIIII)I', maxLocals: 12, maxStack: 8, code: [
+        ...filled(T_INT, 0, 6, 7, 1, 2), ALOAD, 6, ALOAD, 6, ILOAD, 3, ILOAD, 4, ILOAD, 5, INVOKESTATIC, { c: MUL_ADD }, ISTORE_, 9,
+        ICONST_0_, ISTORE_, 8, ...fold(6, 8, 7, 10), ILOAD, 8, BIPUSH, 31, IMUL, ILOAD, 9, IADD, IRETURN,
+      ] },
+      { name: 'maNull', desc: '(I)I', maxLocals: 1, maxStack: 8, code: [ICONST_0_ + 2, NEWARRAY_, T_INT, ACONST_NULL, ICONST_0_, ILOAD, 0, ICONST_0_ + 3, INVOKESTATIC, { c: MUL_ADD }, IRETURN] },
+      // ao(len, mul, add, offset, mlen, carry): a's words folded, times 31, plus the answer
+      { name: 'ao', desc: '(IIIIII)I', maxLocals: 11, maxStack: 8, code: [
+        ...filled(T_INT, 0, 6, 7, 1, 2), ALOAD, 6, ILOAD, 3, ILOAD, 4, ILOAD, 5, INVOKESTATIC, { c: ADD_ONE }, ISTORE_, 9,
+        ICONST_0_, ISTORE_, 8, ...fold(6, 8, 7, 10), ILOAD, 8, BIPUSH, 31, IMUL, ILOAD, 9, IADD, IRETURN,
+      ] },
+      // dm(len, mul, add, y, z): x's words folded
+      { name: 'dm', desc: '(IIIII)I', maxLocals: 9, maxStack: 8, code: [
+        ...filled(T_INT, 0, 5, 6, 1, 2), ALOAD, 5, ILOAD, 3, ILOAD, 4, INVOKESTATIC, { c: DMA },
+        ICONST_0_, ISTORE_, 7, ...fold(5, 7, 6, 8), ILOAD, 7, IRETURN,
+      ] },
+      // bi(inLen, mul, add, outLen, inOfs, outOfs, len): out's words folded (it starts as zeros)
+      { name: 'bi', desc: '(IIIIIII)I', maxLocals: 12, maxStack: 8, code: [
+        ...filled(T_BYTE, 0, 7, 8, 1, 2), ILOAD, 3, NEWARRAY_, T_INT, ASTORE, 9,
+        ALOAD, 7, ILOAD, 4, ALOAD, 9, ILOAD, 5, ILOAD, 6, INVOKESTATIC, { c: B2I },
+        ICONST_0_, ISTORE_, 10, ...fold(9, 10, 8, 11), ILOAD, 10, IRETURN,
+      ] },
+      { name: 'biNull', desc: '()V', maxLocals: 0, maxStack: 8, code: [ACONST_NULL, ICONST_0_, ICONST_0_ + 1, NEWARRAY_, T_INT, ICONST_0_, ICONST_0_ + 4, INVOKESTATIC, { c: B2I }, RETURN] },
+      ...[true, false].map((iv) => ({
+        // sha(mul, add, smul): a new SHA, W[0..15] = i * mul + add, the state (unless kept, the standard IV) i * smul + add,
+        // one block, then the state and all of W folded
+        name: iv ? 'shaIv' : 'sha', desc: '(III)I', maxLocals: 10, maxStack: 8, code: [
+          NEW, { c: ['class', SHA_] }, DUP, INVOKESPECIAL, { c: m(SHA_, '<init>', '()V') }, ASTORE, 3,
+          ALOAD, 3, GETFIELD, { c: ['field', SHA_, 'W', '[I'] }, ASTORE, 4,
+          BIPUSH, 16, ISTORE_, 5, ...loop(6, 5, [ALOAD, 4, ILOAD, 6, ILOAD, 6, ILOAD, 0, IMUL, ILOAD, 1, IADD, IASTORE_]),
+          ALOAD, 3, GETFIELD, { c: ['field', SHA_, 'state', '[I'] }, ASTORE, 7,
+          ...(iv ? [] : [ICONST_0_ + 5, ISTORE_, 5, ...loop(6, 5, [ALOAD, 7, ILOAD, 6, ILOAD, 6, ILOAD, 2, IMUL, ILOAD, 1, IXOR_, IASTORE_])]),
+          ALOAD, 3, BIPUSH, 64, NEWARRAY_, T_BYTE, ICONST_0_, INVOKESPECIAL, { c: COMPRESS0 },
+          ICONST_0_, ISTORE_, 8, ...fold(7, 8, 6, 9), ...fold(4, 8, 6, 9), ILOAD, 8, IRETURN,
+        ] as Code,
+      })),
+      // digest(len, mul, add): SHA-1 of len bytes i * mul + add through DigestBase, the 20 bytes folded
+      { name: 'digest', desc: '(III)I', maxLocals: 9, maxStack: 8, code: [
+        NEW, { c: ['class', SHA_] }, DUP, INVOKESPECIAL, { c: m(SHA_, '<init>', '()V') }, ASTORE, 3,
+        ...filled(T_BYTE, 0, 4, 5, 1, 2),
+        ALOAD, 3, ALOAD, 4, ICONST_0_, ILOAD, 0, INVOKEVIRTUAL, { c: m('sun/security/provider/DigestBase', 'engineUpdate', '([BII)V') },
+        ALOAD, 3, INVOKEVIRTUAL, { c: m('sun/security/provider/DigestBase', 'engineDigest', '()[B') }, ASTORE, 4,
+        ICONST_0_, ISTORE_, 6, ...fold(4, 6, 5, 7, true), ILOAD, 6, IRETURN,
+      ] },
+    ], modeName('CSmall'), [], 'sun/reflect/MagicAccessorImpl'));
+
+    /** The C call number of a boot method of the library pair's C loop Jvm. */
+    const numberOf = (cls: string, key: string): number => U32[(methodRecordAt(nJvm.loader.loadBoot(cls)!.methods.get(key)!.id) + METHOD_C_CALL) >>> 2]!;
+    const counted = (name: string): CCallCount => cCallCounts().get(name)!;
+    const delta = (a: CCallCount, b: CCallCount): [number, number] => [b.done - a.done, b.left - a.left];
+    /** h * 31 + v over `values`, as the callers' fold computes it. */
+    const foldOf = (values: Iterable<number>, h = 0): number => {
+      for (const v of values) h = (Math.imul(h, 31) + v) | 0;
+      return h;
+    };
+    const valueOf = (o: Outcome): unknown => (o.kind === 'value' ? o.value : JSON.stringify(o));
+
+    it('each routine of the class library has its call number in the C loop\'s Jvm', () => withVerify('library', () => {
+      callers();
+      expect(numberOf(HASHMAP, 'tableSizeFor(I)I')).toBe(C_CALL_TABLE_SIZE_FOR);
+      expect(numberOf('sun/misc/ASCIICaseInsensitiveComparator', 'lowerCaseHashCode(Ljava/lang/String;)I')).toBe(C_CALL_LOWER_CASE_HASH);
+      expect(numberOf('java/util/jar/Attributes$Name', 'isValid(Ljava/lang/String;)Z')).toBe(C_CALL_NAME_IS_VALID);
+      expect(numberOf('java/io/UnixFileSystem', 'normalize(Ljava/lang/String;)Ljava/lang/String;')).toBe(C_CALL_NORMALIZE);
+      expect(numberOf('java/lang/Integer', 'parseInt(Ljava/lang/String;I)I')).toBe(C_CALL_PARSE_INT);
+      expect(numberOf(BIG, 'mulAdd([I[IIII)I')).toBe(C_CALL_BIG_MUL_ADD);
+      expect(numberOf(BIG, 'addOne([IIII)I')).toBe(C_CALL_BIG_ADD_ONE);
+      expect(numberOf(BIG, 'destructiveMulAdd([III)V')).toBe(C_CALL_BIG_DESTRUCTIVE_MUL_ADD);
+      expect(numberOf(BAA, 'b2iBig([BI[III)V')).toBe(C_CALL_B2I_BIG);
+      expect(numberOf(SHA_, 'implCompress0([BI)V')).toBe(C_CALL_SHA_COMPRESS);
+    }));
+
+    it('HashMap.tableSizeFor: every edge, the powers of two and their neighbours, seeded values; equal, as its formula gives, with no exit', () => withVerify('library', () => {
+      const r = rng(0x7a61);
+      const caps = [...EDGES, ...Array.from({ length: 32 }, (_, k) => [(1 << k) - 1, 1 << k, (1 << k) + 1]).flat(), (1 << 30) + 1, (1 << 30) - 1, ...Array.from({ length: 40 }, () => randomInt(r))];
+      const before = counted('table_size_for');
+      const outs = sameInBothModes(callers(), 'tsf', '(I)I', caps.map((c) => [c | 0]), [1, 3]);
+      const want = (cap: number): number => {
+        let n = (cap - 1) | 0;
+        for (const s of [1, 2, 4, 8, 16]) n |= n >>> s;
+        return n < 0 ? 1 : n >= 1 << 30 ? 1 << 30 : n + 1;
+      };
+      expect(outs.map(valueOf)).toEqual(caps.map((c) => want(c | 0)));
+      for (const c of [0, 1, 17, INT_MIN, INT_MAX, (1 << 30) + 1]) expect(callsIn(callers(), 'tsf', '(I)I', [c]), String(c)).toBe(false);
+      const after = counted('table_size_for');
+      expect(delta(before, after)[0]).toBeGreaterThan(0);
+      expect(delta(before, after)[1]).toBe(0);
+    }));
+
+    it('lowerCaseHashCode and Attributes.Name.isValid over manifest names, char-class edges, 70 and 71 chars and seeded strings; null left', () => withVerify('library', () => {
+      const lower = (c: number): number => (c >= 0x41 && c <= 0x5a ? c + 0x20 : c);
+      const valid = (codes: readonly number[]): number => (codes.length >= 1 && codes.length <= 70 && codes.every((c) => /[A-Za-z0-9_-]/.test(String.fromCharCode(c))) ? 1 : 0);
+      const lh = counted('lower_case_hash'), iv = counted('name_is_valid');
+      STRING_SET.forEach((codes, k) => {
+        const slices = k % 5 === 0 ? [1, 7] : [];
+        expect(sameInBothModes(callers(), `lh${k}`, '()I', [[]], slices).map(valueOf), `lh${k}`).toEqual([foldOf(codes.map(lower))]);
+        expect(sameInBothModes(callers(), `iv${k}`, '()I', [[]], slices).map(valueOf), `iv${k}`).toEqual([valid(codes)]);
+        expect(callsIn(callers(), `lh${k}`, '()I', []), `lh${k}`).toBe(false);
+        expect(callsIn(callers(), `iv${k}`, '()I', []), `iv${k}`).toBe(false);
+      });
+      for (const name of ['lhNull', 'ivNull']) {
+        expect(sameInBothModes(callers(), name, '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException' });
+        expect(callsIn(callers(), name, '()I', []), name).toBe(true);
+      }
+      expect(delta(lh, counted('lower_case_hash'))[0]).toBeGreaterThan(0);
+      expect(delta(iv, counted('name_is_valid'))[0]).toBeGreaterThan(0);
+    }));
+
+    it('UnixFileSystem.normalize: a path needing no change answers itself with no exit; a doubled or trailing \'/\' and null are left, the same in both modes', () => withVerify('library', () => {
+      const before = counted('normalize');
+      PATHS.forEach((codes, k) => {
+        const text = String.fromCharCode(...codes);
+        const unchanged = !text.includes('//') && !text.endsWith('/');
+        const out = sameInBothModes(callers(), `nz${k}`, '()I', [[]], k % 4 === 0 ? [1, 7] : [])[0]!;
+        // the answer is the argument itself exactly when nothing changes
+        if (unchanged) expect(out, text).toEqual({ kind: 'value', value: (Math.imul(foldOf(codes), 2) + 1) | 0 });
+        expect(callsIn(callers(), `nz${k}`, '()I', []), text).toBe(!unchanged);
+      });
+      expect(sameInBothModes(callers(), 'nzNull', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException' });
+      expect(callsIn(callers(), 'nzNull', '()I', [])).toBe(true);
+      expect(delta(before, counted('normalize'))[0]).toBeGreaterThan(0);
+    }));
+
+    it('Integer.parseInt: one to nine decimal digits after an optional \'-\' finished in C; the rest (\'+\', ten digits, other radixes, other chars, null) left, values and exceptions equal', () => withVerify('library', () => {
+      const before = counted('parse_int');
+      NUMBERS.forEach(([codes, radix], k) => {
+        const text = String.fromCharCode(...codes);
+        const out = sameInBothModes(callers(), `pi${k}`, '()I', [[]], k % 6 === 0 ? [1, 7] : [])[0]!;
+        const digits = text.startsWith('-') ? text.slice(1) : text;
+        const easy = radix === 10 && /^[0-9]{1,9}$/.test(digits);
+        if (easy) expect(out, text).toEqual({ kind: 'value', value: Number.parseInt(text, 10) | 0 });
+        expect(callsIn(callers(), `pi${k}`, '()I', []), `${text} (radix ${radix})`).toBe(!easy);
+      });
+      expect(sameInBothModes(callers(), 'piNull', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NumberFormatException' });
+      expect(callsIn(callers(), 'piNull', '()I', [])).toBe(true);
+      expect(delta(before, counted('parse_int'))[0]).toBeGreaterThan(0);
+    }));
+
+    it('BigInteger.mulAdd: zero length, carries through every word, offsets at both ends, out and in one array, seeded words; out of range and null left', () => withVerify('library', () => {
+      const before = counted('big_mul_add');
+      const r = rng(0xb16a);
+      const tuples: number[][] = [];
+      // (outLen, outMul, outAdd, inLen, inMul, inAdd, offset, len, k)
+      for (const [on, inn] of [[1, 1], [3, 2], [5, 5], [8, 3]] as const) {
+        for (let offset = -1; offset <= on; offset++) {
+          for (const len of [-1, 0, 1, inn, inn + 1, on - offset, on - offset + 1]) {
+            tuples.push([on, 0, -1, inn, 0, -1, offset, len, -1]);
+            tuples.push([on, 7, 3, inn, -5, 11, offset, len, 0x12345]);
+          }
+        }
+      }
+      for (let i = 0; i < 40; i++) {
+        const on = 1 + (r() % 9), inn = 1 + (r() % 9);
+        const offset = r() % on;
+        tuples.push([on, randomInt(r), randomInt(r), inn, randomInt(r), randomInt(r), offset, r() % (Math.min(inn, on - offset) + 1), randomInt(r)]);
+      }
+      tuples.push([4, 1, 0, 4, 1, 0, INT_MAX, 1, 3], [4, 1, 0, 4, 1, 0, INT_MIN, 1, 3], [4, 1, 0, 4, 1, 0, 0, INT_MAX, 3], [4, 1, 0, 4, 1, 0, 1, INT_MIN, 3]);
+      sameInBothModes(callers(), 'ma', '(IIIIIIIII)I', tuples, [3]);
+      sameInBothModes(callers(), 'maSame', '(IIIIII)I', [[4, 0, -1, 0, 4, -1], [4, 3, 1, 1, 3, 7], [6, -9, 2, 2, 2, 0x10001], [3, 1, 1, 0, 4, 5]]);
+      sameInBothModes(callers(), 'maNull', '(I)I', [[0], [1], [-1]]);
+      expect(callsIn(callers(), 'ma', '(IIIIIIIII)I', [5, 0, -1, 5, 0, -1, 0, 5, -1])).toBe(false);
+      expect(callsIn(callers(), 'ma', '(IIIIIIIII)I', [5, 0, -1, 5, 0, -1, 4, 1, -1])).toBe(false);
+      expect(callsIn(callers(), 'ma', '(IIIIIIIII)I', [5, 1, 2, 3, 4, 5, 2, 0, 9])).toBe(false);
+      expect(callsIn(callers(), 'maSame', '(IIIIII)I', [4, 3, 1, 1, 3, 7])).toBe(false);
+      expect(callsIn(callers(), 'ma', '(IIIIIIIII)I', [5, 0, -1, 5, 0, -1, 0, 6, -1])).toBe(true);
+      expect(callsIn(callers(), 'ma', '(IIIIIIIII)I', [5, 0, -1, 5, 0, -1, -1, 0, -1])).toBe(true);
+      expect(callsIn(callers(), 'ma', '(IIIIIIIII)I', [5, 0, -1, 5, 0, -1, 5, 0, -1])).toBe(true);
+      expect(callsIn(callers(), 'ma', '(IIIIIIIII)I', [5, 0, -1, 5, 0, -1, 1, 5, -1])).toBe(true);
+      expect(callsIn(callers(), 'maNull', '(I)I', [1])).toBe(true);
+      expect(delta(before, counted('big_mul_add'))[0]).toBeGreaterThan(0);
+    }));
+
+    it('BigInteger.addOne: a carry rippling out of every word, stopping inside, none; first index at both ends and outside; mlen at its edges', () => withVerify('library', () => {
+      const before = counted('big_add_one');
+      const r = rng(0xadd1);
+      const tuples: number[][] = [];
+      // (len, mul, add, offset, mlen, carry)
+      for (const n of [1, 2, 5]) {
+        for (let offset = -2; offset <= n + 1; offset++) {
+          for (const mlen of [-1, 0, 1, n - 1, n, n + 3, INT_MAX, INT_MIN]) {
+            tuples.push([n, 0, -1, offset, mlen, 1], [n, 0, -1, offset, mlen, -1], [n, 1, 5, offset, mlen, 0], [n, 0, -1, offset, mlen, 0]);
+          }
+        }
+      }
+      for (let i = 0; i < 40; i++) {
+        const n = 1 + (r() % 8);
+        tuples.push([n, r() % 2 === 0 ? 0 : randomInt(r), r() % 2 === 0 ? -1 : randomInt(r), (r() % (n + 2)) - 1, (r() % (n + 2)) - 1, randomInt(r)]);
+      }
+      tuples.push([3, 0, -1, INT_MAX, INT_MIN, 1], [3, 0, -1, INT_MIN, INT_MAX, 1]);
+      sameInBothModes(callers(), 'ao', '(IIIIII)I', tuples, [2]);
+      expect(callsIn(callers(), 'ao', '(IIIIII)I', [5, 0, -1, 0, 4, 1])).toBe(false);
+      expect(callsIn(callers(), 'ao', '(IIIIII)I', [5, 0, -1, 4, 0, 1])).toBe(false);
+      expect(callsIn(callers(), 'ao', '(IIIIII)I', [5, 1, 5, 2, 1, 0])).toBe(false);
+      expect(callsIn(callers(), 'ao', '(IIIIII)I', [5, 0, -1, 5, 0, 1])).toBe(true);
+      expect(callsIn(callers(), 'ao', '(IIIIII)I', [5, 0, -1, -1, 0, 1])).toBe(true);
+      expect(delta(before, counted('big_add_one'))[0]).toBeGreaterThan(0);
+    }));
+
+    it('BigInteger.destructiveMulAdd: one word to many, carries through every word, y and z at their edges; an empty array left', () => withVerify('library', () => {
+      const before = counted('big_destructive_mul_add');
+      const r = rng(0xd3a);
+      const tuples: number[][] = [];
+      for (const n of [0, 1, 2, 7]) for (const [y, z] of [[0, 0], [1, 0], [0, -1], [-1, -1], [10, 7], [INT_MIN, INT_MAX]]) tuples.push([n, 0, -1, y!, z!], [n, 3, 9, y!, z!]);
+      for (let i = 0; i < 30; i++) tuples.push([1 + (r() % 9), randomInt(r), randomInt(r), randomInt(r), randomInt(r)]);
+      sameInBothModes(callers(), 'dm', '(IIIII)I', tuples, [2]);
+      expect(callsIn(callers(), 'dm', '(IIIII)I', [4, 0, -1, -1, -1])).toBe(false);
+      expect(callsIn(callers(), 'dm', '(IIIII)I', [1, 5, 6, 10, 0])).toBe(false);
+      expect(callsIn(callers(), 'dm', '(IIIII)I', [0, 5, 6, 10, 0])).toBe(true);
+      expect(delta(before, counted('big_destructive_mul_add'))[0]).toBeGreaterThan(0);
+    }));
+
+    it('ByteArrayAccess.b2iBig: whole words in range finished; a length not of whole words, ranges outside either array and null left', () => withVerify('library', () => {
+      const before = counted('b2i_big');
+      const tuples: number[][] = [];
+      // (inLen, mul, add, outLen, inOfs, outOfs, len)
+      for (const [inLen, outLen] of [[0, 0], [8, 2], [16, 4], [13, 5], [64, 16]] as const) {
+        for (const inOfs of [-1, 0, 1, 4, inLen - 4, inLen]) {
+          for (const outOfs of [-1, 0, 1, outLen - 1, outLen]) {
+            for (const len of [-4, 0, 3, 4, 8, inLen - inOfs, 64]) tuples.push([inLen, 37, -3, outLen, inOfs, outOfs, len]);
+          }
+        }
+      }
+      sameInBothModes(callers(), 'bi', '(IIIIIII)I', tuples, []);
+      sameInBothModes(callers(), 'bi', '(IIIIIII)I', [[64, 37, -3, 16, 0, 0, 64], [13, 1, 0x80, 5, 1, 1, 12]]);
+      sameInBothModes(callers(), 'biNull', '()V', [[]]);
+      expect(callsIn(callers(), 'bi', '(IIIIIII)I', [64, 37, -3, 16, 0, 0, 64])).toBe(false);
+      expect(callsIn(callers(), 'bi', '(IIIIIII)I', [13, 1, 0x80, 5, 1, 1, 12])).toBe(false);
+      expect(callsIn(callers(), 'bi', '(IIIIIII)I', [8, 1, 0, 2, 0, 0, 0])).toBe(false);
+      expect(callsIn(callers(), 'bi', '(IIIIIII)I', [8, 1, 0, 2, 0, 0, 3])).toBe(true);
+      expect(callsIn(callers(), 'bi', '(IIIIIII)I', [8, 1, 0, 2, 4, 0, 8])).toBe(true);
+      expect(callsIn(callers(), 'bi', '(IIIIIII)I', [8, 1, 0, 1, 0, 0, 8])).toBe(true);
+      expect(callsIn(callers(), 'biNull', '()V', [])).toBe(true);
+      expect(delta(before, counted('b2i_big'))[0]).toBeGreaterThan(0);
+    }));
+
+    it('SHA.implCompress0: raw blocks over seeded words and states, the standard IV kept, the schedule left in W; finished in C with no exit', () => withVerify('library', () => {
+      const before = counted('sha_compress');
+      const r = rng(0x5a1);
+      const tuples: number[][] = [[0, 0, 0], [0, -1, 0], [1, 0, 1], [INT_MIN, INT_MAX, -1], ...Array.from({ length: 20 }, () => [randomInt(r), randomInt(r), randomInt(r)])];
+      sameInBothModes(callers(), 'sha', '(III)I', tuples, [7]);
+      sameInBothModes(callers(), 'shaIv', '(III)I', tuples.slice(0, 8), [7]);
+      expect(callsIn(callers(), 'sha', '(III)I', [5, 6, 7])).toBe(false);
+      expect(callsIn(callers(), 'shaIv', '(III)I', [5, 6, 7])).toBe(false);
+      expect(delta(before, counted('sha_compress'))).toEqual([expect.any(Number), 0]);
+      expect(delta(before, counted('sha_compress'))[0]).toBeGreaterThan(0);
+    }));
+
+    it('SHA-1 digests through the provider\'s DigestBase: the FIPS 180 vector "abc" and seeded messages of every length around a block, as node computes them', () => withVerify('library', () => {
+      const before = counted('sha_compress');
+      const message = (len: number, mul: number, add: number): Uint8Array => Uint8Array.from({ length: len }, (_, i) => (Math.imul(i, mul) + add) & 0xff);
+      const want = (len: number, mul: number, add: number): number => foldOf([...createHash('sha1').update(message(len, mul, add)).digest()].map((b) => (b << 24) >> 24));
+      const tuples: number[][] = [[0, 0, 0], [3, 1, 0x61], [55, 1, 0], [56, 3, 7], [63, 5, 1], [64, 7, 2], [65, 11, 3], [119, 13, 4], [128, 1, 0], [300, 9, 9]];
+      // (MessageDigest.getInstance needs java.security.Security, whose initialiser needs the runtime's natives: the
+      // provider's own digest object is used, as MessageDigest's SHA-1 delegates to it)
+      const outs = sameInBothModes(callers(), 'digest', '(III)I', tuples, [7]);
+      expect(outs.map(valueOf)).toEqual(tuples.map(([len, mul, add]) => want(len!, mul!, add!)));
+      // "abc" (FIPS 180-2, appendix A): a9993e36 4706816a ba3e2571 7850c26c 9cd0d89d
+      expect(createHash('sha1').update('abc').digest('hex')).toBe('a9993e364706816aba3e25717850c26c9cd0d89d');
+      expect(delta(before, counted('sha_compress'))[0]).toBeGreaterThan(0);
+    }));
   });
 });
 
