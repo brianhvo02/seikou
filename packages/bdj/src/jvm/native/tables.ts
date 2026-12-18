@@ -26,14 +26,21 @@
  * only once they are, so every class the loader can return has a live record, and every method it declares one.
  *
  * Memory. Every table (the two directories, their chunks of records, and each record's variable parts: display,
- * vtable, interface table, each interface's method table, code, exception table, ret targets) is an object of one internal class,
- * the heap's table class: an int[]-like object of 32-bit words whose elements the collector does not trace. Tables
- * point to each other by payload address (the object's start plus TABLE_PAYLOAD). One root source for the heap keeps
+ * vtable, interface table, each interface's method table, code, exception table, ret targets, C call parameters) is
+ * an object of one internal class, the heap's table class: an int[]-like object of 32-bit words whose elements the
+ * collector does not trace. Tables point to each other by payload address (the object's start plus TABLE_PAYLOAD). One root source for the heap keeps
  * them: the directories, their chunks, and the tables every live record points to, with each live class's statics
  * object. A table is allocated like a class's statics object (store.ts allocateStatics): from the heap, else from its
  * reserve, never by running a collection, so class linking can write tables wherever it happens (inside a native or
  * the interpreter's resolution); with not even the reserve left, NoRoomForTables, which the loader turns into
  * OutOfMemoryError. `codeFor` follows the same rule, and may be called wherever linking may.
+ *
+ * C calls. A method the C loop finishes itself in its easy cases (METHOD_C_CALL, C_CALLS below) may read the fields
+ * and ids of other classes from a parameter table (METHOD_C_PARAMS): a table of the method's own JVM, written once the
+ * classes it names are linked (CCall.params), shared by that JVM's methods of the same call and by no other JVM's. A
+ * class id is reused once a JVM is disposed, so a table never outlives its JVM: closing the tables forgets them, and the
+ * dead records no longer keep them. Until a method's table is written its number is 0 and it waits in its JVM
+ * (JvmTables.waitingCCalls), tried again whenever a class of the class loader's own is linked or initialised.
  *
  * Views. The block's views (U32, I32) are read afresh after every allocation: an allocation may grow the block and
  * replace them.
@@ -87,6 +94,13 @@ import {
   C_CALL_FLOAT_TO_RAW_INT_BITS,
   C_CALL_CRC32_UPDATE_BYTES,
   C_CALL_PNG_UPDATE_CRC,
+  C_CALL_RECTANGLE_INIT,
+  C_PARAMS_RECTANGLE_INIT_CLASS,
+  C_PARAMS_RECTANGLE_INIT_HEIGHT,
+  C_PARAMS_RECTANGLE_INIT_WIDTH,
+  C_PARAMS_RECTANGLE_INIT_WORDS,
+  C_PARAMS_RECTANGLE_INIT_X,
+  C_PARAMS_RECTANGLE_INIT_Y,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -114,6 +128,7 @@ import {
   HEAP_TOP,
   METHOD_ARG_SLOTS,
   METHOD_C_CALL,
+  METHOD_C_PARAMS,
   METHOD_CLASS,
   METHOD_CODE,
   METHOD_CODE_LENGTH,
@@ -194,8 +209,18 @@ export class JvmTables {
   closed = false;
   /** The class loader's own classes some C call waits for that are initialised (tableClassInitialised). */
   readonly initialisedBoot = new Set<string>();
-  /** The methods whose C call waits for classes to be initialised: method id to the call's number. */
+  /**
+   * The methods whose C call waits, for classes to be initialised (CCall.needs) or for its parameters (CCall.params):
+   * method id to the call's number. Tried again when a class of the class loader's own is linked or initialised.
+   */
   readonly waitingCCalls = new Map<number, number>();
+  /** The parameter tables written for this JVM (METHOD_C_PARAMS): call number to the table's address. */
+  readonly cParams = new Map<number, number>();
+  /**
+   * The class loader's own classes (of the boot jars, not arrays or primitives) whose records this JVM has written, by
+   * name: what a call's parameters are found in (ParamFinder).
+   */
+  readonly bootClasses = new Map<string, JClass>();
 
   /** `native` is the module whose memory the heap lives on. */
   constructor(readonly native: NativeModule) {}
@@ -603,11 +628,17 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
   ]);
   s.classOwners[cls.classId] = t;
   t.classIds.push(cls.classId);
+  if (cls.fromBootJars && cls.loader === null && !array && !cls.isPrimitive) {
+    t.bootClasses.set(cls.name, cls);
+    // a call waiting for this class's fields or id may have them now
+    retryWaitingCCalls(t);
+  }
 }
 
 /** Writes method `m`'s record, id `id`, whose place exists: `ifaceSlot` its slot among its interface's methods, else -1. */
 function writeMethodRecord(t: JvmTables, id: number, m: JMethod, ifaceSlot: number): void {
   const code = m.code;
+  const call = cCallOf(m, t);
   writeRecord(methodRecordAt(id), METHOD_RECORD_BYTES, [
     METHOD_FLAGS, methodFlags(m),
     METHOD_CLASS, m.cls.classId,
@@ -620,8 +651,27 @@ function writeMethodRecord(t: JvmTables, id: number, m: JMethod, ifaceSlot: numb
     METHOD_INTERFACE, ifaceSlot >= 0 ? m.cls.classId : 0,
     METHOD_INTERFACE_SLOT, ifaceSlot,
     METHOD_SHAPE, methodShape(m),
-    METHOD_C_CALL, cCallOf(m, t),
+    METHOD_C_CALL, call,
+    // only a table already written for the JVM: none is allocated here (a call waiting for one gets it in retryWaitingCCalls)
+    METHOD_C_PARAMS, call === 0 ? 0 : (t.cParams.get(call) ?? 0),
   ]);
+}
+
+/**
+ * What a call's parameters are resolved against: the class loader's own classes whose records the method's JVM has
+ * written (JvmTables.bootClasses). Each answers undefined (or false) for a class not linked yet.
+ */
+export interface ParamFinder {
+  /**
+   * The byte offset in an instance of `className`'s instance field `name` of descriptor `desc` (OBJECT_HEADER_BYTES
+   * plus 8 bytes a slot, as object.ts addresses a field); undefined when the class is not linked yet or has no such
+   * instance field.
+   */
+  field(className: string, name: string, desc: string): number | undefined;
+  /** The class id of `className` in the JVM; undefined when it is not linked yet. */
+  classId(className: string): number | undefined;
+  /** Whether `className` is linked and initialised (its static initialiser has run). */
+  initialised(className: string): boolean;
 }
 
 /** What a C call stands beside: its number, whether it is a native (else an intrinsic), and the boot classes it waits for. */
@@ -630,7 +680,39 @@ interface CCall {
   readonly native: boolean;
   /** The class loader's own classes that must be initialised first (the intrinsic declines until they are). */
   readonly needs?: readonly string[];
+  /**
+   * The call's parameters (words 1 onwards of its parameter table, METHOD_C_PARAMS), in the order layout.json's
+   * C_PARAMS_<CALL>_ indexes give, resolved in the method's JVM; undefined while any of them cannot be (the method then
+   * keeps number 0 and waits).
+   */
+  readonly params?: (find: ParamFinder) => readonly number[] | undefined;
 }
+
+/**
+ * The parameters of a call from `values` (index from layout.json's C_PARAMS_ entries to its value): the words from 1
+ * to `words` - 1 in index order; undefined when any is undefined.
+ */
+function paramWords(words: number, values: ReadonlyMap<number, number | undefined>): readonly number[] | undefined {
+  const out: number[] = [];
+  for (let i = 1; i < words; i++) {
+    const v = values.get(i);
+    if (v === undefined) return undefined;
+    out.push(v);
+  }
+  return out;
+}
+
+const RECTANGLE = 'java/awt/Rectangle';
+
+/** C_CALL_RECTANGLE_INIT's parameters: java/awt/Rectangle's four int fields and its class id. */
+const rectangleParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_RECTANGLE_INIT_WORDS, new Map([
+    [C_PARAMS_RECTANGLE_INIT_X, f.field(RECTANGLE, 'x', 'I')],
+    [C_PARAMS_RECTANGLE_INIT_Y, f.field(RECTANGLE, 'y', 'I')],
+    [C_PARAMS_RECTANGLE_INIT_WIDTH, f.field(RECTANGLE, 'width', 'I')],
+    [C_PARAMS_RECTANGLE_INIT_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
+    [C_PARAMS_RECTANGLE_INIT_CLASS, f.classId(RECTANGLE)],
+  ]));
 
 /** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
 const C_CALLS: ReadonlyMap<string, CCall> = new Map([
@@ -660,19 +742,22 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/lang/Float.floatToRawIntBits(F)I', { n: C_CALL_FLOAT_TO_RAW_INT_BITS, native: true }],
   ['java/util/zip/CRC32.updateBytes(I[BII)I', { n: C_CALL_CRC32_UPDATE_BYTES, native: true }],
   ['sun/awt/image/PNGImageDecoder.update_crc(I[BII)I', { n: C_CALL_PNG_UPDATE_CRC, native: false }],
+  ['java/awt/Rectangle.<init>(IIII)V', { n: C_CALL_RECTANGLE_INIT, native: false, params: rectangleParams }],
 ]);
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */
 const NEEDED = new Set([...C_CALLS.values()].flatMap((c) => c.needs ?? []));
-const NEEDS_BY_NUMBER = new Map([...C_CALLS.values()].filter((c) => c.needs !== undefined).map((c) => [c.n, c.needs!]));
+/** Each call by its number (the calls sharing a number share their needs and parameters). */
+const CALL_BY_NUMBER: ReadonlyMap<number, CCall> = new Map([...C_CALLS.values()].map((c) => [c.n, c]));
 
 /**
  * A method's METHOD_C_CALL: its C call's number when its class is the class loader's own (no other loader's class of
  * the same name), its class, name and descriptor are exactly the call's, it is not synchronized, and the TypeScript
  * definition the C form stands beside is there (the intrinsic, or the native, which an intrinsic must not replace);
  * else 0. The string and builder calls also need their classes' CLASS_STRING_FIELDS, which the loop tests itself. A
- * call that waits for classes (CCall.needs) is 0 until all of them are initialised in `t`'s virtual machine (always
- * without `t`): the method is noted in `t`, and tableClassInitialised gives it the number then. In the stress mode,
+ * call that waits for classes (CCall.needs) is 0 until all of them are initialised in `t`'s virtual machine, and a
+ * call with parameters (CCall.params) until `t` has its parameter table (always 0 without `t`): the method is noted in
+ * `t`, and retryWaitingCCalls gives it the number then. In the stress mode,
  * Unsafe's put and compare-and-swap of a reference are 0, so that TypeScript's native stores the reference, checking it.
  */
 export function cCallOf(m: JMethod, t?: JvmTables): number {
@@ -681,8 +766,10 @@ export function cCallOf(m: JMethod, t?: JvmTables): number {
   if (c === undefined || m.nativeKey !== `${m.cls.name}.${m.name}${m.desc}`) return 0;
   if (STRESS && (c.n === C_CALL_UNSAFE_PUT_OBJECT || c.n === C_CALL_UNSAFE_CAS_OBJECT)) return 0;
   if (c.native ? !m.isNative || m.intrinsic !== undefined : m.intrinsic === undefined) return 0;
-  if (c.needs !== undefined && (t === undefined || !c.needs.every((name) => t.initialisedBoot.has(name)))) {
-    // given once the classes are initialised (tableClassInitialised)
+  const waits = (c.needs !== undefined && (t === undefined || !c.needs.every((name) => t.initialisedBoot.has(name)))) ||
+    (c.params !== undefined && (t === undefined || !t.cParams.has(c.n)));
+  if (waits) {
+    // given once the classes are initialised and the parameters written (retryWaitingCCalls)
     if (t !== undefined && m.id !== 0) t.waitingCCalls.set(m.id, c.n);
     return 0;
   }
@@ -739,9 +826,9 @@ export function tableLoneMethod(t: JvmTables, m: JMethod): void {
 }
 
 /**
- * Marks a class's record initialised (its static initialiser has run). For a class some C call waits for (the class
- * loader's own java/lang/Math, java/util/Arrays), the methods of its virtual machine waiting on it take their C call
- * once everything they wait for is initialised.
+ * Marks a class's record initialised (its static initialiser has run). For a class of the class loader's own, the
+ * methods of its virtual machine whose C call waits take it once everything they wait for is there
+ * (retryWaitingCCalls).
  */
 export function tableClassInitialised(cls: JClass): void {
   const at = classRecordAt(cls.classId);
@@ -750,16 +837,64 @@ export function tableClassInitialised(cls: JClass): void {
   const flags = U32[w]!;
   if ((flags & CLASS_IS_LIVE) === 0) return;
   U32[w] = flags | CLASS_IS_INITIALISED;
-  if (!cls.fromBootJars || !NEEDED.has(cls.name)) return;
+  if (!cls.fromBootJars) return;
+  const t = state?.classOwners[cls.classId];
+  if (t === undefined) return;
+  if (NEEDED.has(cls.name)) t.initialisedBoot.add(cls.name);
+  retryWaitingCCalls(t);
+}
+
+/** What `t`'s calls' parameters are resolved against: its class loader's own linked classes (JvmTables.bootClasses). */
+function finderOf(t: JvmTables): ParamFinder {
+  return {
+    field(className, name, desc) {
+      const f = t.bootClasses.get(className)?.findField(name, desc);
+      if (!f || f.isStatic) return undefined;
+      return OBJECT_HEADER_BYTES + 8 * f.slot;
+    },
+    classId: (className) => t.bootClasses.get(className)?.classId,
+    initialised: (className) => t.bootClasses.get(className)?.state === 'initialized',
+  };
+}
+
+/**
+ * Gives each method of `t` whose C call waits its number, once what it waits for is there: the classes it needs
+ * initialised, and its parameter table, written here on the first such method of its call (a table object of the
+ * call number then its parameters, allocated from the heap but never from its reserve and never by a collection) and
+ * shared by the JVM's later ones. A method whose parameters cannot be resolved yet, or whose table finds no room, stays
+ * waiting, for the next class linked or initialised. Throws nothing; changes only methods whose records are live and
+ * `t`'s.
+ */
+function retryWaitingCCalls(t: JvmTables): void {
   const s = state;
-  const t = s?.classOwners[cls.classId];
-  if (s === null || t === undefined) return;
-  t.initialisedBoot.add(cls.name);
+  if (s === null || t.closed || t.waitingCCalls.size === 0) return;
+  let finder: ParamFinder | null = null;
   for (const [id, n] of t.waitingCCalls) {
-    if (!NEEDS_BY_NUMBER.get(n)!.every((name) => t.initialisedBoot.has(name))) continue;
-    t.waitingCCalls.delete(id);
+    const c = CALL_BY_NUMBER.get(n)!;
+    if (c.needs !== undefined && !c.needs.every((name) => t.initialisedBoot.has(name))) continue;
     const rec = s.methodOwners[id] === t ? methodRecordAt(id) : 0;
-    if (rec !== 0 && (U32[(rec + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) !== 0) U32[(rec + METHOD_C_CALL) >>> 2] = n;
+    if (rec === 0 || (U32[(rec + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) === 0) {
+      t.waitingCCalls.delete(id);
+      continue;
+    }
+    let table = 0;
+    if (c.params !== undefined) {
+      table = t.cParams.get(n) ?? 0;
+      if (table === 0) {
+        const words = c.params((finder ??= finderOf(t)));
+        if (words === undefined) continue;
+        // the record is live and stays so while `t` is open, so the table is kept from here on (eachKept)
+        table = tableObject(words.length + 1, false);
+        if (table === 0) continue;
+        fill(table, [n, ...words]);
+        t.cParams.set(n, table);
+      }
+    }
+    t.waitingCCalls.delete(id);
+    // the views afresh: the allocation may have grown the block
+    U32[(rec + METHOD_C_PARAMS) >>> 2] = table;
+    U32[(rec + METHOD_C_CALL) >>> 2] = n;
+    keptChanged();
   }
 }
 
@@ -901,6 +1036,10 @@ export function closeTables(t: JvmTables): void {
   }
   t.classIds.length = 0;
   t.methodIds.length = 0;
+  // the parameter tables were the JVM's alone: its dead records name them no more, and the next collection frees them
+  t.cParams.clear();
+  t.bootClasses.clear();
+  t.waitingCCalls.clear();
   // the last JVM gone: every record is dead, and the directories go too (the heap of no JVM keeps nothing), made
   // afresh for the next JVM
   if (--s.open > 0) return;
@@ -1093,6 +1232,8 @@ function keptIn(directoryWord: number, capacityWord: number, isClass: boolean, i
   const bytes = isClass ? CLASS_RECORD_BYTES : METHOD_RECORD_BYTES;
   const live = isClass ? CLASS_IS_LIVE : METHOD_IS_LIVE;
   const capacity = u32[capacityWord >>> 2]!;
+  // the parameter tables the methods of one call share, each visited once
+  const params = new Set<number>();
   for (let c = 0; c < capacity; c++) {
     const base = u32[(directory >>> 2) + c]!;
     if (base === 0) continue;
@@ -1124,6 +1265,11 @@ function keptIn(directoryWord: number, capacityWord: number, isClass: boolean, i
         if (p !== 0) visit(p - TABLE_PAYLOAD);
         p = u32[w + (METHOD_RET_TARGETS >>> 2)]!;
         if (p !== 0) visit(p - TABLE_PAYLOAD);
+        p = u32[w + (METHOD_C_PARAMS >>> 2)]!;
+        if (p !== 0 && !params.has(p)) {
+          params.add(p);
+          visit(p - TABLE_PAYLOAD);
+        }
       }
     }
   }

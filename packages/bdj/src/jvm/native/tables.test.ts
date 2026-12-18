@@ -53,6 +53,8 @@ import {
   C_CALL_FLOAT_TO_RAW_INT_BITS,
   C_CALL_CRC32_UPDATE_BYTES,
   C_CALL_PNG_UPDATE_CRC,
+  C_CALL_RECTANGLE_INIT,
+  C_PARAMS_RECTANGLE_INIT_WORDS,
   C_CALL_INT_BITS_TO_FLOAT,
   C_CALL_OBJECT_HASH_CODE,
   C_CALL_STRING_FROM_CHARS,
@@ -70,6 +72,8 @@ import {
   C_CALL_STRING_INDEX_OF,
   C_CALL_STRING_STARTS_WITH,
   METHOD_C_CALL,
+  METHOD_C_PARAMS,
+  OBJECT_HEADER_BYTES,
   CLASS_IS_DEAD,
   CLASS_IS_INITIALISED,
   CLASS_IS_INTERFACE,
@@ -144,6 +148,8 @@ import {
   tablesFor,
 } from './tables';
 import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../../../../../tests/helpers/jvm-asm';
+import { DECLINE } from '../natives/intrinsics/common';
+import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
 import { readNativeModule } from '../../../../../tests/helpers/bdj-native';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
@@ -253,6 +259,7 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly 
   'java/lang/Float.floatToRawIntBits(F)I': [C_CALL_FLOAT_TO_RAW_INT_BITS, true],
   'java/util/zip/CRC32.updateBytes(I[BII)I': [C_CALL_CRC32_UPDATE_BYTES, true],
   'sun/awt/image/PNGImageDecoder.update_crc(I[BII)I': [C_CALL_PNG_UPDATE_CRC, false],
+  'java/awt/Rectangle.<init>(IIII)V': [C_CALL_RECTANGLE_INIT, false],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */
@@ -1065,6 +1072,159 @@ describe('tables written whole or not at all', () => {
     }
     expect(codeFor(s)).not.toBe(0);
     checkCode(s);
+  });
+});
+
+describe('parameter tables of C calls, per Jvm', () => {
+  const RECT = 'java/awt/Rectangle';
+  const KEY = `${RECT}.<init>(IIII)V`;
+  let native: NativeModule;
+
+  beforeAll(async () => {
+    native = await moduleHeap();
+  });
+
+  afterAll(() => {
+    failTableAllocation(undefined);
+    resetHeap();
+  });
+
+  /** A Jvm on the module whose Rectangle.<init>(IIII)V has an intrinsic (one that always declines) for classes defined from now. */
+  function standInJvm(): Jvm {
+    const jvm = newJvm(native);
+    jvm.natives.intrinsify({ [KEY]: () => DECLINE });
+    return jvm;
+  }
+
+  /** A stand-in java/awt/Rectangle whose instance fields are `fields` in that order, with the constructor the call stands for. */
+  function rectangleBytes(fields: readonly string[]): Uint8Array {
+    return assembleClass(RECT, [
+      init('java/lang/Object'),
+      { name: '<init>', desc: '(IIII)V', access: PUBLIC, maxLocals: 5, code: [ALOAD_0, INVOKESPECIAL, { c: ['method', 'java/lang/Object', '<init>', '()V'] }, RETURN] },
+    ], [], 'java/lang/Object', { instanceFields: fields.map((f) => [f, 'I'] as [string, string]) });
+  }
+
+  /** The words a Rectangle's parameter table must hold in `jvm`: the call, the four fields' offsets as object.ts addresses them, the class id. */
+  function wantWords(rect: JClass): number[] {
+    const off = (n: string): number => OBJECT_HEADER_BYTES + 8 * rect.findField(n, 'I')!.slot;
+    return [C_CALL_RECTANGLE_INIT, off('x'), off('y'), off('width'), off('height'), rect.classId];
+  }
+
+  /** Every live method record naming a parameter table, with the table's words. */
+  function liveTables(): { id: number; at: number; words: number[] }[] {
+    const out: { id: number; at: number; words: number[] }[] = [];
+    for (let id = 1, end = word(HEAP_METHOD_DIRECTORY_CAPACITY) * TABLE_CHUNK_RECORDS; id < end; id++) {
+      const r = methodRecordAt(id);
+      if (r === 0 || (word(r + METHOD_FLAGS) & METHOD_IS_LIVE) === 0 || word(r + METHOD_C_PARAMS) === 0) continue;
+      out.push({ id, at: word(r + METHOD_C_PARAMS), words: words(word(r + METHOD_C_PARAMS), C_PARAMS_RECTANGLE_INIT_WORDS) });
+    }
+    return out;
+  }
+
+  it('gives the class library\'s Rectangle(int, int, int, int) its number and a table of its fields\' offsets and its class', () => {
+    const clock = new VirtualClock();
+    const jvm = new Jvm({
+      bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {},
+      native, typescriptThreads: true, extraIntrinsics: registerClassLibraryIntrinsics,
+    });
+    try {
+      const rect = jvm.loader.loadBoot(RECT)!;
+      const m = rect.methods.get('<init>(IIII)V')!;
+      expect(m.intrinsic).toBeDefined();
+      const r = methodRecordAt(m.id);
+      expect(word(r + METHOD_C_CALL)).toBe(C_CALL_RECTANGLE_INIT);
+      const table = word(r + METHOD_C_PARAMS);
+      expect(table).not.toBe(0);
+      expect(words(table, C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(wantWords(rect));
+      expect(tablesFor(jvm)!.cParams.get(C_CALL_RECTANGLE_INIT)).toBe(table);
+      expect(tablesFor(jvm)!.waitingCCalls.has(m.id)).toBe(false);
+      // no other method of the class names a table
+      for (const o of rect.methods.values()) if (o !== m) expect(word(methodRecordAt(o.id) + METHOD_C_PARAMS), o.nativeKey).toBe(0);
+      // kept across collections: still a table of the same words
+      collectNow();
+      expect(words(word(r + METHOD_C_PARAMS), C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(wantWords(rect));
+      checkRecords(jvm, native);
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('keeps the number 0 while the table cannot be written, and gives it at the next class linked', () => {
+    const jvm = standInJvm();
+    try {
+      jvm.loader.loadBoot('java/lang/Object');
+      // the n-th table allocation of the link fails: an earlier one fails the link (OutOfMemoryError, the class
+      // forgotten); the first n at which the link completes is the parameter table's, which leaves the method waiting
+      let rect: JClass | undefined;
+      for (let n = 1; rect === undefined; n++) {
+        failTableAllocation(n);
+        try {
+          rect = jvm.loader.defineLibraryClass(RECT, rectangleBytes(['x', 'y', 'width', 'height']));
+        } catch (e) {
+          expect(isOutOfMemory(jvm, e), String(e)).toBe(true);
+        } finally {
+          failTableAllocation(undefined);
+        }
+        expect(n).toBeLessThan(100);
+      }
+      const m = rect.methods.get('<init>(IIII)V')!;
+      const t = tablesFor(jvm)!;
+      expect(word(methodRecordAt(m.id) + METHOD_C_CALL)).toBe(0);
+      expect(word(methodRecordAt(m.id) + METHOD_C_PARAMS)).toBe(0);
+      expect(t.waitingCCalls.get(m.id)).toBe(C_CALL_RECTANGLE_INIT);
+      expect(t.cParams.has(C_CALL_RECTANGLE_INIT)).toBe(false);
+      // a class of no other loader: not tried again
+      jvm.loader.define('t/NotBoot', assembleClass('t/NotBoot', [init('java/lang/Object')], [], 'java/lang/Object'), null, null);
+      expect(word(methodRecordAt(m.id) + METHOD_C_CALL)).toBe(0);
+      // the next class of the class loader's own: written, and the number given
+      jvm.loader.defineLibraryClass('t/Next', assembleClass('t/Next', [init('java/lang/Object')], [], 'java/lang/Object'));
+      expect(word(methodRecordAt(m.id) + METHOD_C_CALL)).toBe(C_CALL_RECTANGLE_INIT);
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(wantWords(rect));
+      expect(t.waitingCCalls.has(m.id)).toBe(false);
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('never names one Jvm\'s table, or its class ids, in another\'s records: a class id reused after a dispose gets the new layout', () => {
+    // a Jvm open throughout keeps the directories, so that the first Jvm's records stay there, dead
+    const keeper = newJvm(native);
+    const first = standInJvm();
+    const rect1 = first.loader.defineLibraryClass(RECT, rectangleBytes(['x', 'y', 'width', 'height']));
+    const m1 = rect1.methods.get('<init>(IIII)V')!;
+    const id1 = m1.id;
+    const table1 = word(methodRecordAt(id1) + METHOD_C_PARAMS);
+    const want1 = wantWords(rect1);
+    expect(words(table1, C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(want1);
+    const t1 = tablesFor(first)!;
+    first.dispose();
+    expect(t1.cParams.size).toBe(0);
+    expect(t1.waitingCCalls.size).toBe(0);
+    // the dead record names nothing
+    expect(word(methodRecordAt(id1) + METHOD_C_PARAMS)).toBe(0);
+    expect(word(methodRecordAt(id1) + METHOD_C_CALL)).toBe(0);
+    // the class ids and method ids are free again
+    collectNow();
+    const second = standInJvm();
+    try {
+      // the fields in another order, behind two more: another layout
+      const rect2 = second.loader.defineLibraryClass(RECT, rectangleBytes(['pad', 'height', 'other', 'width', 'y', 'x']));
+      const m2 = rect2.methods.get('<init>(IIII)V')!;
+      const table2 = word(methodRecordAt(m2.id) + METHOD_C_PARAMS);
+      const want2 = wantWords(rect2);
+      expect(want2.slice(1, 5)).not.toEqual(want1.slice(1, 5));
+      expect(word(methodRecordAt(m2.id) + METHOD_C_CALL)).toBe(C_CALL_RECTANGLE_INIT);
+      expect(words(table2, C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(want2);
+      // every live record that names a table names the second Jvm's, with its layout; the first table's address is
+      // named by none of them unless the second Jvm's table took its place
+      const live = liveTables();
+      expect(live.map((l) => l.id)).toEqual([m2.id]);
+      for (const l of live) expect(l.words).toEqual(want2);
+      if (table2 !== table1) expect(live.some((l) => l.at === table1)).toBe(false);
+    } finally {
+      second.dispose();
+      keeper.dispose();
+    }
   });
 });
 

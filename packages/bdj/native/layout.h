@@ -571,8 +571,19 @@
  */
 #define BDJ_METHOD_C_CALL 56
 
+/*
+ * The offset of a 4-byte field of the method record: The address of the parameter table of its C call (layout.json's C
+ * call parameters), for a METHOD_C_CALL number that has parameters: a table object of 32-bit words the method's own
+ * virtual machine wrote, whose word 0 is the call number it is for and whose words from 1 are the call's parameters
+ * (field offsets, class ids) at the indexes the call's C_PARAMS_ entries give. Methods of one virtual machine with the
+ * same number share one table; another virtual machine writes its own, so a class id or a field layout never passes
+ * from one to another. METHOD_C_CALL stays 0 until the table is written. 0 for every other method, and in a dead
+ * record.
+ */
+#define BDJ_METHOD_C_PARAMS 60
+
 /* The bytes of a method record. */
-#define BDJ_METHOD_RECORD_BYTES 60
+#define BDJ_METHOD_RECORD_BYTES 64
 
 /* Flag: the record describes a method of a live virtual machine. */
 #define BDJ_METHOD_IS_LIVE 1
@@ -1235,10 +1246,19 @@
 #define BDJ_C_CALL_PNG_UPDATE_CRC 22
 
 /*
+ * java/awt/Rectangle.<init>(IIII)V (the intrinsic): its parameters C_PARAMS_RECTANGLE_INIT_. The receiver a live object
+ * whose class is assignable to the parameters' class (a subclass's constructor reaches this one through super), and
+ * every field offset at least OBJECT_HEADER_BYTES, 4-aligned and with its 4 bytes inside the receiver's class's
+ * CLASS_INSTANCE_BYTES, below HEAP_TOP: the four ints stored in x, y, width and height, in work 4. Anything else (null,
+ * an array, another class, a table missing or of another call) is TypeScript's.
+ */
+#define BDJ_C_CALL_RECTANGLE_INIT 23
+
+/*
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-#define BDJ_C_CALL_COUNT 23
+#define BDJ_C_CALL_COUNT 24
 
 /* A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call. */
 #define BDJ_C_LEAVE 0
@@ -1255,6 +1275,35 @@
  * as C_LEAVE until it enters the bytecode itself.
  */
 #define BDJ_C_BYTECODE 2
+
+/*
+ * C call parameters: The parameters a C call reads from its method's parameter table (METHOD_C_PARAMS), which tables.ts
+ * writes per virtual machine once the classes they come from are linked (CCall.params). For a call C_CALL_<CALL>, its
+ * parameters are named C_PARAMS_<CALL>_<NAME>, each the index of the 32-bit word that holds it (word 0 is the call
+ * number itself, so the indexes start at 1), and C_PARAMS_<CALL>_WORDS is the table's length in words: the call reads
+ * its table only through c_params, which answers 0 (the call is left to TypeScript) unless the table is a live table
+ * object of at least that many words whose word 0 is the call's number. A field's parameter is its byte offset in an
+ * instance (OBJECT_HEADER_BYTES plus 8 bytes a slot, as object.ts addresses one); a class's is its class id in that
+ * virtual machine.
+ */
+
+/* C_CALL_RECTANGLE_INIT: the byte offset of java/awt/Rectangle's int field x. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_X 1
+
+/* C_CALL_RECTANGLE_INIT: the byte offset of java/awt/Rectangle's int field y. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_Y 2
+
+/* C_CALL_RECTANGLE_INIT: the byte offset of java/awt/Rectangle's int field width. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_WIDTH 3
+
+/* C_CALL_RECTANGLE_INIT: the byte offset of java/awt/Rectangle's int field height. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_HEIGHT 4
+
+/* C_CALL_RECTANGLE_INIT: the class id of java/awt/Rectangle, to which the receiver's class must be assignable. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_CLASS 5
+
+/* C_CALL_RECTANGLE_INIT: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_WORDS 6
 
 /*
  * quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
@@ -1724,6 +1773,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xb252dc3eu
+#define BDJ_LAYOUT_VERSION 0xddb2588au
 
 #endif

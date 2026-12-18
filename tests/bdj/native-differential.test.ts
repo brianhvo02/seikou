@@ -28,13 +28,16 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { cCallCounts } from '@seikou/bdj/jvm/native/kernels';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, pushNativeMarker, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, keepAlive, type AsmClassOptions, type AsmMethod, type Const } from '../helpers/jvm-asm';
 import { readNativeModule } from '../helpers/bdj-native';
+import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
+import { Vfs } from '@seikou/bdj/jvm/vfs';
+import { ZipArchive } from '@seikou/bdj/jvm/zip';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const BOOT = [
@@ -239,26 +242,40 @@ let nextId = 2_000_000;
 let objA: number;
 let objB: number;
 
-function newJvm(module?: NativeModule, verify?: VerifyMode): Jvm {
+function newJvm(module?: NativeModule, verify?: VerifyMode, library = false): Jvm {
   const clock = new VirtualClock();
-  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native: module ?? null, ...(verify ? { verify } : {}) });
+  return new Jvm({
+    bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native: module ?? null,
+    ...(verify ? { verify } : {}),
+    // the class library's intrinsics, and the file system and toolkit a boot needs (the AWT classes' initialisers read them)
+    ...(library ? {
+      extraIntrinsics: registerClassLibraryIntrinsics,
+      vfs: new Vfs({ disc: null, jdkLib: ZipArchive.open(BOOT[2]!), nowMs: () => 0 }),
+      systemProperties: new Map([['awt.toolkit', 'java.awt.BDToolkit']]),
+    } : {}),
+  });
 }
 
-/** Pairs of Jvms (with the native thread) of a stated verification mode, made on the file's heap when first asked for. */
-const modePairs = new Map<VerifyMode, { readonly ts: Jvm; readonly n: Jvm; readonly thread: JThread }>();
+/**
+ * Pairs of Jvms (with the native thread) of a stated verification mode, or with the class library's intrinsics
+ * ('library'), made on the file's heap when first asked for.
+ */
+const modePairs = new Map<VerifyMode | 'library', { readonly ts: Jvm; readonly n: Jvm; readonly thread: JThread }>();
 
 /**
  * Runs `fn` with tsJvm, nJvm and nThread standing for a pair of Jvms whose verification mode is `verify`, whatever
  * the environment asks of the file's own pair: for a test whose methods break a rule on purpose, so that what it
- * asserts does not depend on BDJ_VERIFY.
+ * asserts does not depend on BDJ_VERIFY. With 'library', a pair (of the environment's mode) that has the class
+ * library's intrinsics, for the calls whose TypeScript twin is one of them (bootLibraryPair boots it first).
  */
-function withVerify<T>(verify: VerifyMode, fn: () => T): T {
+function withVerify<T>(verify: VerifyMode | 'library', fn: () => T): T {
   let p = modePairs.get(verify);
   if (p === undefined) {
     const thread = new JThread(nextId++, null);
-    const n = newJvm(native, verify);
+    const mode = verify === 'library' ? undefined : verify;
+    const n = newJvm(native, mode, verify === 'library');
     expect(createNativeThread(n, thread)).not.toBeNull();
-    p = { ts: newJvm(undefined, verify), n, thread };
+    p = { ts: newJvm(undefined, mode, verify === 'library'), n, thread };
     modePairs.set(verify, p);
   }
   const saved = { ts: tsJvm, n: nJvm, thread: nThread };
@@ -271,6 +288,22 @@ function withVerify<T>(verify: VerifyMode, fn: () => T): T {
     tsJvm = saved.ts;
     nJvm = saved.n;
     nThread = saved.thread;
+  }
+}
+
+/**
+ * Makes the 'library' pair of withVerify, boots both its Jvms and initialises there the class library's classes the
+ * tests use whose initialisers need a booted Jvm and a Java thread.
+ */
+async function bootLibraryPair(): Promise<void> {
+  if (modePairs.has('library')) return;
+  const p = withVerify('library', () => ({ ts: tsJvm, n: nJvm }));
+  for (const jvm of [p.ts, p.n]) {
+    await jvm.boot();
+    // the AWT classes the tests make, initialised on a thread of the Jvm's own (their initialisers read its Java thread)
+    for (const name of ['java.awt.Rectangle']) {
+      await jvm.callStatic('java/lang/Class', 'forName', '(Ljava/lang/String;)Ljava/lang/Class;', [jvm.heap.intern(name)]);
+    }
   }
 }
 
@@ -3772,6 +3805,47 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       expect(counts.get('crc32_update_bytes')!.done).toBeGreaterThan(0);
       expect(counts.get('png_update_crc')!.done).toBeGreaterThan(0);
     }));
+  });
+
+  describe('Rectangle(int,int,int,int)', () => {
+  beforeAll(bootLibraryPair, 120_000);
+
+  it('Rectangle(int,int,int,int): every field on both interpreters, edges and seeded values, through a subclass\'s super too, and no exit', () => withVerify('library', () => {
+    const RECT = 'java/awt/Rectangle';
+    const INIT = m(RECT, '<init>', '(IIII)V');
+    const sub = defineBoth([
+      { name: '<init>', desc: '(IIII)V', access: 0x0001, maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: INIT }, RETURN] },
+    ], modeName('CSubRect'), [], RECT, { instanceFields: [['z', 'I']] });
+    const FIELDS = ['x', 'y', 'width', 'height'] as const;
+    const methods: AsmMethod[] = [];
+    for (const [prefix, cls] of [['r', RECT], ['s', sub.nat.name]] as const) {
+      FIELDS.forEach((f, k) => methods.push({
+        name: `${prefix}${k}`, desc: '(IIII)I', maxLocals: 4, maxStack: 6,
+        code: [NEW, { c: ['class', cls] }, DUP, ILOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, INVOKESPECIAL, { c: m(cls, '<init>', '(IIII)V') }, GETFIELD, { c: ['field', RECT, f, 'I'] }, IRETURN],
+      }));
+    }
+    const pair = defineBoth(methods, modeName('CRect'));
+    const nrect = nJvm.loader.loadBoot(RECT)!.methods.get('<init>(IIII)V')!;
+    expect(U32[(methodRecordAt(nrect.id) + METHOD_C_CALL) >>> 2]).toBe(C_CALL_RECTANGLE_INIT);
+    const r = rng(0x5ec7);
+    const quads: number[][] = [
+      [0, 0, 0, 0], [1, 2, 3, 4], [INT_MIN, INT_MAX, -1, 0], [INT_MAX, INT_MIN, INT_MAX, INT_MIN], [-5, -6, -7, -8],
+      ...EDGES.map((e) => [e, -e | 0, e ^ 0x55, ~e]),
+      ...Array.from({ length: 24 }, () => [randomInt(r), randomInt(r), randomInt(r), randomInt(r)]),
+    ];
+    const before = cCallCounts().get('rectangle_init')!;
+    for (const prefix of ['r', 's']) {
+      FIELDS.forEach((_f, k) => {
+        const outs = sameInBothModes(pair, `${prefix}${k}`, '(IIII)I', quads, k === 0 ? SLICES : [3]);
+        expect(outs.map((o) => (o.kind === "value" ? o.value : JSON.stringify(o))), `${prefix}${k}`).toEqual(quads.map((q) => q[k]));
+      });
+      expect(callsIn(pair, `${prefix}0`, '(IIII)I', [INT_MIN, 1, 2, INT_MAX]), prefix).toBe(false);
+      expect(callsIn(pair, `${prefix}3`, '(IIII)I', [7, 8, 9, -10]), prefix).toBe(false);
+    }
+    const after = cCallCounts().get('rectangle_init')!;
+    expect(after.done - before.done).toBeGreaterThan(0);
+    expect(after.left - before.left).toBe(0);
+  }));
   });
 
   it('a call that touches n elements takes n / 8 instructions more, and a slice of any size still ends', () => {

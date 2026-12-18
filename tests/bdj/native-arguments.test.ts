@@ -32,7 +32,7 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
   THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
@@ -40,6 +40,9 @@ import { createNativeThread, nativeRecord, pushNativeFrame, writeSlot } from '@s
 import { assembleClass, keepAlive } from '../helpers/jvm-asm';
 import { jvmInMode } from '../helpers/bdj-modes';
 import { apartFromJarSlot, nativeFixedData, readNativeModule } from '../helpers/bdj-native';
+import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
+import { cCallCounts } from '@seikou/bdj/jvm/native/kernels';
+import { methodRecordAt } from '@seikou/bdj/jvm/native/tables';
 
 const file = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const RT = file('../../packages/bdj-classlib/rt-bdj.jar');
@@ -57,6 +60,9 @@ function options(): Omit<JvmOptions, 'native' | 'typescriptThreads'> {
     stderr: () => {},
     vfs: new Vfs({ disc: null, jdkLib: ZipArchive.open(RT), nowMs: () => 0 }),
     heapBytes: { initial: 32 << 20, max: 96 << 20 },
+    // the class library's intrinsics, as the BD-J worker runs: the calls whose twin is one of them have their numbers
+    extraIntrinsics: registerClassLibraryIntrinsics,
+    systemProperties: new Map([['awt.toolkit', 'java.awt.BDToolkit']]),
   };
 }
 
@@ -382,6 +388,84 @@ function forgedValues(): readonly [string, number][] {
     ['the tables\' own object', table],
   ];
 }
+
+describe('new Rectangle(x, y, width, height), finished in C through its parameter table, in the loop', () => {
+  const RECT = 'java/awt/Rectangle';
+  const CALLS = 'z/RectCalls';
+  let rect: number;
+  let init: JMethod;
+
+  beforeAll(async () => {
+    await jvm.callStatic('java/lang/Class', 'forName', '(Ljava/lang/String;)Ljava/lang/Class;', [jvm.heap.intern('java.awt.Rectangle')]);
+    // the receiver taken as an int (the code check knows no types), then the four ints
+    jvm.loader.defineLibraryClass(CALLS, assembleClass(CALLS, [{
+      name: 'mk', desc: '(IIIII)V', maxLocals: 5, maxStack: 5,
+      code: [0x1a, 0x1b, 0x1c, 0x1d, 0x15, 4, 0xb7, { c: ['method', RECT, '<init>', '(IIII)V'] }, RETURN],
+    }] as never));
+    const cls = jvm.loader.loadBoot(RECT)!;
+    init = cls.methods.get('<init>(IIII)V')!;
+    rect = kept.keep(allocate(cls.classId, cls.instanceFields.length, false));
+  });
+
+  const counts = (): { done: number; left: number } => cCallCounts().get('rectangle_init')!;
+  const fields = (o: number): number[] => {
+    const cls = jvm.loader.loadBoot(RECT)!;
+    return ['x', 'y', 'width', 'height'].map((n) => U32[(o + OBJECT_HEADER_BYTES + 8 * cls.findField(n, 'I')!.slot) >>> 2]! | 0);
+  };
+  const rec = (): number => methodRecordAt(init.id);
+
+  it('finishes a live Rectangle in C, its four fields set', async () => {
+    expect(U32[(rec() + METHOD_C_CALL) >>> 2]).toBe(C_CALL_RECTANGLE_INIT);
+    expect(U32[(rec() + METHOD_C_PARAMS) >>> 2]).not.toBe(0);
+    const before = counts();
+    expect(await run(CALLS, 'mk', '(IIIII)V', [rect, -2147483648, 2147483647, -1, 7])).toBe('returned undefined');
+    expect(fields(rect)).toEqual([-2147483648, 2147483647, -1, 7]);
+    expect([counts().done - before.done, counts().left - before.left]).toEqual([1, 0]);
+  });
+
+  it('leaves a byte[] receiver to TypeScript, its elements untouched by C', async () => {
+    bytes(objA as unknown as JArray).fill(0x5a);
+    const before = counts();
+    const out = await run(CALLS, 'mk', '(IIIII)V', [objA, 1, 2, 3, 4]);
+    expect([counts().done - before.done, counts().left - before.left]).toEqual([0, 1]);
+    // TypeScript's twin and bytecode: whatever they make of it, the array's own bytes are not the fields C would write
+    expect(out).toMatch(/^(returned undefined|java\.lang\.\w+Error|java\.lang\.\w+Exception)/);
+  });
+
+  it('leaves a freed receiver to TypeScript, which refuses it: VerifyError', async () => {
+    // a large span, freed (no reference keeps it)
+    const freed = allocate(jvm.loader.arrayOf(jvm.loader.primitive('I')).classId, 3001, false);
+    jvm.collect();
+    expect(startBit(freed)).toBe(false);
+    const before = counts();
+    expect(await run(CALLS, 'mk', '(IIIII)V', [freed, 1, 2, 3, 4])).toMatch(/^java\.lang\.VerifyError: /);
+    expect(counts().done - before.done).toBe(0);
+  });
+
+  it('with no table, or a table of another call, leaves the call to TypeScript, which still sets the fields', async () => {
+    const r = rec();
+    const table = U32[(r + METHOD_C_PARAMS) >>> 2]!;
+    for (const [label, forge, undo] of [
+      ['no table', () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = 0), () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = table)],
+      ['another call\'s table', () => void (U32[table >>> 2] = C_CALL_PNG_UPDATE_CRC), () => void (U32[table >>> 2] = C_CALL_RECTANGLE_INIT)],
+    ] as const) {
+      forge();
+      try {
+        const before = counts();
+        expect(await run(CALLS, 'mk', '(IIIII)V', [rect, 11, 12, 13, 14]), label).toBe('returned undefined');
+        expect([counts().done - before.done, counts().left - before.left], label).toEqual([0, 1]);
+        expect(fields(rect), label).toEqual([11, 12, 13, 14]);
+      } finally {
+        undo();
+      }
+    }
+    // put back, finished in C again
+    const before = counts();
+    expect(await run(CALLS, 'mk', '(IIIII)V', [rect, 21, 22, 23, 24])).toBe('returned undefined');
+    expect(fields(rect)).toEqual([21, 22, 23, 24]);
+    expect(counts().done - before.done).toBe(1);
+  });
+});
 
 describe('a reference argument the C loop hands TypeScript', () => {
   it('reaches the native or the intrinsic as null and as an object', async () => {

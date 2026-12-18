@@ -364,6 +364,36 @@ static inline int storable_in(uint32_t first, uint32_t top, uint32_t arr_rec, ui
 }
 
 /*
+ * The parameter table of the call whose C call number is `which`, of the method whose live record is `cm` (its
+ * METHOD_C_PARAMS, layout.json's C call parameters): the table's address when it is the payload of a live table object
+ * (its start bit set, its class HEAP_TABLE_CLASS, its header at or above the first object) of at least `words` words,
+ * all below the top, whose word 0 is `which`; else 0, and the call is left to TypeScript. A table names no JVM: the
+ * tables keep a method's word naming only its own JVM's, and clear it when that JVM closes.
+ */
+static inline uint32_t c_params(uint32_t cm, uint32_t which, uint32_t words, uint32_t first, uint32_t top) {
+  uint32_t p = bdj_u32(cm + BDJ_METHOD_C_PARAMS);
+  uint32_t table = bdj_u32(BDJ_HEAP_TABLE_CLASS);
+  if (p < BDJ_TABLE_PAYLOAD || table == 0) return 0;
+  uint32_t obj = p - BDJ_TABLE_PAYLOAD;
+  if (!BDJ_REF_OK(first, top, obj, BDJ_OBJECT_HEADER_BYTES)) return 0;
+  if (((bdj_u8(bdj_u32(BDJ_HEAP_STARTS) + (obj >> 6)) >> ((obj >> 3) & 7)) & 1) == 0) return 0;
+  if (bdj_u32(obj + BDJ_OBJECT_CLASS) != table || bdj_u32(obj + BDJ_OBJECT_LENGTH) < words) return 0;
+  if (!BDJ_SPAN_OK(top, p, (uint64_t)words * 4u)) return 0;
+  return bdj_u32(p) == which ? p : 0;
+}
+
+/* Word `i` of the parameter table at `p` (c_params answered it, for at least i + 1 words). */
+#define C_PARAM(p, i) bdj_u32((p) + 4u * (uint32_t)(i))
+
+/*
+ * Whether `off`, a field offset from a parameter table, names a 4-byte field inside an instance of `size` bytes (its
+ * class's CLASS_INSTANCE_BYTES): past the header, 4-aligned, its bytes inside.
+ */
+static inline int int_field_ok(uint32_t off, uint32_t size) {
+  return off >= BDJ_OBJECT_HEADER_BYTES && (off & 3u) == 0 && (uint64_t)off + 4u <= size;
+}
+
+/*
  * How many times each call number has answered each of C_LEAVE, C_DONE and C_BYTECODE (by the answer's value) since
  * the module was instantiated; the loop counts every answer c_call gives it. Static data, in NATIVE_AREA with the
  * module's other data; the counts wrap at 2^32.
@@ -667,6 +697,24 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t args, u
       if (bdj_crc32_of(which == BDJ_C_CALL_PNG_UPDATE_CRC ? ~crc : crc, C_ARG(1), as_i32(C_ARG(2)), len, &sum) != BDJ_KERNEL_OK) return BDJ_C_LEAVE;
       *work = (uint32_t)len;
       return c_done(args, which == BDJ_C_CALL_PNG_UPDATE_CRC ? ~sum : sum);
+    }
+    case BDJ_C_CALL_RECTANGLE_INIT: {
+      /* (this, x, y, width, height): the receiver's class assignable to the parameters' Rectangle, its fields inside it */
+      uint32_t r = C_ARG(0), x = C_ARG(1), y = C_ARG(2), w = C_ARG(3), h = C_ARG(4);
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_RECTANGLE_INIT_WORDS, first, top);
+      uint32_t rec = r == 0 || p == 0 ? 0 : object_class(first, top, r);
+      if (rec == 0 || !bdj_is_assignable(bdj_u32(r + BDJ_OBJECT_CLASS), C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_INIT_CLASS))) return BDJ_C_LEAVE;
+      uint32_t size = bdj_u32(rec + BDJ_CLASS_INSTANCE_BYTES);
+      uint32_t ox = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_INIT_X), oy = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_INIT_Y);
+      uint32_t ow = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_INIT_WIDTH), oh = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_INIT_HEIGHT);
+      if (!int_field_ok(ox, size) || !int_field_ok(oy, size) || !int_field_ok(ow, size) || !int_field_ok(oh, size)) return BDJ_C_LEAVE;
+      if (!BDJ_REF_OK(first, top, r, size)) return BDJ_C_LEAVE;
+      bdj_set_u32(r + ox, x);
+      bdj_set_u32(r + oy, y);
+      bdj_set_u32(r + ow, w);
+      bdj_set_u32(r + oh, h);
+      *work = 4;
+      return BDJ_C_DONE;
     }
     default:
       return BDJ_C_LEAVE;

@@ -1097,6 +1097,195 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
 }
 
 /*
+ * A C call that reads a parameter table (METHOD_C_PARAMS, c_params): new Rectangle(x, y, width, height) through a
+ * caller laid out by hand, whose five locals are the receiver and the four ints. With a table of the call's number
+ * naming the class and its four fields, an instance of the class or of a subclass is finished, the four ints in its
+ * fields. Left to TypeScript with the block untouched: a receiver that is a byte[], of a class not assignable,
+ * dead (a class id with no live record), misaligned or past the top; no table (0), a table whose word 0 is another call's number,
+ * one too short, one that is no table object (another class, or no start bit), one past the top; a field offset in the
+ * header, misaligned, or past the receiver's instance (a field in the instance's last word, or in a subclass's larger
+ * instance, is finished). No access of any run is made at or past the top. The block is
+ * left as it was.
+ */
+__attribute__((noinline)) static void check_param_c_calls(uint32_t first) {
+  const uint32_t RECT_ID = 3, SUB_ID = 4, BYTES_ID = 5, OTHER_ID = 6, TABLE_ID = 7, CALLER_ID = 8, DEAD_ID = 9;
+  const uint32_t W = BDJ_C_PARAMS_RECTANGLE_INIT_WORDS;
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t displays = (code + 4 * 16 + 7) & ~7u, rec = displays + 32, values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  static uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  /* displays: Rectangle [RECT], its subclass [RECT, SUB], another class [OTHER] */
+  set_word(displays, RECT_ID);
+  set_word(displays + 4, RECT_ID);
+  set_word(displays + 8, SUB_ID);
+  set_word(displays + 12, OTHER_ID);
+  uint32_t rect_c = bdj_class_record(RECT_ID), sub_c = bdj_class_record(SUB_ID), other_c = bdj_class_record(OTHER_ID);
+  set_word(rect_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+  set_word(rect_c + BDJ_CLASS_DISPLAY, displays);
+  set_word(rect_c + BDJ_CLASS_INSTANCE_BYTES, 48);
+  set_word(sub_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+  set_word(sub_c + BDJ_CLASS_SUPER, RECT_ID);
+  set_word(sub_c + BDJ_CLASS_DEPTH, 1);
+  set_word(sub_c + BDJ_CLASS_DISPLAY, displays + 4);
+  set_word(sub_c + BDJ_CLASS_INSTANCE_BYTES, 56);
+  set_word(other_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+  set_word(other_c + BDJ_CLASS_DISPLAY, displays + 12);
+  set_word(other_c + BDJ_CLASS_INSTANCE_BYTES, 48);
+  set_word(bdj_class_record(BYTES_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(bdj_class_record(BYTES_ID) + BDJ_CLASS_ELEMENT_BYTES, 1);
+  set_word(bdj_class_record(TABLE_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(bdj_class_record(TABLE_ID) + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(bdj_class_record(CALLER_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  uint32_t mc = bdj_method_record(1), callee = bdj_method_record(2);
+  /* caller(r, x, y, w, h): iload 0 to 4, invokespecial the constructor (quick), return */
+  const uint32_t caller_words[] = {0x15, 0, 0x15, 1, 0x15, 2, 0x15, 3, 0x15, 4, BDJ_QUICK_INVOKESPECIAL, 2, 0, 0xb1};
+  const uint32_t nc = sizeof caller_words / 4;
+  for (uint32_t i = 0; i < nc; i++) set_word(code + 4 * i, caller_words[i]);
+  set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | BDJ_METHOD_RETURNS_VOID);
+  set_word(mc + BDJ_METHOD_CLASS, CALLER_ID);
+  set_word(mc + BDJ_METHOD_CODE, code);
+  set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 5);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 5);
+  set_word(mc + BDJ_METHOD_SHAPE, 5);
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 10);
+  set_word(callee + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_RETURNS_VOID);
+  set_word(callee + BDJ_METHOD_CLASS, RECT_ID);
+  set_word(callee + BDJ_METHOD_ARG_SLOTS, 5);
+  set_word(callee + BDJ_METHOD_SHAPE, 5);
+  set_word(callee + BDJ_METHOD_C_CALL, BDJ_C_CALL_RECTANGLE_INIT);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(BDJ_HEAP_TOP, end);
+  /* the tables (good, another call's, short, of another class, and one of good offsets but past the instance), then the objects */
+  uint32_t t_good = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W), t_other = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W), t_short = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W);
+  uint32_t t_class = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W), t_off = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W);
+  uint32_t r = bdj_alloc(48), sub = bdj_alloc(56), bytes = bdj_alloc(24), other = bdj_alloc(48), dead = bdj_alloc(48), tail = bdj_alloc(16);
+  const uint32_t good_words[BDJ_C_PARAMS_RECTANGLE_INIT_WORDS] = {BDJ_C_CALL_RECTANGLE_INIT, 16, 24, 32, 40, RECT_ID};
+  const uint32_t tables[5] = {t_good, t_other, t_short, t_class, t_off};
+  for (uint32_t k = 0; k < 5; k++) {
+    set_word(tables[k] + BDJ_OBJECT_CLASS, k == 3 ? RECT_ID : TABLE_ID);
+    set_word(tables[k] + BDJ_OBJECT_LENGTH, k == 2 ? W - 1 : W);
+    for (uint32_t i = 0; i < W; i++) set_word(tables[k] + BDJ_TABLE_PAYLOAD + 4 * i, good_words[i]);
+  }
+  set_word(t_other + BDJ_TABLE_PAYLOAD, BDJ_C_CALL_PNG_UPDATE_CRC);
+  set_word(r + BDJ_OBJECT_CLASS, RECT_ID);
+  set_word(sub + BDJ_OBJECT_CLASS, SUB_ID);
+  set_word(bytes + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(bytes + BDJ_OBJECT_LENGTH, 8);
+  set_word(other + BDJ_OBJECT_CLASS, OTHER_ID);
+  set_word(dead + BDJ_OBJECT_CLASS, DEAD_ID);
+  /* a Rectangle at the top whose fields would lie past it */
+  set_word(tail + BDJ_OBJECT_CLASS, RECT_ID);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != tail + 16) fail("the objects are not where the allocator puts them", top);
+  /* each run: the receiver, the table (or a forged address), a word of the table forged for the run, whether it finishes */
+  typedef struct { uint32_t recv, table, forge_at, forge_value, finish; } p_run;
+  const uint32_t G = t_good + BDJ_TABLE_PAYLOAD;
+  const p_run runs[] = {
+    {r, G, 0, 0, 1},
+    {sub, G, 0, 0, 1},
+    {bytes, G, 0, 0, 0},
+    {other, G, 0, 0, 0},
+    {dead, G, 0, 0, 0},
+    {tail, G, 0, 0, 0},
+    {top, G, 0, 0, 0},
+    {r + 4, G, 0, 0, 0},
+    {r, 0, 0, 0, 0},
+    {r, t_other + BDJ_TABLE_PAYLOAD, 0, 0, 0},
+    {r, t_short + BDJ_TABLE_PAYLOAD, 0, 0, 0},
+    {r, t_class + BDJ_TABLE_PAYLOAD, 0, 0, 0},
+    /* the payload of no object: the good table's second word taken for a payload (no start bit there) */
+    {r, G + 8, 0, 0, 0},
+    {r, top - 8, 0, 0, 0},
+    {r, top + 64, 0, 0, 0},
+    {r, 8, 0, 0, 0},
+    {r, t_off + BDJ_TABLE_PAYLOAD, t_off + BDJ_TABLE_PAYLOAD + 4 * BDJ_C_PARAMS_RECTANGLE_INIT_HEIGHT, 44, 1},
+    {r, t_off + BDJ_TABLE_PAYLOAD, t_off + BDJ_TABLE_PAYLOAD + 4 * BDJ_C_PARAMS_RECTANGLE_INIT_X, 8, 0},
+    {r, t_off + BDJ_TABLE_PAYLOAD, t_off + BDJ_TABLE_PAYLOAD + 4 * BDJ_C_PARAMS_RECTANGLE_INIT_Y, 26, 0},
+    {r, t_off + BDJ_TABLE_PAYLOAD, t_off + BDJ_TABLE_PAYLOAD + 4 * BDJ_C_PARAMS_RECTANGLE_INIT_CLASS, OTHER_ID, 0},
+    {sub, t_off + BDJ_TABLE_PAYLOAD, t_off + BDJ_TABLE_PAYLOAD + 4 * BDJ_C_PARAMS_RECTANGLE_INIT_HEIGHT, 48, 1},
+    {r, t_off + BDJ_TABLE_PAYLOAD, t_off + BDJ_TABLE_PAYLOAD + 4 * BDJ_C_PARAMS_RECTANGLE_INIT_HEIGHT, 48, 0},
+  };
+  static uint8_t before[512];
+  uint32_t span = top - t_good;
+  if (span > sizeof before) fail("the objects take more than the check keeps", span);
+  const uint32_t ints[4] = {0x80000000u, 0x7fffffffu, 0xfffffffeu, 5};
+  unsigned passed = 0;
+  const unsigned nruns = sizeof runs / sizeof runs[0];
+  uint32_t done_was = bdj_c_call_count(BDJ_C_CALL_RECTANGLE_INIT, BDJ_C_DONE), left_was = bdj_c_call_count(BDJ_C_CALL_RECTANGLE_INIT, BDJ_C_LEAVE);
+  unsigned want_done = 0;
+  for (unsigned k = 0; k < nruns; k++) {
+    const p_run *run = &runs[k];
+    uint32_t forged_was = run->forge_at == 0 ? 0 : word(run->forge_at);
+    if (run->forge_at != 0) set_word(run->forge_at, run->forge_value);
+    set_word(callee + BDJ_METHOD_C_PARAMS, run->table);
+    values_table(values, 64);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, 5);
+    set_word(frames + BDJ_FRAME_END, 10);
+    set_word(frames + BDJ_FRAME_FLAGS, 0);
+    set_word(values, run->recv);
+    set_word(values + 4, 0);
+    for (uint32_t i = 0; i < 4; i++) {
+      set_word(values + (i + 1) * BDJ_SLOT_BYTES, ints[i]);
+      set_word(values + (i + 1) * BDJ_SLOT_BYTES + 4, 0);
+    }
+    memcpy(before, block + t_good, span);
+    bdj_trace_max = 0;
+    int32_t exit = bdj_run(rec, 1000);
+    if (bdj_trace_max >= top) fail("the Rectangle call read or wrote at or past the top", k);
+    int same = memcmp(before, block + t_good, span) == 0 && word(BDJ_HEAP_TOP) == top;
+    if (run->finish) {
+      want_done++;
+      uint32_t hi = run->forge_at != 0 ? run->forge_value : 40;
+      int ok = exit == BDJ_EXIT_RETURNED && word(run->recv + 16) == ints[0] && word(run->recv + 24) == ints[1] &&
+               word(run->recv + 32) == ints[2] && word(run->recv + hi) == ints[3];
+      if (!ok) fail("new Rectangle(x, y, width, height) was not finished in C", k);
+      passed++;
+    } else if (exit == BDJ_EXIT_CALL && word(rec + BDJ_THREAD_EXIT_B) == 2 && same) {
+      passed++;
+    } else {
+      fail("a Rectangle call it must leave was not left to TypeScript as it was", k);
+    }
+    /* put back what the run changed: the fields, the forgery */
+    for (uint32_t o = 16; o < 48; o += 4) set_word(r + o, 0);
+    for (uint32_t o = 16; o < 56; o += 4) set_word(sub + o, 0);
+    if (run->forge_at != 0) set_word(run->forge_at, forged_was);
+  }
+  if (bdj_c_call_count(BDJ_C_CALL_RECTANGLE_INIT, BDJ_C_DONE) - done_was != want_done ||
+      bdj_c_call_count(BDJ_C_CALL_RECTANGLE_INIT, BDJ_C_LEAVE) - left_was != nruns - want_done) {
+    fail("the Rectangle call's answers were not counted", 0);
+  }
+  if (passed == nruns) {
+    printf("native-check: new Rectangle(x, y, width, height) finished in C through its parameter table, for the class and a subclass; forged receivers, tables (none, another call's, short, of another class, no object, past the top) and field offsets left to TypeScript, the block untouched, no access at or past the top\n");
+  } else {
+    fail("not every run of the parameter table call passed", passed);
+  }
+  memcpy(block, header, sizeof header);
+  values_untable(values);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
+/*
  * A native's marker frame pushed by the loop and popped by bdj_native_done, over a caller laid out by hand: caller(a,
  * b) calls native n(a, b) (static, (II)I), its arguments in slots 2 and 3 above its locals, and returns what it
  * answers. The loop pushes the marker (the words threads-native.ts pushNativeMarker writes) and exits EXIT_CALL;
@@ -2853,6 +3042,7 @@ int main(void) {
   check_c_calls(first);
   check_native_marker(first);
   check_more_c_calls(first);
+  check_param_c_calls(first);
   check_free_spans(first);
   check_collect(first);
   check_kernels(first);
