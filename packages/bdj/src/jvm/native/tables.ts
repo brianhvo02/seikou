@@ -125,6 +125,38 @@ import {
   C_PARAMS_DRAW_SPAN_RECT_WIDTH,
   C_PARAMS_DRAW_SPAN_RECT_HEIGHT,
   C_PARAMS_DRAW_SPAN_WORDS,
+  C_CALL_DRAW_IMAGE,
+  C_PARAMS_DRAW_IMAGE_GRAPHICS,
+  C_PARAMS_DRAW_IMAGE_WIDTH,
+  C_PARAMS_DRAW_IMAGE_BACK_BUFFER,
+  C_PARAMS_DRAW_IMAGE_DIRTY,
+  C_PARAMS_DRAW_IMAGE_COMPOSITE,
+  C_PARAMS_DRAW_IMAGE_XOR_COLOR,
+  C_PARAMS_DRAW_IMAGE_ACTUAL_CLIP,
+  C_PARAMS_DRAW_IMAGE_ORIGIN_X,
+  C_PARAMS_DRAW_IMAGE_ORIGIN_Y,
+  C_PARAMS_DRAW_IMAGE_AREA,
+  C_PARAMS_DRAW_IMAGE_AREA_X0,
+  C_PARAMS_DRAW_IMAGE_AREA_Y0,
+  C_PARAMS_DRAW_IMAGE_AREA_X1,
+  C_PARAMS_DRAW_IMAGE_AREA_Y1,
+  C_PARAMS_DRAW_IMAGE_ALPHA_COMPOSITE,
+  C_PARAMS_DRAW_IMAGE_RULE,
+  C_PARAMS_DRAW_IMAGE_EXTRA_ALPHA,
+  C_PARAMS_DRAW_IMAGE_COLOR,
+  C_PARAMS_DRAW_IMAGE_COLOR_VALUE,
+  C_PARAMS_DRAW_IMAGE_RECTANGLE,
+  C_PARAMS_DRAW_IMAGE_RECT_X,
+  C_PARAMS_DRAW_IMAGE_RECT_Y,
+  C_PARAMS_DRAW_IMAGE_RECT_WIDTH,
+  C_PARAMS_DRAW_IMAGE_RECT_HEIGHT,
+  C_PARAMS_DRAW_IMAGE_IMAGE,
+  C_PARAMS_DRAW_IMAGE_IMAGE_WIDTH,
+  C_PARAMS_DRAW_IMAGE_IMAGE_HEIGHT,
+  C_PARAMS_DRAW_IMAGE_IMAGE_BACK_BUFFER,
+  C_PARAMS_DRAW_IMAGE_CONSUMER,
+  C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS,
+  C_PARAMS_DRAW_IMAGE_WORDS,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -773,6 +805,48 @@ const drawSpanParams = (f: ParamFinder): readonly number[] | undefined =>
     [C_PARAMS_DRAW_SPAN_RECT_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
   ]));
 
+const IMAGE = 'java/awt/BDImage';
+const IMAGE_CONSUMER = 'java/awt/BDImageConsumer';
+
+/**
+ * C_CALL_DRAW_IMAGE's parameters: drawSpanN's (the graphics object's fields with its originX and originY, its dirty
+ * Area's, AlphaComposite's, XOR Color's and clip Rectangle's, and their class ids), then BDImage's width, height and
+ * backBuffer, BDImageConsumer's status, and those two classes' ids.
+ */
+const drawImageParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_DRAW_IMAGE_WORDS, new Map([
+    [C_PARAMS_DRAW_IMAGE_GRAPHICS, f.classId(GRAPHICS)],
+    [C_PARAMS_DRAW_IMAGE_WIDTH, f.field(GRAPHICS, 'width', 'I')],
+    [C_PARAMS_DRAW_IMAGE_BACK_BUFFER, f.field(GRAPHICS, 'backBuffer', '[I')],
+    [C_PARAMS_DRAW_IMAGE_DIRTY, f.field(GRAPHICS, 'dirty', `L${AREA};`)],
+    [C_PARAMS_DRAW_IMAGE_COMPOSITE, f.field(GRAPHICS, 'composite', `L${ALPHA_COMPOSITE};`)],
+    [C_PARAMS_DRAW_IMAGE_XOR_COLOR, f.field(GRAPHICS, 'xorColor', `L${COLOR};`)],
+    [C_PARAMS_DRAW_IMAGE_ACTUAL_CLIP, f.field(GRAPHICS, 'actualClip', `L${RECTANGLE};`)],
+    [C_PARAMS_DRAW_IMAGE_ORIGIN_X, f.field(GRAPHICS, 'originX', 'I')],
+    [C_PARAMS_DRAW_IMAGE_ORIGIN_Y, f.field(GRAPHICS, 'originY', 'I')],
+    [C_PARAMS_DRAW_IMAGE_AREA, f.classId(AREA)],
+    [C_PARAMS_DRAW_IMAGE_AREA_X0, f.field(AREA, 'x0', 'I')],
+    [C_PARAMS_DRAW_IMAGE_AREA_Y0, f.field(AREA, 'y0', 'I')],
+    [C_PARAMS_DRAW_IMAGE_AREA_X1, f.field(AREA, 'x1', 'I')],
+    [C_PARAMS_DRAW_IMAGE_AREA_Y1, f.field(AREA, 'y1', 'I')],
+    [C_PARAMS_DRAW_IMAGE_ALPHA_COMPOSITE, f.classId(ALPHA_COMPOSITE)],
+    [C_PARAMS_DRAW_IMAGE_RULE, f.field(ALPHA_COMPOSITE, 'rule', 'I')],
+    [C_PARAMS_DRAW_IMAGE_EXTRA_ALPHA, f.field(ALPHA_COMPOSITE, 'extraAlpha', 'F')],
+    [C_PARAMS_DRAW_IMAGE_COLOR, f.classId(COLOR)],
+    [C_PARAMS_DRAW_IMAGE_COLOR_VALUE, f.field(COLOR, 'value', 'I')],
+    [C_PARAMS_DRAW_IMAGE_RECTANGLE, f.classId(RECTANGLE)],
+    [C_PARAMS_DRAW_IMAGE_RECT_X, f.field(RECTANGLE, 'x', 'I')],
+    [C_PARAMS_DRAW_IMAGE_RECT_Y, f.field(RECTANGLE, 'y', 'I')],
+    [C_PARAMS_DRAW_IMAGE_RECT_WIDTH, f.field(RECTANGLE, 'width', 'I')],
+    [C_PARAMS_DRAW_IMAGE_RECT_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
+    [C_PARAMS_DRAW_IMAGE_IMAGE, f.classId(IMAGE)],
+    [C_PARAMS_DRAW_IMAGE_IMAGE_WIDTH, f.field(IMAGE, 'width', 'I')],
+    [C_PARAMS_DRAW_IMAGE_IMAGE_HEIGHT, f.field(IMAGE, 'height', 'I')],
+    [C_PARAMS_DRAW_IMAGE_IMAGE_BACK_BUFFER, f.field(IMAGE, 'backBuffer', '[I')],
+    [C_PARAMS_DRAW_IMAGE_CONSUMER, f.classId(IMAGE_CONSUMER)],
+    [C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS, f.field(IMAGE_CONSUMER, 'status', 'I')],
+  ]));
+
 /** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
 const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/lang/Math.min(II)I', { n: C_CALL_MATH_MIN_INT, native: false }],
@@ -803,6 +877,7 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['sun/awt/image/PNGImageDecoder.update_crc(I[BII)I', { n: C_CALL_PNG_UPDATE_CRC, native: false }],
   ['java/awt/Rectangle.<init>(IIII)V', { n: C_CALL_RECTANGLE_INIT, native: false, params: rectangleParams }],
   ['java/awt/BDGraphicsBase.drawSpanN(IIII)V', { n: C_CALL_DRAW_SPAN, native: false, params: drawSpanParams }],
+  ['java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z', { n: C_CALL_DRAW_IMAGE, native: false, params: drawImageParams }],
 ]);
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */

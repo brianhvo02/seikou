@@ -28,7 +28,7 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { cCallCounts } from '@seikou/bdj/jvm/native/kernels';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
@@ -4096,6 +4096,334 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
           if (!blocked) throw e;
         }
         if (jvm === nJvm) expect(cCallCounts().get('draw_span')!.done - was.done).toBe(0);
+        states.push({ blocked, state: stateOf(jvm, o), owner: monitorOf(o.area!)?.owner === other });
+        // the monitor stays the other thread's: the objects are let go with it
+        k.release();
+      }
+      expect(states[1]).toEqual(states[0]);
+    }));
+  });
+
+  describe('drawImageN(image, dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY, bg, observer)', () => {
+    beforeAll(bootLibraryPair, 120_000);
+
+    const GB = 'java/awt/BDGraphicsBase';
+    const KEY = 'drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z';
+    const DIRTY_F: Const = ['field', GB, 'dirty', 'Ljava/awt/Area;'];
+    const DESC = `(L${GB};Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z`;
+    /** The image of one case: its class (BDImage, BDImageConsumer or a subclass), size, pixels and status. */
+    interface Img {
+      readonly cls: string;
+      readonly width: number;
+      readonly height: number;
+      /** The pixels; null for none, 'buf' for the graphics object's own back buffer. */
+      readonly pixels: readonly number[] | null | 'buf';
+      readonly status?: number;
+    }
+    /** A graphics object's state and its image for one case, built afresh in each Jvm. */
+    interface Spec {
+      readonly cls: string;
+      readonly width: number;
+      readonly buf: readonly number[] | null;
+      readonly origin: readonly [number, number];
+      readonly clip: readonly [number, number, number, number] | null;
+      readonly area: readonly [number, number, number, number] | null;
+      readonly composite: readonly [rule: number, alpha: number] | null;
+      readonly xor: number | null;
+      readonly img: Img | null;
+      readonly bg?: number;
+    }
+    let pair: Pair;
+    /** A subclass of BDImage: the twin takes only BDImage and BDImageConsumer themselves. */
+    let subImage: string;
+    const IMAGE = 'java/awt/BDImage', CONSUMER = 'java/awt/BDImageConsumer';
+
+    /** The callers, of a class with the class library's magic access, and the image subclass. */
+    function setUp(): void {
+      if (pair !== undefined) return;
+      for (const name of ['java/awt/BDGraphics', 'java/awt/Area', 'java/awt/AlphaComposite', 'java/awt/Color', IMAGE, CONSUMER, GB]) {
+        expect(tsJvm.loader.loadBoot(name), name).not.toBeNull();
+        expect(nJvm.loader.loadBoot(name), name).not.toBeNull();
+      }
+      subImage = modeName('CImageSub');
+      defineBoth([], subImage, [], IMAGE);
+      // drawImageN is protected: the caller has the class library's magic access
+      const call: Code = [ALOAD, 0, ALOAD, 1, ...[2, 3, 4, 5, 6, 7, 8, 9, 10, 11].flatMap((i) => [ILOAD, i]), ALOAD, 12, ALOAD, 13, INVOKEVIRTUAL, { c: m(GB, 'drawImageN', KEY.slice('drawImageN'.length)) }];
+      pair = defineBoth([
+        { name: 'd', desc: DESC, maxLocals: 14, maxStack: 14, code: [...call, IRETURN] },
+        // the same call with the dirty area's monitor taken by the caller around it
+        { name: 'held', desc: DESC, maxLocals: 14, maxStack: 15, code: [
+          ALOAD, 0, GETFIELD, { c: DIRTY_F }, MONITORENTER, ...call, ALOAD, 0, GETFIELD, { c: DIRTY_F }, MONITOREXIT, IRETURN,
+        ] },
+      ], modeName('CImage'), [], 'sun/reflect/MagicAccessorImpl');
+    }
+
+    /** The objects of `s` in `jvm`, kept by `keep`: the graphics object, the image, the back buffer and the dirty area. */
+    function build(jvm: Jvm, keep: <T>(v: T) => T, s: Spec): { g: number; img: number | null; bg: number | null; buf: number | null; src: number | null; area: number | null } {
+      const obj = (cls: string, fields: readonly [string, string, JValue][]): number => {
+        const o = keep(jvm.heap.newObject(jvm.loader.loadBoot(cls)!));
+        for (const [name, desc, v] of fields) jvm.setField(o, name, desc, v);
+        return o;
+      };
+      const intArray = (xs: readonly number[]): number => {
+        const a = keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), xs.length));
+        ints(a).set(xs);
+        return a;
+      };
+      const buf = s.buf === null ? null : intArray(s.buf);
+      const clip = s.clip === null ? null : obj('java/awt/Rectangle', [['x', 'I', s.clip[0]], ['y', 'I', s.clip[1]], ['width', 'I', s.clip[2]], ['height', 'I', s.clip[3]]]);
+      const area = s.area === null ? null : obj('java/awt/Area', [['x0', 'I', s.area[0]], ['y0', 'I', s.area[1]], ['x1', 'I', s.area[2]], ['y1', 'I', s.area[3]]]);
+      const comp = s.composite === null ? null : obj('java/awt/AlphaComposite', [['rule', 'I', s.composite[0]], ['extraAlpha', 'F', s.composite[1]]]);
+      const xor = s.xor === null ? null : obj('java/awt/Color', [['value', 'I', s.xor]]);
+      const g = obj(s.cls, [
+        ['width', 'I', s.width], ['backBuffer', '[I', buf], ['actualClip', 'Ljava/awt/Rectangle;', clip], ['dirty', 'Ljava/awt/Area;', area],
+        ['composite', 'Ljava/awt/AlphaComposite;', comp], ['xorColor', 'Ljava/awt/Color;', xor], ['originX', 'I', s.origin[0]], ['originY', 'I', s.origin[1]],
+      ]);
+      let img: number | null = null, src: number | null = null;
+      if (s.img !== null) {
+        const i = s.img;
+        src = i.pixels === null ? null : i.pixels === 'buf' ? buf : intArray(i.pixels);
+        img = obj(i.cls, [['width', 'I', i.width], ['height', 'I', i.height], ['backBuffer', '[I', src], ...(i.status === undefined || i.cls !== CONSUMER ? [] : [['status', 'I', i.status] as [string, string, JValue]])]);
+      }
+      const bg = s.bg === undefined ? null : obj('java/awt/Color', [['value', 'I', s.bg]]);
+      return { g, img, bg, buf, src, area };
+    }
+
+    /** The back buffer's pixels, the image's and the dirty area's four ints. */
+    function stateOf(jvm: Jvm, o: { buf: number | null; src: number | null; area: number | null }): unknown {
+      return {
+        buf: o.buf === null ? null : [...ints(o.buf)],
+        src: o.src === null ? null : [...ints(o.src)],
+        area: o.area === null ? null : ['x0', 'y0', 'x1', 'y1'].map((f) => jvm.getField(o.area!, f, 'I')),
+      };
+    }
+
+    const argsOf = (o: { g: number; img: number | null; bg: number | null }, a: readonly number[]): JValue[] => [o.g, o.img, ...a, o.bg, null];
+
+    /** Runs `name` on `s` and `a` (dx to flipY) in both modes (natively in slices of `slice` too): outcomes and states. */
+    function both(name: string, s: Spec, a: readonly number[], slice?: number): { ts: unknown; c: unknown } {
+      const tk = keepAlive(tsJvm), nk = keepAlive(nJvm);
+      try {
+        const x = build(tsJvm, tk.keep, s);
+        const tx = runTs(pair.ts.methods.get(name + DESC)!, argsOf(x, a));
+        const y = build(nJvm, nk.keep, s);
+        const ny = runNative(pair.nat.methods.get(name + DESC)!, argsOf(y, a), 1e9, slice);
+        const strip = (o: Outcome): Outcome => (o.kind === 'value' ? { kind: 'value', value: o.value } : o);
+        return { ts: { out: strip(tx), state: stateOf(tsJvm, x) }, c: { out: strip(ny), state: stateOf(nJvm, y) } };
+      } finally {
+        tk.release();
+        nk.release();
+      }
+    }
+
+    /** The C call's answers in a native run of `name` on a fresh `s`: done and left, and whether the run made an EXIT_CALL. */
+    function callsIn(name: string, s: Spec, a: readonly number[]): { done: number; left: number; exit: boolean } {
+      const nk = keepAlive(nJvm);
+      try {
+        const y = build(nJvm, nk.keep, s);
+        const was = cCallCounts().get('draw_image')!;
+        const exit = exitsOf(pair.nat.methods.get(name + DESC)!, argsOf(y, a)).includes(EXIT_CALL);
+        const now = cCallCounts().get('draw_image')!;
+        return { done: now.done - was.done, left: now.left - was.left, exit };
+      } finally {
+        nk.release();
+      }
+    }
+
+    const W = 9, H = 6;
+    const pixel = (r: () => number): number => {
+      const a = [0, 255, r() % 256][r() % 3]!;
+      return ((a << 24) | (r() & 0xffffff)) | 0;
+    };
+    const seq = (n: number, k: number): number[] => Array.from({ length: n }, (_, i) => ((i * 0x01030507 + k) ^ 0x80402010) | 0);
+    const IW = 4, IH = 3;
+    const image: Img = { cls: CONSUMER, width: IW, height: IH, pixels: seq(IW * IH, 0x55).map((v, i) => (i % 3 === 0 ? v | 0xff000000 : v)), status: 32 | 2 };
+    const base: Spec = {
+      cls: 'java/awt/BDGraphics', width: W, buf: seq(W * H, 7), origin: [0, 0], clip: [0, 0, W, H], area: [INT_MAX, INT_MAX, -1, -1],
+      composite: [3, 1], xor: null, img: image,
+    };
+    /** dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY: the image drawn whole at (x, y). */
+    const at = (x: number, y: number, flipX = 0, flipY = 0): number[] => [x, y, -1, -1, 0, 0, -1, -1, flipX, flipY];
+
+    it('the class library\'s drawImageN gets the call number once its classes are linked', () => withVerify('library', () => {
+      setUp();
+      const nm = nJvm.loader.loadBoot(GB)!.methods.get(KEY)!;
+      expect(U32[(methodRecordAt(nm.id) + METHOD_C_CALL) >>> 2]).toBe(C_CALL_DRAW_IMAGE);
+    }));
+
+    it('pixels, dirty area, image and results equal in both modes over seeded images, places, sizes, clips, flips and composites', () => withVerify('library', () => {
+      setUp();
+      const before = cCallCounts().get('draw_image')!;
+      const wrong: string[] = [];
+      let thrown = 0, drawn = 0;
+      for (let i = 0; i < 300; i++) {
+        const r = rng(0x1a6e + i);
+        const pick = <T,>(xs: readonly T[]): T => xs[r() % xs.length]!;
+        const near = (lo: number, hi: number): number => lo + (r() % (hi - lo + 1));
+        const width = 3 + (r() % 8), height = 2 + (r() % 5);
+        const iw = 1 + (r() % 5), ih = 1 + (r() % 4);
+        const img: Img | null = r() % 40 === 0 ? null : {
+          cls: pick([IMAGE, CONSUMER, CONSUMER, CONSUMER, r() % 4 === 0 ? subImage : CONSUMER]),
+          width: iw, height: ih,
+          pixels: r() % 25 === 0 ? null : r() % 20 === 0 ? 'buf' : Array.from({ length: iw * ih - (r() % 10 === 0 ? 1 + (r() % 3) : 0) }, () => pixel(r)),
+          status: pick([32, 32 | 3, 32, 0, 2]),
+        };
+        const s: Spec = {
+          cls: r() % 4 === 0 ? GB : 'java/awt/BDGraphics',
+          width,
+          buf: r() % 30 === 0 ? null : Array.from({ length: width * height - (r() % 10 === 0 ? 1 + (r() % 4) : 0) }, () => pixel(r)),
+          origin: r() % 4 === 0 ? [near(-3, 3), near(-2, 2)] : [0, 0],
+          clip: r() % 40 === 0 ? null : r() % 2 === 0 ? [0, 0, width, height] : [near(-3, width), near(-2, height), near(-2, width + 4), near(-1, height + 3)],
+          area: r() % 2 === 0 ? [INT_MAX, INT_MAX, -1, -1] : [near(0, 10), near(0, 3), near(0, 30), near(0, 8)],
+          composite: r() % 30 === 0 ? null : [pick([2, 3, 3, 3, 2, 1, near(0, 12)]), pick([1, 0.5, Math.fround((r() % 1000) / 999), 0])],
+          xor: r() % 8 === 0 ? (r() | 0) : null,
+          img,
+          ...(r() % 12 === 0 ? { bg: pixel(r) } : {}),
+        };
+        const size = (own: number): number => pick([-1, -1, -1, own, own, 0, near(1, own + 2)]);
+        const dw = size(iw), dh = size(ih);
+        const scaled = r() % 6 === 0;
+        const a = [
+          // mostly inside the back buffer
+          r() % 10 < 7 ? near(0, Math.max(0, width - iw)) : near(-iw - 1, width + 1), r() % 10 < 7 ? near(0, Math.max(0, height - ih)) : near(-ih - 1, height + 1), dw, dh,
+          r() % 5 === 0 ? near(-2, 2) : 0, r() % 5 === 0 ? near(-2, 2) : 0, scaled ? size(iw) : dw, scaled ? size(ih) : dh,
+          r() % 2, r() % 2,
+        ];
+        const out = both('d', s, a, i % 10 === 0 ? 1 + (i % 7) : undefined);
+        if (JSON.stringify(out.ts) !== JSON.stringify(out.c)) wrong.push(`case ${i} (${a.join(', ')}): TypeScript ${JSON.stringify(out.ts)}, C ${JSON.stringify(out.c)}`);
+        if ((out.ts as { out: Outcome }).out.kind === 'throw') thrown++;
+        const after = (out.ts as { state: { buf: number[] | null } }).state.buf;
+        if (after !== null && s.buf !== null && after.some((v, k) => v !== s.buf![k])) drawn++;
+      }
+      expect(wrong.slice(0, 4), `${wrong.length} differ`).toEqual([]);
+      // drawing and exceptions both occur
+      expect(drawn).toBeGreaterThan(30);
+      expect(thrown).toBeGreaterThan(3);
+      // most calls finished in C (zero sizes and images clipped to nothing included), some left
+      const after = cCallCounts().get('draw_image')!;
+      expect(after.done - before.done).toBeGreaterThan(120);
+      expect(after.left - before.left).toBeGreaterThan(30);
+    }));
+
+    it('edges: images partly outside the clip and the buffer, source rectangles partly outside the image, flips, INT_MIN and INT_MAX, each rule', () => withVerify('library', () => {
+      setUp();
+      const cases: [Spec, number[]][] = [];
+      const coords = [INT_MIN, INT_MIN + 1, -IW, -1, 0, 1, W - 1, W, INT_MAX - IW, INT_MAX - 1, INT_MAX];
+      for (const x of coords) for (const flip of [0, 1]) cases.push([base, at(x, 1, flip, 0)], [base, at(2, x, 0, flip)]);
+      for (const origin of [[INT_MAX, 0], [0, INT_MAX], [INT_MIN, INT_MIN], [-2, -1], [3, 2]] as const) cases.push([{ ...base, origin }, at(1, 1, 1, 1)]);
+      const clips: [number, number, number, number][] = [
+        [2, 1, 3, 2], [INT_MAX, 0, INT_MAX, H], [INT_MIN, INT_MIN, INT_MAX, INT_MAX], [-5, -5, INT_MAX, INT_MAX], [0, 0, -1, H], [0, 0, W, 0], [0, 0, 0, 0], [3, 0, INT_MIN, H], [W - 2, H - 1, 5, 5],
+      ];
+      for (const clip of clips) for (const [x, y] of [[0, 0], [-2, -1], [W - 3, H - 2], [INT_MAX - 1, 0]]) for (const fy of [0, 1]) cases.push([{ ...base, clip }, at(x!, y!, fy, fy)]);
+      // the source rectangle partly outside the image's pixels; sizes given, negative and zero
+      for (const [sx, sy] of [[-1, 0], [0, -1], [1, 0], [0, 1], [IW, 0], [0, IH], [INT_MAX, 0], [0, INT_MIN]]) cases.push([base, [1, 1, -1, -1, sx!, sy!, -1, -1, 0, 0]]);
+      for (const [dw, dh, sw, sh] of [[IW, IH, IW, IH], [IW, IH, -1, -1], [2, 2, 2, 2], [IW, IH, IW + 1, IH], [0, 1, 1, 1], [1, 1, 0, 1], [-1, 0, -1, -1], [-2, -2, -2, -2], [INT_MAX, 1, INT_MAX, 1]]) {
+        cases.push([base, [1, 1, dw!, dh!, 0, 0, sw!, sh!, 0, 0]]);
+      }
+      for (const rule of [0, 1, 2, 3, 4, 9]) for (const alpha of [0, 0.25, 1]) cases.push([{ ...base, composite: [rule, alpha] }, at(1, 2, 1, 0)]);
+      for (const xor of [0, -1, 0x00ff00ff]) cases.push([{ ...base, xor }, at(0, 3, 0, 1)]);
+      // the images: BDImage, still loading, no pixels, too few, an image's own sizes odd, the graphics object's own buffer
+      cases.push(
+        [{ ...base, img: { ...image, cls: IMAGE } }, at(2, 2)],
+        [{ ...base, img: { ...image, status: 2 } }, at(2, 2)],
+        [{ ...base, img: { ...image, pixels: null } }, at(2, 2)],
+        [{ ...base, img: { ...image, pixels: image.pixels !== null && image.pixels !== 'buf' ? image.pixels.slice(0, IW * IH - 1) : null } }, at(2, 2)],
+        [{ ...base, img: { ...image, width: 0 } }, at(2, 2)],
+        [{ ...base, img: { ...image, width: -2 } }, at(2, 2)],
+        [{ ...base, img: { ...image, width: W, height: 2, pixels: 'buf' } }, at(0, 2)],
+        [{ ...base, img: { ...image, width: W, height: 2, pixels: 'buf' } }, at(0, 1, 0, 1)],
+        [{ ...base, img: { ...image, cls: subImage } }, at(2, 2)],
+        [{ ...base, img: null }, at(2, 2)],
+        [{ ...base, bg: 0x10203040 }, at(2, 2)],
+        [{ ...base, buf: null }, at(2, 2)],
+        [{ ...base, buf: base.buf!.slice(0, W * H - 3) }, at(W - IW, H - IH)],
+        [{ ...base, area: null }, at(2, 2)],
+        [{ ...base, composite: null }, at(2, 2)],
+        [{ ...base, clip: null }, at(2, 2)],
+        [{ ...base, width: INT_MAX }, at(1, 1)],
+        [{ ...base, width: 2 }, at(1, 1)],
+        [{ ...base, width: -W }, at(1, 1)],
+      );
+      const wrong: string[] = [];
+      cases.forEach(([s, a], i) => {
+        const out = both('d', s, a, i % 9 === 0 ? 2 : undefined);
+        if (JSON.stringify(out.ts) !== JSON.stringify(out.c)) wrong.push(`case ${i} (${a.join(', ')}): TypeScript ${JSON.stringify(out.ts)}, C ${JSON.stringify(out.c)}`);
+      });
+      expect(wrong.slice(0, 4), `${wrong.length} of ${cases.length} differ`).toEqual([]);
+    }));
+
+    it('finishes the plain cases in C with no exit, and leaves to TypeScript what its twin declines or draws row by row', () => withVerify('library', () => {
+      setUp();
+      // each warmed (resolved, quickened) first
+      both('d', base, at(0, 0));
+      both('held', base, at(0, 0));
+      const done: [string, Spec, number[]][] = [
+        ['unscaled, SRC_OVER', base, at(1, 1)],
+        ['a BDImage', { ...base, img: { ...image, cls: IMAGE } }, at(1, 1)],
+        ['its own size given', base, [2, 1, IW, IH, 0, 0, IW, IH, 0, 0]],
+        ['flipped both ways', base, at(1, 2, 1, 1)],
+        ['SRC', { ...base, composite: [2, 0.5] }, at(0, 0, 0, 1)],
+        ['XOR', { ...base, xor: 0x00ffff00 }, at(3, 1, 1, 0)],
+        ['partly outside the clip', { ...base, clip: [2, 1, 3, 2] }, at(0, 0, 1, 1)],
+        ['partly outside the buffer', base, at(W - 2, H - 1)],
+        ['wholly outside the clip', base, at(W + 1, 0)],
+        ['wholly outside, no back buffer or dirty area', { ...base, buf: null, area: null }, at(-IW - 3, 0)],
+        ['a zero width', base, [1, 1, 0, -1, 0, 0, -1, -1, 0, 0]],
+        ['a zero size with a background', { ...base, bg: 5 }, [1, 1, -1, -1, 0, 0, -1, 0, 0, 0]],
+        ['the abstract graphics class itself', { ...base, cls: GB }, at(1, 1)],
+        ['at an origin', { ...base, origin: [2, 1] }, at(1, 1)],
+      ];
+      for (const [label, s, a] of done) expect(callsIn('d', s, a), label).toEqual({ done: 1, left: 0, exit: false });
+      // the caller holding the dirty area's monitor itself: free for it
+      expect(callsIn('held', base, at(1, 1)), 'held by the caller').toEqual({ done: 1, left: 0, exit: false });
+      const left: [string, Spec, number[]][] = [
+        ['scaled', base, [1, 1, IW * 2, IH, 0, 0, -1, -1, 0, 0]],
+        ['a background colour', { ...base, bg: 0x10203040 }, at(1, 1)],
+        ['an image still loading', { ...base, img: { ...image, status: 2 } }, at(1, 1)],
+        ['an image whose pixels are null', { ...base, img: { ...image, pixels: null } }, at(1, 1)],
+        ['an image of another class', { ...base, img: { ...image, cls: subImage } }, at(1, 1)],
+        ['no image', { ...base, img: null }, at(1, 1)],
+        ['a source rectangle partly outside the image', base, [1, 1, -1, -1, 1, 0, -1, -1, 0, 0]],
+        ['CLEAR', { ...base, composite: [1, 1] }, at(1, 1)],
+        ['another rule', { ...base, composite: [9, 1] }, at(1, 1)],
+        ['R starting at a negative column', { ...base, clip: [-3, 0, W + 3, H] }, at(-1, 1)],
+        ['a short back buffer', { ...base, buf: base.buf!.slice(0, W * H - 3) }, at(W - IW, H - IH)],
+        ['no back buffer', { ...base, buf: null }, at(1, 1)],
+        ['no composite', { ...base, composite: null }, at(1, 1)],
+        ['no clip', { ...base, clip: null }, at(1, 1)],
+      ];
+      for (const [label, s, a] of left) expect(callsIn('d', s, a), label).toMatchObject({ done: 0, left: 1, exit: true });
+    }));
+
+    it('a dirty area whose monitor another thread holds: left to TypeScript, the pixels and the area the same in both modes', () => withVerify('library', () => {
+      setUp();
+      const a = at(1, 2, 1, 0);
+      const states: unknown[] = [];
+      for (const [jvm, run] of [
+        [tsJvm, (args: JValue[]) => runTs(pair.ts.methods.get('d' + DESC)!, args)],
+        [nJvm, (args: JValue[]) => {
+          const exits: number[] = [];
+          try {
+            // a thread of its own: this one is left waiting for the monitor
+            executeMethodNative(nJvm, native, pair.nat.methods.get('d' + DESC)!, args, { observe: (e) => exits.push(e) });
+          } finally {
+            expect(exits).toContain(EXIT_CALL);
+          }
+        }],
+      ] as const) {
+        const k = keepAlive(jvm);
+        const o = build(jvm, k.keep, base);
+        const other = new JThread(nextId++, null);
+        expect(jvm.threads.monitorEnter(other, o.area!)).toBe(true);
+        const was = cCallCounts().get('draw_image')!;
+        let blocked = false;
+        try {
+          run(argsOf(o, a));
+        } catch (e) {
+          blocked = /wait|blocked/.test((e as Error).message);
+          if (!blocked) throw e;
+        }
+        if (jvm === nJvm) expect(cCallCounts().get('draw_image')!.done - was.done).toBe(0);
         states.push({ blocked, state: stateOf(jvm, o), owner: monitorOf(o.area!)?.owner === other });
         // the monitor stays the other thread's: the objects are let go with it
         k.release();

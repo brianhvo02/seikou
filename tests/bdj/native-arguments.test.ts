@@ -32,7 +32,7 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  C_CALL_DRAW_SPAN, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
   THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
@@ -590,6 +590,139 @@ describe('drawSpanN(x, y, length, colour), finished in C through its parameter t
         expect(await run(CALLS, 'span', '(IIIII)V', [g, 0, 0, 2, 7]), label).toBe('returned undefined');
         expect([counts().done - before.done, counts().left - before.left], label).toEqual([0, 1]);
         expect(pixels(buf).slice(0, 3), label).toEqual([7, 7, 0]);
+      } finally {
+        undo();
+      }
+    }
+  });
+});
+
+describe('drawImageN(image, …), finished in C through its parameter table, in the loop', () => {
+  const GB = 'java/awt/BDGraphicsBase';
+  const CALLS = 'z/ImageCalls';
+  const KEY = 'drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z';
+  const DESC = '(IIIIIIIIIIIIII)Z';
+  const W = 6, H = 3, IW = 2, IH = 2;
+  let draw: JMethod;
+
+  beforeAll(() => {
+    for (const name of ['java/awt/BDGraphics', 'java/awt/Area', 'java/awt/AlphaComposite', 'java/awt/Color', 'java/awt/Rectangle', 'java/awt/BDImage', 'java/awt/BDImageConsumer']) jvm.loader.loadBoot(name);
+    draw = jvm.loader.loadBoot(GB)!.methods.get(KEY)!;
+    // every reference taken as an int (the code check knows no types); drawImageN is protected, so the caller has the
+    // class library's magic access
+    jvm.loader.defineLibraryClass(CALLS, assembleClass(CALLS, [{
+      name: 'image', desc: DESC, maxLocals: 14, maxStack: 14,
+      code: [...Array.from({ length: 14 }, (_, i) => [0x15, i]).flat(), 0xb6, { c: ['method', GB, 'drawImageN', KEY.slice('drawImageN'.length)] }, 0xac],
+    }], [], 'sun/reflect/MagicAccessorImpl'));
+  });
+
+  const counts = (): { done: number; left: number } => cCallCounts().get('draw_image')!;
+  const rec = (): number => methodRecordAt(draw.id);
+  const obj = (cls: string, fields: readonly [string, string, JValue][]): number => {
+    const o = kept.keep(jvm.heap.newObject(jvm.loader.loadBoot(cls)!));
+    for (const [name, desc, v] of fields) jvm.setField(o, name, desc, v);
+    return o;
+  };
+  const intArray = (n: number): JArray => kept.keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), n) as JArray);
+  const pixels = (a: JArray): number[] => [...new Int32Array(U32.buffer, a + OBJECT_HEADER_BYTES, U32[(a + OBJECT_LENGTH) >>> 2]!)];
+  /** A graphics object over a W × H back buffer of 0s, SRC with extra alpha 1, clipped to W × H. */
+  function graphics(): { g: number; buf: JArray } {
+    const buf = intArray(W * H);
+    const g = obj('java/awt/BDGraphics', [
+      ['width', 'I', W], ['backBuffer', '[I', buf],
+      ['actualClip', 'Ljava/awt/Rectangle;', obj('java/awt/Rectangle', [['width', 'I', W], ['height', 'I', H]])],
+      ['dirty', 'Ljava/awt/Area;', obj('java/awt/Area', [['x0', 'I', 0x7fffffff], ['y0', 'I', 0x7fffffff], ['x1', 'I', -1], ['y1', 'I', -1]])],
+      ['composite', 'Ljava/awt/AlphaComposite;', obj('java/awt/AlphaComposite', [['rule', 'I', 2], ['extraAlpha', 'F', 1]])],
+    ]);
+    return { g, buf };
+  }
+  /** A complete BDImageConsumer of IW × IH pixels 1, 2, 3, …, over a pixel array of `n` ints. */
+  function image(n = IW * IH): { img: number; src: JArray } {
+    const src = intArray(n);
+    for (let i = 0; i < n; i++) new Int32Array(U32.buffer, src + OBJECT_HEADER_BYTES, n)[i] = i + 1;
+    return { img: obj('java/awt/BDImageConsumer', [['width', 'I', IW], ['height', 'I', IH], ['backBuffer', '[I', src], ['status', 'I', 32]]), src };
+  }
+  /** The call's arguments: the image drawn whole at (1, 1). */
+  const args = (g: number, img: number): number[] => [g, img, 1, 1, -1, -1, 0, 0, -1, -1, 0, 0, 0, 0];
+  /** The back buffer the call draws: the image's rows at (1, 1). */
+  const drawn = Array.from({ length: W * H }, (_, i) => (i === W + 1 ? 1 : i === W + 2 ? 2 : i === 2 * W + 1 ? 3 : i === 2 * W + 2 ? 4 : 0));
+
+  it('gives the class library\'s drawImageN its number and a table', () => {
+    expect(draw.intrinsic).toBeDefined();
+    expect(U32[(rec() + METHOD_C_CALL) >>> 2]).toBe(C_CALL_DRAW_IMAGE);
+    const table = U32[(rec() + METHOD_C_PARAMS) >>> 2]!;
+    expect(table).not.toBe(0);
+    expect(U32[table >>> 2]).toBe(C_CALL_DRAW_IMAGE);
+    expect(tablesFor(jvm)!.cParams.get(C_CALL_DRAW_IMAGE)).toBe(table);
+  });
+
+  it('finishes a live graphics object\'s image in C', async () => {
+    const { g, buf } = graphics();
+    const { img } = image();
+    const before = counts();
+    expect(await run(CALLS, 'image', DESC, args(g, img))).toBe('returned 1');
+    expect([counts().done - before.done, counts().left - before.left]).toEqual([1, 0]);
+    expect(pixels(buf)).toEqual(drawn);
+  });
+
+  it('leaves an image whose pixels are an int[] shorter than its width × height to TypeScript, C having written nothing', async () => {
+    const { g, buf } = graphics();
+    const { img } = image(IW * IH - 1);
+    const before = counts();
+    const out = await run(CALLS, 'image', DESC, args(g, img));
+    expect([counts().done - before.done, counts().left - before.left]).toEqual([0, 1]);
+    // TypeScript's row-by-row drawing: what it draws of the image's first row, and the rest as Java leaves it
+    expect(out).toMatch(/^(returned [01]|java\.lang\.\w+(Error|Exception))/);
+    expect(pixels(buf).slice(0, W + 1)).toEqual(new Array(W + 1).fill(0));
+  });
+
+  it('leaves a zero-filled byte[] image to TypeScript (and a byte[] receiver never reaches C), its elements untouched', async () => {
+    const { g } = graphics();
+    const { img } = image();
+    for (const [label, a] of [['receiver', (z: number) => args(z, img)], ['image', (z: number) => args(g, z)]] as const) {
+      const zeros = kept.keep(jvm.heap.newArray(B(), 256) as JArray);
+      const before = counts();
+      const out = await run(CALLS, 'image', DESC, a(zeros));
+      // a receiver the loop's virtual dispatch refuses never reaches the C call; an image does, and is left
+      expect([counts().done - before.done, counts().left - before.left], label).toEqual([0, label === 'image' ? 1 : 0]);
+      expect([...bytes(zeros)].every((b) => b === 0), label).toBe(true);
+      expect(out, label).toMatch(/^(returned [01]|java\.lang\.\w+(Error|Exception))/);
+    }
+  });
+
+  it('refuses a freed receiver or image, and one that is the middle of an object or past the top: VerifyError, the image left by C and the receiver never reaching it', async () => {
+    const { g } = graphics();
+    const { img } = image();
+    const freed = allocate(jvm.loader.arrayOf(jvm.loader.primitive('I')).classId, 3001, false);
+    jvm.collect();
+    expect(startBit(freed)).toBe(false);
+    for (const forged of [freed, ints + 16, top() + (1 << 20)]) {
+      for (const [label, a] of [['receiver', args(forged, img)], ['image', args(g, forged)]] as const) {
+        const before = counts();
+        expect(await run(CALLS, 'image', DESC, a), `${label} ${forged}`).toMatch(/^java\.lang\.VerifyError: /);
+        expect([counts().done - before.done, counts().left - before.left], `${label} ${forged}`).toEqual([0, label === 'image' ? 1 : 0]);
+      }
+    }
+  });
+
+  it('with no table, or a table of another call, leaves the call to TypeScript, which still draws', async () => {
+    const r = rec();
+    const table = U32[(r + METHOD_C_PARAMS) >>> 2]!;
+    // the record is the table's only root: while 'no table' is forged, a collection (the stress mode makes one at
+    // every slice) would free the table and the undo write a freed address back; held here, it stays the same table
+    kept.keep(table - TABLE_PAYLOAD);
+    for (const [label, forge, undo] of [
+      ['no table', () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = 0), () => void (U32[(r + METHOD_C_PARAMS) >>> 2] = table)],
+      ['another call\'s table', () => void (U32[table >>> 2] = C_CALL_DRAW_SPAN), () => void (U32[table >>> 2] = C_CALL_DRAW_IMAGE)],
+    ] as const) {
+      const { g, buf } = graphics();
+      const { img } = image();
+      forge();
+      try {
+        const before = counts();
+        expect(await run(CALLS, 'image', DESC, args(g, img)), label).toBe('returned 1');
+        expect([counts().done - before.done, counts().left - before.left], label).toEqual([0, 1]);
+        expect(pixels(buf), label).toEqual(drawn);
       } finally {
         undo();
       }

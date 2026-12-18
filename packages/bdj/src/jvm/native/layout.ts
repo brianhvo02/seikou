@@ -1254,10 +1254,37 @@ export const C_CALL_RECTANGLE_INIT = 23;
 export const C_CALL_DRAW_SPAN = 24;
 
 /**
+ * java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z (the
+ * intrinsic; this, img, dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY, bg, observer: 14 argument slots): its parameters
+ * C_PARAMS_DRAW_IMAGE_, every field offset and object tested as C_CALL_DRAW_SPAN tests them. The receiver a live object
+ * whose class is assignable to BDGraphicsBase. Finished with false (work 0) when sw, sh, dw or dh is 0. Otherwise only
+ * when: bg is null; img is exactly a java/awt/BDImage, or exactly a java/awt/BDImageConsumer whose status has ALLBITS
+ * (32) set; with a negative sw or dw taken as the image's width and a negative sh or dh as its height, dw equals sw, dh
+ * equals sh and both are above 0; the image's backBuffer is a live int[]; and the image's rectangle (dx + originX, dy +
+ * originY, dw, dh; the sums 32-bit, wrapping) has its right and bottom inside int range. The clip is exactly a
+ * java/awt/Rectangle, and R is its intersection with that rectangle, computed as C_CALL_DRAW_SPAN computes a span's.
+ * Finished with true and nothing drawn (work 0) when R is empty: every row's span lies inside the image's rectangle, so
+ * the row-by-row drawing draws nothing. Finished with true when R starts at no negative column or row and also: the
+ * back buffer a live int[]; the dirty area exactly a java/awt/Area whose monitor is free for the calling thread (as
+ * C_CALL_DRAW_SPAN); either an xorColor exactly a java/awt/Color, or no xorColor and a composite exactly a
+ * java/awt/AlphaComposite whose rule is SRC or SRC_OVER; the whole source rows sy and sy + dh - 1 (from sx, at the
+ * image's width as stride, dw long, in 64 bits) inside the image's pixels; R's first and last rows (at the graphics
+ * object's width) inside the back buffer; and bdj_blend draws R's rows in the order the row loop draws them (from R's
+ * last back with flipY, each mirrored with flipX), refusing nothing. Then the dirty area takes R as C_CALL_DRAW_SPAN's
+ * takes a span; the pixels drawn in work. Everything else is TypeScript's, its row-by-row path included: a background
+ * colour, a scaled image, an image still loading, an image of any other class (a BufferedImage, a DVBBufferedImage, a
+ * subclass of BDImage), a null or foreign pixel array, back buffer or dirty area, a clip, area, composite or colour of
+ * another class, the dirty area's monitor held by another thread or queued, a CLEAR or other rule, R starting at a
+ * negative column or row, a source row or a row of R outside its array, rows the kernel refuses as overlapping, a table
+ * missing or of another call.
+ */
+export const C_CALL_DRAW_IMAGE = 25;
+
+/**
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-export const C_CALL_COUNT = 25;
+export const C_CALL_COUNT = 26;
 
 /**
  * A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call.
@@ -1372,6 +1399,102 @@ export const C_PARAMS_DRAW_SPAN_RECT_HEIGHT = 22;
 
 /** C_CALL_DRAW_SPAN: the words of its parameter table, the call number included. */
 export const C_PARAMS_DRAW_SPAN_WORDS = 23;
+
+/** C_CALL_DRAW_IMAGE: the class id of java/awt/BDGraphicsBase, to which the receiver's class must be assignable. */
+export const C_PARAMS_DRAW_IMAGE_GRAPHICS = 1;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's int field width. */
+export const C_PARAMS_DRAW_IMAGE_WIDTH = 2;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's int[] field backBuffer. */
+export const C_PARAMS_DRAW_IMAGE_BACK_BUFFER = 3;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's java/awt/Area field dirty. */
+export const C_PARAMS_DRAW_IMAGE_DIRTY = 4;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's java/awt/AlphaComposite field composite. */
+export const C_PARAMS_DRAW_IMAGE_COMPOSITE = 5;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's java/awt/Color field xorColor. */
+export const C_PARAMS_DRAW_IMAGE_XOR_COLOR = 6;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's java/awt/Rectangle field actualClip. */
+export const C_PARAMS_DRAW_IMAGE_ACTUAL_CLIP = 7;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's int field originX. */
+export const C_PARAMS_DRAW_IMAGE_ORIGIN_X = 8;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's int field originY. */
+export const C_PARAMS_DRAW_IMAGE_ORIGIN_Y = 9;
+
+/** C_CALL_DRAW_IMAGE: the class id of java/awt/Area, the dirty area's class exactly. */
+export const C_PARAMS_DRAW_IMAGE_AREA = 10;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/Area's int field x0. */
+export const C_PARAMS_DRAW_IMAGE_AREA_X0 = 11;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/Area's int field y0. */
+export const C_PARAMS_DRAW_IMAGE_AREA_Y0 = 12;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/Area's int field x1. */
+export const C_PARAMS_DRAW_IMAGE_AREA_X1 = 13;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/Area's int field y1. */
+export const C_PARAMS_DRAW_IMAGE_AREA_Y1 = 14;
+
+/** C_CALL_DRAW_IMAGE: the class id of java/awt/AlphaComposite, the composite's class exactly. */
+export const C_PARAMS_DRAW_IMAGE_ALPHA_COMPOSITE = 15;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/AlphaComposite's int field rule. */
+export const C_PARAMS_DRAW_IMAGE_RULE = 16;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/AlphaComposite's float field extraAlpha. */
+export const C_PARAMS_DRAW_IMAGE_EXTRA_ALPHA = 17;
+
+/** C_CALL_DRAW_IMAGE: the class id of java/awt/Color, the xorColor's class exactly. */
+export const C_PARAMS_DRAW_IMAGE_COLOR = 18;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/Color's int field value. */
+export const C_PARAMS_DRAW_IMAGE_COLOR_VALUE = 19;
+
+/** C_CALL_DRAW_IMAGE: the class id of java/awt/Rectangle, the clip's class exactly. */
+export const C_PARAMS_DRAW_IMAGE_RECTANGLE = 20;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/Rectangle's int field x. */
+export const C_PARAMS_DRAW_IMAGE_RECT_X = 21;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/Rectangle's int field y. */
+export const C_PARAMS_DRAW_IMAGE_RECT_Y = 22;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/Rectangle's int field width. */
+export const C_PARAMS_DRAW_IMAGE_RECT_WIDTH = 23;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/Rectangle's int field height. */
+export const C_PARAMS_DRAW_IMAGE_RECT_HEIGHT = 24;
+
+/** C_CALL_DRAW_IMAGE: the class id of java/awt/BDImage, one of the image's two classes exactly. */
+export const C_PARAMS_DRAW_IMAGE_IMAGE = 25;
+
+/**
+ * C_CALL_DRAW_IMAGE: the byte offset of java/awt/BDImage's int field width (a BDImageConsumer's too: it extends
+ * BDImage).
+ */
+export const C_PARAMS_DRAW_IMAGE_IMAGE_WIDTH = 26;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/BDImage's int field height. */
+export const C_PARAMS_DRAW_IMAGE_IMAGE_HEIGHT = 27;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/BDImage's int[] field backBuffer. */
+export const C_PARAMS_DRAW_IMAGE_IMAGE_BACK_BUFFER = 28;
+
+/** C_CALL_DRAW_IMAGE: the class id of java/awt/BDImageConsumer, the image's other class exactly. */
+export const C_PARAMS_DRAW_IMAGE_CONSUMER = 29;
+
+/** C_CALL_DRAW_IMAGE: the byte offset of java/awt/BDImageConsumer's int field status. */
+export const C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS = 30;
+
+/** C_CALL_DRAW_IMAGE: the words of its parameter table, the call number included. */
+export const C_PARAMS_DRAW_IMAGE_WORDS = 31;
 
 // quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
 // EXIT_RESOLVE or EXIT_INIT_CLASS) rewrites the opcode word in place to one of these and the operand words to what C
@@ -1835,4 +1958,4 @@ export const INFLATE_MESSAGE_OTHER = 16;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x5d316d1c;
+export const LAYOUT_VERSION = 0xd854e13b;

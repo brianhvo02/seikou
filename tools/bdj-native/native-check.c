@@ -1565,6 +1565,337 @@ __attribute__((noinline)) static void check_span_c_call(uint32_t first) {
 }
 
 /*
+ * The drawImageN C call (C_CALL_DRAW_IMAGE) through a caller laid out by hand, image(g, img, dx, 1, dw, -1, 0, 0, -1,
+ * -1, 0, 0, bg, 0), over a graphics object of 3 rows of 6 pixels (or of a subclass) at origin (0, 0), its clip, dirty
+ * area, composite and XOR colour of their exact classes, and a complete BDImageConsumer (or a BDImage) of 2 × 2 pixels
+ * 1 to 4. Finished in C: the image drawn at (1, 1) through either graphics class, from either image class, with the
+ * dirty area's monitor the caller's own, with an XOR colour; true with nothing drawn for an image the clip does not
+ * meet (the back buffer and the dirty area forged to a float[] and null, which are not read); false for a zero width
+ * (the image forged dead, which is not read). Left to TypeScript with the block untouched: a receiver that is an int[],
+ * of another class, dead, misaligned or at the top; an image null, an int[], of another class, dead, misaligned, past
+ * the top or still loading; a background colour; a scaled size; image pixels null, a float[], dead, past the top or
+ * too few, or an image width that cuts its rows; a back buffer null, a float[], dead, past the top or too short; a
+ * clip or dirty area null, of another class, dead or past the top; no composite, CLEAR, another rule, an XOR colour of
+ * another class; the dirty area's monitor held by another thread, queued, or an index whose entry is another object's;
+ * the clipped image starting at a negative column; a width that makes a row's start negative; no table, another
+ * call's, a short one, field offsets in the header, misaligned or past the instance, and forged class ids. No access
+ * of any run is made at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_image_c_call(uint32_t first) {
+  enum { G_ID = 3, SUBG_ID, AREA_ID, COMP_ID, COLOR_ID, RECT_ID, IMAGE_ID, CONSUMER_ID, INTS_ID, FLOATS_ID, TABLE_ID, CALLER_ID, DEAD_ID };
+  const uint32_t TOKEN = 7, OTHER = 9, W = BDJ_C_PARAMS_DRAW_IMAGE_WORDS, GW = 6, GH = 3, NA = 14;
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t displays = (code + 4 * 40 + 7) & ~7u, monitors = displays + 32, rec = monitors + 4 * BDJ_MONITOR_ENTRY_BYTES;
+  uint32_t values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  static uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(BDJ_HEAP_MONITORS, monitors);
+  set_word(BDJ_HEAP_MONITORS_CAPACITY, 4);
+  /* displays: the graphics class [G], its subclass [G, SUBG] */
+  set_word(displays, G_ID);
+  set_word(displays + 4, G_ID);
+  set_word(displays + 8, SUBG_ID);
+  /* instances: graphics (width, backBuffer, dirty, composite, xorColor, actualClip, originX, originY at 16 to 72), Area
+     (x0 to y1), AlphaComposite (rule, extraAlpha), Color (value), Rectangle (x to height), BDImage (width, height,
+     backBuffer at 16 to 32), BDImageConsumer (those, and status at 40) */
+  const struct { uint32_t id, bytes, display, super_id, depth; } kinds[] = {
+    {G_ID, 80, displays, 0, 0},
+    {SUBG_ID, 88, displays + 4, G_ID, 1},
+    {AREA_ID, 48, 0, 0, 0},
+    {COMP_ID, 32, 0, 0, 0},
+    {COLOR_ID, 24, 0, 0, 0},
+    {RECT_ID, 48, 0, 0, 0},
+    {IMAGE_ID, 40, 0, 0, 0},
+    {CONSUMER_ID, 48, 0, 0, 0},
+    {CALLER_ID, 16, 0, 0, 0},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t c = bdj_class_record(kinds[k].id);
+    set_word(c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+    set_word(c + BDJ_CLASS_INSTANCE_BYTES, kinds[k].bytes);
+    set_word(c + BDJ_CLASS_DISPLAY, kinds[k].display);
+    set_word(c + BDJ_CLASS_SUPER, kinds[k].super_id);
+    set_word(c + BDJ_CLASS_DEPTH, kinds[k].depth);
+  }
+  set_word(bdj_class_record(INTS_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY);
+  set_word(bdj_class_record(INTS_ID) + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(bdj_class_record(FLOATS_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(bdj_class_record(FLOATS_ID) + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(bdj_class_record(TABLE_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(bdj_class_record(TABLE_ID) + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  uint32_t mc = bdj_method_record(1), callee = bdj_method_record(2);
+  /* image(the 14 arguments): iload 0 to 13, invokespecial drawImageN (quick), ireturn */
+  uint32_t nc = 0;
+  for (uint32_t i = 0; i < NA; i++) {
+    set_word(code + 4 * nc++, 0x15);
+    set_word(code + 4 * nc++, i);
+  }
+  set_word(code + 4 * nc++, BDJ_QUICK_INVOKESPECIAL);
+  set_word(code + 4 * nc++, 2);
+  set_word(code + 4 * nc++, 0);
+  set_word(code + 4 * nc++, 0xac);
+  set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(mc + BDJ_METHOD_CLASS, CALLER_ID);
+  set_word(mc + BDJ_METHOD_CODE, code);
+  set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, NA);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, NA);
+  set_word(mc + BDJ_METHOD_SHAPE, (1u << 16) | NA);
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 2 * NA);
+  set_word(callee + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_HAS_INTRINSIC);
+  set_word(callee + BDJ_METHOD_CLASS, G_ID);
+  set_word(callee + BDJ_METHOD_ARG_SLOTS, NA);
+  set_word(callee + BDJ_METHOD_SHAPE, (1u << 16) | NA);
+  set_word(callee + BDJ_METHOD_C_CALL, BDJ_C_CALL_DRAW_IMAGE);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_TOKEN, TOKEN);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(BDJ_HEAP_TOP, end);
+  /* the tables (good, another call's, short), then the objects */
+  uint32_t t_good = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W), t_other = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W), t_short = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * W);
+  uint32_t g = bdj_alloc(80), sub = bdj_alloc(88), area = bdj_alloc(48), comp = bdj_alloc(32), color = bdj_alloc(24), clip = bdj_alloc(48);
+  uint32_t img = bdj_alloc(48), plain = bdj_alloc(40), src = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 16), shortsrc = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 12);
+  uint32_t buf = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 4 * GW * GH), shortbuf = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 4 * (GW * GH - 2));
+  uint32_t floats = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 4 * GW * GH), dead = bdj_alloc(64), tail = bdj_alloc(16);
+  const uint32_t P = t_good + BDJ_TABLE_PAYLOAD;
+  const uint32_t good_words[BDJ_C_PARAMS_DRAW_IMAGE_WORDS] = {
+    BDJ_C_CALL_DRAW_IMAGE, G_ID, 16, 24, 32, 40, 48, 56, 64, 72, AREA_ID, 16, 24, 32, 40, COMP_ID, 16, 24, COLOR_ID, 16, RECT_ID, 16, 24, 32, 40,
+    IMAGE_ID, 16, 24, 32, CONSUMER_ID, 40,
+  };
+  const uint32_t tables[3] = {t_good, t_other, t_short};
+  for (uint32_t k = 0; k < 3; k++) {
+    set_word(tables[k] + BDJ_OBJECT_CLASS, TABLE_ID);
+    set_word(tables[k] + BDJ_OBJECT_LENGTH, k == 2 ? W - 1 : W);
+    for (uint32_t i = 0; i < W; i++) set_word(tables[k] + BDJ_TABLE_PAYLOAD + 4 * i, good_words[i]);
+  }
+  set_word(t_other + BDJ_TABLE_PAYLOAD, BDJ_C_CALL_DRAW_SPAN);
+  /* the graphics object and its subclass's: SRC at extra alpha 1, clipped to 6 x 3, an empty dirty area, origin (0, 0) */
+  const uint32_t gs[2] = {g, sub};
+  for (unsigned k = 0; k < 2; k++) {
+    set_word(gs[k] + BDJ_OBJECT_CLASS, k == 0 ? G_ID : SUBG_ID);
+    set_word(gs[k] + 16, GW);
+    set_word(gs[k] + 24, buf);
+    set_word(gs[k] + 32, area);
+    set_word(gs[k] + 40, comp);
+    set_word(gs[k] + 56, clip);
+  }
+  set_word(area + BDJ_OBJECT_CLASS, AREA_ID);
+  set_word(area + 16, 0x7fffffff);
+  set_word(area + 24, 0x7fffffff);
+  set_word(area + 32, 0xffffffffu);
+  set_word(area + 40, 0xffffffffu);
+  set_word(comp + BDJ_OBJECT_CLASS, COMP_ID);
+  set_word(comp + 16, 2);
+  set_word(comp + 24, 0x3f800000u);
+  set_word(color + BDJ_OBJECT_CLASS, COLOR_ID);
+  set_word(color + 16, 0x00ff00ffu);
+  set_word(clip + BDJ_OBJECT_CLASS, RECT_ID);
+  set_word(clip + 32, GW);
+  set_word(clip + 40, GH);
+  /* the images: 2 x 2 over the pixels 1 to 4, the consumer complete (ALLBITS) */
+  const uint32_t images[2] = {img, plain};
+  for (unsigned k = 0; k < 2; k++) {
+    set_word(images[k] + BDJ_OBJECT_CLASS, k == 0 ? CONSUMER_ID : IMAGE_ID);
+    set_word(images[k] + 16, 2);
+    set_word(images[k] + 24, 2);
+    set_word(images[k] + 32, src);
+  }
+  set_word(img + 40, 32 | 3);
+  set_word(src + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(src + BDJ_OBJECT_LENGTH, 4);
+  set_word(shortsrc + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(shortsrc + BDJ_OBJECT_LENGTH, 3);
+  for (uint32_t i = 0; i < 4; i++) set_word(src + BDJ_OBJECT_HEADER_BYTES + 4 * i, i + 1);
+  for (uint32_t i = 0; i < 3; i++) set_word(shortsrc + BDJ_OBJECT_HEADER_BYTES + 4 * i, i + 1);
+  set_word(buf + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(buf + BDJ_OBJECT_LENGTH, GW * GH);
+  set_word(shortbuf + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(shortbuf + BDJ_OBJECT_LENGTH, GW * GH - 2);
+  set_word(floats + BDJ_OBJECT_CLASS, FLOATS_ID);
+  set_word(floats + BDJ_OBJECT_LENGTH, GW * GH);
+  set_word(dead + BDJ_OBJECT_CLASS, DEAD_ID);
+  /* a graphics object at the top whose fields would lie past it */
+  set_word(tail + BDJ_OBJECT_CLASS, G_ID);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != tail + 16) fail("the image objects are not where the allocator puts them", top);
+  /* the monitor table: entry 1 is the dirty area's (filled per run), entry 2 another object's */
+  set_word(monitors + 2 * BDJ_MONITOR_ENTRY_BYTES + BDJ_MONITOR_OBJECT, color);
+  /* each run: the receiver, the image, the table, up to three words forged for it (address, value), dx, dw and bg,
+     and whether it draws (1), answers true with nothing drawn (2), answers false (3) or is left (0) */
+  typedef struct { uint32_t recv, image, table, at[3], value[3]; int32_t dx, dw; uint32_t bg; int finish; } i_run;
+  const uint32_t ME = monitors + BDJ_MONITOR_ENTRY_BYTES;
+  /* in static storage: the frame stays under the module's limit */
+  static i_run runs[80];
+  unsigned nruns = 0;
+  runs[nruns++] = (i_run){g, img, P, {0}, {0}, 1, -1, 0, 1};
+  runs[nruns++] = (i_run){sub, img, P, {0}, {0}, 1, -1, 0, 1};
+  runs[nruns++] = (i_run){g, plain, P, {0}, {0}, 1, -1, 0, 1};
+  runs[nruns++] = (i_run){g, img, P, {0}, {0}, 1, 2, 0, 1};
+  /* the dirty area's monitor: this thread's, not queued */
+  runs[nruns++] = (i_run){g, img, P, {area + BDJ_OBJECT_MONITOR, ME + BDJ_MONITOR_OWNER, ME + BDJ_MONITOR_OBJECT}, {1, TOKEN, area}, 1, -1, 0, 1};
+  runs[nruns++] = (i_run){g, img, P, {g + 48}, {color}, 1, -1, 0, 1};
+  /* the clip not met: nothing past the clip read (the back buffer a float[], no dirty area) */
+  runs[nruns++] = (i_run){g, img, P, {g + 24, g + 32}, {floats, 0}, 7, -1, 0, 2};
+  /* a zero width: the image not read (dead), a background colour ignored */
+  runs[nruns++] = (i_run){g, dead, P, {0}, {0}, 1, 0, color, 3};
+  /* receivers */
+  runs[nruns++] = (i_run){buf, img, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){color, img, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){dead, img, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g + 4, img, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){tail, img, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){top, img, P, {0}, {0}, 1, -1, 0, 0};
+  /* the image, the background and the size */
+  runs[nruns++] = (i_run){g, 0, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, src, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, color, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, dead, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img + 4, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, top, P, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {img + 40}, {2}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {0}, {0}, 1, -1, color, 0};
+  runs[nruns++] = (i_run){g, img, P, {0}, {0}, 1, 3, 0, 0};
+  /* the image's pixels, and a width that cuts its rows */
+  runs[nruns++] = (i_run){g, img, P, {img + 32}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {img + 32}, {floats}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {img + 32}, {dead}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {img + 32}, {top}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {img + 32}, {shortsrc}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {img + 16}, {3}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {src + BDJ_OBJECT_LENGTH}, {0xffffffffu}, 1, -1, 0, 0};
+  /* the back buffer */
+  runs[nruns++] = (i_run){g, img, P, {g + 24}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 24}, {floats}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 24}, {dead}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 24}, {top}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 24}, {shortbuf}, 4, -1, 0, 0};
+  /* the clip and the dirty area */
+  runs[nruns++] = (i_run){g, img, P, {g + 56}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 56}, {area}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 56}, {top}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 32}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 32}, {clip}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 32}, {dead}, 1, -1, 0, 0};
+  /* the operation */
+  runs[nruns++] = (i_run){g, img, P, {g + 40}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 40}, {color}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {comp + 16}, {1}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {comp + 16}, {9}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 48}, {clip}, 1, -1, 0, 0};
+  /* the monitor: another thread's, queued, an entry of another object, an index past the table */
+  runs[nruns++] = (i_run){g, img, P, {area + BDJ_OBJECT_MONITOR, ME + BDJ_MONITOR_OWNER, ME + BDJ_MONITOR_OBJECT}, {1, OTHER, area}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {area + BDJ_OBJECT_MONITOR, ME + BDJ_MONITOR_FLAGS, ME + BDJ_MONITOR_OBJECT}, {1, BDJ_MONITOR_QUEUED, area}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {area + BDJ_OBJECT_MONITOR}, {2}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {area + BDJ_OBJECT_MONITOR}, {9}, 1, -1, 0, 0};
+  /* the clipped image starting at a negative column; a width making a row's start negative */
+  runs[nruns++] = (i_run){g, img, P, {clip + 16}, {0xfffffffbu}, -1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {g + 16}, {0x80000000u}, 1, -1, 0, 0};
+  /* the tables */
+  runs[nruns++] = (i_run){g, img, 0, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, t_other + BDJ_TABLE_PAYLOAD, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, t_short + BDJ_TABLE_PAYLOAD, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P + 8, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, top + 64, {0}, {0}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_WIDTH}, {8}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_BACK_BUFFER}, {26}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_ORIGIN_Y}, {80}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_AREA_Y1}, {48}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_EXTRA_ALPHA}, {32}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_RECT_HEIGHT}, {48}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_IMAGE_BACK_BUFFER}, {48}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS}, {12}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_GRAPHICS}, {AREA_ID}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_CONSUMER}, {AREA_ID}, 1, -1, 0, 0};
+  runs[nruns++] = (i_run){g, img, P, {P + 4 * BDJ_C_PARAMS_DRAW_IMAGE_RECTANGLE}, {AREA_ID}, 1, -1, 0, 0};
+  static uint8_t pristine[4096], before[4096];
+  uint32_t span = top - t_good;
+  if (span > sizeof pristine) fail("the image objects take more than the check keeps", span);
+  memcpy(pristine, block + t_good, span);
+  uint8_t monitors_was[4 * BDJ_MONITOR_ENTRY_BYTES];
+  memcpy(monitors_was, block + monitors, sizeof monitors_was);
+  unsigned passed = 0, want_done = 0;
+  if (nruns > sizeof runs / sizeof runs[0]) fail("the image runs overflow their array", nruns);
+  uint32_t done_was = bdj_c_call_count(BDJ_C_CALL_DRAW_IMAGE, BDJ_C_DONE), left_was = bdj_c_call_count(BDJ_C_CALL_DRAW_IMAGE, BDJ_C_LEAVE);
+  for (unsigned k = 0; k < nruns; k++) {
+    const i_run *run = &runs[k];
+    memcpy(block + t_good, pristine, span);
+    memcpy(block + monitors, monitors_was, sizeof monitors_was);
+    for (unsigned i = 0; i < 3; i++) if (run->at[i] != 0) set_word(run->at[i], run->value[i]);
+    set_word(callee + BDJ_METHOD_C_PARAMS, run->table);
+    values_table(values, 64);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, NA);
+    set_word(frames + BDJ_FRAME_END, 2 * NA);
+    set_word(frames + BDJ_FRAME_FLAGS, 0);
+    const uint32_t a[14] = {run->recv, run->image, (uint32_t)run->dx, 1, (uint32_t)run->dw, 0xffffffffu, 0, 0, 0xffffffffu, 0xffffffffu, 0, 0, run->bg, 0};
+    for (uint32_t i = 0; i < NA; i++) {
+      set_word(values + i * BDJ_SLOT_BYTES, a[i]);
+      set_word(values + i * BDJ_SLOT_BYTES + 4, 0);
+    }
+    memcpy(before, block + t_good, span);
+    uint8_t mon_before[sizeof monitors_was];
+    memcpy(mon_before, block + monitors, sizeof mon_before);
+    bdj_trace_max = 0;
+    int32_t exit = bdj_run(rec, 1000);
+    if (bdj_trace_max >= top) fail("the image call read or wrote at or past the top", k);
+    int same = memcmp(before, block + t_good, span) == 0 && memcmp(mon_before, block + monitors, sizeof mon_before) == 0 && word(BDJ_HEAP_TOP) == top;
+    uint32_t result = word(values);
+    if (run->finish == 1) {
+      want_done++;
+      /* rows 1 and 2, columns 1 and 2 set to the pixels 1 to 4 (SRC at alpha 1, or xored with the XOR colour); the
+         dirty area (1, 1)-(2, 2) */
+      uint32_t b = word(run->recv + 24), v = word(run->recv + 48) != 0 ? 0x00ff00ffu : 0;
+      int ok = exit == BDJ_EXIT_RETURNED && result == 1 && word(area + 16) == 1 && word(area + 24) == 1 && word(area + 32) == 2 && word(area + 40) == 2;
+      for (uint32_t i = 0; i < GW * GH; i++) {
+        uint32_t want = i == GW + 1 ? 1 : i == GW + 2 ? 2 : i == 2 * GW + 1 ? 3 : i == 2 * GW + 2 ? 4 : 0;
+        if (word(b + BDJ_OBJECT_HEADER_BYTES + 4 * i) != (want == 0 ? 0 : want ^ v)) ok = 0;
+      }
+      if (!ok) fail("drawImageN was not finished in C", k);
+      passed++;
+    } else if (run->finish == 2 || run->finish == 3) {
+      want_done++;
+      /* the result goes where the arguments began, in the caller's values: everything else as it was */
+      if (exit != BDJ_EXIT_RETURNED || !same || result != (run->finish == 2 ? 1u : 0u)) fail("drawImageN drawing nothing changed the block or was not finished", k);
+      passed++;
+    } else if (exit == BDJ_EXIT_CALL && word(rec + BDJ_THREAD_EXIT_B) == 2 && same) {
+      passed++;
+    } else {
+      fail("a drawImageN call it must leave was not left to TypeScript as it was", k);
+    }
+  }
+  if (bdj_c_call_count(BDJ_C_CALL_DRAW_IMAGE, BDJ_C_DONE) - done_was != want_done ||
+      bdj_c_call_count(BDJ_C_CALL_DRAW_IMAGE, BDJ_C_LEAVE) - left_was != nruns - want_done) {
+    fail("the image call's answers were not counted", 0);
+  }
+  if (passed == nruns) {
+    printf("native-check: drawImageN finished in C through its parameter table (both graphics and both image classes, the dirty area's monitor the caller's own, an XOR colour, an image the clip does not meet, a zero size); %u forged receivers, images, fields, monitors and tables left to TypeScript, the block untouched, no access at or past the top\n", nruns - want_done);
+  } else {
+    fail("not every run of the image call passed", passed);
+  }
+  memcpy(block, header, sizeof header);
+  values_untable(values);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
+/*
  * A native's marker frame pushed by the loop and popped by bdj_native_done, over a caller laid out by hand: caller(a,
  * b) calls native n(a, b) (static, (II)I), its arguments in slots 2 and 3 above its locals, and returns what it
  * answers. The loop pushes the marker (the words threads-native.ts pushNativeMarker writes) and exits EXIT_CALL;
@@ -3323,6 +3654,7 @@ int main(void) {
   check_more_c_calls(first);
   check_param_c_calls(first);
   check_span_c_call(first);
+  check_image_c_call(first);
   check_free_spans(first);
   check_collect(first);
   check_kernels(first);

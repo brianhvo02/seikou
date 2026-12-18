@@ -248,11 +248,20 @@ int32_t bdj_crc32_of(uint32_t crc, uint32_t arr, int32_t off, int32_t len, uint3
  * The loop's C call C_CALL_DRAW_SPAN, BDGraphicsBase.drawSpanN(int x, int y, int length, int rgb) (draw.c): its
  * argument slots in place from the block address `args` (the receiver first, 8 bytes a slot), its parameter table at
  * `params` (c_params answered it, for C_PARAMS_DRAW_SPAN_WORDS words), the calling thread's monitor token
- * `thread_token` (THREAD_TOKEN, 0 for none), and the objects' bounds `first` and `top` (BDJ_REF_OK). C_DONE with the
+ * `thread_token` (its THREAD_TOKEN, never 0), and the objects' bounds `first` and `top` (BDJ_REF_OK). C_DONE with the
  * span drawn, the dirty area grown and the pixels drawn in *work, or C_LEAVE with nothing changed, in exactly the
  * cases layout.json's C_CALL_DRAW_SPAN names.
  */
 uint32_t bdj_call_draw_span(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work);
+
+/*
+ * The loop's C call C_CALL_DRAW_IMAGE, BDGraphicsBase.drawImageN(Image, dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY,
+ * Color bg, ImageObserver) (draw.c), its arguments as bdj_call_draw_span's (14 slots; the parameter table of
+ * C_PARAMS_DRAW_IMAGE_WORDS words). C_DONE with the boolean result written at `args` (c_done), the image drawn and the
+ * dirty area grown where it draws, and the pixels drawn in *work; or C_LEAVE with nothing changed, in exactly the cases
+ * layout.json's C_CALL_DRAW_IMAGE names.
+ */
+uint32_t bdj_call_draw_image(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work);
 
 /* Adler-32 (zlib's adler32) continuing from `adler`, over a byte[]'s range as bdj_crc32, with the same answers. */
 int32_t bdj_adler32(uint32_t adler, uint32_t arr, int32_t off, int32_t len);

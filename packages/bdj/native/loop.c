@@ -430,7 +430,8 @@ static inline int c_done_wide(uint32_t args, uint64_t v) {
 
 /*
  * The call whose C call number is `which`, of the method whose live record is `cm`, made by a method whose live record
- * is `caller` on the thread whose monitor token is `token` (THREAD_TOKEN; 0 when the loop takes no monitor for it),
+ * is `caller` on the thread whose monitor token is `token` (the thread record's THREAD_TOKEN, as the loop's own
+ * monitor code uses it),
  * its argument slots in place from the block address `args` (the receiver first; 8 bytes a slot, read
  * through C_ARG and C_ARG_HIGH; a long's or a double's two words in the slot of its first half, the next slot unused).
  * Every argument a case uses is read into a local before anything is written. Answers:
@@ -722,6 +723,12 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
       uint32_t p = c_params(cm, which, BDJ_C_PARAMS_DRAW_SPAN_WORDS, first, top);
       if (p == 0) return BDJ_C_LEAVE;
       return (int)bdj_call_draw_span(args, p, token, first, top, work);
+    }
+    case BDJ_C_CALL_DRAW_IMAGE: {
+      /* (this, img, dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY, bg, observer): in draw.c, as drawSpanN's */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_DRAW_IMAGE_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return (int)bdj_call_draw_image(args, p, token, first, top, work);
     }
     default:
       return BDJ_C_LEAVE;

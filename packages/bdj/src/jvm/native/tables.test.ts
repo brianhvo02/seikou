@@ -55,8 +55,10 @@ import {
   C_CALL_PNG_UPDATE_CRC,
   C_CALL_RECTANGLE_INIT,
   C_CALL_DRAW_SPAN,
+  C_CALL_DRAW_IMAGE,
   C_PARAMS_RECTANGLE_INIT_WORDS,
   C_PARAMS_DRAW_SPAN_WORDS,
+  C_PARAMS_DRAW_IMAGE_WORDS,
   C_CALL_INT_BITS_TO_FLOAT,
   C_CALL_OBJECT_HASH_CODE,
   C_CALL_STRING_FROM_CHARS,
@@ -263,6 +265,7 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly 
   'sun/awt/image/PNGImageDecoder.update_crc(I[BII)I': [C_CALL_PNG_UPDATE_CRC, false],
   'java/awt/Rectangle.<init>(IIII)V': [C_CALL_RECTANGLE_INIT, false],
   'java/awt/BDGraphicsBase.drawSpanN(IIII)V': [C_CALL_DRAW_SPAN, false],
+  'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z': [C_CALL_DRAW_IMAGE, false],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */
@@ -1151,6 +1154,40 @@ describe('parameter tables of C calls, per Jvm', () => {
         cls(RECT).classId, off(RECT, 'x', 'I'), off(RECT, 'y', 'I'), off(RECT, 'width', 'I'), off(RECT, 'height', 'I'),
       ]);
       expect(t.cParams.get(C_CALL_DRAW_SPAN)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('gives drawImageN its number once the seven classes its table names are linked, with their fields\' offsets and their ids', () => {
+    const jvm = newJvm(native);
+    try {
+      const GB = 'java/awt/BDGraphicsBase', AREA = 'java/awt/Area', COMP = 'java/awt/AlphaComposite', COLOR = 'java/awt/Color';
+      const IMAGE = 'java/awt/BDImage', CONSUMER = 'java/awt/BDImageConsumer';
+      const gb = jvm.loader.loadBoot(GB)!;
+      const m = gb.methods.get('drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z')!;
+      expect(m.intrinsic).toBeDefined();
+      const t = tablesFor(jvm)!;
+      const number = (): number => word(methodRecordAt(m.id) + METHOD_C_CALL);
+      const named = [AREA, COMP, COLOR, RECT, IMAGE, CONSUMER];
+      for (const name of named) {
+        // waiting while any class the table names is not linked
+        expect(number(), name).toBe(named.every((n) => t.bootClasses.has(n)) ? C_CALL_DRAW_IMAGE : 0);
+        jvm.loader.loadBoot(name);
+      }
+      expect(number()).toBe(C_CALL_DRAW_IMAGE);
+      const cls = (n: string): JClass => jvm.loader.loadBoot(n)!;
+      const off = (c: string, n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * cls(c).findField(n, d)!.slot;
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_DRAW_IMAGE_WORDS)).toEqual([
+        C_CALL_DRAW_IMAGE, gb.classId, off(GB, 'width', 'I'), off(GB, 'backBuffer', '[I'), off(GB, 'dirty', `L${AREA};`),
+        off(GB, 'composite', `L${COMP};`), off(GB, 'xorColor', `L${COLOR};`), off(GB, 'actualClip', `L${RECT};`), off(GB, 'originX', 'I'), off(GB, 'originY', 'I'),
+        cls(AREA).classId, off(AREA, 'x0', 'I'), off(AREA, 'y0', 'I'), off(AREA, 'x1', 'I'), off(AREA, 'y1', 'I'),
+        cls(COMP).classId, off(COMP, 'rule', 'I'), off(COMP, 'extraAlpha', 'F'), cls(COLOR).classId, off(COLOR, 'value', 'I'),
+        cls(RECT).classId, off(RECT, 'x', 'I'), off(RECT, 'y', 'I'), off(RECT, 'width', 'I'), off(RECT, 'height', 'I'),
+        cls(IMAGE).classId, off(IMAGE, 'width', 'I'), off(IMAGE, 'height', 'I'), off(IMAGE, 'backBuffer', '[I'),
+        cls(CONSUMER).classId, off(CONSUMER, 'status', 'I'),
+      ]);
+      expect(t.cParams.get(C_CALL_DRAW_IMAGE)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
     } finally {
       jvm.dispose();
     }
