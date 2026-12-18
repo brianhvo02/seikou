@@ -288,8 +288,8 @@ int bdj_call_sha_compress(uint32_t args, uint32_t p, uint32_t first, uint32_t to
 
 /*
  * The fields, the streams and the lists: ArrayList.get, DirectColorModel.getRGB(int), DataInputStream.readInt and
- * readUnsignedShort over a ByteArrayInputStream, Manifest.FastInputStream.readLine within its buffer, and
- * BDRootWindow.isBackBufferClear. Each reads its classes' ids and field offsets from its parameter table (c_params).
+ * readUnsignedShort over a ByteArrayInputStream, and Manifest.FastInputStream.readLine within its buffer. Each reads
+ * its classes' ids and field offsets from its parameter table (c_params).
  */
 
 /*
