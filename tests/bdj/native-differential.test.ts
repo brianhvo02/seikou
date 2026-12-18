@@ -3361,9 +3361,9 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       });
       sameInBothModes(pair, `${tag}Null`, '(I)I', [[0], [4], [5], [16]]);
     }
-    // exactly at capacity: no exit; one short: the builder grows in TypeScript's intrinsic or the bytecode
+    // exactly at capacity: no exit; one short: the builder grows in the method's own bytecode, which the loop enters
     expect(callsIn(pair, 'count', '(I)I', [6])).toBe(false);
-    expect(callsIn(pair, 'count', '(I)I', [5])).toBe(true);
+    expect(callsIn(pair, 'count', '(I)I', [5])).toBe(false);
   });
 
   /** Each array kind: newarray's code, or 0 for anewarray of `cls`, or -1 for a plain object. */
@@ -3519,12 +3519,137 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       sameInBothModes(pair, `li${k}`, '(II)I', chs.flatMap((c) => froms.map((f) => [c, f])), k === 3 ? [1, 3] : []);
     });
     expect(sameInBothModes(pair, 'fcNull', '(II)I', [[0, 1], [0, 0], [-1, 1]]).map((o) => o.kind)).toEqual(['throw', 'throw', 'throw']);
-    // the easy cases take no exit once Math and Arrays are initialised; an empty or out-of-range count is TypeScript's
+    // the easy cases take no exit once Math and Arrays are initialised; an empty or out-of-range count runs the
+    // method's own bytecode, the empty one with no exit (an out-of-range one's exception still has a native to call)
     expect(callsIn(pair, 'fc6', '(II)I', [2, 30])).toBe(false);
-    expect(callsIn(pair, 'fc6', '(II)I', [2, 0])).toBe(true);
+    expect(callsIn(pair, 'fc6', '(II)I', [2, 0])).toBe(false);
     expect(callsIn(pair, 'fc2', '(II)I', [2, 2])).toBe(true);
     expect(callsIn(pair, 'li3', '(II)I', [0x61, 5])).toBe(false);
     expect(callsIn(pair, 'li4', '(II)I', [0x1f600, 5])).toBe(true);
+  });
+
+  describe('a call C hands to the method\'s own bytecode', () => {
+    beforeAll(bootLibraryPair, 120_000);
+
+    const FROM_CHARS = m(STRING, '<init>', '([CII)V');
+    const LENGTH = m(STRING, 'length', '()I');
+    const bytecodeOf = (call: string): number => cCallCounts().get(call)!.bytecode;
+    /** new String(new char[n], offset, count).length(), n the first argument. */
+    const fromChars: AsmMethod = {
+      name: 'fc', desc: '(III)I', maxLocals: 4, maxStack: 6,
+      code: [ILOAD, 0, NEWARRAY_, T_CHAR, ASTORE, 3, NEW, { c: ['class', STRING] }, DUP, ALOAD, 3, ILOAD, 1, ILOAD, 2, INVOKESPECIAL, { c: FROM_CHARS },
+        INVOKEVIRTUAL, { c: LENGTH }, IRETURN],
+    };
+
+    it('append(String) that must grow, and of null: the same in both modes, and once the code is written, no exit', () => {
+      const methods: AsmMethod[] = [];
+      for (const [tag, cls] of [['b', SB], ['f', SBUF]] as const) {
+        const APPEND = m(cls, 'append', `(Ljava/lang/String;)L${cls};`);
+        // new <cls>(capacity).append(s).append(t).toString().hashCode(): below s's length, both appends grow
+        methods.push({
+          name: `${tag}Grow`, desc: '(I)I', maxLocals: 1, maxStack: 14,
+          code: [NEW, { c: ['class', cls] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(cls, '<init>', '(I)V') }, ...str(STRINGS[6]!), INVOKEVIRTUAL, { c: APPEND }, ...str(STRINGS[3]!), INVOKEVIRTUAL, { c: APPEND },
+            INVOKEVIRTUAL, { c: m(cls, 'toString', '()Ljava/lang/String;') }, INVOKEVIRTUAL, { c: HASH }, IRETURN],
+        });
+        methods.push({
+          name: `${tag}Null`, desc: '(I)I', maxLocals: 1, maxStack: 6,
+          code: [NEW, { c: ['class', cls] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(cls, '<init>', '(I)V') }, ACONST_NULL, INVOKEVIRTUAL, { c: APPEND }, ACONST_NULL, INVOKEVIRTUAL, { c: APPEND },
+            INVOKEVIRTUAL, { c: m(cls, 'toString', '()Ljava/lang/String;') }, INVOKEVIRTUAL, { c: HASH }, IRETURN],
+        });
+      }
+      const pair = defineBoth(methods, callName('CGrow'));
+      for (const tag of ['b', 'f']) {
+        sameInBothModes(pair, `${tag}Grow`, '(I)I', [[0], [1], [6], [40], [41], [46], [47], [48], [100]], tag === 'b' ? SLICES : []);
+        sameInBothModes(pair, `${tag}Null`, '(I)I', [[0], [3], [4], [8], [16]], tag === 'b' ? SLICES : []);
+      }
+      // StringBuilder's append is a C call; StringBuffer's is synchronized and never one
+      const before = bytecodeOf('append_string');
+      expect(callsIn(pair, 'bGrow', '(I)I', [1])).toBe(false);
+      expect(callsIn(pair, 'bGrow', '(I)I', [41])).toBe(false);
+      expect(callsIn(pair, 'bNull', '(I)I', [0])).toBe(false);
+      expect(bytecodeOf('append_string') - before).toBeGreaterThan(0);
+    });
+
+    it('new String(chars, offset, 0), and its other declined cases: the same in both modes, and the empty one with no exit', () => {
+      const pair = defineBoth([fromChars], callName('CEmpty'));
+      const tuples: number[][] = [];
+      for (const n of [0, 1, 3]) for (const offset of [0, 1, n, n + 1, -1, INT_MIN, INT_MAX]) for (const count of [0, -1, INT_MIN, n + 1, INT_MAX]) tuples.push([n, offset, count]);
+      const outs = sameInBothModes(pair, 'fc', '(III)I', tuples, [1, 3]);
+      expect(outs.filter((o) => o.kind === 'value').length).toBeGreaterThan(0);
+      expect(outs.filter((o) => o.kind === 'throw').length).toBeGreaterThan(0);
+      const before = bytecodeOf('string_from_chars');
+      expect(callsIn(pair, 'fc', '(III)I', [3, 0, 0])).toBe(false);
+      expect(callsIn(pair, 'fc', '(III)I', [3, 3, 0])).toBe(false);
+      expect(bytecodeOf('string_from_chars') - before).toBeGreaterThan(0);
+    });
+
+    it('HashMap.hash of an Integer and of a key whose hashCode throws: the same in both modes, the Integer with no exit', () => withVerify('library', () => {
+      const HASHMAP_HASH = m('java/util/HashMap', 'hash', '(Ljava/lang/Object;)I');
+      const INTEGER_OF = m('java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;');
+      // a key whose hashCode throws NullPointerException
+      const thrower = `java/util/CThrowingKey${callClasses++}`;
+      defineBoth([initMethod, { name: 'hashCode', desc: '()I', access: ACC_PUBLIC, maxLocals: 1, maxStack: 1, code: [ACONST_NULL, ATHROW] }], thrower);
+      // HashMap.hash is package-private: the caller is in java/util
+      const pair = defineBoth([
+        { name: 'hInt', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, INVOKESTATIC, { c: INTEGER_OF }, INVOKESTATIC, { c: HASHMAP_HASH }, IRETURN] },
+        { name: 'hThrow', desc: '()I', maxLocals: 0, maxStack: 3, code: [...make(thrower), INVOKESTATIC, { c: HASHMAP_HASH }, IRETURN] },
+        { name: 'hString', desc: '()I', maxLocals: 0, maxStack: 2, code: [LDC_W, { c: ['string', 'a key'] }, INVOKESTATIC, { c: HASHMAP_HASH }, IRETURN] },
+      ], `java/util/CHashKeys${callClasses++}`);
+      expect(U32[(methodRecordAt(nJvm.loader.loadBoot('java/util/HashMap')!.methods.get('hash(Ljava/lang/Object;)I')!.id) + METHOD_C_CALL) >>> 2]).not.toBe(0);
+      const ints = [0, 1, -1, 127, 128, 1000, 0x12345678, INT_MIN, INT_MAX];
+      const outs = sameInBothModes(pair, 'hInt', '(I)I', ints.map((n) => [n]), SLICES);
+      expect(outs).toEqual(ints.map((n) => ({ kind: 'value', value: n ^ (n >>> 16) })));
+      expect(sameInBothModes(pair, 'hThrow', '()I', [[]], SLICES)[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException' });
+      const before = bytecodeOf('hashmap_hash');
+      expect(callsIn(pair, 'hInt', '(I)I', [1000])).toBe(false);
+      expect(callsIn(pair, 'hString', '()I', [])).toBe(false);
+      expect(bytecodeOf('hashmap_hash') - before).toBeGreaterThan(0);
+    }));
+
+    it('a method whose code is not yet written, or rejected, is still left to TypeScript', () => {
+      // a Jvm of its own, whose String(char[], int, int) has never run: its first call leaves, its second does not
+      const fresh = newJvm(native);
+      try {
+        const cls = callName('CFirst');
+        fresh.loader.defineLibraryClass(cls, assembleClass(cls, [
+          fromChars,
+          // Math and Arrays initialised, as the call's number waits for
+          { name: 'ready', desc: '()I', maxLocals: 0, maxStack: 2, code: [ICONST_0_, ICONST_0_ + 1, INVOKESTATIC, { c: MIN }, ICONST_0_ + 1, NEWARRAY_, T_CHAR, INVOKESTATIC, { c: m('java/util/Arrays', 'hashCode', '([C)I') }, IADD_, IRETURN] },
+        ]));
+        const c = fresh.loader.loadBoot(cls)!;
+        const run = (name: string, args: readonly JValue[]): number[] => {
+          const exits: number[] = [];
+          const o = executeMethodNative(fresh, native, c.methods.get(name)!, args, { observe: (e) => exits.push(e) });
+          expect(o.exit).toBe(EXIT_RETURNED);
+          return exits;
+        };
+        run('ready()I', []);
+        const init = fresh.loader.loadBoot(STRING)!.methods.get('<init>([CII)V')!;
+        const rec = methodRecordAt(init.id);
+        expect(U32[(rec + METHOD_C_CALL) >>> 2]).not.toBe(0);
+        expect(U32[(rec + METHOD_CODE) >>> 2]).toBe(0);
+        expect(run('fc(III)I', [3, 0, 0])).toContain(EXIT_CALL);
+        expect(U32[(rec + METHOD_CODE) >>> 2]).not.toBe(0);
+        expect(run('fc(III)I', [3, 0, 0])).not.toContain(EXIT_CALL);
+      } finally {
+        fresh.dispose();
+      }
+      // a record marked rejected: left, TypeScript running the code it has
+      const pair = defineBoth([fromChars], callName('CRejected'));
+      twice(pair, 'fc', '(III)I', [[3, 0, 0]]);
+      const rec = methodRecordAt(nJvm.loader.loadBoot(STRING)!.methods.get('<init>([CII)V')!.id);
+      const flags = U32[(rec + METHOD_FLAGS) >>> 2]!;
+      const before = cCallCounts().get('string_from_chars')!;
+      U32[(rec + METHOD_FLAGS) >>> 2] = flags | METHOD_CODE_REJECTED;
+      try {
+        expect(callsIn(pair, 'fc', '(III)I', [3, 0, 0])).toBe(true);
+      } finally {
+        U32[(rec + METHOD_FLAGS) >>> 2] = flags;
+      }
+      const after = cCallCounts().get('string_from_chars')!;
+      expect(after.bytecode - before.bytecode).toBeGreaterThan(0);
+      expect(callsIn(pair, 'fc', '(III)I', [3, 0, 0])).toBe(false);
+    });
   });
 
   // Each method reads Unsafe's private theUnsafe itself, as only Unsafe may: what is under test is what Unsafe's

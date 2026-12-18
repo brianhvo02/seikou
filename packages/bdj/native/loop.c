@@ -439,8 +439,9 @@ static inline int c_done_wide(uint32_t args, uint64_t v) {
  *     long or a double, laid out as bdj_native_done writes a native's two-slot result), and the elements touched in
  *     *work; the loop sets sp to the arguments' base plus the method's result slots;
  *   C_LEAVE, with nothing changed: TypeScript's, which is then the one definition of what the call does;
- *   C_BYTECODE, with nothing changed: the method's own bytecode is to run (no case answers it yet; the loop treats it
- *     as C_LEAVE).
+ *   C_BYTECODE, with nothing changed: the method's own bytecode is to run, given only where TypeScript's twin
+ *     declines the same call; the loop enters it as an ordinary call when its code is written and it may (else as
+ *     C_LEAVE).
  * A call that allocates does so through bdj_alloc, last but for its stores, so that one finding no room changes nothing.
  */
 static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, uint32_t args, uint32_t first, uint32_t top, uint32_t *work) {
@@ -578,13 +579,18 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
       uint32_t b = C_ARG(0), str = C_ARG(1);
       uint32_t cr = bdj_live_class(bdj_u32(cm + BDJ_METHOD_CLASS));
       uint32_t bf = string_fields(first, top, b, 0);
-      uint32_t sf = str == 0 ? 0 : string_fields(first, top, str, 1);
-      if (cr == 0 || bf == 0 || sf == 0 || bf != bdj_u32(cr + BDJ_CLASS_STRING_FIELDS)) return BDJ_C_LEAVE;
+      if (cr == 0 || bf == 0 || bf != bdj_u32(cr + BDJ_CLASS_STRING_FIELDS)) return BDJ_C_LEAVE;
+      /* null, appended as "null": the bytecode's, as TypeScript's twin declines it */
+      if (str == 0) return BDJ_C_BYTECODE;
+      uint32_t sf = string_fields(first, top, str, 1);
+      if (sf == 0) return BDJ_C_LEAVE;
       uint32_t src = bdj_u32(str + (sf & 0xffffu)), value = bdj_u32(b + (bf & 0xffffu));
       uint32_t sn, vn;
       if (!array_of(first, top, src, BDJ_CLASS_IS_CHAR_ARRAY, 2, &sn) || !array_of(first, top, value, BDJ_CLASS_IS_CHAR_ARRAY, 2, &vn)) return BDJ_C_LEAVE;
       int32_t count = bdj_i32(b + (bf >> 16));
-      if (count < 0 || (uint64_t)(uint32_t)count + sn > vn) return BDJ_C_LEAVE;
+      if (count < 0) return BDJ_C_LEAVE;
+      /* the builder must grow first: the bytecode's, as TypeScript's twin declines it */
+      if ((uint64_t)(uint32_t)count + sn > vn) return BDJ_C_BYTECODE;
       block_move(value + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)count, src + BDJ_OBJECT_HEADER_BYTES, 2u * sn);
       bdj_set_u32(b + (bf >> 16), (uint32_t)count + sn);
       *work = sn;
@@ -593,6 +599,10 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
     case BDJ_C_CALL_HASHMAP_HASH: {
       uint32_t key = C_ARG(0);
       if (key == 0) return c_done(args, 0);
+      uint32_t krec = object_class(first, top, key);
+      if (krec == 0) return BDJ_C_LEAVE;
+      /* a key of any other class: its own hashCode, through the bytecode, as TypeScript's twin declines it */
+      if ((bdj_u32(krec + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_STRING) == 0) return BDJ_C_BYTECODE;
       uint32_t fields = string_fields(first, top, key, 1);
       uint32_t h;
       if (fields == 0 || !string_hash(first, top, key, fields, &h, work)) return BDJ_C_LEAVE;
@@ -609,8 +619,11 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
       int32_t offset = as_i32(C_ARG(2)), count = as_i32(C_ARG(3));
       uint32_t fields = string_fields(first, top, s, 1);
       uint32_t n;
-      if (fields == 0 || !array_of(first, top, chars, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return BDJ_C_LEAVE;
-      if (offset < 0 || count <= 0 || (int64_t)offset > (int64_t)n - (int64_t)count) return BDJ_C_LEAVE;
+      if (fields == 0) return BDJ_C_LEAVE;
+      /* null chars, a count of 0 or below, or a range outside the chars: the bytecode's, as TypeScript's twin declines them */
+      if (chars == 0) return BDJ_C_BYTECODE;
+      if (!array_of(first, top, chars, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n)) return BDJ_C_LEAVE;
+      if (offset < 0 || count <= 0 || (int64_t)offset > (int64_t)n - (int64_t)count) return BDJ_C_BYTECODE;
       /* the copy, of the chars' own class, whose element bytes the record gives (2: array_of checked the kind) */
       uint32_t id = bdj_u32(chars + BDJ_OBJECT_CLASS);
       uint32_t at = bdj_alloc(BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)count);
@@ -1987,8 +2000,10 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
        * arguments' base, sp less the method's argument slots), its result written where they began, the budget taken
        * down by an eighth of the elements it touched, to 0 at most (never below: the work is done whole, so a slice of
        * any size ends, at the next instruction). Each answer is counted. A call at the frame limit is TypeScript's,
-       * which throws StackOverflowError there as the method's own frame would; so is any call c_call leaves, and, for
-       * now, one whose bytecode it answers is to run (C_BYTECODE), as below.
+       * which throws StackOverflowError there as the method's own frame would; so is any call c_call leaves. One whose
+       * bytecode c_call answers is to run (C_BYTECODE) is entered below as a plain method is, when its code is written
+       * (METHOD_CODE not 0) and it is not native, abstract, rejected or synchronized; its intrinsic, which declines
+       * that call, is not asked. Otherwise it is TypeScript's, as one c_call leaves.
        */
       uint32_t which = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_C_CALL);
       uint32_t nargs = which == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
@@ -2004,6 +2019,10 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
           budget = (uint32_t)budget > extra ? budget - (int32_t)extra : 0;
           pc = next;
           continue;
+        }
+        if (answer == BDJ_C_BYTECODE && ccode != 0 &&
+            (cflags & (BDJ_METHOD_IS_NATIVE | BDJ_METHOD_IS_ABSTRACT | BDJ_METHOD_CODE_REJECTED | BDJ_METHOD_IS_SYNCHRONIZED)) == 0) {
+          goto enter;
         }
       }
       /*
@@ -2042,6 +2061,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       bdj_frame_set_next_pc(f, next);
       EXIT(BDJ_EXIT_CALL, cm == 0 ? 0 : callee, resolved);
     }
+  enter:;
     uint32_t args = bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
     uint32_t base = sp - args;
     if (depth >= BDJ_THREAD_MAX_FRAMES) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_STACK_OVERFLOW, 0);

@@ -1222,14 +1222,16 @@
  * java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;: the receiver of a class whose
  * CLASS_STRING_FIELDS is the method class's (not 0, not a String), the argument a CLASS_IS_STRING instance, both values
  * char[], the count at least 0 and the chars fitting in the builder's value as it is (no growth): copied after the
- * count, the count raised, the receiver answered.
+ * count, the count raised, the receiver answered. A null argument, or chars that do not fit (the builder must grow),
+ * with the receiver as above: C_BYTECODE, as TypeScript's twin declines both. Anything else: TypeScript's.
  */
 #define BDJ_C_CALL_APPEND_STRING 10
 
 /*
  * java/util/HashMap.hash(Ljava/lang/Object;)I: a null key answers 0; a CLASS_IS_STRING key its hash (cached, or
- * computed and cached as C_CALL_STRING_HASH_CODE, an empty value caching nothing) spread as h ^ (h >>> 16). Any other
- * key's hashCode may be overridden: TypeScript's.
+ * computed and cached as C_CALL_STRING_HASH_CODE, an empty value caching nothing) spread as h ^ (h >>> 16). A live key
+ * of any other class (whose hashCode may be overridden): C_BYTECODE, as TypeScript's twin declines it. A String whose
+ * hash C cannot read, or a key that is no live object: TypeScript's.
  */
 #define BDJ_C_CALL_HASHMAP_HASH 11
 
@@ -1245,7 +1247,9 @@
  * instance, the chars a char[] (CLASS_IS_CHAR_ARRAY), the count above 0 and offset to offset + count inside it: a new
  * array of the chars' class allocated through bdj_alloc (its header written as newarray writes one), the chars copied
  * into it and it stored in the receiver's value field. When bdj_alloc finds no room, TypeScript's, with nothing
- * changed.
+ * changed. With the receiver as above, null chars, or a char[] with the offset below 0, the count 0 or below or offset
+ * + count past it: C_BYTECODE, as TypeScript's twin declines them (the empty string's array, or the exception the
+ * bytecode throws). Anything else: TypeScript's.
  */
 #define BDJ_C_CALL_STRING_FROM_CHARS 13
 
@@ -1403,8 +1407,10 @@
 #define BDJ_C_DONE 1
 
 /*
- * A C call's answer: nothing changed, and the method's own bytecode is to run as an ordinary call. The loop treats it
- * as C_LEAVE until it enters the bytecode itself.
+ * A C call's answer: nothing changed, and the method's own bytecode is to run as an ordinary call, given only where
+ * TypeScript's twin declines the same call. The loop enters the bytecode as it enters a plain method when METHOD_CODE
+ * is not 0 and the method has none of METHOD_IS_NATIVE, METHOD_IS_ABSTRACT, METHOD_CODE_REJECTED and
+ * METHOD_IS_SYNCHRONIZED; otherwise it treats the answer as C_LEAVE.
  */
 #define BDJ_C_BYTECODE 2
 

@@ -1096,6 +1096,231 @@ __attribute__((noinline)) static void check_more_c_calls(uint32_t first) {
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
+/* One run of check_bytecode_c_calls: the call (0 HashMap.hash, 1 append, 2 String(char[], int, int)), its locals,
+ * the builder's count, the callee's flags added and whether its code is written, the frames capacity, how it must end
+ * and the value it must answer. */
+typedef struct {
+  uint32_t k, local[4], count, flags, no_code, frames, end, want;
+} b_run;
+
+/* How a run of check_bytecode_c_calls must end: finished in C, the bytecode entered, left to TypeScript, or the
+ * frames area too small for the bytecode's frame. */
+enum { B_DONE, B_BYTECODE, B_LEFT, B_STACK };
+
+/*
+ * The run-the-bytecode answer (C_BYTECODE) of HashMap.hash, append(String) and String(char[], int, int), each through
+ * a caller laid out by hand, its callee's code a stand-in (bipush 77; ireturn, or return): a key that is no String, a
+ * null to append, chars that do not fit the builder, null chars, a count of 0, a range past the chars each enter the
+ * callee's code in the loop (its answer 77, the objects unchanged); the same with the callee's code not written, or
+ * rejected, synchronized, native or abstract, is left to TypeScript (EXIT_CALL at the callee, the objects unchanged),
+ * and with no room in the frames area for the callee's frame the loop asks for it (EXIT_NEEDS_STACK). Forged
+ * references stay left, the easy cases finished. Every answer is counted under its call; no access of any run is made
+ * at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_bytecode_c_calls(uint32_t first) {
+  const uint32_t STRING_ID = 3, CHARS_ID = 4, PLAIN_ID = 5, BUILDER_ID = 6, CHAR_ID = 7;
+  static const uint32_t calls[3] = {BDJ_C_CALL_HASHMAP_HASH, BDJ_C_CALL_APPEND_STRING, BDJ_C_CALL_STRING_FROM_CHARS};
+  static const uint32_t nargs[3] = {1, 2, 4}, answers[3] = {1, 1, 0}, instance[3] = {0, 1, 1};
+  static const b_run runs[] = {
+    {0, {T_PLAIN}, 0, 0, 0, 4, B_BYTECODE, 77},
+    {0, {T_PLAIN}, 0, 0, 1, 4, B_LEFT, 0},
+    {0, {T_PLAIN}, 0, BDJ_METHOD_CODE_REJECTED, 0, 4, B_LEFT, 0},
+    {0, {T_PLAIN}, 0, BDJ_METHOD_IS_SYNCHRONIZED, 0, 4, B_LEFT, 0},
+    {0, {T_PLAIN}, 0, BDJ_METHOD_IS_NATIVE, 0, 4, B_LEFT, 0},
+    {0, {T_PLAIN}, 0, BDJ_METHOD_IS_ABSTRACT, 0, 4, B_LEFT, 0},
+    {0, {T_PLAIN}, 0, 0, 0, 1, B_STACK, 0},
+    {0, {T_CHARS}, 0, 0, 0, 4, B_BYTECODE, 77},
+    {0, {0}, 0, 0, 0, 4, B_DONE, 0},
+    {0, {T_TOP_8}, 0, 0, 0, 4, B_LEFT, 0},
+    {0, {T_LOW}, 0, 0, 0, 4, B_LEFT, 0},
+    {0, {T_TAIL}, 0, 0, 0, 4, B_LEFT, 0},
+    /* append: the builder (T_REFS stands for it) holds `count` chars of a char[5]; s's value is "hello" */
+    {1, {T_REFS, T_S}, 0, 0, 0, 4, B_DONE, T_REFS},
+    {1, {T_REFS, T_S}, 1, 0, 0, 4, B_BYTECODE, 77},
+    {1, {T_REFS, 0}, 0, 0, 0, 4, B_BYTECODE, 77},
+    {1, {T_REFS, 0}, 0, 0, 1, 4, B_LEFT, 0},
+    {1, {T_REFS, T_S}, 1, BDJ_METHOD_CODE_REJECTED, 0, 4, B_LEFT, 0},
+    {1, {T_REFS, T_S}, 0x80000000u, 0, 0, 4, B_LEFT, 0},
+    {1, {T_REFS, T_PLAIN}, 0, 0, 0, 4, B_LEFT, 0},
+    {1, {T_REFS, T_TOP_8}, 0, 0, 0, 4, B_LEFT, 0},
+    {1, {T_S, T_S}, 0, 0, 0, 4, B_LEFT, 0},
+    {1, {T_PLAIN, 0}, 0, 0, 0, 4, B_LEFT, 0},
+    /* String(char[], int, int) */
+    {2, {T_S, 0, 0, 2}, 0, 0, 0, 4, B_BYTECODE, 0},
+    {2, {T_S, T_CHARS, 1, 0}, 0, 0, 0, 4, B_BYTECODE, 0},
+    {2, {T_S, T_CHARS, 0xffffffffu, 2}, 0, 0, 0, 4, B_BYTECODE, 0},
+    {2, {T_S, T_CHARS, 4, 3}, 0, 0, 0, 4, B_BYTECODE, 0},
+    {2, {T_S, T_CHARS, 1, 0}, 0, 0, 1, 4, B_LEFT, 0},
+    {2, {T_S, T_CHARS, 1, 0}, 0, BDJ_METHOD_IS_ABSTRACT, 0, 4, B_LEFT, 0},
+    {2, {T_S, T_CHARS, 1, 0}, 0, 0, 0, 1, B_STACK, 0},
+    {2, {T_PLAIN, 0, 0, 2}, 0, 0, 0, 4, B_LEFT, 0},
+    {2, {T_TAIL, T_CHARS, 1, 0}, 0, 0, 0, 4, B_LEFT, 0},
+    {2, {T_S, T_PLAIN, 1, 0}, 0, 0, 0, 4, B_LEFT, 0},
+    {2, {T_S, T_TOP_8, 1, 0}, 0, 0, 0, 4, B_LEFT, 0},
+  };
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t callee_code = code + 4 * 16;
+  uint32_t rec = (callee_code + 4 * 4 + 7) & ~7u, values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  static uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  uint32_t string_c = bdj_class_record(STRING_ID), chars_c = bdj_class_record(CHARS_ID), builder_c = bdj_class_record(BUILDER_ID);
+  set_word(string_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_STRING);
+  set_word(string_c + BDJ_CLASS_STRING_FIELDS, 16u | (24u << 16));
+  set_word(builder_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+  set_word(builder_c + BDJ_CLASS_STRING_FIELDS, 16u | (24u << 16));
+  set_word(chars_c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_CHAR_ARRAY);
+  set_word(chars_c + BDJ_CLASS_ELEMENT_BYTES, 2);
+  set_word(chars_c + BDJ_CLASS_COMPONENT, CHAR_ID);
+  set_word(bdj_class_record(PLAIN_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+  set_word(bdj_class_record(CHAR_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_PRIMITIVE);
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  uint32_t mc = bdj_method_record(1), callee = bdj_method_record(2);
+  set_word(mc + BDJ_METHOD_CODE, code);
+  set_word(mc + BDJ_METHOD_CLASS, PLAIN_ID);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 6);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 6);
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 14);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(BDJ_HEAP_TOP, end);
+  /* b (a builder, value its own char[5]), s (a String, value chars "hello"), chars, value, a plain object, then a String at the top whose fields lie past it */
+  uint32_t b = bdj_alloc(32), s = bdj_alloc(32), chars = bdj_alloc(32), value = bdj_alloc(32), plain = bdj_alloc(16), tail = bdj_alloc(16);
+  set_word(b + BDJ_OBJECT_CLASS, BUILDER_ID);
+  set_word(b + 16, value);
+  set_word(s + BDJ_OBJECT_CLASS, STRING_ID);
+  set_word(s + 16, chars);
+  set_word(chars + BDJ_OBJECT_CLASS, CHARS_ID);
+  set_word(chars + BDJ_OBJECT_LENGTH, 5);
+  set_word(value + BDJ_OBJECT_CLASS, CHARS_ID);
+  set_word(value + BDJ_OBJECT_LENGTH, 5);
+  const uint16_t hello[5] = {'h', 'e', 'l', 'l', 'o'};
+  memcpy(block + chars + BDJ_OBJECT_HEADER_BYTES, hello, sizeof hello);
+  set_word(plain + BDJ_OBJECT_CLASS, PLAIN_ID);
+  set_word(tail + BDJ_OBJECT_CLASS, STRING_ID);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != tail + 16) fail("the objects are not where the allocator puts them", top);
+  /* T_REFS stands for the builder here */
+  const uint32_t stand_in[9] = {plain, b, s, chars, tail, top - 8, b + 4, first - 64, 0};
+  static uint8_t before[256];
+  uint32_t span = top - b;
+  if (span > sizeof before) fail("the objects take more than the check keeps", span);
+  uint32_t counted[3][3];
+  for (int k = 0; k < 3; k++)
+    for (int a = 0; a < 3; a++) counted[k][a] = bdj_c_call_count(calls[k], (uint32_t)a);
+  uint32_t want_counts[3][3] = {{0}};
+  unsigned passed = 0;
+  const unsigned nruns = sizeof runs / sizeof runs[0];
+  for (unsigned r = 0; r < nruns; r++) {
+    const b_run *run = &runs[r];
+    uint32_t k = run->k;
+#define RESOLVE(v) ((v) >= T_PLAIN && (v) <= T_BYTES ? stand_in[(v) - T_PLAIN] : (v))
+    uint32_t nc = 0;
+    for (uint32_t i = 0; i < nargs[k]; i++) {
+      set_word(code + 4 * nc++, 0x15); /* iload i */
+      set_word(code + 4 * nc++, i);
+    }
+    set_word(code + 4 * nc++, instance[k] ? BDJ_QUICK_INVOKESPECIAL : BDJ_QUICK_INVOKESTATIC);
+    set_word(code + 4 * nc++, 2);
+    set_word(code + 4 * nc++, 0);
+    set_word(code + 4 * nc++, answers[k] ? 0xac : 0xb1);
+    set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+    set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | (answers[k] ? 0 : BDJ_METHOD_RETURNS_VOID));
+    set_word(mc + BDJ_METHOD_SHAPE, 6 | (answers[k] << 16));
+    /* the callee's own code: bipush 77; ireturn, or return */
+    uint32_t cn = 0;
+    if (answers[k]) {
+      set_word(callee_code + 4 * cn++, 0x10);
+      set_word(callee_code + 4 * cn++, 77);
+      set_word(callee_code + 4 * cn++, 0xac);
+    } else {
+      set_word(callee_code + 4 * cn++, 0xb1);
+    }
+    set_word(callee + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_HAS_INTRINSIC | (instance[k] ? 0 : BDJ_METHOD_IS_STATIC) |
+                                            (answers[k] ? 0 : BDJ_METHOD_RETURNS_VOID) | run->flags);
+    set_word(callee + BDJ_METHOD_CLASS, k == 1 ? BUILDER_ID : STRING_ID);
+    set_word(callee + BDJ_METHOD_CODE, run->no_code ? 0 : callee_code);
+    set_word(callee + BDJ_METHOD_CODE_LENGTH, cn);
+    set_word(callee + BDJ_METHOD_MAX_LOCALS, nargs[k]);
+    set_word(callee + BDJ_METHOD_ARG_SLOTS, nargs[k]);
+    set_word(callee + BDJ_METHOD_FRAME_SLOTS, nargs[k] + 1);
+    set_word(callee + BDJ_METHOD_SHAPE, nargs[k] | (answers[k] << 16));
+    set_word(callee + BDJ_METHOD_C_CALL, calls[k]);
+    set_word(b + 24, run->count);
+    values_table(values, 64);
+    set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, run->frames);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, 6);
+    set_word(frames + BDJ_FRAME_END, 14);
+    set_word(frames + BDJ_FRAME_FLAGS, 0);
+    for (uint32_t i = 0; i < 6; i++) {
+      set_word(values + i * BDJ_SLOT_BYTES, i < 4 ? RESOLVE(run->local[i]) : 0);
+      set_word(values + i * BDJ_SLOT_BYTES + 4, 0);
+    }
+    memcpy(before, block + b, span);
+    uint32_t top_before = word(BDJ_HEAP_TOP);
+    bdj_trace_max = 0;
+    int32_t exit = bdj_run(rec, 1000);
+    uint32_t top_after = word(BDJ_HEAP_TOP);
+    if (bdj_trace_max >= top_after) fail("a C call read or wrote at or past the top", r);
+    int same = memcmp(before, block + b, span) == 0 && top_after == top_before;
+    uint32_t depth = word(rec + BDJ_THREAD_DEPTH);
+    int ok;
+    switch (run->end) {
+      case B_DONE:
+        ok = exit == BDJ_EXIT_RETURNED && (!answers[k] || word(values) == RESOLVE(run->want));
+        /* the one append it finishes copies "hello" into the builder's value and raises its count */
+        if (k == 1) ok = ok && word(b + 24) == 5 && memcmp(block + value + BDJ_OBJECT_HEADER_BYTES, hello, sizeof hello) == 0;
+        else ok = ok && same;
+        want_counts[k][BDJ_C_DONE]++;
+        break;
+      case B_BYTECODE:
+        ok = exit == BDJ_EXIT_RETURNED && same && (!answers[k] || word(values) == run->want);
+        want_counts[k][BDJ_C_BYTECODE]++;
+        break;
+      case B_STACK:
+        ok = exit == BDJ_EXIT_NEEDS_STACK && same && depth == 1;
+        want_counts[k][BDJ_C_BYTECODE]++;
+        break;
+      default:
+        ok = exit == BDJ_EXIT_CALL && word(rec + BDJ_THREAD_EXIT_B) == 2 && same && depth == 1;
+        /* a forged argument is left by the call itself; a callee the loop may not enter, by the loop */
+        want_counts[k][run->flags != 0 || run->no_code ? BDJ_C_BYTECODE : BDJ_C_LEAVE]++;
+        break;
+    }
+    if (!ok) fail("a C call's run-the-bytecode answer was not taken as it must be", r);
+    passed++;
+    /* put back what the run changed: the builder's value */
+    memset(block + value + BDJ_OBJECT_HEADER_BYTES, 0, 10);
+#undef RESOLVE
+  }
+  for (int k = 0; k < 3; k++) {
+    for (int a = 0; a < 3; a++) {
+      if (bdj_c_call_count(calls[k], (uint32_t)a) - counted[k][a] != want_counts[k][a]) fail("the run-the-bytecode answers were not counted as given", (unsigned)(k * 3 + a));
+    }
+  }
+  if (passed == nruns) {
+    printf("native-check: HashMap.hash, append and String(char[], int, int) hand what their twins decline to the method's own bytecode, entered in the loop; left to TypeScript when the code is not written, rejected, synchronized, native or abstract; the frames area asked for; forged arguments still left, no access at or past the top; every answer counted\n");
+  }
+  memcpy(block, header, sizeof header);
+  values_untable(values);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 /*
  * A C call that reads a parameter table (METHOD_C_PARAMS, c_params): new Rectangle(x, y, width, height) through a
  * caller laid out by hand, whose five locals are the receiver and the four ints. With a table of the call's number
@@ -3883,6 +4108,7 @@ int main(void) {
   check_c_calls(first);
   check_native_marker(first);
   check_more_c_calls(first);
+  check_bytecode_c_calls(first);
   check_param_c_calls(first);
   check_span_c_call(first);
   check_image_c_call(first);
