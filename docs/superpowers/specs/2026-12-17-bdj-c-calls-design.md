@@ -99,6 +99,11 @@ place of a copy of six slots. It answers one of three things:
 A C call never throws and never blocks. Whatever would throw, block, load a class or need more than the rules below
 allow is answered with **leave**, and TypeScript does it as now.
 
+One call leaves after a change: `Inflater.inflateBytes`, on a zlib data or memory error, leaves after zlib has
+consumed input and written into the caller's array, with the error parked in the stream (zlib's BAD or MEM mode), so
+that the TypeScript native finds it and throws the same exception without inflating again. The end state equals the
+one the TypeScript-only path reaches.
+
 ### 5.2 What a C call may assume, and what it must test
 
 - Every reference argument is tested (`BDJ_REF_OK` and a live class record) before anything is read through it, and
@@ -221,6 +226,10 @@ Over the three windows the `CALL` time fell by 1,425 ms (3,095 to 1,670), the fi
 bound (about 1.4 s), and Java's time by 1,249 ms. Part of the work moved into the loop rather than vanishing: the
 time inside the C loop rose by 92 ms on BDJ_DISC_A's start-up and 69 ms on BDJ_DISC_B's change, which are the
 drawing- and inflate-heavy windows. `RESOLVE` and `HOOK` did not change, as nothing in this stage touched them.
+
+The executed-instruction count rose (BDJ_DISC_A's start-up 43.7 M → 51.8 M), and the `BUDGET` exits with it, because a
+C call charges `work >> 3` of the slice budget for the work it does (bytes inflated, pixels drawn, elements copied),
+which TypeScript's natives never charged: it is accounting, not more Java run.
 
 The stage's calls, done / left to TypeScript (medians of the three runs; the counts are the same in every run):
 

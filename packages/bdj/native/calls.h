@@ -25,7 +25,7 @@ int bdj_call_lower_case_hash(uint32_t args, uint32_t first, uint32_t top, uint32
 int bdj_call_name_is_valid(uint32_t args, uint32_t first, uint32_t top, uint32_t *work);
 /* C_CALL_NORMALIZE: UnixFileSystem.normalize(String) of a path it returns unchanged. */
 int bdj_call_normalize(uint32_t args, uint32_t first, uint32_t top, uint32_t *work);
-/* C_CALL_PARSE_INT: Integer.parseInt(String, int) of a short decimal number. */
+/* C_CALL_PARSE_INT: Integer.parseInt(String, int) of a number that fits an int, in radix 2 to 36. */
 int bdj_call_parse_int(uint32_t args, uint32_t first, uint32_t top, uint32_t *work);
 /* C_CALL_BIG_MUL_ADD: BigInteger.mulAdd(int[] out, int[] in, int offset, int len, int k). */
 int bdj_call_big_mul_add(uint32_t args, uint32_t *work);
@@ -49,8 +49,6 @@ int bdj_call_direct_get_rgb(uint32_t args, uint32_t params, uint32_t first, uint
 int bdj_call_dis_read(uint32_t args, uint32_t params, uint32_t bytes, uint32_t token, uint32_t first, uint32_t top, uint32_t *work);
 /* C_CALL_MANIFEST_READ_LINE: Manifest$FastInputStream.readLine(byte[], int, int), its parameter table at `params`. */
 int bdj_call_manifest_read_line(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
-/* C_CALL_BACK_BUFFER_CLEAR: BDRootWindow.isBackBufferClear(), its parameter table at `params`. */
-int bdj_call_back_buffer_clear(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
 /*
  * C_CALL_STRING_FROM_BYTES: String(byte[], int, int, String) of ASCII bytes in UTF-8, its parameter table at `params`
  * (C_PARAMS_STRING_FROM_BYTES_WORDS words). Allocates the value once, after every test.

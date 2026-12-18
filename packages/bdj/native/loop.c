@@ -233,6 +233,22 @@ static inline uint32_t monitor_entry(uint32_t o) {
 }
 
 /*
+ * Whether the monitor of the object at `o` (its header tested) is free for the thread whose token is `token`, as
+ * intrinsics/common.ts monitorFree answers it, or more strictly: no monitor entry; or its entry, found as monitor_entry
+ * finds it, owned by no thread or by this one, and no thread queued for it (MONITOR_QUEUED clear). An entry index the
+ * loop cannot find is not free; an owned entry is never free for token 0, since an owner is never 0. The C calls
+ * (calls.c, draw.c) test it.
+ */
+static inline int monitor_free(uint32_t o, uint32_t token) {
+  if (bdj_u32(o + BDJ_OBJECT_MONITOR) == 0) return 1;
+  uint32_t e = monitor_entry(o);
+  if (e == 0) return 0;
+  uint32_t owner = bdj_u32(e + BDJ_MONITOR_OWNER);
+  if (owner != 0 && owner != token) return 0;
+  return (bdj_u32(e + BDJ_MONITOR_FLAGS) & BDJ_MONITOR_QUEUED) == 0;
+}
+
+/*
  * Takes the monitor whose entry is at `e` for the thread whose token is `token` (not 0) when it is free, or enters it
  * again when the thread holds it: 1; 0, changing nothing, when another thread holds it or its count is at its limit.
  */

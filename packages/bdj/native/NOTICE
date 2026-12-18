@@ -14,15 +14,16 @@ mulAdd, addOne and destructiveMulAdd, ByteArrayAccess's b2iBig and SHA's block c
 method's documented and observed behaviour and from published algorithms (SHA-1 from FIPS 180-4, the BigInteger
 routines from schoolbook multiplication and addition), not from the class library's code. So are the other calls
 the loop finishes (calls.c and loop.c: ArrayList.get, DirectColorModel.getRGB(int), DataInputStream's readInt and
-readUnsignedShort, Manifest.FastInputStream's readLine, BDRootWindow's isBackBufferClear (whether the back buffer's
-pixels are all zero), String(byte[], int, int, String) of ASCII bytes, Arrays.copyOfRange of a char[], Object.clone
-of an array, Rectangle's constructor and intersection, CRC32.updateBytes and the PNG decoder's CRC through zlib's
-crc32, and Inflater.inflateBytes through zlib's inflate (streams.c)). The drawing kernels
-(draw.c) derive from libbluray's BDGraphicsBase, as src/jvm/natives/intrinsics/graphics.ts does, and keep its
-licence, LGPL-2.1-or-later (text in ../LICENSES/LGPL-2.1.txt), with their porting and copyright lines and an entry in
-packages/bdj/NOTICE; so do the loop's calls of drawSpanN and drawImageN there (draw.c), whose clipping to a
-Rectangle is written from the Java SE API documentation, not from the class library's helper. So does the plane
-copy (plane.c, libbluray's _updateGraphic through src/graphics-plane.ts's copy).
+readUnsignedShort, Manifest.FastInputStream's readLine, String(byte[], int, int, String) of ASCII bytes,
+Arrays.copyOfRange of a char[], Object.clone of an array, Rectangle's constructor and intersection,
+CRC32.updateBytes and the PNG decoder's CRC through zlib's crc32, and Inflater.inflateBytes through zlib's inflate
+(streams.c)). The drawing kernels (draw.c) derive from libbluray's BDGraphicsBase, Area and BDRootWindow, as
+src/jvm/natives/intrinsics/graphics.ts does, and keep its licence, LGPL-2.1-or-later (text in
+../LICENSES/LGPL-2.1.txt), with their porting and copyright lines and an entry in packages/bdj/NOTICE; so do the
+loop's calls there (draw.c): drawSpanN and drawImageN with the dirty area's Area.add, whose clipping to a Rectangle
+is written from the Java SE API documentation, not from the class library's helper, and BDRootWindow's
+isBackBufferClear (whether the back buffer's pixels are all zero). So does the plane copy (plane.c, libbluray's
+_updateGraphic through src/graphics-plane.ts's copy).
 
 zlib 1.3.1 (https://zlib.net), Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler (as zlib.h states it), under
 the zlib licence, whose text is zlib/LICENSE. Its inflate side only: adler32.c, crc32.c, crc32.h, inffast.c, inffast.h, inffixed.h,

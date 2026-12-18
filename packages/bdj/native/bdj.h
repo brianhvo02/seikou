@@ -255,6 +255,14 @@ int32_t bdj_crc32_of(uint32_t crc, uint32_t arr, int32_t off, int32_t len, uint3
 uint32_t bdj_call_draw_span(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work);
 
 /*
+ * The loop's C call C_CALL_BACK_BUFFER_CLEAR, BDRootWindow.isBackBufferClear() (draw.c): the receiver's slot at `args`,
+ * its parameter table at `params` (C_PARAMS_BACK_BUFFER_CLEAR_WORDS words), the objects' bounds `first` and `top`.
+ * C_DONE with the boolean written at `args` (c_done) and the pixels read in *work, or C_LEAVE with nothing changed, in
+ * exactly the cases layout.json's C_CALL_BACK_BUFFER_CLEAR names.
+ */
+int bdj_call_back_buffer_clear(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+
+/*
  * The loop's C call C_CALL_DRAW_IMAGE, BDGraphicsBase.drawImageN(Image, dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY,
  * Color bg, ImageObserver) (draw.c), its arguments as bdj_call_draw_span's (14 slots; the parameter table of
  * C_PARAMS_DRAW_IMAGE_WORDS words). C_DONE with the boolean result written at `args` (c_done), the image drawn and the

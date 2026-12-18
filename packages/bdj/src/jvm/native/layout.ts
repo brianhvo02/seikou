@@ -1358,8 +1358,9 @@ export const C_CALL_DRAW_IMAGE = 25;
  * answer) or Z_BUF_ERROR the call is finished: off and len advanced by the bytes read (when buf is not null), finished
  * set on Z_STREAM_END and needDict on Z_NEED_DICT, the bytes written the result, the bytes read and written the work.
  * When it answers Z_DATA_ERROR or Z_MEM_ERROR the call is left with zlib in its BAD or MEM mode, the bytes it wrote in
- * b and the fields as they were: the native then finds that mode, which reads and writes nothing, and throws as it
- * would have. Everything else is TypeScript's, the stream and the fields untouched: a stream not yet open (an
+ * b and the fields as they were: the native then finds that mode, which reads and writes nothing, and throws the same
+ * exception without inflating again, so the end state equals the TypeScript-only path's (the one case where leave
+ * follows a change). Everything else is TypeScript's, the stream and the fields untouched: a stream not yet open (an
  * Inflater's first inflate opens it), a handle of 0, one never given out, one ended, another JVM's or another
  * receiver's, a wrapped stream in its header or asking for a dictionary, a range outside its array, a table missing or
  * of another call.
