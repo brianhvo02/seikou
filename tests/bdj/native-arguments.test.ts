@@ -32,7 +32,7 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_INFLATE_BYTES, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_CALL_SHA_COMPRESS, C_CALL_DIS_READ_INT, C_CALL_DIS_READ_UNSIGNED_SHORT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_INFLATE_BYTES, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_CALL_RECTANGLE_INTERSECTION, C_CALL_SHA_COMPRESS, C_CALL_DIS_READ_INT, C_CALL_DIS_READ_UNSIGNED_SHORT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
   THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
@@ -427,8 +427,13 @@ describe('new Rectangle(x, y, width, height), finished in C through its paramete
     const t = tablesFor(jvm)!;
     expect(t.cParams.get(C_CALL_RECTANGLE_INIT)).toBe(table);
     expect(t.waitingCCalls.has(init.id)).toBe(false);
-    // no other method of the class names a table
-    for (const o of cls.methods.values()) if (o !== init) expect(U32[(methodRecordAt(o.id) + METHOD_C_PARAMS) >>> 2], o.nativeKey).toBe(0);
+    // no other method of the class names a table but intersection, a call of its own with its own table
+    for (const o of cls.methods.values()) {
+      if (o === init) continue;
+      const other = U32[(methodRecordAt(o.id) + METHOD_C_PARAMS) >>> 2]!;
+      if (o.name === 'intersection') expect(U32[other >>> 2], o.nativeKey).toBe(C_CALL_RECTANGLE_INTERSECTION);
+      else expect(other, o.nativeKey).toBe(0);
+    }
     jvm.collect();
     expect(tableWords(U32[(rec() + METHOD_C_PARAMS) >>> 2]!)).toEqual(want);
   });
@@ -1070,6 +1075,65 @@ describe('the reads of fields, streams and lists, finished in C, in the loop', (
         expect(jvm.getField(refs.bais!, 'pos', 'I'), label).toBe(4);
       } finally {
         undo();
+      }
+    }
+  });
+});
+
+describe('the calls that allocate once, finished in C, in the loop', () => {
+  const CALLS = 'z/AllocCalls';
+  const RECT = 'java/awt/Rectangle';
+  /** Each call: its class, name and descriptor, how it is called, its counter, and its arguments when live (references by name). */
+  const ALLOCS: readonly { cls: string; name: string; desc: string; how: 'static' | 'special' | 'virtual'; count: string; live: readonly (string | number)[] }[] = [
+    { cls: 'java/lang/String', name: '<init>', desc: '([BIILjava/lang/String;)V', how: 'special', count: 'string_from_bytes', live: ['string', 'bytes', 0, 8, 'utf8'] },
+    { cls: 'java/util/Arrays', name: 'copyOfRange', desc: '([CII)[C', how: 'static', count: 'copy_of_range_chars', live: ['chars', 1, 6] },
+    { cls: 'java/lang/Object', name: 'clone', desc: '()Ljava/lang/Object;', how: 'virtual', count: 'clone_array', live: ['ints'] },
+    { cls: RECT, name: 'intersection', desc: `(L${RECT};)L${RECT};`, how: 'virtual', count: 'rectangle_intersection', live: ['rect', 'rect'] },
+  ];
+  const refs: Record<string, number> = {};
+
+  beforeAll(async () => {
+    jvm.loader.defineLibraryClass(CALLS, assembleClass(CALLS, ALLOCS.map((r) => caller(r.cls, r.name, r.desc, r.how).method) as never, [], 'sun/reflect/MagicAccessorImpl'));
+    // what String(byte[], int, int, String) and copyOfRange wait for, initialised as a title's first decode and copy would
+    for (const name of ['java.lang.StringCoding', 'java.lang.StringCoding$StringDecoder', 'sun.nio.cs.UTF_8', 'java.lang.Math', 'java.awt.Rectangle']) {
+      await jvm.callStatic('java/lang/Class', 'forName', '(Ljava/lang/String;)Ljava/lang/Class;', [jvm.heap.intern(name)]);
+    }
+    const s = jvm.loader.loadBoot('java/lang/String')!;
+    refs.string = kept.keep(allocate(s.classId, s.instanceFields.length, false));
+    refs.bytes = kept.keep(jvm.heap.newArray(B(), 16) as number);
+    bytes(refs.bytes).fill(0x41);
+    refs.utf8 = kept.keep(jvm.heap.newString('UTF-8'));
+    refs.chars = kept.keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), 8) as number);
+    refs.ints = kept.keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), 8) as number);
+    const r = jvm.loader.loadBoot(RECT)!;
+    refs.rect = kept.keep(allocate(r.classId, r.instanceFields.length, false));
+  });
+
+  const count = (name: string): { done: number; left: number } => cCallCounts().get(name)!;
+  const argsOf = (live: readonly (string | number)[]): number[] => live.map((v) => (typeof v === 'string' ? refs[v]! : v));
+
+  it('finishes each call in C with live arguments', async () => {
+    for (const r of ALLOCS) {
+      const before = count(r.count);
+      const c = caller(r.cls, r.name, r.desc, r.how);
+      expect(await run(CALLS, c.name, c.desc, argsOf(r.live)), r.name).toMatch(/^returned /);
+      expect([count(r.count).done - before.done, count(r.count).left - before.left], r.name).toEqual([1, 0]);
+    }
+  });
+
+  it('leaves a forged reference in every place a call reads one to TypeScript, which refuses it: VerifyError, C having finished nothing', async () => {
+    const forged = forgedValues();
+    for (const r of ALLOCS) {
+      const c = caller(r.cls, r.name, r.desc, r.how);
+      for (let at = 0; at < r.live.length; at++) {
+        if (typeof r.live[at] !== 'string') continue;
+        for (const [label, v] of forged) {
+          const a = argsOf(r.live);
+          a[at] = v;
+          const before = count(r.count);
+          expect(await run(CALLS, c.name, c.desc, a), `${r.name}, argument ${at}: ${label}`).toMatch(/^java\.lang\.VerifyError: /);
+          expect(count(r.count).done - before.done, `${r.name}, argument ${at}: ${label}`).toBe(0);
+        }
       }
     }
   });

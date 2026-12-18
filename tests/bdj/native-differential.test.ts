@@ -24,13 +24,13 @@ import { memoryBacking } from '@seikou/bdj/jvm/block';
 import { Jvm, type VerifyMode } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, complete, execute, setBytecodeProfile, setUnwindObserver, type BytecodeProfile, type Frame } from '@seikou/bdj/jvm/interpreter';
-import { bytes, classOf, ints, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
+import { bytes, chars, classOf, ints, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
 import { I32, STRESS, U32, classForId, collectNow, collectionCount, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, C_CALL_ARRAY_LIST_GET, C_CALL_BACK_BUFFER_CLEAR, C_CALL_DIRECT_GET_RGB, C_CALL_DIS_READ_INT, C_CALL_DIS_READ_UNSIGNED_SHORT, C_CALL_MANIFEST_READ_LINE, C_CALL_ARRAYCOPY, C_CALL_B2I_BIG, C_CALL_BIG_ADD_ONE, C_CALL_BIG_DESTRUCTIVE_MUL_ADD, C_CALL_BIG_MUL_ADD, C_CALL_LOWER_CASE_HASH, C_CALL_NAME_IS_VALID, C_CALL_NORMALIZE, C_CALL_PARSE_INT, C_CALL_SHA_COMPRESS, C_CALL_TABLE_SIZE_FOR, C_CALL_DRAW_IMAGE, C_CALL_INFLATE_BYTES, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, C_CALL_CLONE_ARRAY, C_CALL_COPY_OF_RANGE_CHARS, C_CALL_RECTANGLE_INTERSECTION, C_CALL_STRING_FROM_BYTES, HEAP_ALLOCATIONS, HEAP_ROOM, HEAP_TOP, HEAP_USED, C_CALL_ARRAY_LIST_GET, C_CALL_BACK_BUFFER_CLEAR, C_CALL_DIRECT_GET_RGB, C_CALL_DIS_READ_INT, C_CALL_DIS_READ_UNSIGNED_SHORT, C_CALL_MANIFEST_READ_LINE, C_CALL_ARRAYCOPY, C_CALL_B2I_BIG, C_CALL_BIG_ADD_ONE, C_CALL_BIG_DESTRUCTIVE_MUL_ADD, C_CALL_BIG_MUL_ADD, C_CALL_LOWER_CASE_HASH, C_CALL_NAME_IS_VALID, C_CALL_NORMALIZE, C_CALL_PARSE_INT, C_CALL_SHA_COMPRESS, C_CALL_TABLE_SIZE_FOR, C_CALL_DRAW_IMAGE, C_CALL_INFLATE_BYTES, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { cCallCounts, type CCallCount } from '@seikou/bdj/jvm/native/kernels';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
@@ -302,8 +302,9 @@ async function bootLibraryPair(): Promise<void> {
   const p = withVerify('library', () => ({ ts: tsJvm, n: nJvm }));
   for (const jvm of [p.ts, p.n]) {
     await jvm.boot();
-    // the AWT classes the tests make, initialised on a thread of the Jvm's own (their initialisers read its Java thread)
-    for (const name of ['java.awt.Rectangle']) {
+    // the AWT classes the tests make, initialised on a thread of the Jvm's own (their initialisers read its Java thread),
+    // and the decoder String(byte[], int, int, String)'s twin waits for (which a title's first decode with a name makes)
+    for (const name of ['java.awt.Rectangle', 'java.lang.StringCoding', 'java.lang.StringCoding$StringDecoder', 'sun.nio.cs.UTF_8']) {
       await jvm.callStatic('java/lang/Class', 'forName', '(Ljava/lang/String;)Ljava/lang/Class;', [jvm.heap.intern(name)]);
     }
   }
@@ -5661,6 +5662,390 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       expect(leavesBuilt('bb', `(L${ROOT};)I`, root(4, 3, Array(11).fill(0)))).toBe(true);
       const after = counted('back_buffer_clear');
       expect(after.done - before.done).toBeGreaterThan(20);
+    }));
+  });
+
+  describe('the calls that allocate once: String(byte[], int, int, String), Arrays.copyOfRange, Object.clone of an array, Rectangle.intersection', () => {
+    beforeAll(bootLibraryPair, 120_000);
+
+    const BASTORE_ = 0x54, CASTORE_ = 0x55, IASTORE_ = 0x4f, ARRAYLENGTH_ = 0xbe, IF_ICMPGE_ = 0xa2, ISTORE_ = 0x36;
+    const T_BYTE = 8, T_INT = 10;
+    const ARRAYS = 'java/util/Arrays', RECT = 'java/awt/Rectangle', LIST = 'java/util/ArrayList';
+    const FROM_BYTES = m(STRING, '<init>', '([BIILjava/lang/String;)V');
+    const COPY_OF_RANGE = m(ARRAYS, 'copyOfRange', '([CII)[C');
+    const INTERSECTION = m(RECT, 'intersection', `(L${RECT};)L${RECT};`);
+    const RECT_INIT = m(RECT, '<init>', '(IIII)V');
+    const LENGTH = m(STRING, 'length', '()I');
+    const cloneOf = (cls: string): Const => m(cls, 'clone', '()Ljava/lang/Object;');
+    const RECT_FIELDS = ['x', 'y', 'width', 'height'] as const;
+
+    /** `for (i = 0; i < n; i++) body`, locals i and n. */
+    const loop = (i: number, n: number, body: Code): Code => {
+      const inner: Code = [...body, IINC, i, 1];
+      const b = bytesOf(inner);
+      return [ICONST_0_, ISTORE_, i, ILOAD, i, ILOAD, n, IF_ICMPGE_, ...be2(3 + b + 3), ...inner, GOTO_, ...be2((-(4 + 3 + b)) & 0xffff)];
+    };
+    /** Code that leaves a new byte[] of `values` on the stack. */
+    const byteArray = (values: readonly number[]): Code => {
+      const out: Code = [SIPUSH, ...be2(values.length), NEWARRAY_, T_BYTE];
+      values.forEach((v, i) => out.push(DUP, SIPUSH, ...be2(i), BIPUSH, v & 0xff, BASTORE_));
+      return out;
+    };
+    const text = (t: string): number[] => [...t].map((c) => c.charCodeAt(0));
+    /** The Java hash of the chars `codes`. */
+    const hashOf = (codes: readonly number[]): number => codes.reduce((h, c) => (Math.imul(h, 31) + c) | 0, 0);
+
+    /** Byte sets for the strings: empty, one, plain text, every ASCII byte, a 0x80 at each place of eight, 0xff, a UTF-8 é. */
+    const ASCII = text('Hello, World 0123456789 ~!');
+    const BYTE_SETS: readonly (readonly number[])[] = [
+      [], text('a'), ASCII, Array.from({ length: 128 }, (_, i) => i), [0x7f, 0, 0x7f],
+      ...Array.from({ length: 8 }, (_, k) => text('abcdefgh').map((c, i) => (i === k ? 0x80 : c))),
+      [0xff], [...text('ab'), 0xc3, 0xa9],
+    ];
+    /** Charset names, and whether the C call takes each (UTF-8 in its spellings, in any case of ASCII letters). */
+    const NAMES: readonly [string, boolean][] = [
+      ['UTF-8', true], ['utf-8', true], ['Utf-8', true], ['uTF-8', true], ['UTF8', true], ['utf8', true], ['UtF8', true],
+      ['UTF_8', false], ['UTF-16', false], ['US-ASCII', false], ['ISO-8859-1', false], ['latin1', false], ['utf-88', false],
+      ['utf-8 ', false], [' utf8', false], ['', false], ['utf', false], ['ＵTF-8', false], ['UTF‐8', false],
+    ];
+    /** (offset, length) pairs at the ends of an array of n bytes, inside and outside it. */
+    const ranges = (n: number): number[][] =>
+      [[0, n], [0, 0], [n, 0], [1, n - 1], [n - 1, 1], [0, n + 1], [n, 1], [-1, 1], [0, -1], [INT_MAX, 1], [1, INT_MAX], [INT_MIN, 0], [2, n - 3]]
+        .filter(([o, l]) => o! >= INT_MIN && l! >= INT_MIN);
+    /** Whether new String(bytes, off, len, name) is finished in C, and its fold when it is. */
+    const stringCase = (bytes: readonly number[], name: boolean, off: number, len: number): number | null => {
+      if (!name || off < 0 || len < 0 || off + len > bytes.length) return null;
+      const slice = bytes.slice(off, off + len);
+      if (slice.some((b) => b >= 0x80)) return null;
+      return (Math.imul(len, 31) + hashOf(slice)) | 0;
+    };
+
+    /** The kinds of primitive array: newarray's type, the store, the load, an int's conversion to the kind and back. */
+    const KINDS: readonly { k: string; t: number; st: number; ld: number; to: Code; back: Code }[] = [
+      { k: 'Z', t: 4, st: 0x54, ld: 0x33, to: [ICONST_0_ + 1, IAND_], back: [] },
+      { k: 'B', t: 8, st: 0x54, ld: 0x33, to: [0x91], back: [] },
+      { k: 'C', t: 5, st: 0x55, ld: 0x34, to: [0x92], back: [] },
+      { k: 'S', t: 9, st: 0x56, ld: 0x35, to: [0x93], back: [] },
+      { k: 'I', t: 10, st: 0x4f, ld: 0x2e, to: [], back: [] },
+      { k: 'F', t: 6, st: 0x51, ld: 0x30, to: [0x86], back: [0x8b] },
+      { k: 'J', t: 11, st: 0x50, ld: 0x2f, to: [0x85], back: [0x88] },
+      { k: 'D', t: 7, st: 0x52, ld: 0x31, to: [0x87], back: [0x8e] },
+    ];
+
+    let made: Pair | undefined;
+    let subRect = '';
+    /** The callers, of a class with the class library's magic access (String's hash is private, Object.clone protected). */
+    const callers = (): Pair => {
+      if (made !== undefined) return made;
+      subRect = modeName('CRectSub');
+      defineBoth([{ name: '<init>', desc: '(IIII)V', access: 0x0001, maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: RECT_INIT }, RETURN] }], subRect, [], RECT);
+      // (off, len): new String(bytes, off, len, name), then (hash field * 31 + length) * 31 + hashCode
+      const fromBytes = (bytesCode: Code, nameCode: Code): AsmMethod => ({
+        name: '', desc: '(II)I', maxLocals: 3, maxStack: 10, code: [
+          NEW, { c: ['class', STRING] }, DUP, ...bytesCode, ILOAD, 0, ILOAD, 1, ...nameCode, INVOKESPECIAL, { c: FROM_BYTES }, ASTORE, 2,
+          ALOAD, 2, GETFIELD, { c: ['field', STRING, 'hash', 'I'] }, BIPUSH, 31, IMUL, ALOAD, 2, INVOKEVIRTUAL, { c: LENGTH }, IADD,
+          BIPUSH, 31, IMUL, ALOAD, 2, INVOKEVIRTUAL, { c: HASH }, IADD, IRETURN,
+        ],
+      });
+      const utf8: Code = [LDC_W, { c: ['string', 'UTF-8'] }];
+      // cr(len, mul, add, from, to): a char[] of len chars i * mul + add, copyOfRange(from, to), its chars folded and its length
+      const range: Code = [
+        ILOAD, 0, NEWARRAY_, T_CHAR, ASTORE, 5,
+        ...loop(6, 0, [ALOAD, 5, ILOAD, 6, ILOAD, 6, ILOAD, 1, IMUL, ILOAD, 2, IADD, CASTORE_]),
+        ALOAD, 5, ILOAD, 3, ILOAD, 4, INVOKESTATIC, { c: COPY_OF_RANGE }, ASTORE, 7,
+        ICONST_0_, ISTORE_, 8, ALOAD, 7, ARRAYLENGTH_, ISTORE_, 9,
+        ...loop(6, 9, [ILOAD, 8, BIPUSH, 31, IMUL, ALOAD, 7, ILOAD, 6, CALOAD_, IADD, ISTORE_, 8]),
+        ILOAD, 8, BIPUSH, 31, IMUL, ILOAD, 9, IADD, IRETURN,
+      ];
+      // cl<k>(len, mul, add): an array of len elements i * mul + add, cloned, the original zeroed, the copy folded and its length
+      const clone = (kind: (typeof KINDS)[number]): Code => [
+        ILOAD, 0, NEWARRAY_, kind.t, ASTORE, 3,
+        ...loop(4, 0, [ALOAD, 3, ILOAD, 4, ILOAD, 4, ILOAD, 1, IMUL, ILOAD, 2, IADD, ...kind.to, kind.st]),
+        ALOAD, 3, INVOKEVIRTUAL, { c: cloneOf(`[${kind.k}`) }, CHECKCAST, { c: ['class', `[${kind.k}`] }, ASTORE, 5,
+        ...loop(4, 0, [ALOAD, 3, ILOAD, 4, ICONST_0_, ...kind.to, kind.st]),
+        ICONST_0_, ISTORE_, 6, ALOAD, 5, ARRAYLENGTH_, ISTORE_, 7,
+        ...loop(4, 7, [ILOAD, 6, BIPUSH, 31, IMUL, ALOAD, 5, ILOAD, 4, kind.ld, ...kind.back, IADD, ISTORE_, 6]),
+        ILOAD, 6, BIPUSH, 31, IMUL, ILOAD, 7, IADD, IRETURN,
+      ];
+      // clMulti(len, mul, add): an int[][] of len int[1] {i * mul + add}, cloned (shallow: the inner arrays shared); then
+      // each inner [0] set to i * 7 and each outer element replaced in the original; the copy's inner [0]s folded
+      const multi: Code = [
+        ILOAD, 0, ANEWARRAY_, { c: ['class', '[I'] }, ASTORE, 3,
+        ...loop(4, 0, [ALOAD, 3, ILOAD, 4, ICONST_0_ + 1, NEWARRAY_, T_INT, DUP, ICONST_0_, ILOAD, 4, ILOAD, 1, IMUL, ILOAD, 2, IADD, IASTORE_, AASTORE]),
+        ALOAD, 3, INVOKEVIRTUAL, { c: cloneOf('[[I') }, CHECKCAST, { c: ['class', '[[I'] }, ASTORE, 5,
+        ...loop(4, 0, [ALOAD, 3, ILOAD, 4, AALOAD, ICONST_0_, ILOAD, 4, BIPUSH, 7, IMUL, IASTORE_]),
+        ...loop(4, 0, [ALOAD, 3, ILOAD, 4, ICONST_0_ + 1, NEWARRAY_, T_INT, AASTORE]),
+        ICONST_0_, ISTORE_, 6, ALOAD, 5, ARRAYLENGTH_, ISTORE_, 7,
+        ...loop(4, 7, [ILOAD, 6, BIPUSH, 31, IMUL, ALOAD, 5, ILOAD, 4, AALOAD, ICONST_0_, IALOAD, IADD, ISTORE_, 6]),
+        ILOAD, 6, BIPUSH, 31, IMUL, ILOAD, 7, IADD, IRETURN,
+      ];
+      // clStr(len, mul, add): a String[] of len "s" + nothing, cloned; the copy's hashes folded
+      const strings: Code = [
+        ILOAD, 0, ANEWARRAY_, { c: ['class', STRING] }, ASTORE, 3,
+        ...loop(4, 0, [ALOAD, 3, ILOAD, 4, LDC_W, { c: ['string', 'seven'] }, AASTORE]),
+        ALOAD, 3, INVOKEVIRTUAL, { c: cloneOf(`[L${STRING};`) }, CHECKCAST, { c: ['class', `[L${STRING};`] }, ASTORE, 5,
+        ICONST_0_, ISTORE_, 6, ALOAD, 5, ARRAYLENGTH_, ISTORE_, 7,
+        ...loop(4, 7, [ILOAD, 6, BIPUSH, 31, IMUL, ALOAD, 5, ILOAD, 4, AALOAD, INVOKEVIRTUAL, { c: HASH }, IADD, ISTORE_, 6]),
+        ILOAD, 6, BIPUSH, 31, IMUL, ILOAD, 7, IADD, IRETURN,
+      ];
+      // rx<cls of this><cls of r>(x1, y1, w1, h1, x2, y2, w2, h2): the intersection's four fields folded
+      const rect = (a: string, b: string | null): Code => [
+        NEW, { c: ['class', a] }, DUP, ILOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, INVOKESPECIAL, { c: m(a, '<init>', '(IIII)V') }, ASTORE, 8,
+        ...(b === null ? [ACONST_NULL] as Code : [NEW, { c: ['class', b] }, DUP, ILOAD, 4, ILOAD, 5, ILOAD, 6, ILOAD, 7, INVOKESPECIAL, { c: m(b, '<init>', '(IIII)V') }] as Code),
+        ASTORE, 9, ALOAD, 8, ALOAD, 9, INVOKEVIRTUAL, { c: INTERSECTION }, ASTORE, 10, ICONST_0_,
+        ...RECT_FIELDS.flatMap((f) => [BIPUSH, 31, IMUL, ALOAD, 10, GETFIELD, { c: ['field', RECT, f, 'I'] }, IADD] as Code),
+        IRETURN,
+      ];
+      made = defineBoth([
+        ...BYTE_SETS.map((b, k) => ({ ...fromBytes(byteArray(b), utf8), name: `sb${k}` })),
+        ...NAMES.map(([n], k) => ({ ...fromBytes(byteArray(ASCII), [LDC_W, { c: ['string', n] }]), name: `sn${k}` })),
+        { ...fromBytes([ACONST_NULL], utf8), name: 'sbNull' },
+        { ...fromBytes(byteArray(ASCII), [ACONST_NULL]), name: 'snNull' },
+        { name: 'cr', desc: '(IIIII)I', maxLocals: 10, maxStack: 8, code: range },
+        { name: 'crNull', desc: '(II)I', maxLocals: 2, maxStack: 4, code: [ACONST_NULL, ILOAD, 0, ILOAD, 1, INVOKESTATIC, { c: COPY_OF_RANGE }, ARRAYLENGTH_, IRETURN] },
+        ...KINDS.map((kind) => ({ name: `cl${kind.k}`, desc: '(III)I', maxLocals: 8, maxStack: 10, code: clone(kind) })),
+        { name: 'clMulti', desc: '(III)I', maxLocals: 8, maxStack: 10, code: multi },
+        { name: 'clStr', desc: '(III)I', maxLocals: 8, maxStack: 10, code: strings },
+        // a Cloneable that is no array (an ArrayList, through its own clone's super.clone()), and a plain Object, which is not Cloneable
+        { name: 'clList', desc: '()I', maxLocals: 0, maxStack: 4, code: [
+          NEW, { c: ['class', LIST] }, DUP, INVOKESPECIAL, { c: m(LIST, '<init>', '()V') }, DUP, LDC_W, { c: ['string', 'x'] }, INVOKEVIRTUAL, { c: m(LIST, 'add', '(Ljava/lang/Object;)Z') }, POP,
+          INVOKEVIRTUAL, { c: cloneOf(LIST) }, CHECKCAST, { c: ['class', LIST] }, INVOKEVIRTUAL, { c: m(LIST, 'size', '()I') }, IRETURN,
+        ] },
+        { name: 'clObject', desc: '()I', maxLocals: 0, maxStack: 2, code: [NEW, { c: ['class', 'java/lang/Object'] }, DUP, INVOKESPECIAL, { c: OBJECT_INIT }, INVOKEVIRTUAL, { c: cloneOf('java/lang/Object') }, POP, ICONST_0_, IRETURN] },
+        { name: 'rx', desc: '(IIIIIIII)I', maxLocals: 11, maxStack: 8, code: rect(RECT, RECT) },
+        { name: 'rxSubThis', desc: '(IIIIIIII)I', maxLocals: 11, maxStack: 8, code: rect(subRect, RECT) },
+        { name: 'rxSubArg', desc: '(IIIIIIII)I', maxLocals: 11, maxStack: 8, code: rect(RECT, subRect) },
+        { name: 'rxNull', desc: '(IIIIIIII)I', maxLocals: 11, maxStack: 8, code: rect(RECT, null) },
+        // on objects built from outside, the call alone: nothing allocated before it
+        { name: 'rawS', desc: '(Ljava/lang/String;[BIILjava/lang/String;)V', maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ALOAD, 1, ILOAD, 2, ILOAD, 3, ALOAD, 4, INVOKESPECIAL, { c: FROM_BYTES }, RETURN] },
+        { name: 'rawC', desc: '([CII)[C', maxLocals: 3, maxStack: 3, code: [ALOAD, 0, ILOAD, 1, ILOAD, 2, INVOKESTATIC, { c: COPY_OF_RANGE }, ARETURN] },
+        { name: 'rawK', desc: '([I)Ljava/lang/Object;', maxLocals: 1, maxStack: 1, code: [ALOAD, 0, INVOKEVIRTUAL, { c: cloneOf('[I') }, ARETURN] },
+        { name: 'rawR', desc: `(L${RECT};L${RECT};)L${RECT};`, maxLocals: 2, maxStack: 2, code: [ALOAD, 0, ALOAD, 1, INVOKEVIRTUAL, { c: INTERSECTION }, ARETURN] },
+      ] as AsmMethod[], modeName('CAlloc'), [], 'sun/reflect/MagicAccessorImpl');
+      return made;
+    };
+
+    const numberOf = (cls: string, key: string): number => U32[(methodRecordAt(nJvm.loader.loadBoot(cls)!.methods.get(key)!.id) + METHOD_C_CALL) >>> 2]!;
+    const counted = (name: string): CCallCount => cCallCounts().get(name)!;
+    const valueOf = (o: Outcome): unknown => (o.kind === 'value' ? o.value : `${o.kind} ${o.kind === 'throw' ? o.cls : ''}`);
+
+    it('each call that allocates has its call number in the C loop\'s Jvm', () => withVerify('library', () => {
+      callers();
+      // String(byte[], int, int, String) waits for the decoder's classes, which its own bytecode initialises
+      sameInBothModes(callers(), 'sb2', '(II)I', [[0, ASCII.length]], []);
+      expect(numberOf(STRING, '<init>([BIILjava/lang/String;)V')).toBe(C_CALL_STRING_FROM_BYTES);
+      expect(numberOf(ARRAYS, 'copyOfRange([CII)[C')).toBe(C_CALL_COPY_OF_RANGE_CHARS);
+      expect(numberOf('java/lang/Object', 'clone()Ljava/lang/Object;')).toBe(C_CALL_CLONE_ARRAY);
+      expect(numberOf(RECT, `intersection(L${RECT};)L${RECT};`)).toBe(C_CALL_RECTANGLE_INTERSECTION);
+    }));
+
+    it('String(byte[], int, int, String): ASCII bytes in UTF-8\'s spellings finished in C, a new value, hash 0; a byte of 0x80 or more, other names, ranges outside and nulls left, the same in both modes', () => withVerify('library', () => {
+      const before = counted('string_from_bytes');
+      const wrong: string[] = [];
+      const check = (name: string, bytes: readonly number[], accepted: boolean, slices: readonly number[]): void => {
+        const tuples = ranges(bytes.length);
+        const outs = sameInBothModes(callers(), name, '(II)I', tuples, slices);
+        tuples.forEach(([off, len], i) => {
+          const want = stringCase(bytes, accepted, off!, len!);
+          if (want !== null && valueOf(outs[i]!) !== want) wrong.push(`${name}(${off}, ${len}): ${valueOf(outs[i]!)}, want ${want}`);
+        });
+        // one call that is finished and one that is left, where the set has them; the finished one's value within the
+        // allocator's size classes (120 chars, 256 bytes), since a larger one is left whenever the large free list is not
+        // empty (bdj_alloc leaves that list to TypeScript), as it is after some collections
+        const easy = tuples.find(([o, l]) => l! <= 120 && stringCase(bytes, accepted, o!, l!) !== null);
+        const hard = tuples.find(([o, l]) => stringCase(bytes, accepted, o!, l!) === null);
+        if (easy) expect(callsIn(callers(), name, '(II)I', easy), `${name}(${easy})`).toBe(false);
+        if (hard) expect(callsIn(callers(), name, '(II)I', hard), `${name}(${hard})`).toBe(true);
+      };
+      BYTE_SETS.forEach((b, k) => check(`sb${k}`, b, true, k % 4 === 0 ? [1, 7] : []));
+      NAMES.forEach(([, accepted], k) => check(`sn${k}`, ASCII, accepted, k % 5 === 0 ? [2] : []));
+      expect(wrong.slice(0, 8), `${wrong.length} differ`).toEqual([]);
+      for (const name of ['sbNull', 'snNull']) {
+        expect(sameInBothModes(callers(), name, '(II)I', [[0, 1]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException' });
+        expect(callsIn(callers(), name, '(II)I', [0, 1]), name).toBe(true);
+      }
+      // a 0x80 at each of eight places: left whenever the range holds it
+      for (let k = 0; k < 8; k++) {
+        expect(callsIn(callers(), `sb${5 + k}`, '(II)I', [0, 8]), `0x80 at ${k}`).toBe(true);
+        if (k > 0) expect(callsIn(callers(), `sb${5 + k}`, '(II)I', [0, k]), `0x80 at ${k}, range before it`).toBe(false);
+      }
+      const after = counted('string_from_bytes');
+      expect(after.done - before.done).toBeGreaterThan(100);
+      expect(after.left - before.left).toBeGreaterThan(100);
+    }));
+
+    it('Arrays.copyOfRange(char[], int, int): to past the length padded with zeros, from at the length, from past to, negatives; finished in C or left, the same in both modes', () => withVerify('library', () => {
+      const before = counted('copy_of_range_chars');
+      const tuples: number[][] = [];
+      // (len, mul, add, from, to)
+      for (const len of [0, 1, 5, 16]) {
+        for (const [from, to] of [[0, len], [0, len + 3], [len, len], [len, len + 2], [1, len], [0, 0], [1, 0], [2, 1], [-1, 2], [len + 1, len + 2], [INT_MIN, 0], [0, INT_MIN], [3, 3], [0, 4096]]) {
+          tuples.push([len, 0x1357, -5, from!, to!]);
+        }
+      }
+      tuples.push([3, 0x10001, 0xfffe, 0, 3], [8, 31, 0xd800, 2, 6]);
+      const outs = sameInBothModes(callers(), 'cr', '(IIIII)I', tuples, [1, 3]);
+      const want = ([len, mul, add, from, to]: number[]): number | null => {
+        if (from! < 0 || from! > len! || to! < from!) return null;
+        const codes = Array.from({ length: to! - from! }, (_, i) => (from! + i < len! ? (Math.imul(from! + i, mul!) + add!) & 0xffff : 0));
+        return (Math.imul(hashOf(codes), 31) + codes.length) | 0;
+      };
+      const wrong = tuples.flatMap((t, i) => (want(t) !== null && valueOf(outs[i]!) !== want(t) ? [`cr(${t}): ${valueOf(outs[i]!)}, want ${want(t)}`] : []));
+      expect(wrong).toEqual([]);
+      for (const t of [[5, 3, 1, 0, 5], [5, 3, 1, 5, 5], [5, 3, 1, 2, 9], [0, 1, 1, 0, 0]]) expect(callsIn(callers(), 'cr', '(IIIII)I', t), `cr(${t})`).toBe(false);
+      for (const t of [[5, 3, 1, 2, 1], [5, 3, 1, -1, 2], [5, 3, 1, 6, 7]]) expect(callsIn(callers(), 'cr', '(IIIII)I', t), `cr(${t})`).toBe(true);
+      expect(sameInBothModes(callers(), 'crNull', '(II)I', [[0, 1]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException' });
+      expect(callsIn(callers(), 'crNull', '(II)I', [0, 1])).toBe(true);
+      const after = counted('copy_of_range_chars');
+      expect(after.done - before.done).toBeGreaterThan(50);
+      expect(after.left - before.left).toBeGreaterThan(20);
+    }));
+
+    it('Object.clone of every primitive array kind, a String[], an int[][] (shallow) and empty arrays finished in C; an ArrayList and a plain Object left, the same in both modes', () => withVerify('library', () => {
+      const before = counted('clone_array');
+      const tuples = [[0, 1, 0], [1, 7, -3], [5, 0x10001, 0x7f], [33, -1, 0x12345678], [200, 977, 3]];
+      for (const kind of KINDS) {
+        sameInBothModes(callers(), `cl${kind.k}`, '(III)I', tuples, kind.k === 'J' || kind.k === 'Z' ? [1, 3] : []);
+        expect(callsIn(callers(), `cl${kind.k}`, '(III)I', [5, 3, 1]), kind.k).toBe(false);
+        expect(callsIn(callers(), `cl${kind.k}`, '(III)I', [0, 3, 1]), `${kind.k}, empty`).toBe(false);
+      }
+      // the copy of an int[]: elements i * mul + add, unchanged by the zeroed original
+      const ints5 = Array.from({ length: 5 }, (_, i) => (Math.imul(i, 0x10001) + 0x7f) | 0);
+      expect(sameInBothModes(callers(), 'clI', '(III)I', [[5, 0x10001, 0x7f]], [])[0]).toMatchObject({ kind: 'value', value: (Math.imul(hashOf(ints5), 31) + 5) | 0 });
+      const multi = sameInBothModes(callers(), 'clMulti', '(III)I', tuples, [2]);
+      // shallow: the copy's inner arrays are the original's, whose [0] became i * 7
+      expect(multi.map(valueOf)).toEqual(tuples.map(([len]) => (Math.imul(hashOf(Array.from({ length: len! }, (_, i) => i * 7)), 31) + len!) | 0));
+      sameInBothModes(callers(), 'clStr', '(III)I', tuples, [2]);
+      expect(callsIn(callers(), 'clMulti', '(III)I', [4, 1, 1])).toBe(false);
+      expect(callsIn(callers(), 'clStr', '(III)I', [4, 1, 1])).toBe(false);
+      const left = counted('clone_array');
+      expect(sameInBothModes(callers(), 'clList', '()I', [[]])[0]).toMatchObject({ kind: 'value', value: 1 });
+      expect(sameInBothModes(callers(), 'clObject', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/CloneNotSupportedException' });
+      expect(callsIn(callers(), 'clList', '()I', [])).toBe(true);
+      expect(callsIn(callers(), 'clObject', '()I', [])).toBe(true);
+      const after = counted('clone_array');
+      expect(after.done - before.done).toBeGreaterThan(100);
+      expect(after.left - left.left).toBeGreaterThan(4);
+      expect(after.done - left.done).toBe(0);
+    }));
+
+    it('Rectangle.intersection: disjoint, touching, nested, empty and negative sizes, coordinates near INT_MIN and INT_MAX, seeded; a subclass on either side and null left, the same in both modes', () => withVerify('library', () => {
+      const before = counted('rectangle_intersection');
+      const RECTS: readonly (readonly [number, number, number, number])[] = [
+        [0, 0, 10, 10], [5, 5, 10, 10], [10, 0, 5, 5], [20, 20, 5, 5], [2, 2, 3, 3], [0, 0, 0, 0], [-5, -5, 3, 3], [0, 0, -4, 6],
+        [INT_MIN, INT_MIN, INT_MAX, INT_MAX], [INT_MAX, INT_MAX, INT_MAX, INT_MAX], [INT_MIN, 0, 10, 10], [INT_MAX - 5, 0, 10, 1],
+        [0, INT_MIN, 1, -1], [INT_MIN, INT_MIN, -1, -1], [INT_MAX, INT_MIN, INT_MIN, INT_MAX], [INT_MIN, INT_MIN, INT_MIN, INT_MIN],
+      ];
+      const r = rng(0x5ec7);
+      const tuples: number[][] = RECTS.flatMap((a) => RECTS.map((b) => [...a, ...b]));
+      for (let i = 0; i < 60; i++) tuples.push(Array.from({ length: 8 }, (_, k) => (k % 4 < 2 ? (r() % 200) - 100 : (r() % 120) - 20)));
+      for (let i = 0; i < 20; i++) tuples.push(Array.from({ length: 8 }, () => randomInt(r)));
+      const outs = sameInBothModes(callers(), 'rx', '(IIIIIIII)I', tuples, []);
+      const want = ([x1, y1, w1, h1, x2, y2, w2, h2]: number[]): number => {
+        const x = Math.max(x1!, x2!), y = Math.max(y1!, y2!);
+        const w = Math.max(INT_MIN, Math.min(x1! + w1!, x2! + w2!) - x), h = Math.max(INT_MIN, Math.min(y1! + h1!, y2! + h2!) - y);
+        return [x, y, w, h].reduce((f, v) => (Math.imul(f, 31) + v) | 0, 0);
+      };
+      const wrong = tuples.flatMap((t, i) => (valueOf(outs[i]!) !== want(t) ? [`rx(${t}): ${valueOf(outs[i]!)}, want ${want(t)}`] : []));
+      expect(wrong.slice(0, 8), `${wrong.length} differ from the specification`).toEqual([]);
+      sameInBothModes(callers(), 'rx', '(IIIIIIII)I', tuples.filter((_, i) => i % 9 === 0), [1, 3]);
+      for (const t of [[0, 0, 10, 10, 5, 5, 10, 10], [0, 0, 10, 10, 20, 20, 5, 5], [INT_MIN, INT_MIN, INT_MAX, INT_MAX, INT_MAX, INT_MAX, INT_MAX, INT_MAX]]) {
+        expect(callsIn(callers(), 'rx', '(IIIIIIII)I', t), `rx(${t})`).toBe(false);
+      }
+      const subs = tuples.filter((_, i) => i % 23 === 0);
+      sameInBothModes(callers(), 'rxSubThis', '(IIIIIIII)I', subs, []);
+      sameInBothModes(callers(), 'rxSubArg', '(IIIIIIII)I', subs, []);
+      expect(callsIn(callers(), 'rxSubThis', '(IIIIIIII)I', [0, 0, 10, 10, 5, 5, 10, 10])).toBe(true);
+      expect(callsIn(callers(), 'rxSubArg', '(IIIIIIII)I', [0, 0, 10, 10, 5, 5, 10, 10])).toBe(true);
+      expect(sameInBothModes(callers(), 'rxNull', '(IIIIIIII)I', [[0, 0, 1, 1, 0, 0, 0, 0]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException' });
+      expect(callsIn(callers(), 'rxNull', '(IIIIIIII)I', [0, 0, 1, 1, 0, 0, 0, 0])).toBe(true);
+      const after = counted('rectangle_intersection');
+      expect(after.done - before.done).toBeGreaterThan(300);
+      expect(after.left - before.left).toBeGreaterThan(10);
+    }));
+
+    /** Arguments built afresh in a Jvm for one of the raw callers, and what to compare after the run (its result too). */
+    type Raw = (jvm: Jvm, keep: <T>(v: T) => T) => { readonly args: readonly JValue[]; readonly state: (result: JValue | undefined) => unknown };
+    const charArray = (jvm: Jvm, keep: <T>(v: T) => T, codes: readonly number[]): number => {
+      const a = keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), codes.length) as number);
+      chars(a).set(codes);
+      return a;
+    };
+    const rectangle = (jvm: Jvm, keep: <T>(v: T) => T, values: readonly number[]): number => {
+      const o = keep(jvm.heap.newObject(jvm.loader.loadBoot(RECT)!) as number);
+      RECT_FIELDS.forEach((f, i) => jvm.setField(o, f, 'I', values[i]!));
+      return o;
+    };
+    const RAWS: readonly [string, string, string, Raw][] = [
+      ['string_from_bytes', 'rawS', '(Ljava/lang/String;[BIILjava/lang/String;)V', (jvm, keep) => {
+        const s = keep(jvm.heap.newObject(jvm.loader.loadBoot(STRING)!) as number);
+        const b = keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('B')), ASCII.length) as number);
+        bytes(b).set(ASCII);
+        return { args: [s, b, 2, 9, keep(jvm.heap.newString('utf8'))], state: () => [jvm.heap.jsString(s), jvm.getField(s, 'hash', 'I')] };
+      }],
+      ['copy_of_range_chars', 'rawC', '([CII)[C', (jvm, keep) => ({
+        args: [charArray(jvm, keep, text('copy of a range')), 3, 20],
+        state: (r) => (typeof r === 'number' && r !== 0 ? [...chars(r)] : r),
+      })],
+      ['clone_array', 'rawK', '([I)Ljava/lang/Object;', (jvm, keep) => {
+        const a = keep(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), 40) as number);
+        ints(a).set(Array.from({ length: 40 }, (_, i) => i * 0x01010101));
+        return { args: [a], state: (r) => (typeof r === 'number' && r !== 0 ? [r !== a, ...ints(r)] : r) };
+      }],
+      ['rectangle_intersection', 'rawR', `(L${RECT};L${RECT};)L${RECT};`, (jvm, keep) => ({
+        args: [rectangle(jvm, keep, [0, 0, 10, 10]), rectangle(jvm, keep, [4, -3, 20, 8])],
+        state: (r) => (typeof r === 'number' && r !== 0 ? RECT_FIELDS.map((f) => jvm.getField(r, f, 'I')) : r),
+      })],
+    ];
+
+    it('a refused allocation: with the fast path\'s room gone, each call is left with the receiver, the heap\'s use and its allocation count as they were, and TypeScript\'s result is the same', () => withVerify('library', () => {
+      for (const [count, name, desc, raw] of RAWS) {
+        const tm = callers().ts.methods.get(name + desc)!, nm = callers().nat.methods.get(name + desc)!;
+        const runIn = (jvm: Jvm, starve: boolean): { state: unknown; seen: unknown; delta: [number, number] } => {
+          const k = keepAlive(jvm);
+          try {
+            const b = raw(jvm, k.keep);
+            if (jvm === tsJvm) {
+              const o = runTs(tm, b.args);
+              return { state: { kind: o.kind, state: b.state(o.kind === 'value' ? o.value : undefined) }, seen: null, delta: [0, 0] };
+            }
+            const was = counted(count);
+            const words = (): number[] => [I32[HEAP_USED >>> 2]!, I32[HEAP_ALLOCATIONS >>> 2]!, U32[HEAP_TOP >>> 2]!];
+            const start = { words: words(), state: JSON.stringify(b.state(undefined)) };
+            const room = I32[HEAP_ROOM >>> 2]!;
+            let seen: unknown = null;
+            // no room in the fast path: bdj_alloc refuses every allocation; given back once the call has been left
+            if (starve) I32[HEAP_ROOM >>> 2] = 0;
+            let o;
+            try {
+              o = executeMethodNative(nJvm, native, nm, b.args, {
+                thread: nThread,
+                observe: (e) => {
+                  if (!starve || seen !== null || e !== EXIT_CALL) return;
+                  seen = { same: JSON.stringify({ words: words(), state: JSON.stringify(b.state(undefined)) }) === JSON.stringify(start) };
+                  I32[HEAP_ROOM >>> 2] = room;
+                },
+              });
+            } finally {
+              if (starve && seen === null) I32[HEAP_ROOM >>> 2] = room;
+            }
+            const now = counted(count);
+            return { state: { kind: o.exit === EXIT_RETURNED ? 'value' : 'other', state: b.state(o.exit === EXIT_RETURNED ? o.value : undefined) }, seen, delta: [now.done - was.done, now.left - was.left] };
+          } finally {
+            k.release();
+          }
+        };
+        // warmed: resolved and quickened, so that the starved run makes the call and nothing else
+        for (let i = 0; i < 2; i++) runIn(tsJvm, false), runIn(nJvm, false);
+        const ts = runIn(tsJvm, false);
+        const done = runIn(nJvm, false);
+        expect(done.delta, `${name}, with room`).toEqual([1, 0]);
+        expect(done.state, `${name}, with room`).toEqual(ts.state);
+        const starved = runIn(nJvm, true);
+        expect(starved.delta, `${name}, starved`).toEqual([0, 1]);
+        expect(starved.seen, `${name}, starved`).toEqual({ same: true });
+        expect(starved.state, `${name}, starved`).toEqual(ts.state);
+      }
     }));
   });
 });

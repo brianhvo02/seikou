@@ -1,11 +1,14 @@
 /*
- * Original code for Seikou: the loop's small C calls of the class library's routines, none of which allocates:
+ * Original code for Seikou: the loop's small C calls of the class library's routines. These allocate nothing:
  * HashMap.tableSizeFor, the jar manifest's ASCIICaseInsensitiveComparator.lowerCaseHashCode and
  * Attributes.Name.isValid, UnixFileSystem.normalize of a path it returns as it is, Integer.parseInt of a short decimal
  * number, BigInteger's mulAdd, addOne and destructiveMulAdd, ByteArrayAccess.b2iBig, and one block of SHA-1
  * (SHA.implCompress0); and the reads of fields, streams and lists: ArrayList.get, DirectColorModel.getRGB(int),
  * DataInputStream.readInt and readUnsignedShort over a ByteArrayInputStream, Manifest.FastInputStream.readLine within
- * its buffer and BDRootWindow.isBackBufferClear. Each is written from what the Java method is documented and observed
+ * its buffer and BDRootWindow.isBackBufferClear. The last four allocate one object each: String(byte[], int, int,
+ * String) of ASCII bytes in UTF-8, Arrays.copyOfRange of a char[], Object.clone of an array and
+ * Rectangle.intersection (whose behaviour is taken from the Java SE API documentation and the differential test, not
+ * from the class library's code or its intrinsic). Each is written from what the Java method is documented and observed
  * to do (the Java SE API documentation where the method is public, and the results of the class library's own code
  * compared with these in tests/bdj/native-differential.test.ts) and from published algorithms (SHA-1 from FIPS 180-4;
  * multiply-and-add as schoolbook arithmetic), not from the class library's code or from the TypeScript intrinsics
@@ -418,4 +421,124 @@ int bdj_call_back_buffer_clear(uint32_t args, uint32_t p, uint32_t first, uint32
   }
   *work = (uint32_t)n;
   return c_done(args, 1);
+}
+
+/*
+ * The calls that allocate once: String(byte[], int, int, String) of ASCII bytes, Arrays.copyOfRange of a char[],
+ * Object.clone of an array and Rectangle.intersection. Each makes every test first and then allocates its one object
+ * through call_new (bdj_alloc), so that one finding no room changes nothing; the new object is then filled and stored
+ * where the call puts it (the receiver's field, or the result slot) before the call returns. No collection runs inside
+ * C: the object is reachable from the caller's frame or the receiver by the next slice boundary, where collections run.
+ */
+
+/*
+ * A new object of class `id` of `bytes` bytes (the header included), its header written as new and newarray write one
+ * (the class, no identity hash, no monitor, `length` in the length word), its payload zero (alloc.c): its address, or
+ * 0 when the size passes what bdj_alloc takes or bdj_alloc finds no room, nothing changed then.
+ */
+static inline uint32_t call_new(uint32_t id, uint64_t bytes, uint32_t length) {
+  if (bytes > BDJ_BLOCK_MAX_BYTES) return 0;
+  uint32_t at = bdj_alloc((uint32_t)bytes);
+  if (at == 0) return 0;
+  bdj_set_u32(at + BDJ_OBJECT_CLASS, id);
+  bdj_set_u32(at + BDJ_OBJECT_HASH, 0);
+  bdj_set_u32(at + BDJ_OBJECT_MONITOR, 0);
+  bdj_set_u32(at + BDJ_OBJECT_LENGTH, length);
+  return at;
+}
+
+/* Whether `id` is a live char[] class (CLASS_IS_CHAR_ARRAY, 2 bytes an element). */
+static inline int call_char_class(uint32_t id) {
+  uint32_t rec = bdj_live_class(id);
+  return rec != 0 && (bdj_u32(rec + BDJ_CLASS_FLAGS) & (BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_CHAR_ARRAY)) == (BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_CHAR_ARRAY) &&
+         bdj_u32(rec + BDJ_CLASS_ELEMENT_BYTES) == 2;
+}
+
+/* Whether the `n` chars at `at` are "utf-8" or "utf8", with 'A' to 'Z' taken as 'a' to 'z'. */
+static inline int utf8_name(uint32_t at, uint32_t n) {
+  static const char name[] = "utf-8";
+  if (n != 4 && n != 5) return 0;
+  for (uint32_t i = 0, k = 0; i < n; i++, k++) {
+    /* "utf8" is "utf-8" without its '-' */
+    if (n == 4 && k == 3) k++;
+    if (ascii_lower(bdj_u16(at + 2u * i)) != (uint32_t)name[k]) return 0;
+  }
+  return 1;
+}
+
+int bdj_call_string_from_bytes(uint32_t args, uint32_t p, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t s = C_ARG(0), b = C_ARG(1), name = C_ARG(4);
+  int32_t off = as_i32(C_ARG(2)), len = as_i32(C_ARG(3));
+  uint32_t id = C_PARAM(p, BDJ_C_PARAMS_STRING_FROM_BYTES_CHARS);
+  uint32_t fields = string_fields(first, top, s, 1);
+  if (fields == 0 || !call_char_class(id)) return BDJ_C_LEAVE;
+  uint32_t bn, at, n;
+  uint32_t from = call_bytes(b, &bn);
+  if (from == 0 || off < 0 || len < 0 || (int64_t)off + len > (int64_t)bn) return BDJ_C_LEAVE;
+  if (!call_string_chars(first, top, name, &at, &n) || !utf8_name(at, n)) return BDJ_C_LEAVE;
+  from += (uint32_t)off;
+  for (uint32_t i = 0; i < (uint32_t)len; i++) {
+    if (bdj_u8(from + i) >= 0x80u) return BDJ_C_LEAVE;
+  }
+  uint32_t value = call_new(id, BDJ_OBJECT_HEADER_BYTES + 2u * (uint64_t)(uint32_t)len, (uint32_t)len);
+  if (value == 0) return BDJ_C_LEAVE;
+  for (uint32_t i = 0; i < (uint32_t)len; i++) bdj_set_u16(value + BDJ_OBJECT_HEADER_BYTES + 2u * i, bdj_u8(from + i));
+  bdj_set_u32(s + (fields & 0xffffu), value);
+  *work = (uint32_t)len;
+  return BDJ_C_DONE;
+}
+
+int bdj_call_copy_of_range_chars(uint32_t args, uint32_t p, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t o = C_ARG(0);
+  int32_t from = as_i32(C_ARG(1)), to = as_i32(C_ARG(2));
+  uint32_t id = C_PARAM(p, BDJ_C_PARAMS_COPY_OF_RANGE_CHARS_CHARS);
+  uint32_t n;
+  if (!call_char_class(id) || !array_of(first, top, o, BDJ_CLASS_IS_CHAR_ARRAY, 2, &n) || bdj_u32(o + BDJ_OBJECT_CLASS) != id) return BDJ_C_LEAVE;
+  if (from < 0 || (uint32_t)from > n || to < from) return BDJ_C_LEAVE;
+  /* below 2^31, from being at least 0 */
+  uint32_t len = (uint32_t)((int64_t)to - from), kept = n - (uint32_t)from < len ? n - (uint32_t)from : len;
+  uint32_t copy = call_new(id, BDJ_OBJECT_HEADER_BYTES + 2u * (uint64_t)len, len);
+  if (copy == 0) return BDJ_C_LEAVE;
+  block_move(copy + BDJ_OBJECT_HEADER_BYTES, o + BDJ_OBJECT_HEADER_BYTES + 2u * (uint32_t)from, 2u * kept);
+  *work = len;
+  return c_done(args, copy);
+}
+
+int bdj_call_clone_array(uint32_t args, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t o = C_ARG(0);
+  uint32_t rec = o == 0 ? 0 : object_class(first, top, o);
+  if (rec == 0 || (bdj_u32(rec + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_ARRAY) == 0) return BDJ_C_LEAVE;
+  uint32_t id = bdj_u32(o + BDJ_OBJECT_CLASS), table = bdj_u32(BDJ_HEAP_TABLE_CLASS);
+  if (table != 0 && id == table) return BDJ_C_LEAVE;
+  uint32_t eb = bdj_u32(rec + BDJ_CLASS_ELEMENT_BYTES), n;
+  if ((eb != 1 && eb != 2 && eb != 4 && eb != 8) || !array_of(first, top, o, 0, eb, &n)) return BDJ_C_LEAVE;
+  uint32_t copy = call_new(id, BDJ_OBJECT_HEADER_BYTES + (uint64_t)n * eb, n);
+  if (copy == 0) return BDJ_C_LEAVE;
+  block_move(copy + BDJ_OBJECT_HEADER_BYTES, o + BDJ_OBJECT_HEADER_BYTES, n * eb);
+  *work = n;
+  return c_done(args, copy);
+}
+
+int bdj_call_rectangle_intersection(uint32_t args, uint32_t p, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t a = C_ARG(0), b = C_ARG(1);
+  uint32_t id = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_INTERSECTION_CLASS);
+  uint32_t size = call_exact(first, top, a, id);
+  if (size == 0 || call_exact(first, top, b, id) != size) return BDJ_C_LEAVE;
+  if (!call_fields_ok(p, BDJ_C_PARAMS_RECTANGLE_INTERSECTION_X, BDJ_C_PARAMS_RECTANGLE_INTERSECTION_HEIGHT, size)) return BDJ_C_LEAVE;
+  uint32_t fx = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_INTERSECTION_X), fy = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_INTERSECTION_Y);
+  uint32_t fw = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_INTERSECTION_WIDTH), fh = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_INTERSECTION_HEIGHT);
+  int64_t ax = bdj_i32(a + fx), ay = bdj_i32(a + fy), bx = bdj_i32(b + fx), by = bdj_i32(b + fy);
+  int64_t ar = ax + bdj_i32(a + fw), ab = ay + bdj_i32(a + fh), br = bx + bdj_i32(b + fw), bb = by + bdj_i32(b + fh);
+  int64_t x = ax > bx ? ax : bx, y = ay > by ? ay : by;
+  int64_t w = (ar < br ? ar : br) - x, h = (ab < bb ? ab : bb) - y;
+  if (w < INT32_MIN) w = INT32_MIN;
+  if (h < INT32_MIN) h = INT32_MIN;
+  uint32_t r = call_new(id, size, 0);
+  if (r == 0) return BDJ_C_LEAVE;
+  bdj_set_u32(r + fx, (uint32_t)x);
+  bdj_set_u32(r + fy, (uint32_t)y);
+  bdj_set_u32(r + fw, (uint32_t)w);
+  bdj_set_u32(r + fh, (uint32_t)h);
+  *work = 4;
+  return c_done(args, r);
 }

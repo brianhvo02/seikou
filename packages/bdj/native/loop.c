@@ -269,10 +269,10 @@ static inline void monitor_exit(uint32_t e) {
 /*
  * Calls the loop finishes itself (the layout's "C calls", a method's METHOD_C_CALL). Each answers only its easy cases,
  * exactly as TypeScript's intrinsic or native answers them, and leaves every other call (any argument out of the
- * ordinary, anything that would throw or allocate, any reference that fails the loop's tests) to TypeScript with
- * nothing changed, which is then the one definition of what the call does. A reference is read only after BDJ_REF_OK
- * passes for every byte read through it, and an array's elements only after BDJ_SPAN_OK passes for all of them by its
- * length word, which a forged header can set to anything.
+ * ordinary, anything that would throw, any reference that fails the loop's tests) to TypeScript with nothing changed,
+ * which is then the one definition of what the call does. A reference is read only after BDJ_REF_OK passes for every
+ * byte read through it, and an array's elements only after BDJ_SPAN_OK passes for all of them by its length word, which
+ * a forged header can set to anything.
  */
 
 /* The live class record of the object at `ref` (not 0), or 0 when the reference fails the loop's test or names no class. */
@@ -805,6 +805,28 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
       uint32_t p = c_params(cm, which, BDJ_C_PARAMS_BACK_BUFFER_CLEAR_WORDS, first, top);
       if (p == 0) return BDJ_C_LEAVE;
       return bdj_call_back_buffer_clear(args, p, first, top, work);
+    }
+    /* the calls that allocate once, in calls.c */
+    case BDJ_C_CALL_STRING_FROM_BYTES: {
+      /* (this, bytes, offset, length, charsetName) */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_STRING_FROM_BYTES_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_call_string_from_bytes(args, p, first, top, work);
+    }
+    case BDJ_C_CALL_COPY_OF_RANGE_CHARS: {
+      /* (original, from, to) */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_COPY_OF_RANGE_CHARS_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_call_copy_of_range_chars(args, p, first, top, work);
+    }
+    case BDJ_C_CALL_CLONE_ARRAY:
+      /* (this) */
+      return bdj_call_clone_array(args, first, top, work);
+    case BDJ_C_CALL_RECTANGLE_INTERSECTION: {
+      /* (this, r) */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_RECTANGLE_INTERSECTION_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_call_rectangle_intersection(args, p, first, top, work);
     }
     default:
       return BDJ_C_LEAVE;

@@ -4840,6 +4840,389 @@ __attribute__((noinline)) static void check_read_c_calls(uint32_t first) {
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
+/* The 2-byte value at `at` in the block, and its store. */
+static uint32_t get_half(uint32_t at) {
+  uint16_t v;
+  memcpy(&v, block + at, 2);
+  return v;
+}
+static void put_half(uint32_t at, uint16_t v) { memcpy(block + at, &v, 2); }
+
+/* Stand-ins in check_alloc_c_calls' runs for what it allocates, resolved when a run starts. */
+enum {
+  A_S = 0xf4000001u, A_BYTES, A_HIGH, A_NAME, A_NAME8, A_NAME_, A_CHARS, A_INTS, A_LONGS, A_BOOLS, A_REFS, A_RECT_A, A_RECT_B,
+  A_SUB_RECT, A_PLAIN, A_TOP_8, A_T_BYTES, A_T_RANGE, A_T_RECT, A_T_OTHER
+};
+
+/* How a run of check_alloc_c_calls ends besides FINISHED and LEFT: left for want of room (HEAP_ROOM 0 for the run). */
+enum { STARVED = LEFT + 1 };
+
+/*
+ * The C calls that allocate once (calls.c), each through a caller laid out by hand whose locals are the call's
+ * arguments: String(byte[], int, int, String) of ASCII bytes named "UTF-8" or "utf8", Arrays.copyOfRange of a char[],
+ * Object.clone of a byte[], char[], int[], long[], boolean[] and Object[], and Rectangle.intersection. With good
+ * arguments each finishes with one new object, its header as new and newarray write it (the class, hash 0, no
+ * monitor, the length) and its contents (the bytes widened, the range copied and zero-padded, the elements copied, the
+ * intersection's fields), at the old top, the heap's use, room and allocation count moved by its size; with forged ones,
+ * or with no room, each is left to TypeScript (EXIT_CALL at the callee) with the objects, the top and the allocator's
+ * words as they were: a byte of 0x80 or more in the range, ranges outside, other names, a receiver of no String, a name
+ * of no String, a char[] class id in the table that is no char[], an original of another class, a table object, a
+ * rectangle of a subclass or null, field offsets in the header or past the instance, no table or another call's. No
+ * access of any run is made at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_alloc_c_calls(uint32_t first) {
+  enum { STRING_ID = 3, CHARS_ID, BYTES_ID, BOOLS_ID, INTS_ID, LONGS_ID, REFS_ID, RECT_ID, SUB_RECT_ID, PLAIN_ID, TABLE_ID, CALLER_ID };
+  enum { I = 0x15 };
+  static const struct { uint32_t call, nargs, answers; } cases[] = {
+    /* 0 */ {BDJ_C_CALL_STRING_FROM_BYTES, 5, 0},
+    /* 1 */ {BDJ_C_CALL_COPY_OF_RANGE_CHARS, 3, 1},
+    /* 2 */ {BDJ_C_CALL_CLONE_ARRAY, 1, 1},
+    /* 3 */ {BDJ_C_CALL_RECTANGLE_INTERSECTION, 2, 1},
+  };
+  enum { NCASES = 4 };
+  /* the expected intersections (x, y, width, height), by a run's `want` */
+  static const int32_t rects[][4] = {
+    {5, 5, 5, 5},
+    {5, 5, 10, 10},
+    {INT32_MAX, 5, 15 - INT32_MAX, 5},
+    {0, 0, 10, 10},
+    {5, 5, INT32_MIN, 5},
+  };
+  static const s_small runs[] = {
+    /* String: bytes "Hello, W", name "UTF-8"; high {0x41, 0x80, 0x42, 0xff} */
+    {0, {A_S, A_BYTES, 0, 8, A_NAME}, 0, 0, 0, A_T_BYTES, FINISHED, 0},
+    {0, {A_S, A_BYTES, 2, 3, A_NAME8}, 0, 0, 0, A_T_BYTES, FINISHED, 0},
+    {0, {A_S, A_BYTES, 8, 0, A_NAME}, 0, 0, 0, A_T_BYTES, FINISHED, 0},
+    {0, {A_S, A_HIGH, 0, 1, A_NAME}, 0, 0, 0, A_T_BYTES, FINISHED, 0},
+    {0, {A_S, A_HIGH, 2, 1, A_NAME}, 0, 0, 0, A_T_BYTES, FINISHED, 0},
+    {0, {A_S, A_HIGH, 0, 2, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_HIGH, 3, 1, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 9, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 9, 0, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0xffffffffu, 1, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 1, 0x7fffffffu, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0x7fffffffu, 1, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 0xffffffffu, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 8, A_NAME_}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 8, 0}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 8, A_PLAIN}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, 0, 0, 0, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BOOLS, 0, 1, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_CHARS, 0, 1, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_PLAIN, A_BYTES, 0, 8, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_TOP_8, A_BYTES, 0, 8, A_NAME}, 0, 0, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 8, A_NAME}, A_NAME, 16, A_INTS, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 8, A_NAME}, A_BYTES, BDJ_OBJECT_LENGTH, 0x7fffffffu, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 8, A_NAME}, A_T_BYTES, 4 * BDJ_C_PARAMS_STRING_FROM_BYTES_CHARS, BYTES_ID, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 8, A_NAME}, A_T_BYTES, 4 * BDJ_C_PARAMS_STRING_FROM_BYTES_CHARS, 0, A_T_BYTES, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 8, A_NAME}, 0, 0, 0, 0, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 8, A_NAME}, 0, 0, 0, A_T_OTHER, LEFT, 0},
+    {0, {A_S, A_BYTES, 0, 8, A_NAME}, 0, 0, 0, A_T_BYTES, STARVED, 0},
+    /* copyOfRange: chars "abcdef" */
+    {1, {A_CHARS, 0, 6}, 0, 0, 0, A_T_RANGE, FINISHED, 0},
+    {1, {A_CHARS, 1, 4}, 0, 0, 0, A_T_RANGE, FINISHED, 0},
+    {1, {A_CHARS, 4, 9}, 0, 0, 0, A_T_RANGE, FINISHED, 0},
+    {1, {A_CHARS, 6, 6}, 0, 0, 0, A_T_RANGE, FINISHED, 0},
+    {1, {A_CHARS, 6, 8}, 0, 0, 0, A_T_RANGE, FINISHED, 0},
+    {1, {A_CHARS, 7, 8}, 0, 0, 0, A_T_RANGE, LEFT, 0},
+    {1, {A_CHARS, 3, 2}, 0, 0, 0, A_T_RANGE, LEFT, 0},
+    {1, {A_CHARS, 0xffffffffu, 2}, 0, 0, 0, A_T_RANGE, LEFT, 0},
+    {1, {A_CHARS, 0, 0x80000000u}, 0, 0, 0, A_T_RANGE, LEFT, 0},
+    {1, {A_CHARS, 0, 0x7fffffffu}, 0, 0, 0, A_T_RANGE, LEFT, 0},
+    {1, {A_INTS, 0, 1}, 0, 0, 0, A_T_RANGE, LEFT, 0},
+    {1, {A_BYTES, 0, 1}, 0, 0, 0, A_T_RANGE, LEFT, 0},
+    {1, {0, 0, 1}, 0, 0, 0, A_T_RANGE, LEFT, 0},
+    {1, {A_TOP_8, 0, 1}, 0, 0, 0, A_T_RANGE, LEFT, 0},
+    {1, {A_CHARS, 0, 1}, A_CHARS, BDJ_OBJECT_LENGTH, 0x7fffffffu, A_T_RANGE, LEFT, 0},
+    {1, {A_CHARS, 0, 1}, A_T_RANGE, 4 * BDJ_C_PARAMS_COPY_OF_RANGE_CHARS_CHARS, INTS_ID, A_T_RANGE, LEFT, 0},
+    {1, {A_CHARS, 0, 1}, 0, 0, 0, 0, LEFT, 0},
+    {1, {A_CHARS, 0, 1}, 0, 0, 0, A_T_OTHER, LEFT, 0},
+    {1, {A_CHARS, 0, 6}, 0, 0, 0, A_T_RANGE, STARVED, 0},
+    /* clone: each kind of array; a table object, no array, forged lengths, no room */
+    {2, {A_BYTES}, 0, 0, 0, 0, FINISHED, 0},
+    {2, {A_CHARS}, 0, 0, 0, 0, FINISHED, 0},
+    {2, {A_INTS}, 0, 0, 0, 0, FINISHED, 0},
+    {2, {A_LONGS}, 0, 0, 0, 0, FINISHED, 0},
+    {2, {A_BOOLS}, 0, 0, 0, 0, FINISHED, 0},
+    {2, {A_REFS}, 0, 0, 0, 0, FINISHED, 0},
+    {2, {A_INTS}, A_INTS, BDJ_OBJECT_LENGTH, 0, 0, FINISHED, 0},
+    {2, {A_T_RANGE}, 0, 0, 0, 0, LEFT, 0},
+    {2, {A_PLAIN}, 0, 0, 0, 0, LEFT, 0},
+    {2, {A_TOP_8}, 0, 0, 0, 0, LEFT, 0},
+    {2, {A_INTS}, A_INTS, BDJ_OBJECT_LENGTH, 0x7fffffffu, 0, LEFT, 0},
+    {2, {A_LONGS}, A_LONGS, BDJ_OBJECT_LENGTH, 0x20000000u, 0, LEFT, 0},
+    {2, {A_INTS}, 0, 0, 0, 0, STARVED, 0},
+    /* intersection: a (0, 0, 10, 10), b (5, 5, 10, 10) */
+    {3, {A_RECT_A, A_RECT_B}, 0, 0, 0, A_T_RECT, FINISHED, 0},
+    {3, {A_RECT_B, A_RECT_B}, 0, 0, 0, A_T_RECT, FINISHED, 1},
+    {3, {A_RECT_A, A_RECT_A}, 0, 0, 0, A_T_RECT, FINISHED, 3},
+    {3, {A_RECT_A, A_RECT_B}, A_RECT_A, 16, 0x7fffffffu, A_T_RECT, FINISHED, 2},
+    {3, {A_RECT_A, A_RECT_B}, A_RECT_A, 24, 0x80000000u, A_T_RECT, FINISHED, 4},
+    {3, {A_RECT_A, A_SUB_RECT}, 0, 0, 0, A_T_RECT, LEFT, 0},
+    {3, {A_SUB_RECT, A_RECT_A}, 0, 0, 0, A_T_RECT, LEFT, 0},
+    {3, {A_RECT_A, 0}, 0, 0, 0, A_T_RECT, LEFT, 0},
+    {3, {A_RECT_A, A_PLAIN}, 0, 0, 0, A_T_RECT, LEFT, 0},
+    {3, {A_RECT_A, A_TOP_8}, 0, 0, 0, A_T_RECT, LEFT, 0},
+    {3, {A_RECT_A, A_RECT_B}, A_T_RECT, 4 * BDJ_C_PARAMS_RECTANGLE_INTERSECTION_X, 8, A_T_RECT, LEFT, 0},
+    {3, {A_RECT_A, A_RECT_B}, A_T_RECT, 4 * BDJ_C_PARAMS_RECTANGLE_INTERSECTION_HEIGHT, 32, A_T_RECT, LEFT, 0},
+    {3, {A_RECT_A, A_RECT_B}, A_T_RECT, 4 * BDJ_C_PARAMS_RECTANGLE_INTERSECTION_CLASS, SUB_RECT_ID, A_T_RECT, LEFT, 0},
+    {3, {A_RECT_A, A_RECT_B}, 0, 0, 0, 0, LEFT, 0},
+    {3, {A_RECT_A, A_RECT_B}, 0, 0, 0, A_T_OTHER, LEFT, 0},
+    {3, {A_RECT_A, A_RECT_B}, 0, 0, 0, A_T_RECT, STARVED, 0},
+  };
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t rec = (code + 4 * 24 + 7) & ~7u, values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  static uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  static const struct { uint32_t id, flags, element, bytes; } kinds[] = {
+    {STRING_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_STRING, 0, 24},
+    {CHARS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_CHAR_ARRAY, 2, 0},
+    {BYTES_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 1, 0},
+    {BOOLS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_BOOLEAN_ARRAY, 1, 0},
+    {INTS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_INT_ARRAY, 4, 0},
+    {LONGS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 8, 0},
+    {REFS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_REF_ARRAY, 4, 0},
+    {RECT_ID, BDJ_CLASS_IS_LIVE, 0, 32},
+    {SUB_RECT_ID, BDJ_CLASS_IS_LIVE, 0, 32},
+    {PLAIN_ID, BDJ_CLASS_IS_LIVE, 0, 48},
+    {TABLE_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 4, 0},
+    {CALLER_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_LIBRARY, 0, 16},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t c = bdj_class_record(kinds[k].id);
+    set_word(c + BDJ_CLASS_FLAGS, kinds[k].flags);
+    set_word(c + BDJ_CLASS_ELEMENT_BYTES, kinds[k].element);
+    set_word(c + BDJ_CLASS_INSTANCE_BYTES, kinds[k].bytes);
+  }
+  /* String's value at 16, its hash at 20 */
+  set_word(bdj_class_record(STRING_ID) + BDJ_CLASS_STRING_FIELDS, 16u | (20u << 16));
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  uint32_t mc = bdj_method_record(1), callee = bdj_method_record(2);
+  set_word(mc + BDJ_METHOD_CODE, code);
+  set_word(mc + BDJ_METHOD_CLASS, CALLER_ID);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 5);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 5);
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 12);
+  set_word(callee + BDJ_METHOD_CLASS, PLAIN_ID);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  values_table(values, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(BDJ_HEAP_TOP, end);
+  /* the tables, as tables.ts writes them for these classes */
+  static const uint32_t bytes_words[] = {BDJ_C_CALL_STRING_FROM_BYTES, CHARS_ID};
+  static const uint32_t range_words[] = {BDJ_C_CALL_COPY_OF_RANGE_CHARS, CHARS_ID};
+  static const uint32_t rect_words[] = {BDJ_C_CALL_RECTANGLE_INTERSECTION, RECT_ID, 16, 20, 24, 28};
+  static const uint32_t other_words[] = {BDJ_C_CALL_RECTANGLE_INIT, RECT_ID, 16, 20, 24, 28, 16, 20, 24, 28};
+  static const struct { const uint32_t *w; uint32_t n; } tables[] = {{bytes_words, 2}, {range_words, 2}, {rect_words, 6}, {other_words, 10}};
+  if (BDJ_C_PARAMS_STRING_FROM_BYTES_WORDS != 2 || BDJ_C_PARAMS_COPY_OF_RANGE_CHARS_WORDS != 2 || BDJ_C_PARAMS_RECTANGLE_INTERSECTION_WORDS != 6) {
+    fail("the allocating calls' parameter tables are not the size the check lays out", 0);
+  }
+  uint32_t table_at[4];
+  for (unsigned t = 0; t < 4; t++) {
+    table_at[t] = bdj_alloc(BDJ_TABLE_PAYLOAD + 4 * tables[t].n);
+    set_word(table_at[t] + BDJ_OBJECT_CLASS, TABLE_ID);
+    set_word(table_at[t] + BDJ_OBJECT_LENGTH, tables[t].n);
+    for (uint32_t i = 0; i < tables[t].n; i++) set_word(table_at[t] + BDJ_TABLE_PAYLOAD + 4 * i, tables[t].w[i]);
+  }
+  uint32_t s = bdj_alloc(24), bytes = bdj_alloc(24), high = bdj_alloc(24), name = bdj_alloc(24), name8 = bdj_alloc(24);
+  uint32_t name_ = bdj_alloc(24), name_chars = bdj_alloc(32), name8_chars = bdj_alloc(24), name__chars = bdj_alloc(32);
+  uint32_t chars = bdj_alloc(32), ints = bdj_alloc(32), longs = bdj_alloc(32), bools = bdj_alloc(24), refs = bdj_alloc(24);
+  uint32_t rect_a = bdj_alloc(32), rect_b = bdj_alloc(32), sub_rect = bdj_alloc(32), plain = bdj_alloc(48);
+  set_word(s + BDJ_OBJECT_CLASS, STRING_ID);
+  set_word(s + 20, 0x1234u);
+  set_word(bytes + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(bytes + BDJ_OBJECT_LENGTH, 8);
+  memcpy(block + bytes + BDJ_OBJECT_HEADER_BYTES, "Hello, W", 8);
+  set_word(high + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(high + BDJ_OBJECT_LENGTH, 4);
+  set_word(high + BDJ_OBJECT_HEADER_BYTES, 0xff428041u);
+  const uint32_t name_of[3] = {name, name8, name_}, chars_of[3] = {name_chars, name8_chars, name__chars};
+  static const char *const spelled[3] = {"UTF-8", "utf8", "UTF_8"};
+  for (unsigned i = 0; i < 3; i++) {
+    uint32_t n = (uint32_t)strlen(spelled[i]);
+    set_word(name_of[i] + BDJ_OBJECT_CLASS, STRING_ID);
+    set_word(name_of[i] + 16, chars_of[i]);
+    set_word(chars_of[i] + BDJ_OBJECT_CLASS, CHARS_ID);
+    set_word(chars_of[i] + BDJ_OBJECT_LENGTH, n);
+    for (uint32_t j = 0; j < n; j++) put_half(chars_of[i] + BDJ_OBJECT_HEADER_BYTES + 2 * j, (uint16_t)spelled[i][j]);
+  }
+  set_word(chars + BDJ_OBJECT_CLASS, CHARS_ID);
+  set_word(chars + BDJ_OBJECT_LENGTH, 6);
+  for (uint32_t j = 0; j < 6; j++) put_half(chars + BDJ_OBJECT_HEADER_BYTES + 2 * j, (uint16_t)(0x61 + j + 0x100 * j));
+  set_word(ints + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(ints + BDJ_OBJECT_LENGTH, 3);
+  for (uint32_t j = 0; j < 3; j++) set_word(ints + BDJ_OBJECT_HEADER_BYTES + 4 * j, 0x01020304u * (j + 1));
+  set_word(longs + BDJ_OBJECT_CLASS, LONGS_ID);
+  set_word(longs + BDJ_OBJECT_LENGTH, 2);
+  for (uint32_t j = 0; j < 4; j++) set_word(longs + BDJ_OBJECT_HEADER_BYTES + 4 * j, 0x89abcdefu + j);
+  set_word(bools + BDJ_OBJECT_CLASS, BOOLS_ID);
+  set_word(bools + BDJ_OBJECT_LENGTH, 3);
+  set_word(bools + BDJ_OBJECT_HEADER_BYTES, 0x00010001u);
+  set_word(refs + BDJ_OBJECT_CLASS, REFS_ID);
+  set_word(refs + BDJ_OBJECT_LENGTH, 2);
+  set_word(refs + BDJ_OBJECT_HEADER_BYTES, plain);
+  set_word(refs + BDJ_OBJECT_HEADER_BYTES + 4, s);
+  const uint32_t rect_of[3] = {rect_a, rect_b, sub_rect};
+  static const int32_t rect_is[3][4] = {{0, 0, 10, 10}, {5, 5, 10, 10}, {0, 0, 10, 10}};
+  for (unsigned i = 0; i < 3; i++) {
+    set_word(rect_of[i] + BDJ_OBJECT_CLASS, i == 2 ? SUB_RECT_ID : RECT_ID);
+    for (unsigned j = 0; j < 4; j++) set_word(rect_of[i] + 16 + 4 * j, (uint32_t)rect_is[i][j]);
+  }
+  set_word(plain + BDJ_OBJECT_CLASS, PLAIN_ID);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != plain + 48) fail("the objects are not where the allocator puts them", top);
+  const uint32_t stand_in[] = {
+    s, bytes, high, name, name8, name_, chars, ints, longs, bools, refs, rect_a, rect_b, sub_rect, plain, top - 8,
+    table_at[0], table_at[1], table_at[2], table_at[3],
+  };
+  uint32_t from = table_at[0], span = top - from;
+  static uint8_t initial[2048], before[2048];
+  if (span > sizeof initial) fail("the objects take more than the check keeps", span);
+  memcpy(initial, block + from, span);
+  unsigned passed = 0;
+  const unsigned nruns = sizeof runs / sizeof runs[0];
+  uint32_t done_was[NCASES], left_was[NCASES];
+  unsigned want_done[NCASES] = {0}, want_left[NCASES] = {0};
+  for (unsigned k = 0; k < NCASES; k++) {
+    done_was[k] = bdj_c_call_count(cases[k].call, BDJ_C_DONE);
+    left_was[k] = bdj_c_call_count(cases[k].call, BDJ_C_LEAVE);
+  }
+  for (unsigned r = 0; r < nruns; r++) {
+    const s_small *run = &runs[r];
+    unsigned k = run->k;
+#define RESOLVE(v) ((v) >= A_S && (v) <= A_T_OTHER ? stand_in[(v) - A_S] : (v))
+    memcpy(block + from, initial, span);
+    uint32_t nc = 0;
+    for (uint32_t i = 0; i < cases[k].nargs; i++) {
+      set_word(code + 4 * nc++, I);
+      set_word(code + 4 * nc++, i);
+    }
+    /* copyOfRange static, the others on a receiver (a null one is the loop's own NullPointerException, before any call) */
+    set_word(code + 4 * nc++, k == 1 ? BDJ_QUICK_INVOKESTATIC : BDJ_QUICK_INVOKESPECIAL);
+    set_word(code + 4 * nc++, 2);
+    set_word(code + 4 * nc++, 0);
+    set_word(code + 4 * nc++, cases[k].answers ? 0xac : 0xb1);
+    set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+    set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | (cases[k].answers ? 0 : BDJ_METHOD_RETURNS_VOID));
+    set_word(mc + BDJ_METHOD_SHAPE, 5 | (cases[k].answers << 16));
+    set_word(callee + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_HAS_INTRINSIC | (k == 1 ? BDJ_METHOD_IS_STATIC : 0) |
+                                            (cases[k].answers ? 0 : BDJ_METHOD_RETURNS_VOID));
+    set_word(callee + BDJ_METHOD_ARG_SLOTS, cases[k].nargs);
+    set_word(callee + BDJ_METHOD_SHAPE, cases[k].nargs | (cases[k].answers << 16));
+    set_word(callee + BDJ_METHOD_C_CALL, cases[k].call);
+    set_word(callee + BDJ_METHOD_C_PARAMS, run->table == 0 ? 0 : RESOLVE(run->table) + BDJ_TABLE_PAYLOAD);
+    if (run->forge_obj != 0) {
+      uint32_t at = RESOLVE(run->forge_obj) + run->forge_off + (run->forge_obj >= A_T_BYTES ? BDJ_TABLE_PAYLOAD : 0);
+      set_word(at, RESOLVE(run->forge_value));
+    }
+    values_table(values, 64);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, 5);
+    set_word(frames + BDJ_FRAME_END, 12);
+    set_word(frames + BDJ_FRAME_FLAGS, 0);
+    for (uint32_t i = 0; i < 5; i++) {
+      set_word(values + i * BDJ_SLOT_BYTES, RESOLVE(run->local[i]));
+      set_word(values + i * BDJ_SLOT_BYTES + 4, 0);
+    }
+    memcpy(before, block + from, span);
+    uint32_t room_was = word(BDJ_HEAP_ROOM), used_was = word(BDJ_HEAP_USED), count_was = word(BDJ_HEAP_ALLOCATIONS);
+    if (run->end == STARVED) set_word(BDJ_HEAP_ROOM, 0);
+    uint32_t room_run = word(BDJ_HEAP_ROOM);
+    bdj_trace_max = 0;
+    int32_t exit = bdj_run(rec, 1000);
+    uint32_t top_after = word(BDJ_HEAP_TOP);
+    if (bdj_trace_max >= top_after) fail("an allocating C call read or wrote at or past the top", r);
+    int same = memcmp(before, block + from, span) == 0 && top_after == top && word(BDJ_HEAP_ROOM) == room_run &&
+               word(BDJ_HEAP_USED) == used_was && word(BDJ_HEAP_ALLOCATIONS) == count_was;
+    int ok = 0;
+    if (run->end == LEFT || run->end == STARVED) {
+      ok = exit == BDJ_EXIT_CALL && word(rec + BDJ_THREAD_EXIT_B) == 2 && same;
+      if (!ok) fail(run->end == LEFT ? "an allocating C call it must leave was not left to TypeScript as it was" : "an allocating C call with no room was not left to TypeScript as it was", r);
+      want_left[k]++;
+    } else {
+      want_done[k]++;
+      /* the one object, at the old top, of the size its header says (rounded to 8), the allocator's words moved by it */
+      uint32_t made = k == 0 ? word(s + 16) : word(values);
+      uint32_t id = made == top ? word(made + BDJ_OBJECT_CLASS) : 0, n = made == top ? word(made + BDJ_OBJECT_LENGTH) : 0;
+      uint32_t eb = id == RECT_ID ? 0 : word(bdj_class_record(id) + BDJ_CLASS_ELEMENT_BYTES);
+      uint32_t size = id == RECT_ID ? 32 : (BDJ_OBJECT_HEADER_BYTES + n * eb + 7) & ~7u;
+      uint32_t at = made + BDJ_OBJECT_HEADER_BYTES;
+      if (exit != BDJ_EXIT_RETURNED || made != top || top_after != top + size || id == 0) {
+        fail("an allocating C call it must finish did not make its object at the top", r);
+      } else if (word(made + BDJ_OBJECT_HASH) != 0 || word(made + BDJ_OBJECT_MONITOR) != 0 ||
+                 word(BDJ_HEAP_USED) != used_was + size || word(BDJ_HEAP_ROOM) != room_was - size ||
+                 word(BDJ_HEAP_ALLOCATIONS) != count_was + 1 ||
+                 ((block[BDJ_HEAP_HEADER_BYTES + (made >> 6)] >> ((made >> 3) & 7)) & 1) == 0) {
+        fail("an allocating C call's object or the allocator's words are not as bdj_alloc leaves them", r);
+      } else if (k == 0 && (id != CHARS_ID || n != run->local[3] || word(s + 20) != 0x1234u)) {
+        fail("String(byte[], int, int, String) did not set a char[] of the range as the value, the hash untouched", r);
+      } else if (k == 1 && (id != CHARS_ID || n != run->local[2] - run->local[1])) {
+        fail("copyOfRange did not make a char[] of to - from chars", r);
+      } else if (k == 2 && (id != word(RESOLVE(run->local[0]) + BDJ_OBJECT_CLASS) || n != word(RESOLVE(run->local[0]) + BDJ_OBJECT_LENGTH))) {
+        fail("clone did not make an array of the original's class and length", r);
+      } else if (k == 3 && (id != RECT_ID || n != 0)) {
+        fail("intersection did not make a Rectangle", r);
+      } else {
+        ok = 1;
+        uint32_t src = RESOLVE(run->local[k == 0 ? 1 : 0]) + BDJ_OBJECT_HEADER_BYTES;
+        for (uint32_t i = 0; ok && i < n; i++) {
+          if (k == 0) ok = get_half(at + 2 * i) == block[src + run->local[2] + i];
+          if (k == 1) ok = get_half(at + 2 * i) == (run->local[1] + i < 6 ? get_half(src + 2 * (run->local[1] + i)) : 0);
+        }
+        if (k == 2) ok = memcmp(block + at, block + src, n * eb) == 0;
+        if (k == 3) {
+          for (uint32_t j = 0; ok && j < 4; j++) ok = (int32_t)word(at + 4 * j) == rects[run->want][j];
+        }
+        /* nothing but the new object and (for the String) its receiver's value changed */
+        if (ok && k == 0) set_word(s + 16, 0);
+        if (ok && memcmp(before, block + from, span) != 0) ok = 0;
+        if (!ok) fail("an allocating C call's object holds the wrong contents, or it changed another", r);
+      }
+    }
+    if (ok) passed++;
+    /* put back the allocation */
+    if (top_after != top) {
+      memset(block + top, 0, top_after - top);
+      block[BDJ_HEAP_HEADER_BYTES + (top >> 6)] &= (uint8_t)~(1u << ((top >> 3) & 7));
+      set_word(BDJ_HEAP_TOP, top);
+    }
+    set_word(BDJ_HEAP_ROOM, room_was);
+    set_word(BDJ_HEAP_USED, used_was);
+    set_word(BDJ_HEAP_ALLOCATIONS, count_was);
+#undef RESOLVE
+  }
+  for (unsigned k = 0; k < NCASES; k++) {
+    if (bdj_c_call_count(cases[k].call, BDJ_C_DONE) - done_was[k] != want_done[k] || bdj_c_call_count(cases[k].call, BDJ_C_LEAVE) - left_was[k] != want_left[k]) {
+      fail("an allocating C call's answers were not counted", k);
+    }
+  }
+  if (passed == nruns) {
+    printf("native-check: String(byte[], int, int, String), Arrays.copyOfRange, Object.clone of arrays and Rectangle.intersection each made one object at the top (header, contents, the allocator's words); bytes of 0x80 or more, other names, ranges outside, forged receivers, classes, lengths, tables and field offsets, and no room left to TypeScript, the block and the allocator untouched, no access at or past the top\n");
+  } else {
+    fail("not every run of the allocating C calls passed", passed);
+  }
+  memcpy(block + from, initial, span);
+  memcpy(block, header, sizeof header);
+  values_untable(values);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 int main(void) {
   /* 8-aligned, zeroed, laid out as Block lays out a new block of MAX_BYTES at most, all of it there from the start */
   block = calloc(1, MAX_BYTES);
@@ -4868,6 +5251,7 @@ int main(void) {
   check_inflate_c_call(first);
   check_small_c_calls(first);
   check_read_c_calls(first);
+  check_alloc_c_calls(first);
   check_drawing(first);
   check_pixels(first);
   check_plane(first);

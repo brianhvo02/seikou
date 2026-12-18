@@ -1246,10 +1246,11 @@
  * are initialised (as TypeScript's intrinsic requires; until then METHOD_C_CALL is 0). The receiver a CLASS_IS_STRING
  * instance, the chars a char[] (CLASS_IS_CHAR_ARRAY), the count above 0 and offset to offset + count inside it: a new
  * array of the chars' class allocated through bdj_alloc (its header written as newarray writes one), the chars copied
- * into it and it stored in the receiver's value field. When bdj_alloc finds no room, TypeScript's, with nothing
- * changed. With the receiver as above, null chars, or a char[] with the offset below 0, the count 0 or below or offset
- * + count past it: C_BYTECODE, as TypeScript's twin declines them (the empty string's array, or the exception the
- * bytecode throws). Anything else: TypeScript's.
+ * into it and it stored in the receiver's value field. When bdj_alloc refuses (no room before a collection is due, or a
+ * size over the size classes' 256 bytes while the large free list is not empty, which TypeScript's allocator takes
+ * first), TypeScript's, with nothing changed. With the receiver as above, null chars, or a char[] with the offset below
+ * 0, the count 0 or below or offset + count past it: C_BYTECODE, as TypeScript's twin declines them (the empty string's
+ * array, or the exception the bytecode throws). Anything else: TypeScript's.
  */
 #define BDJ_C_CALL_STRING_FROM_CHARS 13
 
@@ -1549,10 +1550,66 @@
 #define BDJ_C_CALL_BACK_BUFFER_CLEAR 42
 
 /*
+ * java/lang/String.<init>([BIILjava/lang/String;)V (the intrinsic; this, bytes, offset, length, charsetName): its
+ * parameters C_PARAMS_STRING_FROM_BYTES_; given only once java/lang/StringCoding, java/lang/StringCoding$StringDecoder
+ * and sun/nio/cs/UTF_8 of the method's virtual machine are initialised (as TypeScript's intrinsic requires; until then
+ * METHOD_C_CALL is 0). The receiver a CLASS_IS_STRING instance; the bytes a live byte[] (the kernels' array check);
+ * offset and length at least 0 and offset + length inside it; the charset name a CLASS_IS_STRING instance whose value
+ * is a char[] of at most 5 chars that are, with 'A' to 'Z' taken as 'a' to 'z', "utf-8" or "utf8"; every byte of the
+ * range below 0x80; the parameters' class a live char[] class (CLASS_IS_CHAR_ARRAY): a new char[] of that class and of
+ * length chars (length 0 too: TypeScript's twin makes a new empty array, it shares none), allocated through bdj_alloc
+ * after every test (its header written as newarray writes one), each byte its char, stored in the receiver's value
+ * field; the hash field untouched. The bytes in work. When bdj_alloc refuses (no room before a collection is due, or a
+ * size over the size classes' 256 bytes while the large free list is not empty, which TypeScript's allocator takes
+ * first), TypeScript's, with nothing changed. Anything else (null, another charset name or spelling, a byte of 0x80 or
+ * above, a range outside, a table missing or of another call) is TypeScript's.
+ */
+#define BDJ_C_CALL_STRING_FROM_BYTES 43
+
+/*
+ * java/util/Arrays.copyOfRange([CII)[C (the intrinsic; original, from, to): its parameters
+ * C_PARAMS_COPY_OF_RANGE_CHARS_; given only once java/lang/Math of the method's virtual machine is initialised (as
+ * TypeScript's intrinsic requires). The original a live char[] of exactly the parameters' class (a live char[] class);
+ * 0 <= from <= its length and from <= to (to - from in 64 bits, so that it cannot wrap): a new char[] of the
+ * parameters' class and of to - from chars, allocated through bdj_alloc after every test, holding original[from] to
+ * original[min(to, length) - 1] and zeros after, answered (an object the call allocated). The chars copied in work.
+ * When bdj_alloc refuses (no room before a collection is due, or a size over the size classes' 256 bytes while the
+ * large free list is not empty, which TypeScript's allocator takes first), TypeScript's, with nothing changed. Anything
+ * else (null, from > to, from outside, a table missing or of another call) is TypeScript's.
+ */
+#define BDJ_C_CALL_COPY_OF_RANGE_CHARS 44
+
+/*
+ * java/lang/Object.clone()Ljava/lang/Object; (the native; this): the receiver a live array (CLASS_IS_ARRAY, not a table
+ * object, element bytes 1, 2, 4 or 8, its elements below HEAP_TOP): a new array of the receiver's own class and length,
+ * allocated through bdj_alloc after every test (its header written as newarray writes one: no identity hash, no
+ * monitor), holding the same elements (a reference array's references copied as they are), answered (an object the call
+ * allocated). The elements in work. When bdj_alloc refuses (no room before a collection is due, or a size over the size
+ * classes' 256 bytes while the large free list is not empty, which TypeScript's allocator takes first), TypeScript's,
+ * with nothing changed. Any other receiver (an object that is no array, which TypeScript's native clones or refuses) is
+ * TypeScript's.
+ */
+#define BDJ_C_CALL_CLONE_ARRAY 45
+
+/*
+ * java/awt/Rectangle.intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle; (the intrinsic; this, r): its parameters
+ * C_PARAMS_RECTANGLE_INTERSECTION_. The receiver and r live objects of exactly the parameters' class (a subclass may
+ * override the method or the constructor), read only once each passes BDJ_REF_OK for all its instance bytes, every
+ * field offset tested as C_CALL_RECTANGLE_INIT tests one: in 64 bits, x = max(x1, x2), y = max(y1, y2), width = min(x1
+ * + w1, x2 + w2) - x and height = min(y1 + h1, y2 + h2) - y, each of width and height raised to INT_MIN when below it
+ * (it is never above INT_MAX), so an empty intersection keeps its x and y and its width or height 0 or below; a new
+ * object of the parameters' class (its CLASS_INSTANCE_BYTES, header as new writes one, the four fields stored),
+ * allocated through bdj_alloc after every test, answered (an object the call allocated), 4 in work. When bdj_alloc
+ * finds no room, TypeScript's, with nothing changed. Anything else (null r, a subclass, a table missing or of another
+ * call) is TypeScript's.
+ */
+#define BDJ_C_CALL_RECTANGLE_INTERSECTION 46
+
+/*
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-#define BDJ_C_CALL_COUNT 43
+#define BDJ_C_CALL_COUNT 47
 
 /* A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call. */
 #define BDJ_C_LEAVE 0
@@ -1911,6 +1968,42 @@
 
 /* C_CALL_BACK_BUFFER_CLEAR: the words of its parameter table, the call number included. */
 #define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_WORDS 5
+
+/* C_CALL_STRING_FROM_BYTES: the class id of char[] in the method's virtual machine, the new value's class. */
+#define BDJ_C_PARAMS_STRING_FROM_BYTES_CHARS 1
+
+/* C_CALL_STRING_FROM_BYTES: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_STRING_FROM_BYTES_WORDS 2
+
+/*
+ * C_CALL_COPY_OF_RANGE_CHARS: the class id of char[] in the method's virtual machine, the original's class exactly and
+ * the copy's.
+ */
+#define BDJ_C_PARAMS_COPY_OF_RANGE_CHARS_CHARS 1
+
+/* C_CALL_COPY_OF_RANGE_CHARS: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_COPY_OF_RANGE_CHARS_WORDS 2
+
+/*
+ * C_CALL_RECTANGLE_INTERSECTION: the class id of java/awt/Rectangle, the class of the receiver and the argument exactly
+ * and of the new object.
+ */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_CLASS 1
+
+/* C_CALL_RECTANGLE_INTERSECTION: the byte offset of java/awt/Rectangle's int field x. */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_X 2
+
+/* C_CALL_RECTANGLE_INTERSECTION: the byte offset of java/awt/Rectangle's int field y. */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_Y 3
+
+/* C_CALL_RECTANGLE_INTERSECTION: the byte offset of java/awt/Rectangle's int field width. */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_WIDTH 4
+
+/* C_CALL_RECTANGLE_INTERSECTION: the byte offset of java/awt/Rectangle's int field height. */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_HEIGHT 5
+
+/* C_CALL_RECTANGLE_INTERSECTION: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_WORDS 6
 
 /*
  * quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
@@ -2380,6 +2473,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0x050b219eu
+#define BDJ_LAYOUT_VERSION 0xabb3528bu
 
 #endif

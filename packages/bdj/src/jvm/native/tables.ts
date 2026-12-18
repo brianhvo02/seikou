@@ -216,6 +216,20 @@ import {
   C_PARAMS_BACK_BUFFER_CLEAR_HEIGHT,
   C_PARAMS_BACK_BUFFER_CLEAR_BACK_BUFFER,
   C_PARAMS_BACK_BUFFER_CLEAR_WORDS,
+  C_CALL_STRING_FROM_BYTES,
+  C_PARAMS_STRING_FROM_BYTES_CHARS,
+  C_PARAMS_STRING_FROM_BYTES_WORDS,
+  C_CALL_COPY_OF_RANGE_CHARS,
+  C_PARAMS_COPY_OF_RANGE_CHARS_CHARS,
+  C_PARAMS_COPY_OF_RANGE_CHARS_WORDS,
+  C_CALL_CLONE_ARRAY,
+  C_CALL_RECTANGLE_INTERSECTION,
+  C_PARAMS_RECTANGLE_INTERSECTION_CLASS,
+  C_PARAMS_RECTANGLE_INTERSECTION_X,
+  C_PARAMS_RECTANGLE_INTERSECTION_Y,
+  C_PARAMS_RECTANGLE_INTERSECTION_WIDTH,
+  C_PARAMS_RECTANGLE_INTERSECTION_HEIGHT,
+  C_PARAMS_RECTANGLE_INTERSECTION_WORDS,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -332,8 +346,8 @@ export class JvmTables {
   /** The parameter tables written for this JVM (METHOD_C_PARAMS): call number to the table's address. */
   readonly cParams = new Map<number, number>();
   /**
-   * The class loader's own classes (of the boot jars, not arrays or primitives) whose records this JVM has written, by
-   * name: what a call's parameters are found in (ParamFinder).
+   * The class loader's own classes (of the boot jars, not arrays or primitives) and the arrays of primitives whose
+   * records this JVM has written, by name ('[C' for char[]): what a call's parameters are found in (ParamFinder).
    */
   readonly bootClasses = new Map<string, JClass>();
 
@@ -743,7 +757,8 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
   ]);
   s.classOwners[cls.classId] = t;
   t.classIds.push(cls.classId);
-  if (cls.fromBootJars && cls.loader === null && !array && !cls.isPrimitive) {
+  // the class loader's own classes, and the arrays of primitives (whose ids some calls' parameters name)
+  if ((cls.fromBootJars && cls.loader === null && !array && !cls.isPrimitive) || (array && cls.componentType!.isPrimitive)) {
     t.bootClasses.set(cls.name, cls);
     // a call waiting for this class's fields or id may have them now
     retryWaitingCCalls(t);
@@ -1001,6 +1016,26 @@ const backBufferParams = (f: ParamFinder): readonly number[] | undefined =>
     [C_PARAMS_BACK_BUFFER_CLEAR_BACK_BUFFER, f.field(ROOT_WINDOW, 'backBuffer', '[I')],
   ]));
 
+const CHARS = '[C';
+
+/** C_CALL_STRING_FROM_BYTES's parameters: the class id of char[], the new value's class. */
+const stringFromBytesParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_STRING_FROM_BYTES_WORDS, new Map([[C_PARAMS_STRING_FROM_BYTES_CHARS, f.classId(CHARS)]]));
+
+/** C_CALL_COPY_OF_RANGE_CHARS's parameters: the class id of char[], the original's class exactly and the copy's. */
+const copyOfRangeParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_COPY_OF_RANGE_CHARS_WORDS, new Map([[C_PARAMS_COPY_OF_RANGE_CHARS_CHARS, f.classId(CHARS)]]));
+
+/** C_CALL_RECTANGLE_INTERSECTION's parameters: java/awt/Rectangle's class id (both operands' class exactly, and the result's) and its four int fields. */
+const intersectionParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_RECTANGLE_INTERSECTION_WORDS, new Map([
+    [C_PARAMS_RECTANGLE_INTERSECTION_CLASS, f.classId(RECTANGLE)],
+    [C_PARAMS_RECTANGLE_INTERSECTION_X, f.field(RECTANGLE, 'x', 'I')],
+    [C_PARAMS_RECTANGLE_INTERSECTION_Y, f.field(RECTANGLE, 'y', 'I')],
+    [C_PARAMS_RECTANGLE_INTERSECTION_WIDTH, f.field(RECTANGLE, 'width', 'I')],
+    [C_PARAMS_RECTANGLE_INTERSECTION_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
+  ]));
+
 /** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
 const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/lang/Math.min(II)I', { n: C_CALL_MATH_MIN_INT, native: false }],
@@ -1049,6 +1084,10 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/io/DataInputStream.readUnsignedShort()I', { n: C_CALL_DIS_READ_UNSIGNED_SHORT, native: false, params: dataInputParams }],
   ['java/util/jar/Manifest$FastInputStream.readLine([BII)I', { n: C_CALL_MANIFEST_READ_LINE, native: false, params: readLineParams }],
   ['java/awt/BDRootWindow.isBackBufferClear()Z', { n: C_CALL_BACK_BUFFER_CLEAR, native: false, params: backBufferParams }],
+  ['java/lang/String.<init>([BIILjava/lang/String;)V', { n: C_CALL_STRING_FROM_BYTES, native: false, needs: ['java/lang/StringCoding', 'java/lang/StringCoding$StringDecoder', 'sun/nio/cs/UTF_8'], params: stringFromBytesParams }],
+  ['java/util/Arrays.copyOfRange([CII)[C', { n: C_CALL_COPY_OF_RANGE_CHARS, native: false, needs: ['java/lang/Math'], params: copyOfRangeParams }],
+  ['java/lang/Object.clone()Ljava/lang/Object;', { n: C_CALL_CLONE_ARRAY, native: true }],
+  ['java/awt/Rectangle.intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;', { n: C_CALL_RECTANGLE_INTERSECTION, native: false, params: intersectionParams }],
 ]);
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */

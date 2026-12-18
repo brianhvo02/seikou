@@ -72,6 +72,13 @@ import {
   C_CALL_ARRAY_LIST_GET,
   C_PARAMS_ARRAY_LIST_GET_WORDS,
   C_CALL_DIRECT_GET_RGB,
+  C_CALL_STRING_FROM_BYTES,
+  C_CALL_COPY_OF_RANGE_CHARS,
+  C_CALL_CLONE_ARRAY,
+  C_CALL_RECTANGLE_INTERSECTION,
+  C_PARAMS_STRING_FROM_BYTES_WORDS,
+  C_PARAMS_COPY_OF_RANGE_CHARS_WORDS,
+  C_PARAMS_RECTANGLE_INTERSECTION_WORDS,
   C_PARAMS_DIRECT_GET_RGB_WORDS,
   C_CALL_DIS_READ_INT,
   C_CALL_DIS_READ_UNSIGNED_SHORT,
@@ -172,6 +179,7 @@ import {
   recordSelectInterface,
   recordSelectVirtual,
   setInitialTableChunks,
+  tableClassInitialised,
   tableCounters,
   tableMemory,
   tablesFor,
@@ -307,6 +315,10 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly 
   'java/io/DataInputStream.readUnsignedShort()I': [C_CALL_DIS_READ_UNSIGNED_SHORT, false],
   'java/util/jar/Manifest$FastInputStream.readLine([BII)I': [C_CALL_MANIFEST_READ_LINE, false],
   'java/awt/BDRootWindow.isBackBufferClear()Z': [C_CALL_BACK_BUFFER_CLEAR, false],
+  'java/lang/String.<init>([BIILjava/lang/String;)V': [C_CALL_STRING_FROM_BYTES, false, ['java/lang/StringCoding', 'java/lang/StringCoding$StringDecoder', 'sun/nio/cs/UTF_8']],
+  'java/util/Arrays.copyOfRange([CII)[C': [C_CALL_COPY_OF_RANGE_CHARS, false, ['java/lang/Math']],
+  'java/lang/Object.clone()Ljava/lang/Object;': [C_CALL_CLONE_ARRAY, true],
+  'java/awt/Rectangle.intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;': [C_CALL_RECTANGLE_INTERSECTION, false],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */
@@ -1286,6 +1298,42 @@ describe('parameter tables of C calls, per Jvm', () => {
       expect(table(ROOT, 'isBackBufferClear()Z', C_CALL_BACK_BUFFER_CLEAR, C_PARAMS_BACK_BUFFER_CLEAR_WORDS)).toEqual([
         C_CALL_BACK_BUFFER_CLEAR, cls(ROOT).classId, off(ROOT, 'width', 'I'), off(ROOT, 'height', 'I'), off(ROOT, 'backBuffer', '[I'),
       ]);
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('gives the calls that allocate their numbers: the char[] class id for String(byte[], int, int, String) and copyOfRange, Rectangle\'s id and offsets for intersection, none for clone', () => {
+    const jvm = newJvm(native);
+    // stand-ins (always declining) for the class library's intrinsics these calls stand beside
+    jvm.natives.intrinsify(Object.fromEntries([
+      'java/lang/String.<init>([BIILjava/lang/String;)V', 'java/util/Arrays.copyOfRange([CII)[C', 'java/awt/Rectangle.intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;',
+    ].map((k) => [k, () => DECLINE])));
+    try {
+      const cls = (n: string): JClass => jvm.loader.loadBoot(n)!;
+      const record = (c: string, key: string): number => methodRecordAt(cls(c).methods.get(key)!.id);
+      const chars = cls('[C').classId;
+      // what the two waiting calls wait for, initialised as a title's first decode and first copy would
+      // (marked as the loader marks a class whose initialiser has finished, without running the initialisers here)
+      for (const n of ['java/lang/Math', 'java/lang/StringCoding', 'java/lang/StringCoding$StringDecoder', 'sun/nio/cs/UTF_8']) {
+        expect(word(record('java/lang/String', '<init>([BIILjava/lang/String;)V') + METHOD_C_CALL), `before ${n}`).toBe(0);
+        const c = cls(n);
+        c.state = 'initialized';
+        tableClassInitialised(c);
+      }
+      const table = (c: string, key: string, n: number, w: number): number[] => {
+        expect(word(record(c, key) + METHOD_C_CALL), key).toBe(n);
+        return words(word(record(c, key) + METHOD_C_PARAMS), w);
+      };
+      expect(table('java/lang/String', '<init>([BIILjava/lang/String;)V', C_CALL_STRING_FROM_BYTES, C_PARAMS_STRING_FROM_BYTES_WORDS)).toEqual([C_CALL_STRING_FROM_BYTES, chars]);
+      expect(table('java/util/Arrays', 'copyOfRange([CII)[C', C_CALL_COPY_OF_RANGE_CHARS, C_PARAMS_COPY_OF_RANGE_CHARS_WORDS)).toEqual([C_CALL_COPY_OF_RANGE_CHARS, chars]);
+      const R = 'java/awt/Rectangle';
+      const off = (n: string): number => OBJECT_HEADER_BYTES + 8 * cls(R).findField(n, 'I')!.slot;
+      expect(table(R, 'intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;', C_CALL_RECTANGLE_INTERSECTION, C_PARAMS_RECTANGLE_INTERSECTION_WORDS)).toEqual([
+        C_CALL_RECTANGLE_INTERSECTION, cls(R).classId, off('x'), off('y'), off('width'), off('height'),
+      ]);
+      expect(word(record('java/lang/Object', 'clone()Ljava/lang/Object;') + METHOD_C_CALL)).toBe(C_CALL_CLONE_ARRAY);
+      expect(word(record('java/lang/Object', 'clone()Ljava/lang/Object;') + METHOD_C_PARAMS)).toBe(0);
     } finally {
       jvm.dispose();
     }

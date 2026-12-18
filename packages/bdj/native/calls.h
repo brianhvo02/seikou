@@ -51,5 +51,16 @@ int bdj_call_dis_read(uint32_t args, uint32_t params, uint32_t bytes, uint32_t t
 int bdj_call_manifest_read_line(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
 /* C_CALL_BACK_BUFFER_CLEAR: BDRootWindow.isBackBufferClear(), its parameter table at `params`. */
 int bdj_call_back_buffer_clear(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+/*
+ * C_CALL_STRING_FROM_BYTES: String(byte[], int, int, String) of ASCII bytes in UTF-8, its parameter table at `params`
+ * (C_PARAMS_STRING_FROM_BYTES_WORDS words). Allocates the value once, after every test.
+ */
+int bdj_call_string_from_bytes(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+/* C_CALL_COPY_OF_RANGE_CHARS: Arrays.copyOfRange(char[], int, int), its parameter table at `params`. Allocates the copy once. */
+int bdj_call_copy_of_range_chars(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+/* C_CALL_CLONE_ARRAY: Object.clone() of an array. Allocates the copy once, after every test. */
+int bdj_call_clone_array(uint32_t args, uint32_t first, uint32_t top, uint32_t *work);
+/* C_CALL_RECTANGLE_INTERSECTION: Rectangle.intersection(Rectangle), its parameter table at `params`. Allocates the result once. */
+int bdj_call_rectangle_intersection(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
 
 #endif
