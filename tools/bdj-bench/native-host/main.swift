@@ -264,6 +264,7 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
                                                 u32(arg(c, n, a, 4)), Int32(bitPattern: u32(arg(c, n, a, 5))), Int32(bitPattern: u32(arg(c, n, a, 6))))))
     }),
     ("inflate_reset", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_reset(u32(arg(c, n, a, 0))))) }),
+    ("inflate_adler", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_adler(u32(arg(c, n, a, 0))))) }),
     ("inflate_close", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_close(u32(arg(c, n, a, 0))))) }),
     // the drawing kernels (draw.c)
     ("blend", { c, _, _, n, a, _ in

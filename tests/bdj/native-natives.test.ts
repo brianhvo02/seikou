@@ -12,7 +12,7 @@
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { deflateRawSync, deflateSync, inflateRawSync, inflateSync } from 'node:zlib';
+import { constants as zlibConstants, deflateRawSync, deflateSync, inflateRawSync, inflateSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import { Jvm, type JvmOptions } from '@seikou/bdj/jvm/jvm';
 import { bytes } from '@seikou/bdj/jvm/object';
@@ -51,7 +51,9 @@ const INF = assembleClass(
     { name: 'setInput', desc: '([BII)V', maxStack: 4, maxLocals: 3, code: [GETSTATIC, FIELD, ALOAD_0, ILOAD_1, ILOAD_2, INVOKEVIRTUAL, call('setInput', '([BII)V'), RETURN] },
     { name: 'inflate', desc: '([BII)I', maxStack: 4, maxLocals: 3, code: [GETSTATIC, FIELD, ALOAD_0, ILOAD_1, ILOAD_2, INVOKEVIRTUAL, call('inflate', '([BII)I'), IRETURN] },
     ...(['needsInput', 'needsDictionary', 'finished'] as const).map((n) => ({ name: n, desc: '()Z', maxStack: 1, maxLocals: 0, code: [GETSTATIC, FIELD, INVOKEVIRTUAL, call(n, '()Z'), IRETURN] })),
-    { name: 'adler', desc: '()I', maxStack: 1, maxLocals: 0, code: [GETSTATIC, FIELD, INVOKEVIRTUAL, call('getAdler', '()I'), IRETURN] },
+    ...(['getAdler', 'getTotalIn', 'getTotalOut', 'getRemaining'] as const).map((n) => ({
+      name: n === 'getAdler' ? 'adler' : n, desc: '()I', maxStack: 1, maxLocals: 0, code: [GETSTATIC, FIELD, INVOKEVIRTUAL, call(n, '()I'), IRETURN],
+    })),
     ...(['reset', 'end'] as const).map((n) => ({ name: n, desc: '()V', maxStack: 1, maxLocals: 0, code: [GETSTATIC, FIELD, INVOKEVIRTUAL, call(n, '()V'), RETURN] })),
     // kept = new Inflater[n]; kept[i] = inf; inf = kept[i]: many Inflaters open at once
     { name: 'keep', desc: '(I)V', maxStack: 1, maxLocals: 1, code: [ILOAD_0, ANEWARRAY, { c: ['class', INFLATER] }, PUTSTATIC, KEPT, RETURN] },
@@ -157,6 +159,8 @@ interface Read {
   thrown: string | null;
   /** How much of the data was handed to setInput. */
   given: number;
+  /** After each inflate call that returned: its count, then getAdler, getTotalIn, getTotalOut and getRemaining. */
+  trail: number[][];
 }
 
 /** One JVM with Inf defined, and Java byte[] made from JS kept alive across its runs. */
@@ -202,7 +206,7 @@ class Java {
   async read(data: Uint8Array, inChunk: number, outChunk: number, stopAfter = Infinity, from = 0): Promise<Read> {
     const input = this.byteArray(data);
     const output = this.byteArray(outChunk);
-    const r: Read = { out: [], adler: 0, finished: false, needsDictionary: false, thrown: null, given: 0 };
+    const r: Read = { out: [], adler: 0, finished: false, needsDictionary: false, thrown: null, given: 0, trail: [] };
     let pos = from;
     try {
       for (let calls = 0; calls < stopAfter; calls++) {
@@ -213,6 +217,9 @@ class Java {
         }
         const n = await this.call('inflate', '([BII)I', [output, 0, outChunk]);
         for (let i = 0; i < n; i++) r.out.push(bytes(output)[i]! & 0xff);
+        const state = [n];
+        for (const m of ['adler', 'getTotalIn', 'getTotalOut', 'getRemaining']) state.push(await this.call(m, '()I'));
+        r.trail.push(state);
         if ((await this.call('finished', '()Z')) !== 0) {
           r.finished = true;
           break;
@@ -246,6 +253,7 @@ function sample(kind: number, size: number, seed: number): Uint8Array {
   return out;
 }
 
+const Z_FIXED = zlibConstants.Z_FIXED;
 const u8 = (b: Buffer): Uint8Array => new Uint8Array(b.buffer, b.byteOffset, b.length);
 
 /** zlib's Adler-32 of `data`. */
@@ -284,6 +292,17 @@ function cases(): Case[] {
       }
     }
   }
+  // small streams stored, with fixed codes and with dynamic ones, a byte, 5 bytes or all of them in at a time, and 1, 7
+  // or 4,096 bytes out: every call's state compared
+  const small = sample(0, 700, 0x5a11);
+  for (const [how, opts] of [['stored', { level: 0 }], ['fixed', { level: 6, strategy: Z_FIXED }], ['dynamic', { level: 9 }]] as const) {
+    for (const nowrap of [false, true]) {
+      const z = u8(nowrap ? deflateRawSync(small, opts) : deflateSync(small, opts));
+      for (const inChunk of [1, 5, z.length]) {
+        for (const outChunk of [1, 7, 4096]) list.push({ name: `${how}, ${nowrap ? 'raw' : 'wrapped'}, in ${inChunk}, out ${outChunk}`, nowrap, z, inChunk, outChunk, expect: small });
+      }
+    }
+  }
   list.push({ name: 'a preset dictionary', nowrap: false, z: Uint8Array.of(0x78, 0xbb, 0x12, 0x34, 0x56, 0x78, 0x03, 0x00), inChunk: 1, outChunk: 64, expect: null });
   const r = rng(0xbad);
   const base = sample(0, 6000, 0xbad);
@@ -305,6 +324,7 @@ const CASES = cases();
 const MODES: readonly KernelMode[] = ['typescript', 'loop', 'module'];
 const results = new Map<KernelMode, Read[]>();
 const resets = new Map<KernelMode, Read[]>();
+const interleaved = new Map<KernelMode, Read[]>();
 
 describe.each(MODES)('Inflater in %s mode', (mode) => {
   let java: Java;
@@ -522,6 +542,45 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     java.release();
   }, 60_000);
 
+  it('two Inflaters interleaved call by call each read their own stream; after end, a further call throws', async () => {
+    const streams = [
+      { nowrap: false, z: u8(deflateSync(sample(0, 9000, 0x17), { level: 9 })), data: sample(0, 9000, 0x17) },
+      { nowrap: true, z: u8(deflateRawSync(sample(2, 7000, 0x18), { level: 1 })), data: sample(2, 7000, 0x18) },
+    ];
+    await java.call('keep', '(I)V', [2]);
+    for (let k = 0; k < 2; k++) {
+      await java.open(streams[k]!.nowrap);
+      await java.call('stash', '(I)V', [k]);
+    }
+    const reads: Read[] = [0, 1].map(() => ({ out: [], adler: 0, finished: false, needsDictionary: false, thrown: null, given: 0, trail: [] }));
+    for (let turn = 0; turn < 400 && reads.some((r) => !r.finished && r.thrown === null); turn++) {
+      const k = turn % 2;
+      const r = reads[k]!;
+      if (r.finished) continue;
+      await java.call('take', '(I)V', [k]);
+      const one = await java.read(streams[k]!.z, 333, 517, 1, r.given);
+      r.out.push(...one.out);
+      r.trail.push(...one.trail);
+      [r.given, r.finished, r.thrown, r.adler] = [one.given, one.finished, one.thrown, one.adler];
+    }
+    for (let k = 0; k < 2; k++) {
+      expect(reads[k]!.finished, `stream ${k}`).toBe(true);
+      expect(Buffer.from(reads[k]!.out).equals(Buffer.from(streams[k]!.data)), `stream ${k}`).toBe(true);
+      expect(reads[k]!.adler).toBe(streams[k]!.nowrap ? 1 : adler32Of(streams[k]!.data));
+    }
+    interleaved.set(mode, reads);
+    // the first ended: inflate and getAdler on it throw as Java's ensureOpen does; the second still answers
+    await java.call('take', '(I)V', [0]);
+    await java.call('end', '()V');
+    const out = java.byteArray(16);
+    await expect(java.call('inflate', '([BII)I', [out, 0, 16])).rejects.toThrow(/NullPointerException/);
+    await expect(java.call('adler', '()I')).rejects.toThrow(/NullPointerException/);
+    await java.call('take', '(I)V', [1]);
+    expect(await java.call('adler', '()I')).toBe(1);
+    await java.call('end', '()V');
+    java.release();
+  }, 120_000);
+
   it('reset starts the Inflater again, mid-stream and after its end', async () => {
     const data = sample(0, 30_000, 0x5e7);
     const z = u8(deflateSync(data, { level: 6 }));
@@ -552,13 +611,18 @@ describe('the three modes', () => {
       expect(got.length).toBe(CASES.length);
       for (let i = 0; i < CASES.length; i++) {
         const what = `${mode}: ${CASES[i]!.name}`;
-        expect({ ...got[i]!, out: got[i]!.out.length }, what).toEqual({ ...ts[i]!, out: ts[i]!.out.length });
+        // call by call (the trail) only between the two on C streams: the TypeScript inflater decodes ahead
+        expect({ ...got[i]!, out: got[i]!.out.length, trail: null }, what).toEqual({ ...ts[i]!, out: ts[i]!.out.length, trail: null });
+        if (mode === 'loop') expect(got[i]!.trail, what).toEqual(results.get('module')![i]!.trail);
         expect(Buffer.from(got[i]!.out).equals(Buffer.from(ts[i]!.out)), what).toBe(true);
       }
       // whole reads only: how much one call hands out mid-stream is the decoder's own (the TypeScript one decodes ahead)
-      const whole = (m: KernelMode): Read[] => resets.get(m)!.filter((_, k) => k % 2 === 0);
+      const whole = (m: KernelMode): Read[] => resets.get(m)!.filter((_, k) => k % 2 === 0).map((r) => ({ ...r, trail: [] }));
       expect(whole(mode)).toEqual(whole('typescript'));
+      if (mode === 'loop') expect(resets.get(mode)).toEqual(resets.get('module'));
     }
+    expect(interleaved.get('loop')).toEqual(interleaved.get('module'));
+    expect(interleaved.get('typescript')!.map((r) => ({ ...r, trail: [] }))).toEqual(interleaved.get('module')!.map((r) => ({ ...r, trail: [] })));
     // the corpus reaches DataFormatException
     expect(ts.filter((r) => r.thrown?.startsWith('java.util.zip.DataFormatException')).length).toBeGreaterThan(30);
   });

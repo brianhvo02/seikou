@@ -37,6 +37,7 @@ export interface NativeExports {
   bdj_inflate_open(handle: number, window: number, nowrap: number): number;
   bdj_inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
   bdj_inflate_reset(handle: number): number;
+  bdj_inflate_adler(handle: number): number;
   bdj_inflate_close(handle: number): number;
   bdj_blend(dst: number, dstAt: number, dstStep: number, src: number, srcAt: number, srcStep: number, width: number, height: number, op: number, extraAlphaBits: number, xor: number): number;
   bdj_fill(dst: number, at: number, length: number, op: number, colour: number): number;
@@ -46,7 +47,7 @@ export interface NativeExports {
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_c_call_count', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_fnv64', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row'];
+const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_c_call_count', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_fnv64', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_adler', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row'];
 
 /**
  * The plane copy a native host offers (packages/bdj/native/plane.c, bdj_plane_copy over the graphics plane the host
@@ -184,6 +185,8 @@ export interface NativeModule {
   inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
   /** Starts stream `handle` again (zlib's inflateReset): a KERNEL_ code. */
   inflateReset(handle: number): number;
+  /** Stream `handle`'s Adler-32 as Java's Inflater.getAdler answers it, into the result area's RESULT_SUM: a KERNEL_ code. */
+  inflateAdler(handle: number): number;
   /** Closes stream `handle` (zlib's inflateEnd, its table word cleared, a native host's memory given back): a KERNEL_ code. */
   inflateClose(handle: number): number;
   /**
@@ -346,6 +349,7 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     // called once an Inflater.inflateBytes, so without a wrapper of its own
     inflate: e.bdj_inflate,
     inflateReset: (handle: number) => e.bdj_inflate_reset(handle),
+    inflateAdler: (handle: number) => e.bdj_inflate_adler(handle),
     inflateClose: (handle: number) => e.bdj_inflate_close(handle),
     // called once a drawn span or image, so without wrappers of their own
     blend: e.bdj_blend,

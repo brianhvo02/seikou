@@ -38,6 +38,7 @@ BDJ_EXPORT("bdj_fnv64") int32_t bdj_fnv64(uint32_t arr, int32_t off, int32_t len
 BDJ_EXPORT("bdj_inflate_open") int32_t bdj_inflate_open(uint32_t handle, uint32_t window, uint32_t nowrap);
 BDJ_EXPORT("bdj_inflate") int32_t bdj_inflate(uint32_t handle, uint32_t in, int32_t in_off, int32_t in_len, uint32_t out, int32_t out_off, int32_t out_len);
 BDJ_EXPORT("bdj_inflate_reset") int32_t bdj_inflate_reset(uint32_t handle);
+BDJ_EXPORT("bdj_inflate_adler") int32_t bdj_inflate_adler(uint32_t handle);
 BDJ_EXPORT("bdj_inflate_close") int32_t bdj_inflate_close(uint32_t handle);
 BDJ_EXPORT("bdj_blend") int32_t bdj_blend(uint32_t dst, int32_t dst_at, int32_t dst_step, uint32_t src, int32_t src_at, int32_t src_step,
                                           int32_t width, int32_t height, uint32_t op, uint32_t extra_alpha_bits, int32_t xor_value);

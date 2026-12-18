@@ -54,6 +54,9 @@ import {
   OBJECT_LENGTH,
   OBJECT_MONITOR,
   SIZE_CLASS_MAX_BYTES,
+  INFLATERS,
+  INFLATER_ENTRIES,
+  INFLATER_ENTRY_BYTES,
   STREAM_ARENA,
   STREAM_ARENA_BYTES,
   STREAM_SLOTS,
@@ -536,6 +539,8 @@ function create(s: HeapSizes, backing?: BlockBacking): Block {
     b.i8.fill(0, STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES);
     h[HEAP_STREAM_SLOTS >>> 2] = STREAM_SLOTS;
   }
+  // and the inflaters' table, on either kind of module, empty (native/streams.ts)
+  if (module !== null) b.i8.fill(0, INFLATERS, INFLATERS + INFLATER_ENTRIES * INFLATER_ENTRY_BYTES);
   if (module !== null && shapeTableClass === 0) {
     shapeTableClass = registerClass(undefined, { slots: 0, refSlots: new Int32Array(0), elementBytes: 4, refElements: false });
   }

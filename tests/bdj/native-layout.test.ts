@@ -73,9 +73,11 @@ describe('the native layout', () => {
     expect(heads.bytes).toBe(4 * byName.get('SIZE_CLASS_COUNT')!.value!);
     const area = byName.get('NATIVE_AREA')!;
     const arena = byName.get('STREAM_ARENA')!;
+    const inflaters = byName.get('INFLATERS')!;
     // the C module's area follows the header's words (the allocator's, then the tables'), at the next multiple of 64,
-    // the stream arena follows it, and the bitmaps follow that
-    const header = layout().sections.find((s) => s.name === 'heap header')!.entries.filter((e) => e.offset !== undefined && e.name !== 'NATIVE_AREA' && e.name !== 'STREAM_ARENA');
+    // the stream arena follows it, the inflaters' table follows that, and the bitmaps follow the table
+    const header = layout().sections.find((s) => s.name === 'heap header')!.entries
+      .filter((e) => e.offset !== undefined && e.name !== 'NATIVE_AREA' && e.name !== 'STREAM_ARENA' && e.name !== 'INFLATERS');
     const wordsEnd = Math.max(...header.map((e) => e.offset! + e.bytes!));
     expect(wordsEnd).toBeGreaterThanOrEqual(heads.offset! + heads.bytes!);
     expect(area.offset).toBe(Math.ceil(wordsEnd / 64) * 64);
@@ -84,7 +86,9 @@ describe('the native layout', () => {
     expect(arena.bytes).toBe(byName.get('STREAM_ARENA_BYTES')!.value);
     expect(arena.bytes).toBe(byName.get('STREAM_SLOTS')!.value! * byName.get('STREAM_SLOT_BYTES')!.value!);
     expect(arena.offset! % 8 + byName.get('STREAM_SLOT_BYTES')!.value! % 8).toBe(0);
-    expect(arena.offset! + arena.bytes!).toBe(byName.get('HEAP_HEADER_BYTES')!.value);
+    expect(inflaters.offset).toBe(arena.offset! + arena.bytes!);
+    expect(inflaters.bytes).toBe(byName.get('INFLATER_ENTRIES')!.value! * byName.get('INFLATER_ENTRY_BYTES')!.value!);
+    expect(inflaters.offset! + inflaters.bytes!).toBe(byName.get('HEAP_HEADER_BYTES')!.value);
     expect(area.offset! % 16).toBe(0);
     expect(byName.get('HEAP_HEADER_BYTES')!.value! % 16).toBe(0);
     expect(byName.get('HEAP_TOP')!.offset).toBe(byName.get('BLOCK_RESERVED_BYTES')!.value);

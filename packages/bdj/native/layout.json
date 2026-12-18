@@ -16,7 +16,7 @@
     },
     {
       "name": "heap header",
-      "about": "The block's header: after the reserved bytes, the allocator's state as 32-bit words, then the C module's own area and the inflate streams' arena. The start bitmap begins where the header ends (HEAP_HEADER_BYTES, past the C module's area), the mark bitmap follows it, each sized for the block's maximum, and the first object follows them; a block laid out otherwise is not one.",
+      "about": "The block's header: after the reserved bytes, the allocator's state as 32-bit words, then the C module's own area, the inflate streams' arena and the inflaters' table. The start bitmap begins where the header ends (HEAP_HEADER_BYTES, past the C module's area), the mark bitmap follows it, each sized for the block's maximum, and the first object follows them; a block laid out otherwise is not one.",
       "entries": [
         { "name": "HEAP_TOP", "offset": 8, "bytes": 4, "doc": "The next never-used byte (the bump pointer); no allocation, live or freed, reaches beyond it." },
         { "name": "HEAP_USED", "offset": 12, "bytes": 4, "doc": "The bytes allocated and not freed, each allocation rounded up to 8; the header and bitmaps are not counted." },
@@ -47,7 +47,8 @@
         { "name": "NATIVE_AREA_BYTES", "value": 65536, "doc": "The size of NATIVE_AREA." },
         { "name": "STREAM_ARENA", "offset": 65792, "bytes": 466944, "doc": "The inflate streams' arena in a heap on a WebAssembly module's memory: STREAM_SLOTS slots of STREAM_SLOT_BYTES, the slot of the stream with handle h at STREAM_ARENA + (h - 1) * STREAM_SLOT_BYTES, each holding a stream's record, zlib's z_stream and its inflate_state (packages/bdj/native/streams.c), which hold real pointers zlib follows. It lies below every object, so no reference the C loop, a kernel or a native accepts reaches it; only C reads or writes it. A stream's 32 KiB window, which is data only, is a Java byte[] instead." },
         { "name": "STREAM_ARENA_BYTES", "value": 466944, "doc": "The size of STREAM_ARENA: STREAM_SLOTS * STREAM_SLOT_BYTES." },
-        { "name": "HEAP_HEADER_BYTES", "value": 532736, "doc": "The header's size, reserved bytes, the C module's area and the stream arena included: the start bitmap begins here." }
+        { "name": "INFLATERS", "offset": 532736, "bytes": 20480, "doc": "The inflaters' table in a heap on the C module's memory: INFLATER_ENTRIES entries (the \"inflater entry\" section), one for each java.util.zip.Inflater whose stream is open in the C module, found by the Inflater's handle (the long its natives are handed) hashed to the entry where linear probing from INFLATER_HASH's slot starts, an entry whose INFLATER_STREAM is 0 being empty. Written only by TypeScript (packages/bdj/src/jvm/native/streams.ts), when such a stream opens and closes, and read by TypeScript and the C loop, which takes nothing in it on trust: a stream it names is found again by bdj_inflate's own test of its handle. All zero in a new heap; unused in any other heap." },
+        { "name": "HEAP_HEADER_BYTES", "value": 553216, "doc": "The header's size, reserved bytes, the C module's area, the stream arena and the inflaters' table included: the start bitmap begins here." }
       ]
     },
     {
@@ -72,6 +73,21 @@
         { "name": "MONITOR_OBJECT", "offset": 12, "bytes": 4, "doc": "The object the entry belongs to (its offset); 0 for a free entry." },
         { "name": "MONITOR_ENTRY_BYTES", "value": 16, "doc": "The bytes of a monitor entry." },
         { "name": "MONITOR_QUEUED", "value": 1, "doc": "Flag: some thread is blocked entering the monitor or is taking it back after a wait: its final release is TypeScript's, which hands it on." }
+      ]
+    },
+    {
+      "name": "inflater entry",
+      "about": "One entry of the inflaters' table (INFLATERS): the Inflater whose handle is the key, which JVM it belongs to, and the C stream it inflates with. The handle is the long its natives are handed, given out by Inflater.init before the Inflater has a stream; the entry is made by the Inflater's first inflate, which opens the stream, and goes when the stream closes (Inflater.end, a collection finding the Inflater dead, the JVM's disposal). The Inflater's Adler-32 is kept in the C stream's own state, not here.",
+      "entries": [
+        { "name": "INFLATER_KEY_LOW", "offset": 0, "bytes": 4, "doc": "The handle's low word." },
+        { "name": "INFLATER_KEY_HIGH", "offset": 4, "bytes": 4, "doc": "The handle's high word." },
+        { "name": "INFLATER_OWNER", "offset": 8, "bytes": 4, "doc": "The JVM the Inflater belongs to, as the class id of that JVM's java/util/zip/Inflater (the class loader's own): class ids are unique across live JVMs, and a JVM's entries go before its ids can be given again." },
+        { "name": "INFLATER_AT", "offset": 12, "bytes": 4, "doc": "The Inflater (its reference) that made the entry by its first inflate. Not a root: a collection that finds it dead closes the stream." },
+        { "name": "INFLATER_STREAM", "offset": 16, "bytes": 4, "doc": "The handle of the C stream (packages/bdj/native/streams.c) the Inflater inflates with; 0 for an empty entry." },
+        { "name": "INFLATER_ENTRY_BYTES", "value": 20, "doc": "The bytes of an inflater entry." },
+        { "name": "INFLATER_ENTRIES", "value": 1024, "doc": "The entries of the inflaters' table, a power of two. TypeScript fills at most three quarters of them; an Inflater whose first inflate finds the table that full runs on the TypeScript inflater for its life." },
+        { "name": "INFLATER_HASH", "value": 1640531527, "doc": "The multiplier of the handle's hash (odd, the golden ratio's fraction of 2^32 negated): the entry a probe starts at is ((low ^ high * INFLATER_HASH) * INFLATER_HASH) >>> INFLATER_HASH_SHIFT, every product taken to 32 bits." },
+        { "name": "INFLATER_HASH_SHIFT", "value": 22, "doc": "The shift of the handle's hash: 32 less log2 of INFLATER_ENTRIES." }
       ]
     },
     {

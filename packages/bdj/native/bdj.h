@@ -297,10 +297,17 @@ int32_t bdj_inflate_open(uint32_t handle, uint32_t window, uint32_t nowrap);
 int32_t bdj_inflate(uint32_t handle, uint32_t in, int32_t in_off, int32_t in_len, uint32_t out, int32_t out_off, int32_t out_len);
 
 /*
- * Starts open stream `handle` again (zlib's inflateReset, keeping its window): KERNEL_OK, or KERNEL_BAD_STREAM as
- * bdj_inflate answers it.
+ * Starts open stream `handle` again (zlib's inflateReset, keeping its window), its Adler-32 for Java back to 1:
+ * KERNEL_OK, or KERNEL_BAD_STREAM as bdj_inflate answers it.
  */
 int32_t bdj_inflate_reset(uint32_t handle);
+
+/*
+ * The Adler-32 Java's Inflater.getAdler answers for open stream `handle` (streams.c, struct bdj_stream's adler: 1
+ * after the open or a reset, else the RESULT_SUM of the last inflate Java took the answer of) into RESULT_SUM:
+ * KERNEL_OK; KERNEL_BAD_STREAM, writing nothing, for a handle not open.
+ */
+int32_t bdj_inflate_adler(uint32_t handle);
 
 /*
  * Closes open stream `handle`: zlib's inflateEnd, its slot or native entry freed, natively its memory given back (a

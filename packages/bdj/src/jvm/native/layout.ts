@@ -35,9 +35,9 @@ export const BITMAP_BYTES_PER_BYTE = 64;
 export const BLOCK_MAX_BYTES = 2147483640;
 
 // heap header: The block's header: after the reserved bytes, the allocator's state as 32-bit words, then the C module's
-// own area and the inflate streams' arena. The start bitmap begins where the header ends (HEAP_HEADER_BYTES, past the C
-// module's area), the mark bitmap follows it, each sized for the block's maximum, and the first object follows them; a
-// block laid out otherwise is not one.
+// own area, the inflate streams' arena and the inflaters' table. The start bitmap begins where the header ends
+// (HEAP_HEADER_BYTES, past the C module's area), the mark bitmap follows it, each sized for the block's maximum, and
+// the first object follows them; a block laid out otherwise is not one.
 
 /**
  * The offset of a 4-byte field of the heap header: The next never-used byte (the bump pointer); no allocation, live or
@@ -214,9 +214,21 @@ export const STREAM_ARENA = 65792;
 export const STREAM_ARENA_BYTES = 466944;
 
 /**
- * The header's size, reserved bytes, the C module's area and the stream arena included: the start bitmap begins here.
+ * The offset of a 20480-byte field of the heap header: The inflaters' table in a heap on the C module's memory:
+ * INFLATER_ENTRIES entries (the "inflater entry" section), one for each java.util.zip.Inflater whose stream is open in
+ * the C module, found by the Inflater's handle (the long its natives are handed) hashed to the entry where linear
+ * probing from INFLATER_HASH's slot starts, an entry whose INFLATER_STREAM is 0 being empty. Written only by TypeScript
+ * (packages/bdj/src/jvm/native/streams.ts), when such a stream opens and closes, and read by TypeScript and the C loop,
+ * which takes nothing in it on trust: a stream it names is found again by bdj_inflate's own test of its handle. All
+ * zero in a new heap; unused in any other heap.
  */
-export const HEAP_HEADER_BYTES = 532736;
+export const INFLATERS = 532736;
+
+/**
+ * The header's size, reserved bytes, the C module's area, the stream arena and the inflaters' table included: the start
+ * bitmap begins here.
+ */
+export const HEAP_HEADER_BYTES = 553216;
 
 // object header: An object's header, four 32-bit words. A field is 8 bytes at the header's end plus 8 times its slot;
 // array elements are packed by type from the header's end, a reference element taking 4 bytes.
@@ -283,6 +295,55 @@ export const MONITOR_ENTRY_BYTES = 16;
  * TypeScript's, which hands it on.
  */
 export const MONITOR_QUEUED = 1;
+
+// inflater entry: One entry of the inflaters' table (INFLATERS): the Inflater whose handle is the key, which JVM it
+// belongs to, and the C stream it inflates with. The handle is the long its natives are handed, given out by
+// Inflater.init before the Inflater has a stream; the entry is made by the Inflater's first inflate, which opens the
+// stream, and goes when the stream closes (Inflater.end, a collection finding the Inflater dead, the JVM's disposal).
+// The Inflater's Adler-32 is kept in the C stream's own state, not here.
+
+/** The offset of a 4-byte field of the inflater entry: The handle's low word. */
+export const INFLATER_KEY_LOW = 0;
+
+/** The offset of a 4-byte field of the inflater entry: The handle's high word. */
+export const INFLATER_KEY_HIGH = 4;
+
+/**
+ * The offset of a 4-byte field of the inflater entry: The JVM the Inflater belongs to, as the class id of that JVM's
+ * java/util/zip/Inflater (the class loader's own): class ids are unique across live JVMs, and a JVM's entries go before
+ * its ids can be given again.
+ */
+export const INFLATER_OWNER = 8;
+
+/**
+ * The offset of a 4-byte field of the inflater entry: The Inflater (its reference) that made the entry by its first
+ * inflate. Not a root: a collection that finds it dead closes the stream.
+ */
+export const INFLATER_AT = 12;
+
+/**
+ * The offset of a 4-byte field of the inflater entry: The handle of the C stream (packages/bdj/native/streams.c) the
+ * Inflater inflates with; 0 for an empty entry.
+ */
+export const INFLATER_STREAM = 16;
+
+/** The bytes of an inflater entry. */
+export const INFLATER_ENTRY_BYTES = 20;
+
+/**
+ * The entries of the inflaters' table, a power of two. TypeScript fills at most three quarters of them; an Inflater
+ * whose first inflate finds the table that full runs on the TypeScript inflater for its life.
+ */
+export const INFLATER_ENTRIES = 1024;
+
+/**
+ * The multiplier of the handle's hash (odd, the golden ratio's fraction of 2^32 negated): the entry a probe starts at
+ * is ((low ^ high * INFLATER_HASH) * INFLATER_HASH) >>> INFLATER_HASH_SHIFT, every product taken to 32 bits.
+ */
+export const INFLATER_HASH = 1640531527;
+
+/** The shift of the handle's hash: 32 less log2 of INFLATER_ENTRIES. */
+export const INFLATER_HASH_SHIFT = 22;
 
 // tables: Each class's and each method's record, reached by id through a directory of fixed-size chunks so that no
 // record ever moves: the record of id i is at directory[i >> TABLE_CHUNK_SHIFT] + (i & TABLE_CHUNK_MASK) * its record's
@@ -1958,4 +2019,4 @@ export const INFLATE_MESSAGE_OTHER = 16;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0xd854e13b;
+export const LAYOUT_VERSION = 0x7d2f4827;
