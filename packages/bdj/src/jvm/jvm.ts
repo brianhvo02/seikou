@@ -26,6 +26,7 @@ import type { HeapSizes } from './store';
 import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 import type { NativeModule } from './native/module';
+import type { RefusalReason } from './refusal';
 import { environmentModule } from './native/environment';
 import { closeTables, openTables, tableMirrorMade, type JvmTables } from './native/tables';
 import { frameCount, frameMethod, framePc } from './native/frames';
@@ -91,6 +92,55 @@ export interface JvmOptions {
    * thread, as it ran them before the C loop could. Default false.
    */
   readonly typescriptThreads?: boolean;
+  /**
+   * What the JVM does with code and class files that break a rule its proof of safety rests on (bytecode
+   * verification, access at resolution, class-level rules): `off` checks nothing beyond what it always checked,
+   * `count` checks, counts and reports each refusal and lets the program go on as under `off`, `on` throws the error
+   * Java names for it. Unset, the environment's `BDJ_VERIFY` decides (verifyRequested), else `on`.
+   */
+  readonly verify?: VerifyMode;
+  /** Told of each refusal under `count` and `on`, once per rule broken by a class (verifyStats keeps the counts). */
+  readonly onRefused?: (r: Refusal) => void;
+}
+
+/** The JVM's verification switch (JvmOptions.verify). */
+export type VerifyMode = 'off' | 'count' | 'on';
+
+/**
+ * One rule broken, as the JVM reports it: what kind of rule, a fixed reason code (never a name from the class), and the
+ * class whose code or definition broke it, by the hash of its class file (loader.ts classHash).
+ */
+export interface Refusal {
+  readonly kind: 'verify' | 'access' | 'class-change' | 'loading-constraint' | 'final';
+  readonly reason: RefusalReason;
+  readonly classHash: string;
+}
+
+/** What the JVM has verified and refused so far (Jvm.verifyStats). */
+export interface VerifyStats {
+  /** Methods verified. */
+  readonly verified: number;
+  /** Bytes of code in the methods verified. */
+  readonly bytes: number;
+  /** Refusals: each rule broken by a class (by kind, reason and class hash) counted once, however often it is met. */
+  readonly refused: number;
+  /** Refusals by `kind:reason`. */
+  readonly byReason: ReadonlyMap<string, number>;
+  /** The first refusal, or null. */
+  readonly first: Refusal | null;
+  /** Every refusal counted, in order: each rule broken by a class once. */
+  readonly all: readonly Refusal[];
+}
+
+/**
+ * Tests and tools only: `BDJ_VERIFY=off|count|on` in the environment (Node's `process.env`) sets the verification
+ * switch of every JVM made without `JvmOptions.verify`; undefined when it is unset or names none of the three. Read
+ * once per JVM, at its construction, beside `BDJ_NATIVE`.
+ */
+export function verifyRequested(): VerifyMode | undefined {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  const v = env?.['BDJ_VERIFY'];
+  return v === 'off' || v === 'count' || v === 'on' ? v : undefined;
 }
 
 /**
@@ -214,8 +264,19 @@ export class Jvm {
    * streams, native/streams.ts) so that disposing the JVM can let it go.
    */
   readonly owner: object;
+  /** The verification switch (JvmOptions.verify, else the environment's, else `count`). */
+  readonly verify: VerifyMode;
+  private verifiedMethods = 0;
+  private verifiedBytes = 0;
+  private refusals = 0;
+  private readonly refusedBy = new Map<string, number>();
+  private firstRefusal: Refusal | null = null;
+  private readonly refusalList: Refusal[] = [];
+  /** The refusals counted already, by kind, reason and class hash. */
+  private readonly reported = new Set<string>();
 
   constructor(readonly opts: JvmOptions) {
+    this.verify = opts.verify ?? verifyRequested() ?? 'on';
     configureHeap(opts.heapBytes);
     const native = opts.native === undefined ? (nativeFromEnvironment() ? environmentModule() : undefined) : opts.native ?? undefined;
     // before anything else is registered: it throws when the heap is not on the module's memory
@@ -257,6 +318,39 @@ export class Jvm {
       dispose(this.disposal);
       throw e;
     }
+  }
+
+  /** Counts a method verified (verify/verified.ts), of `bytes` bytes of code. */
+  noteVerified(bytes: number): void {
+    this.verifiedMethods++;
+    this.verifiedBytes += bytes;
+  }
+
+  /** What has been verified and refused so far. */
+  verifyStats(): VerifyStats {
+    return { verified: this.verifiedMethods, bytes: this.verifiedBytes, refused: this.refusals, byReason: new Map(this.refusedBy), first: this.firstRefusal, all: [...this.refusalList] };
+  }
+
+  /**
+   * A rule broken: under `count` and `on` the refusal is counted, handed to `onRefused` and reported through `warn` (by
+   * kind, reason and class hash, never a name), the first time that class breaks that rule; under `off` nothing
+   * happens. Answers whether the caller must
+   * throw, which it must only under `on`.
+   */
+  refuse(r: Refusal): boolean {
+    if (this.verify === 'off') return false;
+    const key = `${r.kind}:${r.reason}`;
+    const once = `${key}:${r.classHash}`;
+    if (!this.reported.has(once)) {
+      this.reported.add(once);
+      this.refusals++;
+      this.refusedBy.set(key, (this.refusedBy.get(key) ?? 0) + 1);
+      this.firstRefusal ??= r;
+      this.refusalList.push({ kind: r.kind, reason: r.reason, classHash: r.classHash });
+      this.opts.onRefused?.(r);
+      this.opts.warn?.(`BD-J: ${this.verify === 'on' ? 'refused' : 'would refuse'} (${key}) in class ${r.classHash}`);
+    }
+    return this.verify === 'on';
   }
 
   /**

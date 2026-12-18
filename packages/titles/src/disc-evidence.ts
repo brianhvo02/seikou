@@ -24,10 +24,15 @@ export interface DiscEvidence {
   /** The main title's HDR format from its clips' CLPI (`dv`, `hdr10plus`, `hdr10`), null for SDR or when unread. */
   readonly dynamicRange: DynamicRange | null;
   /**
-   * The ISO 639-2 codes of the longest playlist's audio and subtitle (PG and text) streams, in stream order; null when
-   * unread, so cached evidence without it is read again.
+   * The ISO 639-2 codes of the audio and subtitle (PG and text) streams of a Blu-ray's main title, or of another
+   * disc's longest title, in stream order; null when unread, so cached evidence without it is read again.
    */
   readonly languages: { readonly audio: readonly string[]; readonly subtitles: readonly string[] } | null;
+  /**
+   * Set on a Blu-ray whose `languages` are its main title's. Evidence cached without it took them from the longest
+   * playlist, and is read again.
+   */
+  readonly languagesFrom?: 'main-title';
   /**
    * Whether the disc holds a 3D picture: a Blu-ray with stereoscopic streams (`BDMV/STREAM/SSIF`). Absent only from
    * evidence cached before it was recorded, which is read again.

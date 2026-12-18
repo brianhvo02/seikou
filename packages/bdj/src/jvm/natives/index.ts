@@ -31,6 +31,11 @@ export interface NativeContext {
   readonly jvm: Jvm;
   readonly thread: JThread;
   readonly method: JMethod;
+  /**
+   * The call is the class library's own, made by a lambda form for a method handle already resolved (Invoke.library):
+   * the caller tests of Unsafe pass it, since the frame below is the disc's that called the handle. Absent otherwise.
+   */
+  readonly library?: boolean;
 }
 
 /** Receives the receiver (instance methods) and then one value per parameter; a long is one bigint. */

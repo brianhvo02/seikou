@@ -34,7 +34,7 @@ const getRGBClass = perClass((cls): string | null => {
   const decl = base?.methods.get('getRGB(I)I');
   if (!decl || decl.vtableIndex < 0) return null;
   const selected = cls.vtable[decl.vtableIndex];
-  return selected && selected.cls.loader === null ? selected.cls.name : null;
+  return selected && selected.cls.fromBootJars ? selected.cls.name : null;
 });
 
 /**

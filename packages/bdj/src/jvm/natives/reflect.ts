@@ -7,18 +7,19 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+import { ignoredFrame } from '../boundary';
 import { Invoke, ThrowResult } from '../interpreter';
 import type { NativeResult } from '../interpreter';
-import { ACC_PRIVATE, ACC_PUBLIC, externalName, retrying, selectMethod } from '../loader';
+import { ACC_PRIVATE, ACC_PUBLIC, classHash, externalName, retrying, selectMethod } from '../loader';
 import type { JClass, JField, JMethod } from '../loader';
 import type { MemberInfo } from '../classfile';
 import type { Jvm } from '../jvm';
 import type { JThread } from '../threads';
 import { frameCount, frameMethod } from '../native/frames';
-import { arrayLength, bytes as byteView, elements, ints, isObject, refAt, setRefAt, classOf } from '../object';
+import { arrayLength, elements, ints, isObject, refAt, setRefAt, classOf } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
-import { mirroredClass } from './lang';
+import { classFileBytes, mirroredClass } from './lang';
 import { box, boxedType, byteArray, internalName, jsStr, throwConstructed, unbox, widen } from './util';
 
 const FIELD_MODIFIERS = 0x50df;
@@ -245,15 +246,26 @@ function newArrayOf(jvm: Jvm, component: JValue, dims: readonly number[]): Nativ
   return make(c, 0);
 }
 
-/** Frames Reflection.getCallerClass passes over: Method.invoke and the method accessors (HotSpot's security walk). */
-function ignoredFrame(jvm: Jvm, m: JMethod): boolean {
-  if (m.cls.name === 'java/lang/reflect/Method' && m.name === 'invoke') return true;
-  const accessor = jvm.loader.loadBoot('sun/reflect/MethodAccessorImpl');
-  return accessor !== null && m.cls.isSubclassOf(accessor);
+/**
+ * The class whose constant pool a ConstantPool's natives read: `cp`, its `constantPoolOop`, must be a Class mirror. Java
+ * code can make a ConstantPool of its own (its constructor is public), whose pool is null, and reach the field
+ * otherwise only through Unsafe or setAccessible. In every mode a null pool is NullPointerException, as a null
+ * dereference is in Java; any other object that is no Class is a refusal (`wrong-argument`), VerifyError under `on`
+ * and IllegalArgumentException under `count` and `off`, never a read through it.
+ */
+function poolClass(jvm: Jvm, cp: JValue): JClass | ThrowResult {
+  if (cp === null) return jvm.throwNew('java/lang/NullPointerException', 'a ConstantPool with no pool');
+  const mirror = classOf(cp as JObject).name === 'java/lang/Class' && classOf(cp as JObject).loader === null;
+  if (!mirror) {
+    const on = jvm.refuse({ kind: 'verify', reason: 'wrong-argument', classHash: classHash(jvm.bootClass('sun/reflect/ConstantPool')) });
+    return jvm.throwNew(on ? 'java/lang/VerifyError' : 'java/lang/IllegalArgumentException', 'a ConstantPool whose pool is no Class');
+  }
+  return mirroredClass(cp);
 }
 
 function cpEntryOf(jvm: Jvm, cp: JValue, index: JValue): { c: JClass; e: NonNullable<NonNullable<JClass['file']>['cp'][number]> } | ThrowResult {
-  const c = mirroredClass(cp);
+  const c = poolClass(jvm, cp);
+  if (c instanceof ThrowResult) return c;
   const e = c.file?.cp[index as number];
   if (!e) return jvm.throwNew('java/lang/IllegalArgumentException', 'Wrong type at constant pool index');
   return { c, e };
@@ -395,13 +407,15 @@ export function registerReflectNatives(table: NativeTable): void {
 
     'java/lang/reflect/Proxy.defineClass0(Ljava/lang/ClassLoader;Ljava/lang/String;[BII)Ljava/lang/Class;': (ctx, loader, name, b, off, len) => {
       const jvm = ctx.jvm;
-      const data = byteView(b as JArray);
-      const bytes = new Uint8Array(data.buffer, data.byteOffset + (off as number), len as number).slice();
+      const bytes = classFileBytes(jvm, b as JArray, off as number, len as number);
       const internal = internalName(jsStr(jvm, name));
-      return retrying(() => jvm.mirror(jvm.loader.define(internal, bytes, loader as JObject | null, null)));
+      return retrying(() => jvm.mirror(jvm.loader.defineAtRunTime(internal, bytes, loader as JObject | null, null)));
     },
 
-    'sun/reflect/ConstantPool.getSize0(Ljava/lang/Object;)I': (_ctx, _self, cp) => mirroredClass(cp).file?.cp.length ?? 0,
+    'sun/reflect/ConstantPool.getSize0(Ljava/lang/Object;)I': (ctx, _self, cp) => {
+      const c = poolClass(ctx.jvm, cp);
+      return c instanceof ThrowResult ? c : (c.file?.cp.length ?? 0);
+    },
     'sun/reflect/ConstantPool.getClassAt0(Ljava/lang/Object;I)Ljava/lang/Class;': (ctx, _self, cp, i) => {
       const r = cpEntryOf(ctx.jvm, cp, i);
       if (r instanceof ThrowResult) return r;

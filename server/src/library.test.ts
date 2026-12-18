@@ -385,6 +385,25 @@ describe('Library evidence', () => {
     expect(threeD('mediaB/Other')).toBe(false);
   });
 
+  it('reads again cached Blu-ray evidence whose languages are from before the main title was read for them', async () => {
+    const file = join(tmp, 'library.json');
+    await new Library(roots(), file, FAST).scan();
+    const cached = JSON.parse(readFileSync(file, 'utf8')) as { path: string; evidence: Record<string, unknown> }[];
+    const blurays = cached.filter((d) => d.evidence.format === undefined);
+    expect(blurays.length).toBeGreaterThan(0);
+    expect(blurays.every((d) => d.evidence.languagesFrom === 'main-title')).toBe(true);
+    for (const d of blurays) {
+      delete d.evidence.languagesFrom;
+      d.evidence.languages = { audio: ['zzz'], subtitles: [] };
+    }
+    writeFileSync(file, JSON.stringify(cached));
+    const lib = new Library(roots(), file, FAST);
+    expect(lib.evidence().filter((e) => e.format === undefined).every((e) => e.languages?.audio[0] === 'zzz')).toBe(true);
+    await lib.scan();
+    const after = lib.evidence().filter((e) => e.format === undefined);
+    expect(after.every((e) => e.languagesFrom === 'main-title' && e.languages?.audio[0] !== 'zzz')).toBe(true);
+  });
+
   it("keeps an old disc's evidence, still marked for a read, through a scan its drive is away for", async () => {
     const file = join(tmp, 'library.json');
     await writeLegacyCache(file);

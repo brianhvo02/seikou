@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { NasClient } from '../../src/nas/client';
+import { NasClient, NasError } from '../../src/nas/client';
 import type { TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
 import { anilistPlace, DETAIL_TTL_MS, NasTitles, seasonTitle } from '../../src/nas/nas-titles';
 import { pairWithNas } from '../../src/nas/pairing';
@@ -161,5 +161,91 @@ describe('NasTitles reading the NAS', () => {
     clock += DETAIL_TTL_MS;
     await titles.shows(app.nas.client!);
     expect(statSync(file()).ino).not.toBe(first);
+  });
+});
+
+describe('NasTitles with a disc listed in a second season', () => {
+  const copy = (discId: string) => ({ discId, label: discId, relPath: discId, sizeBytes: 1, preferred: true });
+  const slot = (discId: string, also?: true) => ({ number: null, label: discId, copies: [copy(discId)], rereadReason: null, episodes: null, ...(also ? { also } : {}) });
+  const ep = (number: number, discId: string) => ({ number, name: null, runtimeMin: null, discId, playlistId: '00001' });
+  const season = (id: string, number: number, discs: unknown[], episodes: unknown[]) => ({ id, label: `Season ${number}`, number, discs, episodes });
+  const detail = {
+    title: { id: 'tmdb-tv:990501', kind: 'series', names: { english: 'Starfall Wanderer', romaji: null, native: null, synonyms: [] }, poster: null },
+    seasons: [
+      season('tmdb-tv:990501#s1', 1, [slot('disc-a'), slot('disc-b')], [ep(1, 'disc-a'), ep(2, 'disc-b')]),
+      // disc-b's own filing is season 1: season 2 lists it for its share (episode 3) only, and season 3 lists disc-a for episode 5
+      season('tmdb-tv:990501#s2', 2, [slot('disc-b', true), slot('disc-c')], [ep(3, 'disc-b'), ep(4, 'disc-c')]),
+      season('tmdb-tv:990501#s3', 3, [slot('disc-a', true)], [ep(5, 'disc-a')]),
+    ],
+    extras: [],
+  };
+  let dir: string;
+  let titles: NasTitles;
+  let client: NasClient;
+  let answers: Record<string, unknown>;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'nas-titles-also-'));
+    answers = {
+      titles: { titles: [detail.title] },
+      'titles/tmdb-tv%3A990501': detail,
+      'admin/unsorted?offset=0&limit=200': { items: [], total: 0 },
+    };
+    client = {
+      base: 'http://127.0.0.1:1/api/',
+      json: async (path: string) => {
+        if (path in answers) return answers[path];
+        throw new NasError('unreachable', null, 'not stubbed');
+      },
+      request: async () => new Response(JSON.stringify({ ids: [] }), { headers: { 'content-type': 'application/json' } }),
+    } as unknown as NasClient;
+    const app = { dataDir: dir, token: 't', webDir: null, tools: null, remuxTools: null, sources: {} as AppContext['sources'], roots: [], nas: { client } };
+    titles = new NasTitles(app as AppContext);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('lists a season without the slots marked also, and counts only the episodes its own discs hold', async () => {
+    const shown = await titles.show(client, 'tmdb-tv:990501');
+    expect(shown!.seasons.map((s) => [s.id, s.discs.map((d) => d.label)])).toEqual([
+      ['tmdb-tv:990501#s1', ['disc-a', 'disc-b']],
+      ['tmdb-tv:990501#s2', ['disc-c']],
+    ]);
+    const all = await titles.shows(client);
+    // season 1: two episodes; season 2: episode 4 only (episode 3 is disc-b's share, encoded from season 1's filing); season 3 has no slot left
+    expect(all.shows[0]).toMatchObject({ discs: 3, seasons: 2, toEncode: 3 });
+  });
+
+  it('matches a disc to its own filing when a season listing it for a share comes first', async () => {
+    // disc-d's own filing is season 2 (episodes 2 and 3); season 1, read first, lists it for episode 1 only
+    const tide = {
+      title: { ...detail.title, id: 'tmdb-tv:990601', names: { ...detail.title.names, english: 'Tide Pool Diaries' } },
+      seasons: [
+        season('tmdb-tv:990601#s1', 1, [slot('disc-d', true)], [ep(1, 'disc-d')]),
+        season('tmdb-tv:990601#s2', 2, [slot('disc-d')], [ep(2, 'disc-d'), ep(3, 'disc-d')]),
+      ],
+      extras: [],
+    };
+    answers.titles = { titles: [tide.title] };
+    answers['titles/tmdb-tv%3A990601'] = tide;
+    writeFileSync(
+      join(dir, 'nas-library.json'),
+      JSON.stringify({ base: client.base, discs: [{ discId: 'disc-d', key: 'f.disc-d', label: 'disc-d', relPath: 'disc-d', playlistCount: 1, sizeBytes: 1 }], dvds: [] }),
+    );
+    const found = await titles.discMatch(client, 'f.disc-d');
+    expect(found).toMatchObject({ titleId: 'tmdb-tv:990601', title: { source: 'tmdb-tv', tmdbId: 990601, season: 2 } });
+    expect(found!.episodes.map((e) => e.number)).toEqual([2, 3]);
+  });
+
+  it('leaves out a film listed only on another movie\'s disc', async () => {
+    const lantern = {
+      title: { id: 'tmdb-movie:990701', kind: 'movie', names: { english: 'Lantern Road', romaji: null, native: null, synonyms: [] }, poster: null },
+      seasons: [{ id: 'tmdb-movie:990701#discs', label: 'Discs', number: null, discs: [slot('disc-e', true)], episodes: null }],
+      extras: [],
+    };
+    answers.titles = { titles: [lantern.title] };
+    answers['titles/tmdb-movie%3A990701'] = lantern;
+    const shown = await titles.show(client, 'tmdb-movie:990701');
+    expect(shown!.seasons).toEqual([]);
+    const all = await titles.shows(client);
+    expect(all.shows[0]).toMatchObject({ titleId: 'tmdb-movie:990701', discs: 0, films: 0 });
   });
 });

@@ -41,7 +41,8 @@ const slotKey = (discId: string, playlistId: string): string => `${discId}\n${pl
 /**
  * Every episode of the catalogue by (disc, playlist), in every edition of a season: a place stays on its own disc
  * whichever edition the season shows. The first title to hold a pair keeps it; a play-all's pair holds each of its
- * episodes, in order.
+ * episodes, and a disc listed in two seasons of the title holds its share of each, in order of their start times in
+ * the playlist (one edition's list per season).
  */
 function indexEpisodes(catalogue: Catalogue): Map<string, EpisodeSlot[]> {
   const index = new Map<string, EpisodeSlot[]>();
@@ -55,11 +56,12 @@ function indexEpisodes(catalogue: Catalogue): Map<string, EpisodeSlot[]> {
           const key = slotKey(ep.discId, ep.playlistId);
           const held = index.get(key);
           if (!held) index.set(key, [{ detail, seasonIndex, episodes, index: i }]);
-          else if (held[0]!.episodes === episodes) held.push({ detail, seasonIndex, episodes, index: i });
+          else if (held[0]!.detail === detail && held.every((h) => h.seasonIndex !== seasonIndex || h.episodes === episodes)) held.push({ detail, seasonIndex, episodes, index: i });
         });
       }
     });
   }
+  for (const held of index.values()) held.sort((a, b) => (episodeAt(a).startS ?? 0) - (episodeAt(b).startS ?? 0));
   return index;
 }
 

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useId, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Fragment, useCallback, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import type { EditionSummary, FansubTitleState, SeasonDetail, TitleDetail } from '@seikou/nas/nas-api';
 import { FormatBadges } from './DynamicRangeBadge';
 import { EditionsSection } from './EditionsSection';
@@ -34,6 +34,8 @@ interface SeriesScreenProps {
   readonly owner?: OwnerFiling;
   /** On a movie's or music title's season of two or more editions: saves this person's pick and shows the title again with it. */
   readonly onPickEdition?: (edition: EditionSummary) => Promise<void>;
+  /** The library's filters' line (`FilterLine`) while the title was asked for with them, above the seasons. */
+  readonly filterLine?: ReactNode;
 }
 
 /**
@@ -42,7 +44,7 @@ interface SeriesScreenProps {
  * back. A movie or music title of two or more editions has the edition switch above its discs, and owners get the
  * Editions section on any title that has editions.
  */
-export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle, onOpen, owner, onPickEdition }: SeriesScreenProps): ReactElement {
+export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle, onOpen, owner, onPickEdition, filterLine }: SeriesScreenProps): ReactElement {
   const { title } = detail;
   const name = displayName(title);
   const native = secondaryName(title);
@@ -218,6 +220,7 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
           )}
         </>
       )}
+      {filterLine}
       {isSeries ? (
         <div className="season-groups">
           {seasonGroups(detail.seasons).map((g) => {
@@ -263,7 +266,7 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
         detail.seasons.map((s) => (
           <Fragment key={s.id}>
             {onPickEdition && <EditionSwitch titleId={title.id} season={s} onPick={onPickEdition} />}
-            <DiscList season={s} discs={s.discs} onOpen={onOpen} owner={owner} {...(title.kind === 'movie' ? { movie: { id: title.id, name } } : {})} />
+            <DiscList season={s} discs={s.discs} onOpen={onOpen} owner={owner} {...(title.kind !== 'music' ? { title: { id: title.id, name } } : {})} />
           </Fragment>
         ))
       )}

@@ -86,6 +86,9 @@ The browser lacks something BD-J needs. Pick a playlist from the list, or use a 
 **"BD-J couldn't start this disc (…). Choose a playlist to play."**
 The disc's Java menu failed to start, or did not start within 20 seconds of active time. Choose a playlist to play. Opening the disc again sometimes works. If a disc always fails, its Java program may need something the player does not provide.
 
+**"This disc's Java menu broke a safety rule (…), and that part of it was stopped. If the menu doesn't work, choose a playlist."**
+A BD-J disc's Java program did something Java does not allow (for example, treating one kind of object as another, or reaching into a class it may not use), and the player stopped that code instead of running it. The word in brackets is the rule's code, never a name from the disc. Often the menu carries on without that part; if it does not respond, choose a playlist. It shows once per disc.
+
 **"This disc's menus need more memory than this device allows."**
 A large menu does not fit in this device's memory. Use a desktop browser, or pick a playlist.
 

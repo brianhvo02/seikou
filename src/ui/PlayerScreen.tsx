@@ -50,7 +50,7 @@ import type { TrackNames } from './place-model';
 const HIDE_CONTROLS_MS = 3000;
 const OFFSET_NOTICE_MS = 2000;
 const TAP_NOTICE_MS = 6000;
-const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '' };
+const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '', filters: {} };
 const ENCODES: NasRoute = { kind: 'encodes', q: '' };
 
 /** The names of the audio and subtitle tracks playing (an encode's), which Next episode prefers among a language's. */

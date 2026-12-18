@@ -54,6 +54,9 @@ import {
   OBJECT_LENGTH,
   OBJECT_MONITOR,
   SIZE_CLASS_MAX_BYTES,
+  INFLATERS,
+  INFLATER_ENTRIES,
+  INFLATER_ENTRY_BYTES,
   STREAM_ARENA,
   STREAM_ARENA_BYTES,
   STREAM_SLOTS,
@@ -536,6 +539,8 @@ function create(s: HeapSizes, backing?: BlockBacking): Block {
     b.i8.fill(0, STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES);
     h[HEAP_STREAM_SLOTS >>> 2] = STREAM_SLOTS;
   }
+  // and the inflaters' table, on either kind of module, empty (native/streams.ts)
+  if (module !== null) b.i8.fill(0, INFLATERS, INFLATERS + INFLATER_ENTRIES * INFLATER_ENTRY_BYTES);
   if (module !== null && shapeTableClass === 0) {
     shapeTableClass = registerClass(undefined, { slots: 0, refSlots: new Int32Array(0), elementBytes: 4, refElements: false });
   }
@@ -757,6 +762,14 @@ export function removeJvm(owner: object, roots: RootSource, classIds: readonly n
   for (const id of classIds) releasing.push(id);
 }
 
+/**
+ * Releases the ids of classes a JVM made and takes back before anything saw them (Loader.forget), once the next
+ * collection finds no object with them, as a disposed JVM's are.
+ */
+export function releaseClassIds(classIds: readonly number[]): void {
+  for (const id of classIds) releasing.push(id);
+}
+
 /** Gives `cls` a class id and the shape of its objects. */
 export function registerClass(cls: JClass | undefined, shape: ObjectShape): number {
   const id = freeIds.pop() ?? CLASSES.length;
@@ -774,6 +787,11 @@ export function registerClass(cls: JClass | undefined, shape: ObjectShape): numb
  */
 export function instanceBytes(id: number): number {
   return OBJECT_BYTES[id] ?? 0;
+}
+
+/** How many class ids are given to classes and statics objects now, of every JVM (a freed one counts again when reused). */
+export function classIdsInUse(): number {
+  return CLASSES.length - 1 - freeIds.length;
 }
 
 /** The class with this id, if it is registered. */

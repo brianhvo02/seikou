@@ -16,8 +16,11 @@ Intel media driver (Debian package intel-media-va-driver-non-free) and the oneVP
   runtime and dispatcher are MIT.
   Source: https://github.com/intel/media-driver, https://github.com/intel/vpl-gpu-rt and https://github.com/intel/libvpl.
 
-Every other package in the image comes from Debian 13 (the node:24-trixie-slim base and the libraries ffmpeg uses),
-each under the licence in its /usr/share/doc/<package>/copyright. Source: Debian's source package of the installed
+Node.js (/usr/local/bin/node, copied from the official node:24-trixie-slim image) is under the MIT licence with the
+licences of the libraries built into it (https://github.com/nodejs/node/blob/main/LICENSE). Every other package in
+the image comes from Debian 13 (the debian:trixie-slim base and the libraries ffmpeg uses), each under the licence in
+its /usr/share/doc/<package>/copyright. Three of the libraries Debian's ffmpeg depends on (mesa-libgallium, libllvm19,
+libz3-4) are removed from the image, because nothing in it loads them. Source: Debian's source package of the installed
 version (`dpkg -l` lists them), from `apt-get source <package>`, https://sources.debian.org or
 https://snapshot.debian.org.
 

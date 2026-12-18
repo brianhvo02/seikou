@@ -8,18 +8,25 @@
  */
 
 import type { CpEntry } from './classfile';
-import { ACC_ABSTRACT, ACC_PRIVATE, LoadPending, externalName, selectMethod } from './loader';
+import { ACC_ABSTRACT, ACC_FINAL, ACC_PRIVATE, LoadPending, classHash, externalName, selectMethod } from './loader';
+import { classAccessible, finalPutAllowed, memberAccessible, protectedAcrossLoaders } from './access';
+import type { Refusal } from './jvm';
+import type { NativeFn } from './natives/index';
 import { tableHandlerResolved } from './native/tables';
+import { checkStructure } from './native/code-check';
+import { isVerified, verified } from './verify/verified';
 import { frameCount } from './native/frames';
 import type { JClass, JField, JMethod } from './loader';
 import { JavaThrowable, isWide } from './values';
 import type { JObject, JValue, Ref } from './values';
+import { descriptorNames } from './constraints';
 import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { linkCallSite, resolveConstant, signaturePolymorphic } from './natives/invoke';
 import { DECLINE } from './natives/intrinsics/common';
+import { hookLocalDescs, wrongArgument, wrongHookLocal, wrongReturn } from './boundary';
 import { CLASSES, F32, F64, I16, I32, I64, I8, STRESS, U16, U32, allocate, allocateObject, check, collectionCount, enterMonitor, exitMonitor, hold, setHolder } from './store';
-import { getStatic, getValue, setStatic, setValue } from './object';
+import { getStatic, getValue, putStatic, putValue } from './object';
 
 /**
  * A method's frame (JVM Specification, Java SE 8, §2.6): its local variables and operand stack, a long or double
@@ -68,6 +75,11 @@ export class Invoke {
     readonly then: (ret: JValue | undefined) => NativeResult,
     /** Receives an exception the call throws; without it the exception propagates. */
     readonly onThrow?: (thrown: JObject) => NativeResult,
+    /**
+     * The call is the class library's own whoever's frame is below it: a lambda form's, made for a method handle
+     * whose member was resolved (and so tested) already. A native it reaches sees NativeContext.library.
+     */
+    readonly library = false,
   ) {}
 }
 
@@ -128,6 +140,7 @@ export function andThen(
       r.args,
       (ret) => andThen(r.then(ret), k, onThrow),
       (e) => (r.onThrow ? andThen(r.onThrow(e), k, onThrow) : onThrow ? onThrow(e) : new ThrowResult(e)),
+      r.library,
     );
   }
   if (r instanceof ThrowResult) return onThrow ? onThrow(r.exception) : r;
@@ -222,6 +235,13 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
     if (r instanceof Invoke) {
       const inv = r;
       const m = inv.method;
+      // each reference argument of its declared class, whoever made the Invoke, before anything of the call is made
+      const wrong = wrongArgument(jvm, m, inv.args);
+      if (wrong !== null) {
+        const e = jvm.throwNew('java/lang/VerifyError', wrong).exception;
+        r = inv.onThrow ? inv.onThrow(e) : new ThrowResult(e);
+        continue;
+      }
       if (m.isNative) {
         if (jvm.threads.preempted) {
           jvm.threads.later(t, inv);
@@ -240,7 +260,7 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
         if (STRESS) checkArgs(m, inv.args);
         // the continuation may keep what the native gives it across a later suspension: the thread holds it
         const onThrow = inv.onThrow;
-        const done = unlocking(jvm, t, lock, callNative(jvm, t, m, inv.args, true));
+        const done = unlocking(jvm, t, lock, callNative(jvm, t, m, inv.args, true, inv.library));
         if (typeof done !== 'object' || done === null) {
           hold(t, done);
           r = inv.then(done);
@@ -292,6 +312,14 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
         r = thrown(jvm.throwNew('java/lang/StackOverflowError').exception);
         continue;
       }
+      // verified before anything of the call is made: a load it waits for runs first, then the Invoke again
+      if (m.verdict !== true) {
+        const failed = verifying(jvm, m, inv, thrown);
+        if (failed !== null) {
+          r = failed;
+          continue;
+        }
+      }
       if (STRESS) checkArgs(m, inv.args);
       // the monitor first, so that a thread that blocks or cannot have it leaves nothing of the call behind
       const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (inv.args[0] as JObject)) : null;
@@ -341,6 +369,23 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
   }
 }
 
+/**
+ * verified(m) for an Invoke `inv` of `m`: null when the call may go on; otherwise what to complete instead: the class
+ * load the verification waits for, then `inv` again (a failed load handed to `thrown`), or the error the verification
+ * throws, handed to `thrown`.
+ */
+export function verifying(jvm: Jvm, m: JMethod, inv: Invoke, thrown: (e: JObject) => NativeResult): NativeResult | null {
+  try {
+    verified(jvm, m);
+    return null;
+  } catch (e) {
+    if (e instanceof LoadPending) return andThen(e.work, () => inv, thrown);
+    if (e instanceof PendingThrow) return thrown(jvm.throwNew(e.cls, e.message).exception);
+    if (e instanceof JavaThrowable) return thrown(e.obj);
+    throw e;
+  }
+}
+
 /** Releases a synchronized native's monitor once its result is complete, whether it returns or throws. */
 function unlocking(jvm: Jvm, t: JThread, lock: JObject | null, r: NativeResult): NativeResult {
   if (!lock) return r;
@@ -360,8 +405,9 @@ function unlocking(jvm: Jvm, t: JThread, lock: JObject | null, r: NativeResult):
 /**
  * Runs a native with a marker frame on the thread while it runs synchronously, so stack walks (exceptions it
  * throws, getCallerClass) see it as HotSpot's native frame; the marker is gone before its result is applied.
+ * `library` is an Invoke's (Invoke.library), given the native as NativeContext.library.
  */
-function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], holdArgs = false): NativeResult {
+function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], holdArgs = false, library = false): NativeResult {
   const top = freeBase(t);
   t.frames.push(new JFrame(m, top, top, top));
   // the native's scope: what it allocates (and, called from a continuation, its arguments) is held until its final
@@ -372,8 +418,8 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
   let failed = false;
   let r: NativeResult;
   try {
-    const fn = (m.native ??= jvm.natives.get(m.nativeKey));
-    r = fn ? fn({ jvm, thread: t, method: m }, ...args) : jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
+    const fn = nativeOf(jvm, m);
+    r = fn ? fn(library ? { jvm, thread: t, method: m, library } : { jvm, thread: t, method: m }, ...args) : jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
   } catch (e) {
     if (e instanceof JavaThrowable) r = new ThrowResult(e.obj);
     else {
@@ -390,6 +436,11 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
       else checkResult(m, r);
     }
     if (held.length > mark) held.length = mark;
+    if (!(r instanceof ThrowResult)) {
+      // the checked return path: a reference of the method's declared return class, or VerifyError from the call
+      const wrong = wrongReturn(jvm, m, r);
+      if (wrong !== null) return jvm.throwNew('java/lang/VerifyError', wrong);
+    }
     return r;
   }
   // the scope stays open until the chain's final result: it is the scopes' entry at `at`, (mark, the caller's depth)
@@ -401,7 +452,8 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
     (v) => {
       if (STRESS) checkResult(m, v);
       closeScope(t, at);
-      return v;
+      const wrong = wrongReturn(jvm, m, v);
+      return wrong === null ? v : jvm.throwNew('java/lang/VerifyError', wrong);
     },
     (e) => {
       if (STRESS) check(e);
@@ -540,7 +592,8 @@ function findHandler(jvm: Jvm, f: JFrame, exc: JObject): number {
 /**
  * The pc of the handler of `m` at `pc` that takes `exc` (§2.10), or -1: the entries in order, a catch class resolved
  * when first needed (an unresolvable one passed over; one its loader has not loaded yet decided by name against the
- * exception's own superclasses), and the block's copy of the exception table told of each class resolved.
+ * exception's own superclasses, except under `on`, where verification resolved them all before the method ran), and
+ * the block's copy of the exception table told of each class resolved.
  */
 export function handlerFor(jvm: Jvm, m: JMethod, pc: number, exc: JObject): number {
   const handlers = m.code!.handlers;
@@ -554,9 +607,15 @@ export function handlerFor(jvm: Jvm, m: JMethod, pc: number, exc: JObject): numb
       // the block's copy of the exception table, if the JVM keeps one, learns the class too
       if (jvm.tables !== undefined) tableHandlerResolved(m, i, type);
     } catch (e) {
-      if (e instanceof JavaThrowable) continue;
+      // a rule of resolution refused (a PendingThrow when the JVM verifies, `on`) passes the entry over, as a Java
+      // error does; under `off` and `count` a PendingThrow goes on as it always did
+      if (e instanceof JavaThrowable || (e instanceof PendingThrow && jvm.verify === 'on')) continue;
       if (!(e instanceof LoadPending)) throw e;
-      // The frame's loader has not loaded the catch type yet; the exception's own superclasses decide by name.
+      // The frame's loader has not loaded the catch type yet. Under `on` no method runs before its verification has
+      // resolved every catch type (one that cannot be loaded stops it at the call), so this is unreachable there and
+      // passes the entry over. Under `off` and `count` it is decided by name, against the exception's own superclasses,
+      // as it always was (under `count` a method whose verification could not load a class runs as under `off`).
+      if (jvm.verify === 'on') continue;
       const name = utf8(m.cls, (cpEntry(m.cls, h.catchType) as { name: number }).name);
       for (let c: JClass | null = CLASSES[U32[exc >>> 2]!]!; c; c = c.superClass) if (c.name === name) return h.handlerPc;
       continue;
@@ -576,6 +635,100 @@ function utf8(cls: JClass, index: number): string {
   return e.value;
 }
 
+/**
+ * A rule broken by code of `cls` (Jvm.refuse): whether the caller must throw, which it must only when the JVM verifies
+ * (`on`); under `off` nothing is counted.
+ */
+export function refused(jvm: Jvm, kind: Refusal['kind'], reason: Refusal['reason'], cls: JClass): boolean {
+  return jvm.verify !== 'off' && jvm.refuse({ kind, reason, classHash: classHash(cls) });
+}
+
+/**
+ * The native function bound to native method `m`, by its native-table key, bound once (JMethod.native); undefined for
+ * none. The table's natives are the class library's: one bound to a method of a class from anywhere but the boot jars
+ * is a refusal of kind `access`, and unbound (UnsatisfiedLinkError) when the JVM verifies, so a class that takes a
+ * library class's name in a loader of its own gets none of its natives.
+ */
+export function nativeOf(jvm: Jvm, m: JMethod): NativeFn | undefined {
+  if (m.native !== undefined) return m.native;
+  const fn = jvm.natives.get(m.nativeKey);
+  if (fn !== undefined && !m.cls.fromBootJars && refused(jvm, 'access', 'native-outside-library', m.cls)) return undefined;
+  return (m.native = fn);
+}
+
+/** An array class's element class (the class itself for any other). */
+function elementOf(c: JClass): JClass {
+  let e = c;
+  while (e.componentType !== null) e = e.componentType;
+  return e;
+}
+
+/**
+ * The rules of a class reference of `cls` resolved to `c`, when the JVM verifies anything: `c` is accessible to `cls`
+ * (§5.4.4; IllegalAccessError); a class of the boot jars never resolves to a class made from any other class file
+ * (NoClassDefFoundError), so nothing defined at run time stands in for a class the library names; and, for a class a
+ * Java class loader defined with a protection domain, `ClassLoader.checkPackageAccess` (Loader.packageAccessCheck),
+ * through LoadPending, the resolution being made again once it has run.
+ */
+function checkClassReference(jvm: Jvm, cls: JClass, c: JClass): void {
+  const e = elementOf(c);
+  if (!classAccessible(cls, c) && refused(jvm, 'access', 'class-not-accessible', cls)) {
+    throw new PendingThrow('java/lang/IllegalAccessError', `tried to access class ${externalName(e.name)} from class ${externalName(cls.name)}`);
+  }
+  if (cls.fromBootJars && e.file !== null && !e.fromBootJars && refused(jvm, 'loading-constraint', 'library-names-run-time-class', cls)) {
+    throw new PendingThrow('java/lang/NoClassDefFoundError', externalName(e.name));
+  }
+  // the resolving class's hash only if the check refuses: most resolutions are the class library's own, whose hash
+  // would mean reading its class file again
+  const check = jvm.loader.packageAccessCheck(cls.loader, cls.protectionDomain, () => classHash(cls), e);
+  if (check !== null) throw new LoadPending(check);
+}
+
+/**
+ * The rules of a member reference of `cls` resolved, when the JVM verifies anything: the member is accessible to
+ * `cls` through class `owner` (§5.4.4), and a protected instance member of the class library is not reached from a
+ * package of the same name and another loader, where the bytecode verifier took the two for one package
+ * (access.ts protectedAcrossLoaders); IllegalAccessError.
+ */
+function checkMemberReference(jvm: Jvm, cls: JClass, owner: JClass, declaring: JClass, access: number, name: string, what: 'field' | 'method'): void {
+  const accessible = memberAccessible(cls, owner, declaring, access);
+  if (accessible ? protectedAcrossLoaders(cls, declaring, access) && refused(jvm, 'access', 'protected-across-loaders', cls) : refused(jvm, 'access', `${what}-not-accessible`, cls)) {
+    throw new PendingThrow('java/lang/IllegalAccessError', `tried to access ${what} ${externalName(declaring.name)}.${name} from class ${externalName(cls.name)}`);
+  }
+}
+
+/**
+ * putfield's and putstatic's rule for a final field (§6.5): only its own class writes it, else IllegalAccessError (a
+ * refusal, thrown when the JVM verifies). Called once the field is resolved, before the instruction is quickened.
+ */
+export function checkFinalPut(jvm: Jvm, cls: JClass, fld: JField): void {
+  if ((fld.access & ACC_FINAL) !== 0 && jvm.verify !== 'off' && !finalPutAllowed(cls, fld.cls) && refused(jvm, 'access', 'final-field-put', cls)) {
+    throw new PendingThrow('java/lang/IllegalAccessError', `tried to put final field ${externalName(fld.cls.name)}.${fld.name} from class ${externalName(cls.name)}`);
+  }
+}
+
+/**
+ * IncompatibleClassChangeError for a field or method used as the kind it is not (a static one by an instance
+ * instruction or the other way round), with `message`; counted as a refusal of `cls`'s (`reason`) when the JVM
+ * verifies anything. Thrown whatever the switch: the interpreters always threw it.
+ */
+export function classChange(jvm: Jvm, cls: JClass, reason: Refusal['reason'], message: string): PendingThrow {
+  refused(jvm, 'class-change', reason, cls);
+  return new PendingThrow('java/lang/IncompatibleClassChangeError', message);
+}
+
+/**
+ * The loading constraints of a member reference of `cls` resolved to a member that a class of loader `declaring`
+ * declares, with descriptor `desc` (§5.3.4, §5.4.3.2, §5.4.3.3, §5.4.3.4), when the JVM verifies anything and the two
+ * loaders differ: each class name of the descriptor must be one class to both. A violation is a refusal of kind
+ * `loading-constraint` (`reason`), LinkageError when the JVM verifies; nothing is recorded then.
+ */
+function checkConstraints(jvm: Jvm, cls: JClass, declaring: JObject | null, desc: string, reason: Refusal['reason']): void {
+  if (cls.loader === declaring) return;
+  const violation = jvm.loader.constraints.recordAll(descriptorNames(desc).map((n) => [n, cls.loader, declaring] as const));
+  if (violation !== null && refused(jvm, 'loading-constraint', reason, cls)) throw new PendingThrow('java/lang/LinkageError', violation);
+}
+
 /** The class constant `index` of `cls` resolved (§5.4.3.1), cached in `cls.resolved`; throws PendingThrow or the loader's errors. */
 export function resolveClass(jvm: Jvm, cls: JClass, index: number): JClass {
   const hit = cls.resolved[index];
@@ -583,6 +736,7 @@ export function resolveClass(jvm: Jvm, cls: JClass, index: number): JClass {
   const e = cpEntry(cls, index);
   if (e?.tag !== 'class') throw new PendingThrow('java/lang/ClassFormatError', `constant ${index} is not a Class`);
   const c = jvm.loader.resolveClass(cls, utf8(cls, e.name));
+  if (jvm.verify !== 'off') checkClassReference(jvm, cls, c);
   cls.resolved[index] = c;
   return c;
 }
@@ -599,6 +753,10 @@ export function resolveField(jvm: Jvm, cls: JClass, index: number): JField {
   const name = utf8(cls, nat.name);
   const f = owner.findField(name, utf8(cls, nat.desc));
   if (!f) throw new PendingThrow('java/lang/NoSuchFieldError', name);
+  if (jvm.verify !== 'off') {
+    checkMemberReference(jvm, cls, owner, f.cls, f.access, name, 'field');
+    checkConstraints(jvm, cls, f.cls.loader, f.desc, 'field-reference');
+  }
   cls.resolved[index] = f;
   return f;
 }
@@ -619,10 +777,27 @@ export function resolveMethod(jvm: Jvm, cls: JClass, index: number): JMethod {
   if (nat?.tag !== 'nat') throw new PendingThrow('java/lang/ClassFormatError', `constant ${e.nat} is not a NameAndType`);
   const name = utf8(cls, nat.name);
   const desc = utf8(cls, nat.desc);
-  const m =
-    (e.tag === 'methodref' ? signaturePolymorphic(jvm, cls, owner, name, desc) : null) ??
-    (e.tag === 'imethodref' ? owner.findInterfaceMethod(name, desc) : owner.findMethod(name, desc));
+  // a Methodref names a class and an InterfaceMethodref an interface (§5.4.3.3, §5.4.3.4)
+  if (e.tag === 'methodref' && owner.isInterface && refused(jvm, 'class-change', 'methodref-names-interface', cls)) {
+    throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Found interface ${externalName(owner.name)}, but class was expected`);
+  }
+  if (e.tag === 'imethodref' && !owner.isInterface && refused(jvm, 'class-change', 'interface-methodref-names-class', cls)) {
+    throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Found class ${externalName(owner.name)}, but interface was expected`);
+  }
+  // a signature-polymorphic method takes the call site's descriptor, whose types the method handle tests at run time:
+  // it is no member of the descriptor's classes, so no constraint is made for it
+  const polymorphic = e.tag === 'methodref' ? signaturePolymorphic(jvm, cls, owner, name, desc) : null;
+  const m = polymorphic ?? (e.tag === 'imethodref' ? owner.findInterfaceMethod(name, desc) : owner.findMethod(name, desc));
   if (!m) throw new PendingThrow('java/lang/NoSuchMethodError', `${externalName(owner.name)}.${name}${desc}`);
+  // an instance initialisation method is looked up in the named class only (§5.4.3.3): one of a superclass makes no
+  // object of the named class
+  if (name === '<init>' && m.cls !== owner && refused(jvm, 'class-change', 'init-not-declared', cls)) {
+    throw new PendingThrow('java/lang/NoSuchMethodError', `${externalName(owner.name)}.${name}${desc}`);
+  }
+  if (jvm.verify !== 'off') {
+    checkMemberReference(jvm, cls, owner, m.cls, m.access, name + desc, 'method');
+    if (polymorphic === null) checkConstraints(jvm, cls, m.cls.loader, m.desc, 'method-reference');
+  }
   cls.resolved[index] = m;
   return m;
 }
@@ -685,7 +860,7 @@ const TINY_VOID: Tiny = { op: TINY_VOID_OP, offset: 0, value: null };
 const RETURNS = new Set([0xac, 0xad, 0xae, 0xaf, 0xb0]);
 
 /** m's Tiny shape, null when it has none; undefined (and nothing cached) while a reference it needs is unresolved. */
-function tinyOf(m: JMethod): Tiny | null | undefined {
+function tinyOf(jvm: Jvm, m: JMethod): Tiny | null | undefined {
   if (m.tiny !== undefined) return m.tiny;
   const code = m.code?.code;
   if (!code || m.isNative || m.isSynchronized || m.intrinsic !== undefined || m.loopHooks !== undefined || code.length > 6) return (m.tiny = null);
@@ -707,13 +882,16 @@ function tinyOf(m: JMethod): Tiny | null | undefined {
     tiny = fld ? { op: TINY_LENGTH, offset: 16 + 8 * fld.slot, value: null } : fld;
   } else if (!m.isStatic && code[0] === 0x2a && code.length === 6 && code[2] === 0xb5 && code[5] === 0xb1 && [0x1b, 0x1f, 0x23, 0x27, 0x2b].includes(code[1]!)) {
     const fld = resolvedField(3);
-    tiny = fld ? { op: TINY_SET + fieldKind(fld.desc), offset: 16 + 8 * fld.slot, value: null } : fld;
+    // a final field of another class is never written without its putfield's rule (checkFinalPut)
+    tiny = fld && (fld.access & ACC_FINAL) !== 0 && !finalPutAllowed(m.cls, fld.cls) ? null : fld ? { op: TINY_SET + fieldKind(fld.desc), offset: 16 + 8 * fld.slot, value: null } : fld;
   } else if (!m.isStatic && m.name === '<init>' && code.length === 5 && code[0] === 0x2a && code[1] === 0xb7 && code[4] === 0xb1) {
     // a constructor that only chains to an empty no-argument one
     const hit = m.cls.resolved[(code[2]! << 8) | code[3]!] as JMethod | undefined;
-    if (hit === undefined) tiny = undefined;
+    // the constructor chained to is read, never entered: it is known only once it has passed verification itself
+    // (its first call, from the bytecode, verifies it)
+    if (hit === undefined || !isVerified(jvm, hit)) tiny = undefined;
     else if (hit.name === '<init>' && hit.desc === '()V') {
-      const inner = tinyOf(hit);
+      const inner = tinyOf(jvm, hit);
       tiny = inner === undefined ? undefined : inner?.op === TINY_VOID_OP ? TINY_VOID : null;
     }
   }
@@ -724,7 +902,9 @@ function tinyOf(m: JMethod): Tiny | null | undefined {
 /** Pops the arguments for `m` from `f` and calls it: a new frame for Java code, the native function otherwise. */
 function call(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number): void {
   if (profile) profile.calls.set(m, (profile.calls.get(m) ?? 0) + 1);
-  const tiny = m.tiny === null ? null : tinyOf(m);
+  // before anything of the call, its frameless shape included, reads a byte of the method's code
+  if (m.verdict !== true) verified(jvm, m);
+  const tiny = m.tiny === null ? null : tinyOf(jvm, m);
   if (tiny && t.frames.length < MAX_FRAMES) {
     const base = f.sp - m.argSlots;
     const stack = t.values;
@@ -806,6 +986,8 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
     t.quiet--;
     if (v !== DECLINE) {
       if (STRESS) checkResult(m, v);
+      const wrong = wrongReturn(jvm, m, v);
+      if (wrong !== null) throw new PendingThrow('java/lang/VerifyError', wrong);
       f.sp = base;
       if (v !== undefined) {
         stack[base] = v;
@@ -1077,8 +1259,13 @@ export function wordCode(m: JMethod): Int32Array {
   return Int32Array.from(m.code!.code);
 }
 
-/** Makes `m`'s quick code: its word code, with no instruction quickened yet. */
-function quicken(m: JMethod): Int32Array {
+/**
+ * Makes `m`'s quick code: its word code, with no instruction quickened yet. Every frame passes here before its first
+ * instruction, and every way into a frame verified its method first (verified): a method that has not passed is a
+ * fault in the JVM, and stops it.
+ */
+function quicken(jvm: Jvm, m: JMethod): Int32Array {
+  if (!isVerified(jvm, m)) throw new Error(`${m.nativeKey} reached the interpreter without passing verification`);
   m.refs = [];
   return (m.quick = wordCode(m));
 }
@@ -1126,7 +1313,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
       profBudget = budget;
     }
     let cls = f.method.cls;
-    let code = f.method.quick ?? quicken(f.method);
+    let code = f.method.quick ?? quicken(jvm, f.method);
     let refs = f.method.refs!;
     const stack = t.values;
     let lb = f.base;
@@ -1773,7 +1960,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16;
             break;
           case 0xa9: // ret
-            pc = stack[lb + code[pc + 1]!] as number;
+            pc = retTarget(f.method, stack[lb + code[pc + 1]!]);
             break;
           case 0xaa: { // tableswitch
             const p = (pc + 4) & ~3;
@@ -1858,7 +2045,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           case 0xb2: { // getstatic
             f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
-            if (!fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static field ${externalName(fld.cls.name)}.${fld.name}`);
+            if (!fld.isStatic) throw classChange(jvm, cls, 'getstatic-instance-field', `Expected static field ${externalName(fld.cls.name)}.${fld.name}`);
             if (fld.cls.state !== 'initialized') {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, fld.cls)) continue outer;
@@ -1872,21 +2059,22 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           case 0xb3: { // putstatic
             f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
-            if (!fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static field ${externalName(fld.cls.name)}.${fld.name}`);
+            if (!fld.isStatic) throw classChange(jvm, cls, 'putstatic-instance-field', `Expected static field ${externalName(fld.cls.name)}.${fld.name}`);
+            checkFinalPut(jvm, cls, fld);
             if (fld.cls.state !== 'initialized') {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, fld.cls)) continue outer;
             }
             if (fld.cls.state === 'initialized') quickenStatic(code, pc, Q_PUTSTATIC + fieldKind(fld.desc), fld);
             sp -= fld.wide ? 2 : 1;
-            setStatic(fld.cls, fld, stack[sp]!);
+            putStatic(fld.cls, fld, stack[sp]!);
             pc += 3;
             break;
           }
           case 0xb4: { // getfield
             f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
-            if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
+            if (fld.isStatic) throw classChange(jvm, cls, 'getfield-static-field', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
             code[pc + 1] = 16 + 8 * fld.slot;
             code[pc] = Q_GETFIELD + fieldKind(fld.desc);
             const o = stack[sp - 1] as JObject | null;
@@ -1899,26 +2087,36 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           case 0xb5: { // putfield
             f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
-            if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
+            if (fld.isStatic) throw classChange(jvm, cls, 'putfield-static-field', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
+            checkFinalPut(jvm, cls, fld);
             code[pc + 1] = 16 + 8 * fld.slot;
             code[pc] = Q_PUTFIELD + fieldKind(fld.desc);
             sp -= fld.wide ? 2 : 1;
             const v = stack[sp]!;
             const o = stack[--sp] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            setValue(o, fld, v);
+            putValue(o, fld, v);
             pc += 3;
             break;
           }
           case 0xb6: { // invokevirtual
             f.pc = pc;
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
+            if (m.isStatic && refused(jvm, 'class-change', 'invokevirtual-static', cls)) {
+              throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expecting non-static method ${externalName(m.cls.name)}.${m.name}${m.desc}`);
+            }
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
             if (!m.cls.isInterface) quickenRef(code, refs, pc, Q_INVOKEVIRTUAL, m);
             const rc = CLASSES[U32[recv >>> 2]!]!;
             let target = m;
-            if (m.cls.isInterface) target = selectMethod(rc, m) ?? m;
+            if (m.cls.isInterface) {
+              // a method an interface declares, reached through a class: the receiver must implement the interface
+              if (!rc.isSubclassOf(m.cls) && refused(jvm, 'class-change', 'interface-not-implemented', cls)) {
+                throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Class ${externalName(rc.name)} does not implement the requested interface ${externalName(m.cls.name)}`);
+              }
+              target = selectMethod(rc, m) ?? m;
+            }
             else if (m.vtableIndex >= 0) target = rc.vtable[m.vtableIndex]!;
             if (target.access & ACC_ABSTRACT) {
               throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(rc.name)}.${m.name}${m.desc}`);
@@ -1930,6 +2128,9 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           case 0xb7: { // invokespecial
             f.pc = pc;
             let m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
+            if (m.isStatic && refused(jvm, 'class-change', 'invokespecial-static', cls)) {
+              throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expecting non-static method ${externalName(m.cls.name)}.${m.name}${m.desc}`);
+            }
             if (stack[sp - m.argSlots] === null) throw new PendingThrow('java/lang/NullPointerException');
             if (
               m.name !== '<init>' &&
@@ -1949,7 +2150,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           case 0xb8: { // invokestatic
             f.pc = pc;
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
-            if (!m.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static method ${externalName(m.cls.name)}.${m.name}${m.desc}`);
+            if (!m.isStatic) throw classChange(jvm, cls, 'invokestatic-instance', `Expected static method ${externalName(m.cls.name)}.${m.name}${m.desc}`);
             f.sp = sp;
             if (m.cls.state !== 'initialized' && !ensureInit(jvm, t, f, m.cls)) continue outer;
             if (m.cls.state === 'initialized') quickenRef(code, refs, pc, Q_INVOKESTATIC, m);
@@ -1959,6 +2160,9 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           case 0xb9: { // invokeinterface
             f.pc = pc;
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
+            if (m.isStatic && refused(jvm, 'class-change', 'invokeinterface-static', cls)) {
+              throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expecting non-static method ${externalName(m.cls.name)}.${m.name}${m.desc}`);
+            }
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
             const rc = CLASSES[U32[recv >>> 2]!]!;
@@ -2120,7 +2324,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
                 stack[lb + n] = stack[sp]!;
                 break;
               case 0xa9:
-                pc = stack[lb + n] as number;
+                pc = retTarget(f.method, stack[lb + n]);
                 continue;
               case 0x84:
                 stack[lb + n] = ((stack[lb + n] as number) + ((((code[pc + 4]! << 8) | code[pc + 5]!) << 16) >> 16)) | 0;
@@ -2162,10 +2366,20 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             // a hook takes the locals as an array of their own; hooks are rare and each stands for a whole loop
             const n = f.method.frameLocals!;
             const locals = stack.slice(lb, lb + n);
-            // the locals written back are not checked as references: a hook only stores values it read from this frame
+            const hook = f.method.loopHooks!.get(pc)!;
             t.quiet++;
-            const next = f.method.loopHooks!.get(pc)!.fn(jvm, t, f.method, locals);
+            const next = hook.fn(jvm, t, f.method, locals);
             t.quiet--;
+            // a reference local the hook changed must be of its declared class (the checked return path), or VerifyError
+            // from the goto with nothing written back
+            if (jvm.verify !== 'off') {
+              const descs = hookLocalDescs(f.method, hook);
+              for (let i = 0; i < n; i++) {
+                if (locals[i] === stack[lb + i]) continue;
+                const wrong = wrongHookLocal(jvm, f.method, i, descs[i] ?? 'I', locals[i]);
+                if (wrong !== null) throw new PendingThrow('java/lang/VerifyError', wrong);
+              }
+            }
             for (let i = 0; i < n; i++) stack[lb + i] = locals[i]!;
             pc = next === DECLINE ? pc + ((((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16) : next;
             break;
@@ -2330,7 +2544,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f = new JFrame(target, base, base + target.frameLocals!, base + target.frameSlots!);
               frames.push(f);
               cls = target.cls;
-              code = target.quick ?? quicken(target);
+              code = target.quick ?? quicken(jvm, target);
               refs = target.refs!;
               lb = base;
               sp = f.sp;
@@ -2355,7 +2569,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f = new JFrame(m, base, base + m.frameLocals!, base + m.frameSlots!);
               frames.push(f);
               cls = m.cls;
-              code = m.quick ?? quicken(m);
+              code = m.quick ?? quicken(jvm, m);
               refs = m.refs!;
               lb = base;
               sp = f.sp;
@@ -2376,7 +2590,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f = new JFrame(m, base, base + m.frameLocals!, base + m.frameSlots!);
               frames.push(f);
               cls = m.cls;
-              code = m.quick ?? quicken(m);
+              code = m.quick ?? quicken(jvm, m);
               refs = m.refs!;
               lb = base;
               sp = f.sp;
@@ -2398,6 +2612,29 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
   }
 }
 
+
+/** The ret targets the interpreter worked out for a method the verifier did not accept (retTarget). */
+const ownRetTargets = new WeakMap<JMethod, Uint32Array | null>();
+
+/**
+ * Where a ret through `v` goes in `m`: `v` itself when it is one of the method's ret targets (a pc that follows one
+ * of its jsr or jsr_w instructions), else VerifyError. The targets are the verifier's when it accepted the method, or
+ * worked out here once (the structural check's), so that a ret through anything else (an int stored in the local,
+ * when nothing verified the method) never jumps.
+ */
+function retTarget(m: JMethod, v: JValue | undefined): number {
+  let targets = m.retTargets ?? ownRetTargets.get(m);
+  if (targets === undefined) {
+    const code = m.code!;
+    const s = checkStructure({ code: code.code, maxStack: code.maxStack, maxLocals: code.maxLocals, handlers: code.handlers, argSlots: m.argSlots, desc: m.desc, cp: m.cls.file?.cp ?? [], hookedGotos: m.loopHooks });
+    targets = s.ok ? s.retTargets : null;
+    ownRetTargets.set(m, targets);
+  }
+  if (typeof v !== 'number' || targets === null || v >>> 5 >= targets.length || (targets[v >>> 5]! & (1 << (v & 31))) === 0) {
+    throw new PendingThrow('java/lang/VerifyError', `ret through ${String(v)}, no return address of ${externalName(m.cls.name)}.${m.name}${m.desc}`);
+  }
+  return v;
+}
 
 function s32(code: Int32Array, p: number): number {
   return (code[p]! << 24) | (code[p + 1]! << 16) | (code[p + 2]! << 8) | code[p + 3]!;

@@ -44,6 +44,13 @@ javac -nowarn -source 1.3 -target 1.3 \
   -bootclasspath "$LB/libbluray-j2se-1.5.1.jar:$LB/libbluray-awt-j2se-1.5.1.jar:$JRE/lib/rt.jar" \
   -d "$T/xlets-store" tests/bdj/xlets/src/bdjweb/store/*.java
 $MK tests/bdj/xlets/store.jar "$T/xlets-store" -
+# the sandbox probe (AccessProbeXlet): whether disc code may call setAccessible on a class-library field; no disc of
+# the repo holds it (docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md, section 11)
+mkdir "$T/xlets-probe"
+javac -nowarn -source 1.3 -target 1.3 \
+  -bootclasspath "$LB/libbluray-j2se-1.5.1.jar:$LB/libbluray-awt-j2se-1.5.1.jar:$JRE/lib/rt.jar" \
+  -d "$T/xlets-probe" tests/bdj/xlets/src/bdjweb/probe/*.java
+$MK tests/bdj/xlets/probe.jar "$T/xlets-probe" -
 
 # the JVM conformance programs (package conformance) and HotSpot's stdout for each class with a main; every program runs
 # twice and the outputs must match
@@ -180,3 +187,7 @@ SNAPSHOT=20261015T000000Z
   echo "text is in LICENSES/LGPL-2.1.txt), built from libbluray commit 448f896,"
   echo "https://code.videolan.org/videolan/libbluray (source: https://code.videolan.org/videolan/libbluray/-/tree/448f896)."
 } > $OUT/NOTICE
+
+# HotSpot's verdicts for the BD-J verifier: its corpus, then the class library just packed (tools/bdj-classlib/oracle.sh)
+ORACLE_IN_IMAGE=1 bash tools/bdj-classlib/oracle.sh
+ORACLE_IN_IMAGE=1 bash tools/bdj-classlib/oracle.sh library

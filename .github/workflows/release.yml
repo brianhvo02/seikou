@@ -117,6 +117,8 @@ jobs:
             printf '%s\n' "$image:latest" "$image:stable" "$image:$VERSION" "$image:${VERSION%.*}" "$image:${VERSION%%.*}"
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
+      # BuildKit in a container: the default docker driver can't export a layer cache to the registry.
+      - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -135,6 +137,14 @@ jobs:
           # Links the package to this repository on GitHub (its page, README and source).
           labels: |
             org.opencontainers.image.source=https://github.com/brianhvo02/seikou
+          # One layer cache in the registry, shared by the beta and stable publishes (ci.yml and release.yml): a step
+          # whose inputs didn't change (the ffmpeg install above all, server/Dockerfile) is taken from the cache, not
+          # run again, so its layer keeps its digest from one publish to the next and an update downloads only the
+          # server's layers. A cache that can't be written never fails the publish.
+          cache-from: type=registry,ref=ghcr.io/brianhvo02/bluray-server:buildcache
+          cache-to: type=registry,ref=ghcr.io/brianhvo02/bluray-server:buildcache,mode=max,ignore-error=true
+          # An image as before, with no attestation manifest beside it.
+          provenance: false
 
   # The pairing-code rendezvous Worker (rendezvous/wrangler.toml), shared by both channels, so it deploys only with a
   # release. Its own job, so a failure here never blocks the other deploys.

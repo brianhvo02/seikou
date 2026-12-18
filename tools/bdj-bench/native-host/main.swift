@@ -239,6 +239,7 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
     ("native_done", { c, _, _, n, a, _ in
         JSValueMakeNumber(c, Double(bdj_native_done(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), u32(arg(c, n, a, 2)), u32(arg(c, n, a, 3)))))
     }),
+    ("c_call_count", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_c_call_count(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1))))) }),
     ("fmod", { c, _, _, n, a, _ in JSValueMakeNumber(c, bdj_fmod(arg(c, n, a, 0), arg(c, n, a, 1))) }),
     ("fmodf", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_fmodf(Float(arg(c, n, a, 0)), Float(arg(c, n, a, 1))))) }),
     // the C collector over the block (collect.c), which collector.ts calls with the record and roots past the top
@@ -250,6 +251,10 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
     ("adler32", { c, _, _, n, a, _ in
         JSValueMakeNumber(c, Double(bdj_adler32(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), Int32(bitPattern: u32(arg(c, n, a, 2))), Int32(bitPattern: u32(arg(c, n, a, 3))))))
     }),
+    // FNV-1a 64 over a byte[]'s range (streams.c), a class file's hash where the loader takes it at definition
+    ("fnv64", { c, _, _, n, a, _ in
+        JSValueMakeNumber(c, Double(bdj_fnv64(u32(arg(c, n, a, 0)), Int32(bitPattern: u32(arg(c, n, a, 1))), Int32(bitPattern: u32(arg(c, n, a, 2))))))
+    }),
     // inflate streams (streams.c), their state in memory the host gives (bdj_stream_memory, below)
     ("inflate_open", { c, _, _, n, a, _ in
         JSValueMakeNumber(c, Double(bdj_inflate_open(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), u32(arg(c, n, a, 2)))))
@@ -259,6 +264,7 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
                                                 u32(arg(c, n, a, 4)), Int32(bitPattern: u32(arg(c, n, a, 5))), Int32(bitPattern: u32(arg(c, n, a, 6))))))
     }),
     ("inflate_reset", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_reset(u32(arg(c, n, a, 0))))) }),
+    ("inflate_adler", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_adler(u32(arg(c, n, a, 0))))) }),
     ("inflate_close", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_close(u32(arg(c, n, a, 0))))) }),
     // the drawing kernels (draw.c)
     ("blend", { c, _, _, n, a, _ in

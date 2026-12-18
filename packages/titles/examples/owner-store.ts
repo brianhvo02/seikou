@@ -94,6 +94,13 @@ export default async function example(): Promise<void> {
     store.setDiscFilms('disc-9', null, 'FINGERPRINT-K');
     // #endregion
 
+    // #region setDiscListings
+    // a disc of two seasons' worth of episodes: the first on season 6 of a show, the rest on season 7
+    store.setDiscListings('disc-9', [{ titleId: 'anilist:990010', season: 6, playlistId: null, episodes: { from: 1, to: 1 } }, { titleId: 'anilist:990010', season: 7, playlistId: null, episodes: { from: 2, to: 3 } }], 'FINGERPRINT-K');
+    console.log(store.snapshot().discListings?.get('disc-9')?.length);
+    store.setDiscListings('disc-9', null, 'FINGERPRINT-K');
+    // #endregion
+
     // #region setEditionMove
     store.setEditionMove('disc-9', 'paper-kite-box', 'FINGERPRINT-K'); // the disc goes in this edition, as its copies do
     console.log(store.snapshot().editions.moves.get('disc-9'));

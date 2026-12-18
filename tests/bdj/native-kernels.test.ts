@@ -15,13 +15,13 @@ import { fileURLToPath } from 'node:url';
 import { crc32 as nodeCrc32, deflateRawSync, deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
-import type { JClass } from '@seikou/bdj/jvm/loader';
+import { fnv64Hex, type JClass } from '@seikou/bdj/jvm/loader';
 import { bytes, floats as floatsOf, ints } from '@seikou/bdj/jvm/object';
 import { I32, U32, U8, collectDue, resetHeap } from '@seikou/bdj/jvm/store';
 import { ZipArchive, adler32, crc32, inflateAll } from '@seikou/bdj/jvm/zip';
 import { DataFormat, ZInflater } from '@seikou/bdj/jvm/natives/zip';
 import {
-  kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, kernelPixelsDirect, kernelPixelsIndexed, kernelPngRow, planeRowsCopy, resetKernelCounts, resultWord,
+  cCallCounts, kernelAdler32, kernelBlend, kernelCounts, kernelCrc32, kernelFill, kernelFnv64, kernelPixelsDirect, kernelPixelsIndexed, kernelPngRow, planeRowsCopy, resetKernelCounts, resultWord,
 } from '@seikou/bdj/jvm/native/kernels';
 import { GraphicsPlaneWriter, PLANE_HEIGHT, PLANE_LAYOUT, PLANE_WIDTH, createGraphicsPlane } from '@seikou/bdj/graphics-plane';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
@@ -38,6 +38,7 @@ import {
   KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_COUNT, RESULT_SUM, STREAM_ARENA, STREAM_ARENA_BYTES, STREAM_SLOTS,
   STREAM_SLOT_BYTES, STREAMS_COLLECT_AT, STREAMS_MAX, TABLE_PAYLOAD, NATIVE_AREA,
 } from '@seikou/bdj/jvm/native/layout';
+import * as layout from '@seikou/bdj/jvm/native/layout';
 import type { NativeModule, WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { VirtualClock, keepAlive } from '../helpers/jvm-asm';
 import { jvmInMode } from '../helpers/bdj-modes';
@@ -103,6 +104,23 @@ afterAll(() => {
   resetHeap();
 });
 
+describe('the C calls\' counts', () => {
+  it('one row for each C_CALL_ number, named without its prefix, each the module\'s own counts; none past the numbers', () => {
+    const calls = Object.entries(layout).filter(([k, v]) => k.startsWith('C_CALL_') && k !== 'C_CALL_COUNT' && typeof v === 'number') as [string, number][];
+    expect(calls.length).toBe(layout.C_CALL_COUNT - 1);
+    const counts = cCallCounts();
+    expect([...counts.keys()].sort()).toEqual(calls.map(([k]) => k.slice('C_CALL_'.length).toLowerCase()).sort());
+    expect(counts.get('arraycopy')).toBeDefined();
+    expect(counts.get('string_char_at')).toBeDefined();
+    for (const [k, which] of calls) {
+      const row = counts.get(k.slice('C_CALL_'.length).toLowerCase())!;
+      expect(row).toEqual({ done: m.cCallCount(which, layout.C_DONE), left: m.cCallCount(which, layout.C_LEAVE), bytecode: m.cCallCount(which, layout.C_BYTECODE) });
+    }
+    // no number at or past the count, and no fourth answer
+    expect([m.cCallCount(layout.C_CALL_COUNT, layout.C_DONE), m.cCallCount(0xffffffff, layout.C_LEAVE), m.cCallCount(layout.C_CALL_ARRAYCOPY, 3), m.cCallCount(layout.C_CALL_ARRAYCOPY, 0xffffffff)]).toEqual([0, 0, 0, 0]);
+  });
+});
+
 describe('CRC-32 and Adler-32', () => {
   /** 500 seeded ranges over arrays of 0 bytes to 1 MiB: length 0, whole arrays, and ranges inside them. */
   function cases(): { a: JArray; data: Uint8Array; off: number; len: number }[] {
@@ -141,6 +159,26 @@ describe('CRC-32 and Adler-32', () => {
     }
     expect(kernelCounts().handled.crc32).toBe(all.length + 50);
     expect(kernelCounts().refused.crc32).toBe(0);
+  });
+
+  it('kernelFnv64 equals loader.ts fnv64Hex over random bytes and every edge length, and is counted', () => {
+    resetKernelCounts();
+    const all = cases();
+    for (const [k, c] of all.entries()) {
+      expect(kernelFnv64(m, c.a, c.off, c.len), `case ${k}`).toBe(fnv64Hex(c.data.subarray(c.off, c.off + c.len)));
+    }
+    // lengths about each limb and word boundary, and bytes that are all 0 or all 0xff
+    const r = rng(11);
+    let edges = 0;
+    for (const fill of [-1, 0, 0xff]) {
+      for (let len = 0; len <= 40; len++) {
+        const data = fill < 0 ? randomBytes(r, len) : new Uint8Array(len).fill(fill);
+        expect(kernelFnv64(m, byteArray(data), 0, len), `fill ${fill} length ${len}`).toBe(fnv64Hex(data));
+        edges++;
+      }
+    }
+    expect(kernelCounts().handled.fnv64).toBe(all.length + edges);
+    expect(kernelCounts().refused.fnv64).toBe(0);
   });
 
   it('kernelAdler32 equals zip.ts adler32, and is counted', () => {
@@ -210,6 +248,7 @@ describe('forged arguments', () => {
     for (const [what, a, off, len, code] of table_) {
       expect(m.crc32(0x12345678, a, off, len), `crc32: ${what}`).toBe(code);
       expect(m.adler32(1, a, off, len), `adler32: ${what}`).toBe(code);
+      expect(m.fnv64(a, off, len), `fnv64: ${what}`).toBe(code);
       expect(kernelCrc32(m, 0, a, off, len), `kernelCrc32: ${what}`).toBeNull();
       expect(area(), `the result area after ${what}`).toEqual(sentinel);
     }

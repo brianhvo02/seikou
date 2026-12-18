@@ -8,8 +8,31 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **Filter the library by language and country:** **Audio**, **Subtitles** and **Country** pickers under the search box narrow the NAS library to titles with a release that fits, each choice showing how many titles it leaves. Filters set together must fit one release. A title opened from a filtered list shows the matching release first, without changing the one you picked for yourself, and the filters stay in the address for Back, reloads and bookmarks. Needs the NAS updated.
+- **A BD-J disc whose Java code breaks Java's safety rules is stopped from running that code, and the player says so.**
+
+### Changed
+
+- **The library says a filter is on after you scroll.** Once the filters have scrolled away, a small marker at the top of the library says how many are set; choose it to go back to them, or its **×** to clear them.
+- **A smaller server image, and much smaller updates.** The self-hosted server image is about 530 MB unpacked (from about 765 MB) and a first download about 200 MB (from about 275 MB). An update that changes only the server now downloads about 1 MB instead of about 190 MB, because ffmpeg's layer stays the same from one version to the next until it is refreshed for Debian's security updates (the update to this version still downloads the whole image once).
+- **The DVD label on a title follows its main discs:** a title whose seasons are Blu-rays no longer shows **DVD** because a bonus disc is one. Each disc still shows its own label. Needs the NAS updated.
+- **Blu-ray Java menus respond faster**, most of all where the browser runs without its JavaScript compiler (Lockdown Mode on iPhone, iPad and Mac).
+
+### Fixed
+
+- Searching for a title in a disc's **Where it is listed** panel no longer fails with "429 (lookup-busy)" on a NAS that also searches TMDB, and shows what AniList and TMDB found even when a title's names don't contain the words typed.
+- **Each language named once.** A release whose discs spell a language two ways (French as `fre` on a DVD and `fra` on a Blu-ray) read "French and French dubs" in the edition switch, and Tibetan or Maori showed two chips on a title card; each language now shows once, as the filters list it.
+- **A release whose discs sit in two parts of a season** lists the languages of all its discs, keeps the country of the discs that came first in its name and for the preferred release, and is found by the **Country** filter under either part's country. Needs the NAS updated.
+- **Each season's own release details.** An edition tag used on two seasons, or a disc filed under two titles, now shows each place's own languages, country and name, where it showed the first place's for both. Needs the NAS updated.
+- **A disc's languages are its film's.** Some discs listed only English, or no subtitles, because their languages were read from a long reel of menu or bonus clips; they are now read from the main title. Needs the NAS updated, and shows up as its next scans read each Blu-ray again.
+- **An edition's country follows its folder's tag.** A release whose folder is tagged with a country (`[JP]`, `(USA)`, `.JPN.`) is labelled with it; a Japanese disc that carries only English titles was labelled US. Needs the NAS updated. Without a tag, the film's own languages decide where they can: Japanese subtitles on a disc of Japanese and English alone mean Japan, and English with only French or Spanish beside it means the US. An owner's own choice of country still wins.
+
+## 1.3.0 — 2026-12-16
+
+### Added
+
 - **Episode lists for discs that keep their episodes in one play-all.** A season of such discs (most Japanese volumes) now has its Episodes tab: each episode starts at its own place in the playlist, shows its own progress, and can carry subtitles and fansubs. Needs the NAS updated, and shows up after its next scan has read the discs again. Episodes of one disc share one saved place, so jumping ahead to a later episode drops the place in an earlier one.
-- **A disc that holds two movies** can be listed under both: on a movie's disc, owners have **Films on this disc…** to add the other movie, and optionally the playlist each one plays. Needs the NAS updated.
+- **A disc in more than one place:** a disc can be listed in more than one season or film, each with its own episodes: for a volume that holds the end of one season and the start of the next, or a disc with two movies (each optionally on its own playlist). Owners have **Where this disc is listed…** on every disc row. Needs the NAS updated.
 - **Audio tracks kept in a separate file on the disc** can be chosen and played; they were listed as unplayable.
 - **Movies in the library's list:** the NAS library's front page lists series and movies together from A to Z (movies were only on their own shelf).
 - **Fold Continue watching and Recently added:** click either heading in the library to fold that row away or bring it back; the device remembers.
@@ -22,10 +45,6 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **A Back button in the player:** a ‹ button at the top left, shown with the controls, closes what is playing and returns to the screen you opened it from. It hides while a disc menu is on screen.
 - **3D and DVD labels in the NAS library:** a title with a 3D Blu-ray or a DVD among its discs shows a short `3D` or `DVD` label beside its HDR label, and each copy of a disc shows its own. The labels sit side by side on one line, each only as wide as its text (they used to stretch across the card). A NAS reads each Blu-ray once more to learn whether it is 3D, so the `3D` label appears over its next scans.
 - **More discs file themselves.** A new disc on the NAS is now filed without asking in five more cases: a name that fits one anime and otherwise only live-action works, in a library that is mostly anime; a folder that says `Season 2` beside the first season's name; a volume's folder holding one disc, whatever the disc is called; a folder of discs whose names end in 1, 2, 3; and a DVD in a folder of its own inside a Blu-ray set, which goes to that title's extras. Discs you filed yourself stay where you put them.
-
-### Changed
-
-- **Blu-ray Java menus respond faster**, most of all where the browser runs without its JavaScript compiler (Lockdown Mode on iPhone, iPad and Mac).
 
 ### Fixed
 

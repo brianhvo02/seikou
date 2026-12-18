@@ -15,7 +15,7 @@ describe('discLanguageMarks', () => {
 
   it('shows four and counts the rest', () => {
     const m = discLanguageMarks({ audio: ['jpn', 'eng', 'ger', 'fre'], subtitles: ['eng', 'ger', 'fre', 'ita', 'spa', 'dut', 'swe', 'nor', 'dan', 'fin'] });
-    expect(m.shown.map((l) => l.code)).toEqual(['jpn', 'eng', 'ger', 'fre']);
+    expect(m.shown.map((l) => l.code)).toEqual(['jpn', 'eng', 'deu', 'fra']);
     expect(m.more).toBe(7);
   });
 
@@ -24,7 +24,14 @@ describe('discLanguageMarks', () => {
   });
 
   it('counts the two three-letter forms of a language as one', () => {
-    expect(discLanguageMarks({ audio: ['fra'], subtitles: ['FRE'] }).shown).toEqual([{ code: 'fre', name: 'French', audio: true, subtitles: true }]);
+    expect(discLanguageMarks({ audio: ['fra'], subtitles: ['FRE'] }).shown).toEqual([{ code: 'fra', name: 'French', audio: true, subtitles: true }]);
+  });
+
+  it('folds every bibliographic code the filters fold, Tibetan and Maori too', () => {
+    expect(discLanguageMarks({ audio: ['tib', 'mao'], subtitles: ['bod', 'MRI'] }).shown.map((l) => [l.code, l.audio, l.subtitles])).toEqual([
+      ['bod', true, true],
+      ['mri', true, true],
+    ]);
   });
 
   it('shows nothing for codes that name no language, or no languages', () => {
@@ -44,6 +51,11 @@ describe('languageChips', () => {
 
   it('counts the two three-letter forms of a language as one', () => {
     expect(brief({ audio: ['fre'], subtitles: ['fra', 'FRE'] })).toEqual(['FR audio', 'FR subtitles']);
+  });
+
+  it('shows one chip per language for each pair of forms, as the filter picker lists one value', () => {
+    expect(brief({ audio: ['ger', 'deu', 'chi', 'zho'], subtitles: ['tib', 'bod', 'mao', 'mri', 'cze', 'ces'] }))
+      .toEqual(['DE audio', 'ZH audio', 'BOD subtitles', 'MRI subtitles', 'CS subtitles']);
   });
 
   it('keeps the three-letter code of a language with no two-letter one', () => {

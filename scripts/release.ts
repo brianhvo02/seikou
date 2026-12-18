@@ -16,10 +16,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { backMergeChangelog, checkFinishable, compareVersions, cutChangelog, newestVersion, ReleaseError, sectionOf, setVersion, unreleasedNotes, versionFiles } from './release-lib';
+import { backMergeChangelog, checkFinishable, compareVersions, cutChangelog, newestVersion, refreshPackages, ReleaseError, sectionOf, setVersion, unreleasedNotes, versionFiles } from './release-lib';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CHANGELOG = join(ROOT, 'CHANGELOG.md');
+const DOCKERFILE = join(ROOT, 'server/Dockerfile');
 
 const args = process.argv.slice(2);
 const version = args.find((a) => !a.startsWith('--')) ?? '';
@@ -106,7 +107,7 @@ function setVersions(to: string): void {
   act('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund']);
 }
 
-const VERSION_PATHS = ['CHANGELOG.md', 'package.json', 'package-lock.json', 'packages/*/package.json'];
+const VERSION_PATHS = ['CHANGELOG.md', 'server/Dockerfile', 'package.json', 'package-lock.json', 'packages/*/package.json'];
 
 /** Tags the release commit (HEAD) with its notes and pushes the tag. */
 function tag(changelog: string): void {
@@ -154,6 +155,8 @@ async function cut(): Promise<void> {
   if (!(await confirm(`Release ${version}?`))) throw new ReleaseError('not released');
 
   write(CHANGELOG, released);
+  // a release's image takes Debian's packages fresh; between releases CI's cache keeps the layer as it is
+  write(DOCKERFILE, refreshPackages(readFileSync(DOCKERFILE, 'utf8'), today()));
   setVersions(version);
   act('git', ['add', ...VERSION_PATHS]);
   act('git', ['commit', '-m', `release: ${version}`]);

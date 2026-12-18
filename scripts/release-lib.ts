@@ -161,3 +161,13 @@ export function checkFinishable(changelog: string, packageVersion: string, versi
   sectionOf(changelog, version);
   if (packageVersion !== version) throw new ReleaseError(`package.json's version is ${packageVersion}, not ${version}`);
 }
+
+/**
+ * The server image's Dockerfile with its package refresh date set to `date` (`YYYY-MM-DD`), so that the release's
+ * image installs Debian's packages (ffmpeg, the media driver) fresh instead of taking them from CI's layer cache.
+ */
+export function refreshPackages(dockerfile: string, date: string): string {
+  const line = /^ARG PACKAGES_REFRESHED=.*$/gm;
+  if ((dockerfile.match(line) ?? []).length !== 1) throw new ReleaseError("the server's Dockerfile must have exactly one ARG PACKAGES_REFRESHED line");
+  return dockerfile.replace(line, `ARG PACKAGES_REFRESHED=${date}`);
+}

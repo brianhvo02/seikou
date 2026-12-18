@@ -7,12 +7,13 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+import { isLibraryClass } from '../boundary';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { memoryBacking } from '../block';
 import { JClass, selectMethod, type JMethod } from '../loader';
-import { Jvm } from '../jvm';
+import { Jvm, type VerifyMode } from '../jvm';
 import { wordCode } from '../interpreter';
 import {
   CLASSES,
@@ -44,11 +45,51 @@ import {
   CLASS_IS_CHAR_ARRAY,
   CLASS_IS_INT_ARRAY,
   CLASS_IS_STRING,
+  CLASS_IS_LIBRARY,
   CLASS_STRING_FIELDS,
   C_CALL_APPEND_STRING,
   C_CALL_ARRAYCOPY,
   C_CALL_GET_CLASS,
   C_CALL_FLOAT_TO_RAW_INT_BITS,
+  C_CALL_CRC32_UPDATE_BYTES,
+  C_CALL_PNG_UPDATE_CRC,
+  C_CALL_RECTANGLE_INIT,
+  C_CALL_DRAW_SPAN,
+  C_CALL_DRAW_IMAGE,
+  C_CALL_INFLATE_BYTES,
+  C_PARAMS_INFLATE_BYTES_WORDS,
+  C_CALL_TABLE_SIZE_FOR,
+  C_CALL_LOWER_CASE_HASH,
+  C_CALL_NAME_IS_VALID,
+  C_CALL_NORMALIZE,
+  C_CALL_PARSE_INT,
+  C_CALL_BIG_MUL_ADD,
+  C_CALL_BIG_ADD_ONE,
+  C_CALL_BIG_DESTRUCTIVE_MUL_ADD,
+  C_CALL_B2I_BIG,
+  C_CALL_SHA_COMPRESS,
+  C_PARAMS_SHA_COMPRESS_WORDS,
+  C_CALL_ARRAY_LIST_GET,
+  C_PARAMS_ARRAY_LIST_GET_WORDS,
+  C_CALL_DIRECT_GET_RGB,
+  C_CALL_STRING_FROM_BYTES,
+  C_CALL_COPY_OF_RANGE_CHARS,
+  C_CALL_CLONE_ARRAY,
+  C_CALL_RECTANGLE_INTERSECTION,
+  C_PARAMS_STRING_FROM_BYTES_WORDS,
+  C_PARAMS_COPY_OF_RANGE_CHARS_WORDS,
+  C_PARAMS_RECTANGLE_INTERSECTION_WORDS,
+  C_PARAMS_DIRECT_GET_RGB_WORDS,
+  C_CALL_DIS_READ_INT,
+  C_CALL_DIS_READ_UNSIGNED_SHORT,
+  C_PARAMS_DIS_READ_WORDS,
+  C_CALL_MANIFEST_READ_LINE,
+  C_PARAMS_MANIFEST_READ_LINE_WORDS,
+  C_CALL_BACK_BUFFER_CLEAR,
+  C_PARAMS_BACK_BUFFER_CLEAR_WORDS,
+  C_PARAMS_RECTANGLE_INIT_WORDS,
+  C_PARAMS_DRAW_SPAN_WORDS,
+  C_PARAMS_DRAW_IMAGE_WORDS,
   C_CALL_INT_BITS_TO_FLOAT,
   C_CALL_OBJECT_HASH_CODE,
   C_CALL_STRING_FROM_CHARS,
@@ -66,6 +107,8 @@ import {
   C_CALL_STRING_INDEX_OF,
   C_CALL_STRING_STARTS_WITH,
   METHOD_C_CALL,
+  METHOD_C_PARAMS,
+  OBJECT_HEADER_BYTES,
   CLASS_IS_DEAD,
   CLASS_IS_INITIALISED,
   CLASS_IS_INTERFACE,
@@ -120,6 +163,7 @@ import {
   METHOD_VTABLE_INDEX,
   QUICK_WRONG_RETURN,
   TABLE_CHUNK_RECORDS,
+  TABLE_PAYLOAD,
   TABLE_UNRESOLVED,
 } from './layout';
 import { checkMethodCode } from './code-check';
@@ -135,11 +179,13 @@ import {
   recordSelectInterface,
   recordSelectVirtual,
   setInitialTableChunks,
+  tableClassInitialised,
   tableCounters,
   tableMemory,
   tablesFor,
 } from './tables';
-import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../../../../../tests/helpers/jvm-asm';
+import { VirtualClock, assembleClass, keepAlive, type AsmMethod, type Const } from '../../../../../tests/helpers/jvm-asm';
+import { DECLINE } from '../natives/intrinsics/common';
 import { readNativeModule } from '../../../../../tests/helpers/bdj-native';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
@@ -162,9 +208,10 @@ async function moduleHeap(): Promise<NativeModule> {
   return native;
 }
 
-function newJvm(native?: NativeModule, collectEvery?: number): Jvm {
+function newJvm(native?: NativeModule, collectEvery?: number, verify?: VerifyMode): Jvm {
   const clock = new VirtualClock();
   return new Jvm({
+    ...(verify ? { verify } : {}),
     bootJars: BOOT,
     nowMs: clock.nowMs,
     setTimer: clock.setTimer,
@@ -246,6 +293,32 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly 
   'java/lang/Object.hashCode()I': [C_CALL_OBJECT_HASH_CODE, true],
   'java/lang/Float.intBitsToFloat(I)F': [C_CALL_INT_BITS_TO_FLOAT, true],
   'java/lang/Float.floatToRawIntBits(F)I': [C_CALL_FLOAT_TO_RAW_INT_BITS, true],
+  'java/util/zip/CRC32.updateBytes(I[BII)I': [C_CALL_CRC32_UPDATE_BYTES, true],
+  'sun/awt/image/PNGImageDecoder.update_crc(I[BII)I': [C_CALL_PNG_UPDATE_CRC, false],
+  'java/awt/Rectangle.<init>(IIII)V': [C_CALL_RECTANGLE_INIT, false],
+  'java/awt/BDGraphicsBase.drawSpanN(IIII)V': [C_CALL_DRAW_SPAN, false],
+  'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z': [C_CALL_DRAW_IMAGE, false],
+  'java/util/zip/Inflater.inflateBytes(J[BII)I': [C_CALL_INFLATE_BYTES, true],
+  'java/util/HashMap.tableSizeFor(I)I': [C_CALL_TABLE_SIZE_FOR, false],
+  'sun/misc/ASCIICaseInsensitiveComparator.lowerCaseHashCode(Ljava/lang/String;)I': [C_CALL_LOWER_CASE_HASH, false],
+  'java/util/jar/Attributes$Name.isValid(Ljava/lang/String;)Z': [C_CALL_NAME_IS_VALID, false],
+  'java/io/UnixFileSystem.normalize(Ljava/lang/String;)Ljava/lang/String;': [C_CALL_NORMALIZE, false],
+  'java/lang/Integer.parseInt(Ljava/lang/String;I)I': [C_CALL_PARSE_INT, false, ['java/lang/Character', 'java/lang/CharacterData', 'java/lang/CharacterDataLatin1']],
+  'java/math/BigInteger.mulAdd([I[IIII)I': [C_CALL_BIG_MUL_ADD, false],
+  'java/math/BigInteger.addOne([IIII)I': [C_CALL_BIG_ADD_ONE, false],
+  'java/math/BigInteger.destructiveMulAdd([III)V': [C_CALL_BIG_DESTRUCTIVE_MUL_ADD, false],
+  'sun/security/provider/ByteArrayAccess.b2iBig([BI[III)V': [C_CALL_B2I_BIG, false],
+  'sun/security/provider/SHA.implCompress0([BI)V': [C_CALL_SHA_COMPRESS, false],
+  'java/util/ArrayList.get(I)Ljava/lang/Object;': [C_CALL_ARRAY_LIST_GET, false],
+  'java/awt/image/DirectColorModel.getRGB(I)I': [C_CALL_DIRECT_GET_RGB, false],
+  'java/io/DataInputStream.readInt()I': [C_CALL_DIS_READ_INT, false],
+  'java/io/DataInputStream.readUnsignedShort()I': [C_CALL_DIS_READ_UNSIGNED_SHORT, false],
+  'java/util/jar/Manifest$FastInputStream.readLine([BII)I': [C_CALL_MANIFEST_READ_LINE, false],
+  'java/awt/BDRootWindow.isBackBufferClear()Z': [C_CALL_BACK_BUFFER_CLEAR, false],
+  'java/lang/String.<init>([BIILjava/lang/String;)V': [C_CALL_STRING_FROM_BYTES, false, ['java/lang/StringCoding', 'java/lang/StringCoding$StringDecoder', 'sun/nio/cs/UTF_8']],
+  'java/util/Arrays.copyOfRange([CII)[C': [C_CALL_COPY_OF_RANGE_CHARS, false, ['java/lang/Math']],
+  'java/lang/Object.clone()Ljava/lang/Object;': [C_CALL_CLONE_ARRAY, true],
+  'java/awt/Rectangle.intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;': [C_CALL_RECTANGLE_INTERSECTION, false],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */
@@ -280,6 +353,8 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
     if (c.componentType?.isPrimitive && c.componentType.descriptor === 'C') flags |= CLASS_IS_CHAR_ARRAY;
     if (c.componentType?.isPrimitive && c.componentType.descriptor === 'I') flags |= CLASS_IS_INT_ARRAY;
     if (c.name === 'java/lang/String' && c.loader === null) flags |= CLASS_IS_STRING;
+    // the class library's own classes, which alone the loop's Unsafe calls answer
+    if (!c.componentType && !c.isPrimitive && isLibraryClass(c)) flags |= CLASS_IS_LIBRARY;
     const supers: number[] = [];
     for (let s = c.superClass; s; s = s.superClass) supers.unshift(s.classId);
     const plain = !c.componentType && !c.isInterface && !c.isPrimitive;
@@ -506,7 +581,10 @@ describe('class and method records in the block', () => {
   beforeAll(async () => {
     native = await moduleHeap();
     setInitialTableChunks(1);
-    jvm = newJvm(native, 1);
+    // t/A.s's exception table sends both its entries to the method's own ireturn, which is also reached by falling
+    // through: a table of that shape is what the records must keep word for word, and no verifier passes the method,
+    // so this Jvm runs code no verifier passed (off), whatever BDJ_VERIFY asks
+    jvm = newJvm(native, 1, 'off');
     defineHierarchy(jvm);
     expect(word(HEAP_CLASS_DIRECTORY_CAPACITY)).toBe(1);
     early = jvm.loader.classById.map((cls) => ({ cls, at: classRecordAt(cls.classId) }));
@@ -1053,6 +1131,331 @@ describe('tables written whole or not at all', () => {
     }
     expect(codeFor(s)).not.toBe(0);
     checkCode(s);
+  });
+});
+
+describe('parameter tables of C calls, per Jvm', () => {
+  const RECT = 'java/awt/Rectangle';
+  const KEY = `${RECT}.<init>(IIII)V`;
+  let native: NativeModule;
+
+  beforeAll(async () => {
+    native = await moduleHeap();
+  });
+
+  afterAll(() => {
+    failTableAllocation(undefined);
+    resetHeap();
+  });
+
+  /** A Jvm on the module whose Rectangle.<init>(IIII)V has an intrinsic (one that always declines) for classes defined from now. */
+  function standInJvm(): Jvm {
+    const jvm = newJvm(native);
+    jvm.natives.intrinsify({ [KEY]: () => DECLINE });
+    return jvm;
+  }
+
+  /**
+   * A stand-in java/awt/Rectangle whose instance fields are `fields` in that order, with the constructor the call stands
+   * for as its one method (so that the class takes one method id).
+   */
+  function rectangleBytes(fields: readonly string[]): Uint8Array {
+    return assembleClass(RECT, [
+      { name: '<init>', desc: '(IIII)V', access: PUBLIC, maxLocals: 5, code: [ALOAD_0, INVOKESPECIAL, { c: ['method', 'java/lang/Object', '<init>', '()V'] }, RETURN] },
+    ], [], 'java/lang/Object', { instanceFields: fields.map((f) => [f, 'I'] as [string, string]) });
+  }
+
+  /** The words a Rectangle's parameter table must hold in `jvm`: the call, the four fields' offsets as object.ts addresses them, the class id. */
+  function wantWords(rect: JClass): number[] {
+    const off = (n: string): number => OBJECT_HEADER_BYTES + 8 * rect.findField(n, 'I')!.slot;
+    return [C_CALL_RECTANGLE_INIT, off('x'), off('y'), off('width'), off('height'), rect.classId];
+  }
+
+  /** Every live method record naming a parameter table, with the table's words. */
+  function liveTables(): { id: number; at: number; words: number[] }[] {
+    const out: { id: number; at: number; words: number[] }[] = [];
+    for (let id = 1, end = word(HEAP_METHOD_DIRECTORY_CAPACITY) * TABLE_CHUNK_RECORDS; id < end; id++) {
+      const r = methodRecordAt(id);
+      if (r === 0 || (word(r + METHOD_FLAGS) & METHOD_IS_LIVE) === 0 || word(r + METHOD_C_PARAMS) === 0) continue;
+      out.push({ id, at: word(r + METHOD_C_PARAMS), words: words(word(r + METHOD_C_PARAMS), C_PARAMS_RECTANGLE_INIT_WORDS) });
+    }
+    return out;
+  }
+
+  it('gives drawSpanN(IIII) its number once the five classes its table names are linked, with their fields\' offsets and their ids', () => {
+    const jvm = newJvm(native);
+    try {
+      const GB = 'java/awt/BDGraphicsBase', AREA = 'java/awt/Area', COMP = 'java/awt/AlphaComposite', COLOR = 'java/awt/Color';
+      const gb = jvm.loader.loadBoot(GB)!;
+      const m = gb.methods.get('drawSpanN(IIII)V')!;
+      expect(m.intrinsic).toBeDefined();
+      const t = tablesFor(jvm)!;
+      const number = (): number => word(methodRecordAt(m.id) + METHOD_C_CALL);
+      for (const name of [AREA, COMP, COLOR, RECT]) {
+        // waiting while any class the table names is not linked
+        expect(number(), name).toBe([AREA, COMP, COLOR, RECT].every((n) => t.bootClasses.has(n)) ? C_CALL_DRAW_SPAN : 0);
+        jvm.loader.loadBoot(name);
+      }
+      expect(number()).toBe(C_CALL_DRAW_SPAN);
+      const cls = (n: string): JClass => jvm.loader.loadBoot(n)!;
+      const off = (c: string, n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * cls(c).findField(n, d)!.slot;
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_DRAW_SPAN_WORDS)).toEqual([
+        C_CALL_DRAW_SPAN, gb.classId, off(GB, 'width', 'I'), off(GB, 'backBuffer', '[I'), off(GB, 'dirty', `L${AREA};`),
+        off(GB, 'composite', `L${COMP};`), off(GB, 'xorColor', `L${COLOR};`), off(GB, 'actualClip', `L${RECT};`),
+        cls(AREA).classId, off(AREA, 'x0', 'I'), off(AREA, 'y0', 'I'), off(AREA, 'x1', 'I'), off(AREA, 'y1', 'I'),
+        cls(COMP).classId, off(COMP, 'rule', 'I'), off(COMP, 'extraAlpha', 'F'), cls(COLOR).classId, off(COLOR, 'value', 'I'),
+        cls(RECT).classId, off(RECT, 'x', 'I'), off(RECT, 'y', 'I'), off(RECT, 'width', 'I'), off(RECT, 'height', 'I'),
+      ]);
+      expect(t.cParams.get(C_CALL_DRAW_SPAN)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('gives drawImageN its number once the seven classes its table names are linked, with their fields\' offsets and their ids', () => {
+    const jvm = newJvm(native);
+    try {
+      const GB = 'java/awt/BDGraphicsBase', AREA = 'java/awt/Area', COMP = 'java/awt/AlphaComposite', COLOR = 'java/awt/Color';
+      const IMAGE = 'java/awt/BDImage', CONSUMER = 'java/awt/BDImageConsumer';
+      const gb = jvm.loader.loadBoot(GB)!;
+      const m = gb.methods.get('drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z')!;
+      expect(m.intrinsic).toBeDefined();
+      const t = tablesFor(jvm)!;
+      const number = (): number => word(methodRecordAt(m.id) + METHOD_C_CALL);
+      const named = [AREA, COMP, COLOR, RECT, IMAGE, CONSUMER];
+      for (const name of named) {
+        // waiting while any class the table names is not linked
+        expect(number(), name).toBe(named.every((n) => t.bootClasses.has(n)) ? C_CALL_DRAW_IMAGE : 0);
+        jvm.loader.loadBoot(name);
+      }
+      expect(number()).toBe(C_CALL_DRAW_IMAGE);
+      const cls = (n: string): JClass => jvm.loader.loadBoot(n)!;
+      const off = (c: string, n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * cls(c).findField(n, d)!.slot;
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_DRAW_IMAGE_WORDS)).toEqual([
+        C_CALL_DRAW_IMAGE, gb.classId, off(GB, 'width', 'I'), off(GB, 'backBuffer', '[I'), off(GB, 'dirty', `L${AREA};`),
+        off(GB, 'composite', `L${COMP};`), off(GB, 'xorColor', `L${COLOR};`), off(GB, 'actualClip', `L${RECT};`), off(GB, 'originX', 'I'), off(GB, 'originY', 'I'),
+        cls(AREA).classId, off(AREA, 'x0', 'I'), off(AREA, 'y0', 'I'), off(AREA, 'x1', 'I'), off(AREA, 'y1', 'I'),
+        cls(COMP).classId, off(COMP, 'rule', 'I'), off(COMP, 'extraAlpha', 'F'), cls(COLOR).classId, off(COLOR, 'value', 'I'),
+        cls(RECT).classId, off(RECT, 'x', 'I'), off(RECT, 'y', 'I'), off(RECT, 'width', 'I'), off(RECT, 'height', 'I'),
+        cls(IMAGE).classId, off(IMAGE, 'width', 'I'), off(IMAGE, 'height', 'I'), off(IMAGE, 'backBuffer', '[I'),
+        cls(CONSUMER).classId, off(CONSUMER, 'status', 'I'),
+      ]);
+      expect(t.cParams.get(C_CALL_DRAW_IMAGE)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('gives SHA.implCompress0 its number with the SHA class id and the offsets of its state and W', () => {
+    const jvm = newJvm(native);
+    try {
+      const sha = jvm.loader.loadBoot('sun/security/provider/SHA')!;
+      const off = (n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * sha.findField(n, d)!.slot;
+      const m = sha.methods.get('implCompress0([BI)V')!;
+      expect(word(methodRecordAt(m.id) + METHOD_C_CALL)).toBe(C_CALL_SHA_COMPRESS);
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_SHA_COMPRESS_WORDS)).toEqual([
+        C_CALL_SHA_COMPRESS, sha.classId, off('state', '[I'), off('W', '[I'),
+      ]);
+      expect(tablesFor(jvm)!.cParams.get(C_CALL_SHA_COMPRESS)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('gives the reads of fields, streams and lists their numbers with their classes\' ids and their fields\' offsets', () => {
+    const jvm = newJvm(native);
+    // stand-ins (always declining) for the class library's intrinsics these calls stand beside
+    jvm.natives.intrinsify(Object.fromEntries([
+      'java/util/ArrayList.get(I)Ljava/lang/Object;', 'java/awt/image/DirectColorModel.getRGB(I)I', 'java/io/DataInputStream.readInt()I',
+      'java/io/DataInputStream.readUnsignedShort()I', 'java/util/jar/Manifest$FastInputStream.readLine([BII)I',
+    ].map((k) => [k, () => DECLINE])));
+    try {
+      const cls = (n: string): JClass => jvm.loader.loadBoot(n)!;
+      const off = (c: string, n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * cls(c).findField(n, d)!.slot;
+      const table = (c: string, key: string, n: number, w: number): number[] => {
+        const m = cls(c).methods.get(key)!;
+        expect(word(methodRecordAt(m.id) + METHOD_C_CALL), key).toBe(n);
+        return words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), w);
+      };
+      const AL = 'java/util/ArrayList', DCM = 'java/awt/image/DirectColorModel', DIS = 'java/io/DataInputStream';
+      const BAIS = 'java/io/ByteArrayInputStream', FIS = 'java/util/jar/Manifest$FastInputStream', ROOT = 'java/awt/BDRootWindow';
+      // the byte stream the stream reads wait for, linked as a class the tables name
+      cls(BAIS);
+      expect(table(AL, 'get(I)Ljava/lang/Object;', C_CALL_ARRAY_LIST_GET, C_PARAMS_ARRAY_LIST_GET_WORDS)).toEqual([
+        C_CALL_ARRAY_LIST_GET, cls(AL).classId, off(AL, 'elementData', '[Ljava/lang/Object;'), off(AL, 'size', 'I'),
+      ]);
+      expect(table(DCM, 'getRGB(I)I', C_CALL_DIRECT_GET_RGB, C_PARAMS_DIRECT_GET_RGB_WORDS)).toEqual([
+        C_CALL_DIRECT_GET_RGB, cls(DCM).classId, off(DCM, 'red_mask', 'I'), off(DCM, 'green_mask', 'I'), off(DCM, 'blue_mask', 'I'),
+        off(DCM, 'alpha_mask', 'I'), off(DCM, 'is_LinearRGB', 'Z'), off(DCM, 'supportsAlpha', 'Z'), off(DCM, 'isAlphaPremultiplied', 'Z'),
+        off(DCM, 'is_sRGB', 'Z'),
+      ]);
+      const dis = [cls(DIS).classId, off(DIS, 'in', 'Ljava/io/InputStream;'), cls(BAIS).classId, off(BAIS, 'buf', '[B'), off(BAIS, 'pos', 'I'), off(BAIS, 'count', 'I')];
+      expect(table(DIS, 'readInt()I', C_CALL_DIS_READ_INT, C_PARAMS_DIS_READ_WORDS)).toEqual([C_CALL_DIS_READ_INT, ...dis]);
+      expect(table(DIS, 'readUnsignedShort()I', C_CALL_DIS_READ_UNSIGNED_SHORT, C_PARAMS_DIS_READ_WORDS)).toEqual([C_CALL_DIS_READ_UNSIGNED_SHORT, ...dis]);
+      expect(table(FIS, 'readLine([BII)I', C_CALL_MANIFEST_READ_LINE, C_PARAMS_MANIFEST_READ_LINE_WORDS)).toEqual([
+        C_CALL_MANIFEST_READ_LINE, cls(FIS).classId, off(FIS, 'buf', '[B'), off(FIS, 'count', 'I'), off(FIS, 'pos', 'I'),
+      ]);
+      expect(table(ROOT, 'isBackBufferClear()Z', C_CALL_BACK_BUFFER_CLEAR, C_PARAMS_BACK_BUFFER_CLEAR_WORDS)).toEqual([
+        C_CALL_BACK_BUFFER_CLEAR, cls(ROOT).classId, off(ROOT, 'width', 'I'), off(ROOT, 'height', 'I'), off(ROOT, 'backBuffer', '[I'),
+      ]);
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('gives the calls that allocate their numbers: the char[] class id for String(byte[], int, int, String) and copyOfRange, Rectangle\'s id and offsets for intersection, none for clone', () => {
+    const jvm = newJvm(native);
+    // stand-ins (always declining) for the class library's intrinsics these calls stand beside
+    jvm.natives.intrinsify(Object.fromEntries([
+      'java/lang/String.<init>([BIILjava/lang/String;)V', 'java/util/Arrays.copyOfRange([CII)[C', 'java/awt/Rectangle.intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;',
+    ].map((k) => [k, () => DECLINE])));
+    try {
+      const cls = (n: string): JClass => jvm.loader.loadBoot(n)!;
+      const record = (c: string, key: string): number => methodRecordAt(cls(c).methods.get(key)!.id);
+      const chars = cls('[C').classId;
+      // what the two waiting calls wait for, initialised as a title's first decode and first copy would
+      // (marked as the loader marks a class whose initialiser has finished, without running the initialisers here)
+      for (const n of ['java/lang/Math', 'java/lang/StringCoding', 'java/lang/StringCoding$StringDecoder', 'sun/nio/cs/UTF_8']) {
+        expect(word(record('java/lang/String', '<init>([BIILjava/lang/String;)V') + METHOD_C_CALL), `before ${n}`).toBe(0);
+        const c = cls(n);
+        c.state = 'initialized';
+        tableClassInitialised(c);
+      }
+      const table = (c: string, key: string, n: number, w: number): number[] => {
+        expect(word(record(c, key) + METHOD_C_CALL), key).toBe(n);
+        return words(word(record(c, key) + METHOD_C_PARAMS), w);
+      };
+      expect(table('java/lang/String', '<init>([BIILjava/lang/String;)V', C_CALL_STRING_FROM_BYTES, C_PARAMS_STRING_FROM_BYTES_WORDS)).toEqual([C_CALL_STRING_FROM_BYTES, chars]);
+      expect(table('java/util/Arrays', 'copyOfRange([CII)[C', C_CALL_COPY_OF_RANGE_CHARS, C_PARAMS_COPY_OF_RANGE_CHARS_WORDS)).toEqual([C_CALL_COPY_OF_RANGE_CHARS, chars]);
+      const R = 'java/awt/Rectangle';
+      const off = (n: string): number => OBJECT_HEADER_BYTES + 8 * cls(R).findField(n, 'I')!.slot;
+      expect(table(R, 'intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;', C_CALL_RECTANGLE_INTERSECTION, C_PARAMS_RECTANGLE_INTERSECTION_WORDS)).toEqual([
+        C_CALL_RECTANGLE_INTERSECTION, cls(R).classId, off('x'), off('y'), off('width'), off('height'),
+      ]);
+      expect(word(record('java/lang/Object', 'clone()Ljava/lang/Object;') + METHOD_C_CALL)).toBe(C_CALL_CLONE_ARRAY);
+      expect(word(record('java/lang/Object', 'clone()Ljava/lang/Object;') + METHOD_C_PARAMS)).toBe(0);
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('gives inflateBytes its number with the Inflater class id and the offsets of its buf, off, len, finished and needDict', () => {
+    const jvm = newJvm(native);
+    try {
+      const INF = 'java/util/zip/Inflater';
+      const inf = jvm.loader.loadBoot(INF)!;
+      const m = inf.methods.get('inflateBytes(J[BII)I')!;
+      expect(word(methodRecordAt(m.id) + METHOD_C_CALL)).toBe(C_CALL_INFLATE_BYTES);
+      const off = (n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * inf.findField(n, d)!.slot;
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_INFLATE_BYTES_WORDS)).toEqual([
+        C_CALL_INFLATE_BYTES, inf.classId, off('buf', '[B'), off('off', 'I'), off('len', 'I'), off('finished', 'Z'), off('needDict', 'Z'),
+      ]);
+      expect(tablesFor(jvm)!.cParams.get(C_CALL_INFLATE_BYTES)).toBe(word(methodRecordAt(m.id) + METHOD_C_PARAMS));
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('keeps the number 0 while the table cannot be written, and gives it at the next class linked', () => {
+    const jvm = standInJvm();
+    try {
+      jvm.loader.loadBoot('java/lang/Object');
+      // the n-th table allocation of the link fails: an earlier one fails the link (OutOfMemoryError, the class
+      // forgotten); the first n at which the link completes is the parameter table's, which leaves the method waiting
+      let rect: JClass | undefined;
+      for (let n = 1; rect === undefined; n++) {
+        failTableAllocation(n);
+        try {
+          rect = jvm.loader.defineLibraryClass(RECT, rectangleBytes(['x', 'y', 'width', 'height']));
+        } catch (e) {
+          expect(isOutOfMemory(jvm, e), String(e)).toBe(true);
+        } finally {
+          failTableAllocation(undefined);
+        }
+        expect(n).toBeLessThan(100);
+      }
+      const m = rect.methods.get('<init>(IIII)V')!;
+      const t = tablesFor(jvm)!;
+      expect(word(methodRecordAt(m.id) + METHOD_C_CALL)).toBe(0);
+      expect(word(methodRecordAt(m.id) + METHOD_C_PARAMS)).toBe(0);
+      expect(t.waitingCCalls.get(m.id)).toBe(C_CALL_RECTANGLE_INIT);
+      expect(t.cParams.has(C_CALL_RECTANGLE_INIT)).toBe(false);
+      // a class of no other loader: not tried again
+      jvm.loader.define('t/NotBoot', assembleClass('t/NotBoot', [init('java/lang/Object')], [], 'java/lang/Object'), null, null);
+      expect(word(methodRecordAt(m.id) + METHOD_C_CALL)).toBe(0);
+      // the next class of the class loader's own: written, and the number given
+      jvm.loader.defineLibraryClass('t/Next', assembleClass('t/Next', [init('java/lang/Object')], [], 'java/lang/Object'));
+      expect(word(methodRecordAt(m.id) + METHOD_C_CALL)).toBe(C_CALL_RECTANGLE_INIT);
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(wantWords(rect));
+      expect(t.waitingCCalls.has(m.id)).toBe(false);
+    } finally {
+      jvm.dispose();
+    }
+  });
+
+  it('never names one Jvm\'s table, or its class ids, in another\'s records: a Rectangle on the first one\'s class and method ids gets the new layout', () => {
+    // a Jvm open throughout keeps the directories, so that the first Jvm's records stay there, dead
+    const keeper = newJvm(native);
+    const first = standInJvm();
+    const object1 = first.loader.loadBoot('java/lang/Object')!;
+    const rect1 = first.loader.defineLibraryClass(RECT, rectangleBytes(['x', 'y', 'width', 'height']));
+    // Freed class ids and method ids are given out again last freed first, a class's method ids in their order. A
+    // disposed Jvm frees them in the order its classes were linked, so the second Jvm, which links Object first, takes
+    // the ids of the first Jvm's last class. A pad linked after Rectangle with Object's one class id and as many methods
+    // as Object leaves Rectangle's ids in the middle, where the second Jvm's Rectangle takes them back: its class id,
+    // and its one method id (the stand-in has one method).
+    const pad = first.loader.defineLibraryClass('t/Pad', assembleClass('t/Pad', Array.from({ length: object1.methods.size }, (_, k) => (
+      { name: `p${k}`, desc: '()V', access: PUBLIC | STATIC, maxLocals: 0, code: [RETURN] }
+    )), [], 'java/lang/Object'));
+    expect(pad.methods.size).toBe(object1.methods.size);
+    expect(rect1.methods.size).toBe(1);
+    const m1 = rect1.methods.get('<init>(IIII)V')!;
+    const table1 = word(methodRecordAt(m1.id) + METHOD_C_PARAMS);
+    const want1 = wantWords(rect1);
+    expect(words(table1, C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(want1);
+    // the first table kept (by the Jvm open throughout) across the collection below, so that the second table is
+    // written elsewhere and an old address left in a record would still read as the first layout
+    const held = keepAlive(keeper);
+    held.keep(table1 - TABLE_PAYLOAD);
+    const t1 = tablesFor(first)!;
+    first.dispose();
+    expect(t1.cParams.size).toBe(0);
+    expect(t1.waitingCCalls.size).toBe(0);
+    // the dead record names nothing
+    expect(word(methodRecordAt(m1.id) + METHOD_C_PARAMS)).toBe(0);
+    expect(word(methodRecordAt(m1.id) + METHOD_C_CALL)).toBe(0);
+    // the class ids are free again once a collection finds none of the first Jvm's objects; the table is freed with them
+    collectNow();
+    const second = standInJvm();
+    try {
+      second.loader.loadBoot('java/lang/Object');
+      // the fields in another order, behind two more: another layout
+      const rect2 = second.loader.defineLibraryClass(RECT, rectangleBytes(['pad', 'height', 'other', 'width', 'y', 'x']));
+      const m2 = rect2.methods.get('<init>(IIII)V')!;
+      // the same ids as the first Jvm's Rectangle
+      expect(rect2.classId).toBe(rect1.classId);
+      expect(m2.id).toBe(m1.id);
+      const table2 = word(methodRecordAt(m2.id) + METHOD_C_PARAMS);
+      const want2 = wantWords(rect2);
+      expect(want2[5]).toBe(want1[5]);
+      expect(want2.slice(1, 5)).not.toEqual(want1.slice(1, 5));
+      expect(word(methodRecordAt(m2.id) + METHOD_C_CALL)).toBe(C_CALL_RECTANGLE_INIT);
+      expect(words(table2, C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(want2);
+      // the one live record that names a table is the second Jvm's, with its layout; the first table, still the first
+      // layout, is named by no live record
+      expect(table2).not.toBe(table1);
+      expect(words(table1, C_PARAMS_RECTANGLE_INIT_WORDS)).toEqual(want1);
+      const live = liveTables();
+      expect(live.map((l) => l.id)).toEqual([m2.id]);
+      expect(live[0]!.words).toEqual(want2);
+      expect(live[0]!.at).toBe(table2);
+      expect(live.some((l) => l.at === table1)).toBe(false);
+      expect(tablesFor(second)!.cParams.get(C_CALL_RECTANGLE_INIT)).toBe(table2);
+    } finally {
+      held.release();
+      second.dispose();
+      keeper.dispose();
+    }
   });
 });
 

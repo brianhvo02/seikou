@@ -169,7 +169,25 @@
       "episodes": 2,
       "runtimeMin": 0.0667,
       "seasons": [],
-      "relations": [],
+      "relations": [{ "type": "SEQUEL", "id": "anilist:900502", "format": "TV", "startDate": 20220401 }],
+      "poster": null,
+      "banner": null
+    }
+  ],
+  "Tide Pool Diaries Second Tide": [
+    {
+      "source": "anilist",
+      "id": "anilist:900502",
+      "kind": "series",
+      "format": "TV",
+      "names": { "english": "Tide Pool Diaries Second Tide", "romaji": null, "native": null, "synonyms": [] },
+      "animation": true,
+      "year": 2022,
+      "startDate": 20220401,
+      "episodes": 1,
+      "runtimeMin": 0.0667,
+      "seasons": [],
+      "relations": [{ "type": "PREQUEL", "id": "anilist:900501", "format": "TV", "startDate": 20210401 }],
       "poster": null,
       "banner": null
     }
@@ -235,29 +253,6 @@
       "kind": "series",
       "format": "TV",
       "names": { "english": "Paper Kite", "romaji": null, "native": null, "synonyms": [] },
-      "animation": true,
-      "year": 2018,
-      "startDate": 20180401,
-      "episodes": 4,
-      "runtimeMin": 24,
-      "seasons": [],
-      "relations": [],
-      "poster": null,
-      "banner": null
-    }
-  ],
-  "Paper Kite US": [
-    {
-      "source": "anilist",
-      "id": "anilist:900401",
-      "kind": "series",
-      "format": "TV",
-      "names": {
-        "english": "Paper Kite",
-        "romaji": null,
-        "native": null,
-        "synonyms": []
-      },
       "animation": true,
       "year": 2018,
       "startDate": 20180401,

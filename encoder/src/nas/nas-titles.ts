@@ -271,6 +271,27 @@ interface Fetched {
   readonly encodedKnown: boolean;
 }
 
+/**
+ * A title's seasons with only the discs filed there: slots marked `also` (a disc listed in a second season or film)
+ * are left out, with the episodes only such slots hold, and a season left with no disc goes too. Every reader of the
+ * NAS's seasons here goes through it, so a disc is matched and encoded from its own filing, whole.
+ */
+export function ownFilings(seasons: readonly TitleDetail['seasons'][number][]): TitleDetail['seasons'][number][] {
+  return seasons.flatMap((s) => {
+    const own = s.discs.filter((slot) => slot.also !== true);
+    if (own.length === s.discs.length) return [s];
+    if (own.length === 0) return [];
+    return [keepingEpisodesOf(s, own)];
+  });
+}
+
+/** Season `s` with `discs` in place of its slots, without the episodes on the copies left out. */
+function keepingEpisodesOf(s: TitleDetail['seasons'][number], discs: DiscSlot[]): TitleDetail['seasons'][number] {
+  const left = new Set(discs.flatMap((slot) => slot.copies.map((c) => c.discId)));
+  const dropped = new Set(s.discs.flatMap((slot) => slot.copies.map((c) => c.discId)).filter((id) => !left.has(id)));
+  return { ...s, discs, ...(s.episodes ? { episodes: s.episodes.filter((e) => !dropped.has(e.discId)) } : {}) };
+}
+
 /** The NAS's catalogue for one app. */
 export class NasTitles {
   private saved: Raw | null = null;
@@ -446,7 +467,7 @@ export class NasTitles {
     const find = (r: Raw): DiscMatch => {
       let found: DiscMatch | null = null;
       for (const t of r.titles) {
-        for (const s of r.details[t.id]?.seasons ?? []) {
+        for (const s of ownFilings(r.details[t.id]?.seasons ?? [])) {
           if (!s.discs.some((x) => x.copies.some((c) => ids.has(c.discId)))) continue;
           const episodes = (s.episodes ?? [])
             .filter((e) => ids.has(e.discId))
@@ -501,19 +522,19 @@ export class NasTitles {
   }
 
   /**
-   * A title's seasons without the NAS's DVDs, which the encoder doesn't take: their copies, the slots left with none,
-   * the episodes the NAS lists on them, and the seasons left with no disc. So a DVD is never a disc to check.
+   * A title's seasons as the encoder reads them (`ownFilings`), without the NAS's DVDs, which the encoder doesn't take:
+   * their copies, the slots left with none, the episodes the NAS lists on them, and the seasons left with no disc. So a
+   * DVD is never a disc to check.
    */
   private withoutDvds(seasons: readonly TitleDetail['seasons'][number][]): TitleDetail['seasons'][number][] {
     const dvds = nasLibraryOf(this.app).dvdIds();
-    if (dvds.size === 0) return [...seasons];
-    return seasons.flatMap((s) => {
+    return ownFilings(seasons).flatMap((s) => {
       const discs = s.discs.flatMap((slot) => {
         const copies = slot.copies.filter((c) => !dvds.has(c.discId));
         return copies.length === 0 ? [] : [copies.length === slot.copies.length ? slot : { ...slot, copies }];
       });
       if (discs.length === 0 && s.discs.length > 0) return [];
-      return [{ ...s, discs, ...(s.episodes ? { episodes: s.episodes.filter((e) => !dvds.has(e.discId)) } : {}) }];
+      return [keepingEpisodesOf(s, discs)];
     });
   }
 

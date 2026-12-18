@@ -14,6 +14,13 @@ export interface AsmClassOptions {
   readonly interfaces?: readonly string[];
   readonly instanceFields?: readonly [string, string][];
   readonly bootstrapMethods?: readonly { readonly ref: Const; readonly args: readonly Const[] }[];
+  /**
+   * The class file's major version, 45 to 52; 52 when absent. Version 45 is written as 45.3, the first minor version
+   * whose Code attribute has the layout this assembler writes (before it, max_stack, max_locals and code_length were
+   * narrower; JVMS 4.7.3), as compilers of that version wrote it. The assembler never writes a StackMapTable, so a
+   * class below 50 is as its version requires and one of 50 or more has none.
+   */
+  readonly major?: number;
 }
 
 export interface AsmMethod {
@@ -35,7 +42,7 @@ export const ACC_PUBLIC_STATIC = 0x0009;
 export const ACC_SYNCHRONIZED = 0x0020;
 const ACC_NATIVE = 0x0100;
 
-/** Emits a minimal class file (version 52, public, ACC_SUPER) with static fields and the given methods. */
+/** Emits a minimal class file (version 52 unless `opts.major` says otherwise, public, ACC_SUPER) with static fields and the given methods. */
 export function assembleClass(
   name: string,
   methods: readonly AsmMethod[],
@@ -43,6 +50,8 @@ export function assembleClass(
   superName = 'java/lang/Object',
   opts: AsmClassOptions = {},
 ): Uint8Array {
+  const major = opts.major ?? 52;
+  if (!Number.isInteger(major) || major < 45 || major > 52) throw new Error(`major version ${major} is not 45 to 52`);
   const out: number[] = [];
   const u1 = (v: number): void => void out.push(v & 0xff);
   const u2 = (v: number): void => { u1(v >> 8); u1(v); };
@@ -117,7 +126,7 @@ export function assembleClass(
   const interfaces = (opts.interfaces ?? []).map((i) => cp(['class', i]));
   const bsms = (opts.bootstrapMethods ?? []).map((b) => [cp(b.ref), ...b.args.map((a) => cp(a))]);
   const bsmName = bsms.length > 0 ? cp(['utf8', 'BootstrapMethods']) : 0;
-  u4(0xcafebabe); u2(0); u2(52);
+  u4(0xcafebabe); u2(major === 45 ? 3 : 0); u2(major);
   u2(next);
   for (const e of pool) for (const b of e) u1(b);
   u2(opts.access ?? 0x21); u2(thisIndex); u2(superIndex);

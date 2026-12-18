@@ -37,7 +37,7 @@ import type { ThemeController } from './theme';
 import { ThemeSwitch } from './ThemeSwitch';
 import { DiscPreferencesDialog, type DiscPreferencesSource } from './DiscPreferencesDialog';
 
-const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '' };
+const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '', filters: {} };
 
 /** A pick that takes longer than this to hand over its files is being copied (iOS copies every picked file first). */
 const COPY_NOTICE_DELAY_MS = 1500;

@@ -102,7 +102,7 @@ describe('readFolderEvidence', () => {
   it('copes with a disc that has no playlists, streams or metadata', async () => {
     put(join(tmp, 'Bare/BDMV/index.bdmv'), 'x');
     const ev = await readFolderEvidence({ ...entry, path: 'media0/Bare' }, join(tmp, 'Bare'));
-    expect(ev).toEqual({ discId: 'disc-3', path: 'media0/Bare', fingerprint: null, discTitles: [], segments: ['Bare'], catalogueNumbers: [], playlists: [], dynamicRange: null, languages: null, threeD: false });
+    expect(ev).toEqual({ discId: 'disc-3', path: 'media0/Bare', fingerprint: null, discTitles: [], segments: ['Bare'], catalogueNumbers: [], playlists: [], dynamicRange: null, languages: null, languagesFrom: 'main-title', threeD: false });
   });
 });
 
@@ -211,6 +211,26 @@ describe('stream languages', () => {
     put(join(bdmv, 'PLAYLIST/00002.mpls'), buildMpls({ playItems: [item('00002', 45_000 * 600, ['jpn', 'eng', 'jpn'], ['eng', 'fra'])] }));
     const ev = await readFolderEvidence({ id: 'd', name: 'L', path: 'media0/L', kind: 'folder', sizeBytes: 0 }, join(tmp, 'L'));
     expect(ev.languages).toEqual({ audio: ['jpn', 'eng'], subtitles: ['eng', 'fra'] });
+  });
+
+  it("takes the main title's streams, not those of a longer reel that repeats its clips", async () => {
+    const bdmv = join(tmp, 'M/BDMV');
+    const item = (clipId: string, outTime: number, audio: string[], pg: string[]) => ({
+      clipId, inTime: 0, outTime,
+      video: [{ pid: 0x1011, codingType: CodingType.AVC }],
+      audio: audio.map((lang) => ({ pid: 0x1100, codingType: CodingType.AC3, lang })),
+      pg: pg.map((lang) => ({ pid: 0x1200, codingType: CodingType.PG, lang })),
+    });
+    // a reel of one short clip played over and over runs longer than the film
+    put(join(bdmv, 'PLAYLIST/00020.mpls'), buildMpls({ playItems: Array.from({ length: 12 }, () => item('00020', 45_000 * 900, ['eng'], [])) }));
+    put(join(bdmv, 'PLAYLIST/00800.mpls'), buildMpls({ playItems: [item('00800', 45_000 * 5400, ['eng', 'jpn'], ['jpn', 'eng'])] }));
+    for (const clip of ['00020', '00800']) {
+      put(join(bdmv, `CLIPINF/${clip}.clpi`), new Uint8Array(4));
+      put(join(bdmv, `STREAM/${clip}.m2ts`), new Uint8Array(4));
+    }
+    const ev = await readFolderEvidence({ id: 'd', name: 'M', path: 'media0/M', kind: 'folder', sizeBytes: 0 }, join(tmp, 'M'));
+    expect(ev.languages).toEqual({ audio: ['eng', 'jpn'], subtitles: ['jpn', 'eng'] });
+    expect(ev.languagesFrom).toBe('main-title');
   });
 });
 

@@ -45,7 +45,8 @@ describe('method handles and invokedynamic', () => {
       vfs: new Vfs({ disc: null, jdkLib: ZipArchive.open(RT), nowMs: () => Date.now() }),
     });
     await jvm.boot();
-    const define = (name: string, bytes: Uint8Array): void => void jvm.loader.define(name, bytes, null, null);
+    // the test's classes stand in for the class library's, which may name one another
+    const define = (name: string, bytes: Uint8Array): void => void jvm.loader.defineLibraryClass(name, bytes);
     define(
       'Indy',
       assembleClass(

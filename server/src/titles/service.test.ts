@@ -16,10 +16,17 @@ import type { EncodeTitle } from '@seikou/nas/encode-title';
 import type { AnilistPlace, AnilistSeasons, TitleDetail } from '@seikou/nas/nas-api';
 import type { TmdbSeason, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import { buildEncodeCatalogue } from '@seikou/titles/encode-catalogue';
-import { anilistSeries } from '@seikou/titles/catalogue';
+import { anilistSeries, buildCatalogue } from '@seikou/titles/catalogue';
 import { encodeCatalogueOf } from '../routes/encodes';
 import type { EncodeIndex } from '../encodes/index-store';
 import { displayTitles } from '@seikou/titles/series-split';
+
+// every catalogue build the service makes, counted
+vi.mock('@seikou/titles/catalogue', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@seikou/titles/catalogue')>();
+  return { ...actual, buildCatalogue: vi.fn(actual.buildCatalogue) };
+});
+const buildCatalogueSpy = vi.mocked(buildCatalogue);
 
 // Every title and path here is made up (ruling R4).
 
@@ -2019,6 +2026,87 @@ describe('TitleService editions', () => {
     s.rebuild();
     expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).not.toBe(picked);
     expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).toEqual(picked);
+    s.close();
+  });
+
+  describe('titleDetail with filters', () => {
+    // the first set is Japanese (preferred for an AniList title), the second American
+    const regional = async (): Promise<TitleService> => {
+      const owner = new OwnerStore(dir);
+      const place = (discs: readonly DiscEvidence[], key: string, region: string): void =>
+        discs.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key, region } }));
+      place(SET_A, 'kite-a', 'JP');
+      place(SET_B, 'kite-b', 'US');
+      const s = service({ evidence: () => [...SET_A, ...SET_B], anilist: fake({}, [KITE]), owner });
+      await s.runNow();
+      return s;
+    };
+    const marks = (d: TitleDetail): [string, boolean, boolean | undefined][] => d.seasons[0]!.editions.map((e) => [e.key, e.shown, e.matches]);
+
+    it('shows and marks the matching edition, and leaves the unfiltered detail as it was', async () => {
+      const s = await regional();
+      const shared = s.titleDetail('anilist:990', {})!;
+      expect(marks(shared)).toEqual([['kite-a', true, undefined], ['kite-b', false, undefined]]);
+      const filtered = s.titleDetail('anilist:990', {}, { country: 'US' })!;
+      expect(marks(filtered)).toEqual([['kite-a', false, false], ['kite-b', true, true]]);
+      expect(filtered.seasons[0]!.discs).toHaveLength(3);
+      expect(s.titleDetail('anilist:990', {}, { country: 'US' })).toEqual(filtered);
+      // the next unfiltered call, and one with no filter set, answer exactly as before
+      expect(s.titleDetail('anilist:990', {})).toEqual(shared);
+      expect(s.titleDetail('anilist:990', {}, {})).toEqual(shared);
+      expect(s.catalogue().detail('anilist:990')).toEqual(shared);
+      // a person's pick that does not match gives way; the same filters with another pick are built apart
+      expect(marks(s.titleDetail('anilist:990', { 'anilist:990': 'kite-a' }, { country: 'US' })!)).toEqual([['kite-a', false, false], ['kite-b', true, true]]);
+      expect(marks(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' }, { country: 'JP' })!)).toEqual([['kite-a', true, true], ['kite-b', false, false]]);
+      expect(marks(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })!)).toEqual([['kite-a', false, undefined], ['kite-b', true, undefined]]);
+      s.close();
+    });
+
+    it('builds no catalogue and keeps no detail of its own', async () => {
+      const s = await regional();
+      const before = buildCatalogueSpy.mock.calls.length;
+      const picked = s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })!;
+      const builds = buildCatalogueSpy.mock.calls.length;
+      // the pick is built, so the count sees builds
+      expect(builds).toBe(before + 1);
+      const countries = Array.from({ length: 26 }, (_, i) => `X${String.fromCharCode(65 + i)}`);
+      for (const country of [...countries, 'US', 'JP']) s.titleDetail('anilist:990', {}, { country });
+      expect(marks(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' }, { country: 'JP' })!)).toEqual([['kite-a', true, true], ['kite-b', false, false]]);
+      expect(buildCatalogueSpy.mock.calls.length).toBe(builds);
+      // the picked detail is still the cached one: filtered requests never push it out
+      expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).toBe(picked);
+      s.close();
+    });
+  });
+});
+
+describe('TitleService places on a disc', () => {
+  // Lantern Road (a film with no disc of its own) and Tide Pool Diaries (a series with no disc in the library, followed
+  // by its second season) are listed beside Ember Blade's disc in one record of film and season listings
+  const LANTERN = entry('anilist:960', { english: 'Lantern Road' }, { format: 'MOVIE', kind: 'movie', year: 2021 });
+  const TIDE2 = entry('anilist:971', { english: 'Tide Pool Diaries Season 2' }, { episodes: 12, runtimeMin: 24 });
+  const TIDE = entry('anilist:970', { english: 'Tide Pool Diaries' }, {
+    episodes: 12,
+    runtimeMin: 24,
+    relations: [{ type: 'SEQUEL', id: 'anilist:971', format: 'TV', startDate: 20220101 }],
+  });
+
+  it('loads and keeps the titles of a record with a film and a season listing, walking the season\'s chain', async () => {
+    const owner = new OwnerStore(dir);
+    owner.setDiscListings(A.discId, [
+      { titleId: 'anilist:960', season: null, playlistId: null, episodes: null },
+      { titleId: 'anilist:970', season: 1, playlistId: null, episodes: { from: 1, to: 1 } },
+    ], null);
+    const anilist = fake({ 火斬りの剣: [EMBER] }, [LANTERN, TIDE, TIDE2]);
+    const s = service({ evidence: () => [A], anilist, owner });
+    await s.runNow();
+    expect(anilist.calls).toEqual(expect.arrayContaining(['entry:anilist:960', 'entry:anilist:970', 'entry:anilist:971']));
+    const ids = (): string[] => s.catalogue().titles.map((t) => t.id);
+    expect(ids()).toEqual(expect.arrayContaining(['anilist:100', 'anilist:960', 'anilist:970']));
+    // the next matching run keeps them
+    clock += 8 * DAY;
+    await s.runNow();
+    expect(ids()).toEqual(expect.arrayContaining(['anilist:100', 'anilist:960', 'anilist:970']));
     s.close();
   });
 });

@@ -1,6 +1,7 @@
 import { withFormats } from '@seikou/nas/disc-formats';
+import { writeOfferFilters, type OfferFilters } from '@seikou/nas/offers';
 import { isBuildInfo, type BuildInfo } from '@seikou/nas/build-info';
-import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscFilm, DiscFilms, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubBatch, FansubBatchRequest, FansubPick, FansubPickRequest, FansubPickStatus, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscListing, DiscListings, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubBatch, FansubBatchRequest, FansubPick, FansubPickRequest, FansubPickStatus, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { continueItemFromWire, encodeShowFromWire, rereadingsFromWire, titleDetailFromWire } from './wire-compat';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
@@ -371,11 +372,11 @@ export class NasClient {
       const res = await this.ok(choicePath(discId), jsonBody('PUT', applyToGroup ? { choice, applyToGroup } : { choice }));
       return applyToGroup ? ((await res.json()) as { skipped: SkippedDisc[] }).skipped : [];
     },
-    /** The films the owner said a disc holds, and its playlists to choose from. */
-    discFilms: async (discId: string): Promise<DiscFilms> => (await this.json(`admin/discs/${encodeURIComponent(discId)}/films`)) as DiscFilms,
-    /** Says which films a disc holds, each on a playlist; none clears it. Resolves to what the NAS then holds. */
-    setDiscFilms: async (discId: string, films: readonly DiscFilm[]): Promise<DiscFilms> =>
-      (await (await this.ok(`admin/discs/${encodeURIComponent(discId)}/films`, jsonBody('PUT', { films }))).json()) as DiscFilms,
+    /** Where a disc is filed and the other places the owner listed it in, and its playlists to choose from. */
+    discListings: async (discId: string): Promise<DiscListings> => (await this.json(`admin/discs/${encodeURIComponent(discId)}/listings`)) as DiscListings,
+    /** Says which places a disc is listed in besides its own filing; none clears them. Resolves to what the NAS then holds. */
+    setDiscListings: async (discId: string, listings: readonly DiscListing[]): Promise<DiscListings> =>
+      (await (await this.ok(`admin/discs/${encodeURIComponent(discId)}/listings`, jsonBody('PUT', { listings }))).json()) as DiscListings,
     /** Clears a disc's choice; a copy following its source is refused with 409 `copy-follows-source`. */
     clearChoice: async (discId: string): Promise<void> => {
       await this.ok(choicePath(discId), { method: 'DELETE' });
@@ -676,9 +677,15 @@ export class NasClient {
     return ((await this.json('titles')) as { titles: TitleSummary[] }).titles;
   }
 
-  /** A title's seasons, movies and extras. */
-  async title(id: string): Promise<TitleDetail> {
-    return titleDetailFromWire((await this.json(`titles/${encodeURIComponent(id)}`)) as TitleDetail);
+  /**
+   * A title's seasons, movies and extras. With filters set, each season of several editions shows a matching one and
+   * every edition says whether it matches (`EditionSummary.matches`); nothing is saved.
+   */
+  async title(id: string, filters: OfferFilters = {}): Promise<TitleDetail> {
+    const query = new URLSearchParams();
+    writeOfferFilters(query, filters);
+    const search = query.toString();
+    return titleDetailFromWire((await this.json(`titles/${encodeURIComponent(id)}${search ? `?${search}` : ''}`)) as TitleDetail);
   }
 
   /**

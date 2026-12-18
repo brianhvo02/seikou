@@ -13,13 +13,14 @@
 
 import type { JArray } from '../values';
 import { I32, U32 } from '../store';
-import { HEAP_RESULT, KERNEL_OK, PIXELS_BYTES, RESULT_COUNT, RESULT_SUM } from './layout';
-import type { NativeModule } from './module';
+import * as layout from './layout';
+import { C_BYTECODE, C_DONE, C_LEAVE, HEAP_RESULT, KERNEL_OK, PIXELS_BYTES, RESULT_COUNT, RESULT_SUM } from './layout';
+import { moduleOfBuffer, type NativeModule } from './module';
 
 /** The kernels, by the name their counts are kept under. */
-export type KernelName = 'crc32' | 'adler32' | 'inflateOpen' | 'inflate' | 'jar' | 'blend' | 'fill' | 'pixels' | 'pngRow' | 'planeCopy';
+export type KernelName = 'crc32' | 'adler32' | 'fnv64' | 'inflateOpen' | 'inflate' | 'jar' | 'blend' | 'fill' | 'pixels' | 'pngRow' | 'planeCopy';
 
-const NAMES: readonly KernelName[] = ['crc32', 'adler32', 'inflateOpen', 'inflate', 'jar', 'blend', 'fill', 'pixels', 'pngRow', 'planeCopy'];
+const NAMES: readonly KernelName[] = ['crc32', 'adler32', 'fnv64', 'inflateOpen', 'inflate', 'jar', 'blend', 'fill', 'pixels', 'pngRow', 'planeCopy'];
 
 const zeroCounts = (): Record<KernelName, number> => Object.fromEntries(NAMES.map((n) => [n, 0])) as Record<KernelName, number>;
 
@@ -41,6 +42,39 @@ export function resetKernelCounts(): void {
 export function countKernel(name: KernelName, wasHandled: boolean): void {
   if (wasHandled) handled[name]++;
   else refused[name]++;
+}
+
+/** The loop's C call numbers by name: each C_CALL_ entry of the layout (not C_CALL_COUNT), its prefix taken off, lower-cased. */
+const C_CALLS: readonly (readonly [string, number])[] = (Object.entries(layout) as [string, unknown][])
+  .filter((e): e is [string, number] => e[0].startsWith('C_CALL_') && e[0] !== 'C_CALL_COUNT' && typeof e[1] === 'number')
+  .map(([name, which]) => [name.slice('C_CALL_'.length).toLowerCase(), which] as const)
+  .sort((a, b) => a[1] - b[1]);
+
+/** How many times one C call has answered each of its three answers. */
+export interface CCallCount {
+  /** Finished in C (C_DONE). */
+  readonly done: number;
+  /** Left to TypeScript (C_LEAVE). */
+  readonly left: number;
+  /** Answered that its bytecode is to run (C_BYTECODE). */
+  readonly bytecode: number;
+}
+
+/**
+ * The C loop's counts of the calls it finishes itself, by call: for each C_CALL_ number of the layout, keyed by its name
+ * without the prefix, lower-cased (`'arraycopy'`, `'string_char_at'`), how many times it has answered done, left and
+ * bytecode since the C module the heap's block is on was instantiated (NativeModule.cCallCount). Every count is 0 when
+ * the block is on no C module.
+ */
+export function cCallCounts(): ReadonlyMap<string, CCallCount> {
+  const m = moduleOfBuffer(U32.buffer);
+  const out = new Map<string, CCallCount>();
+  for (const [name, which] of C_CALLS) {
+    out.set(name, m === undefined
+      ? { done: 0, left: 0, bytecode: 0 }
+      : { done: m.cCallCount(which, C_DONE), left: m.cCallCount(which, C_LEAVE), bytecode: m.cCallCount(which, C_BYTECODE) });
+  }
+  return out;
 }
 
 /**
@@ -68,6 +102,21 @@ export function kernelCrc32(m: NativeModule, crc: number, arr: JArray, off: numb
   }
   handled.crc32++;
   return U32[(HEAP_RESULT + RESULT_SUM) >>> 2]!;
+}
+
+/**
+ * The FNV-1a 64 hash of `arr[off, off + len)` (a byte[]) in C, as loader.ts fnv64Hex writes it (sixteen hex digits,
+ * high first); null when C refuses the array or the range, having written nothing.
+ */
+export function kernelFnv64(m: NativeModule, arr: JArray, off: number, len: number): string | null {
+  checkOn(m);
+  if (m.fnv64(arr, off, len) !== KERNEL_OK) {
+    refused.fnv64++;
+    return null;
+  }
+  handled.fnv64++;
+  const hex = (n: number): string => (n >>> 0).toString(16).padStart(8, '0');
+  return hex(U32[(HEAP_RESULT + RESULT_COUNT) >>> 2]!) + hex(U32[(HEAP_RESULT + RESULT_SUM) >>> 2]!);
 }
 
 /** Adler-32 continuing from `adler` over `arr[off, off + len)` in C (zlib's adler32), as kernelCrc32: the sum or null. */

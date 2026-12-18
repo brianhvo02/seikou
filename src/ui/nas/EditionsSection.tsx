@@ -91,6 +91,8 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
   );
 
   if (!anyEditions || unsupported || (list === null && !failed)) return null;
+  /** Whether the title, asked for with the library's filters, says an edition matches them; the owner's list carries no marks. */
+  const matches = (seasonId: string, key: string): boolean => detail.seasons.find((x) => x.id === seasonId)?.editions.find((e) => e.key === key)?.matches === true;
   const seasons = (list?.seasons ?? []).filter(hasEditions);
   return (
     <section className="editions-section" data-testid="nas-editions" aria-labelledby="editions-head">
@@ -115,12 +117,17 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
               {detail.title.kind === 'series' && season && <h4 className="editions-season-name">{seasonLabel(season)}</h4>}
               <ul className="library-rows">
                 {s.editions.map((e) => (
-                  <li key={e.key} className="edition-row" data-testid="edition-row" data-key={e.key}>
+                  <li key={e.key} className="edition-row" data-testid="edition-row" data-key={e.key} data-match={matches(s.seasonId, e.key) ? 'true' : undefined}>
                     <span className="edition-row-text">
                       <strong lang={nameLang(e.label)}>{e.label}</strong>
                       {e.preferred && (
                         <span className="tag" data-testid="edition-preferred">
                           Preferred
+                        </span>
+                      )}
+                      {matches(s.seasonId, e.key) && (
+                        <span className="tag edition-match" data-testid="edition-match">
+                          Matches
                         </span>
                       )}
                       {editionLanguages(e.languages, original) !== '' && (

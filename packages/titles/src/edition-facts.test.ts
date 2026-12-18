@@ -66,6 +66,55 @@ describe('regionOf', () => {
   });
 });
 
+describe('regionOf with a country tag in a folder name', () => {
+  const eng = { discTitles: [{ lang: 'eng', name: 'x' }] };
+  it('reads a bracketed or dotted tag before the title languages', () => {
+    expect(regionOf([ev('m/[BDMV] Lantern Road [JP]', eng)])).toBe('JP');
+    expect(regionOf([ev('m/Lantern Road (JPN)/DISC1', eng)])).toBe('JP');
+    expect(regionOf([ev('m/Lantern.Road.1998.JPN.1080p.Blu-ray', eng)])).toBe('JP');
+    expect(regionOf([ev('m/Lantern.Road.1998.USA.Blu-ray', { discTitles: [{ lang: 'jpn', name: 'x' }] })])).toBe('US');
+    expect(regionOf([ev('m/Lantern Road [UK]')])).toBe('GB');
+    expect(regionOf([ev('m/Lantern_Road_GER_BD')])).toBe('DE');
+  });
+  it('reads no tag from a word of the title, a tag among others in a group, or lower case', () => {
+    expect(regionOf([ev('m/JUST THE TWO OF US', eng)])).toBe('US');
+    expect(regionOf([ev('m/Postcards from JP', { discTitles: [{ lang: 'fra', name: 'x' }] })])).toBeNull();
+    expect(regionOf([ev('m/Lantern Road [jp]', { discTitles: [{ lang: 'fra', name: 'x' }] })])).toBeNull();
+  });
+  it('gives way when the folders name two countries, and to a Japanese catalogue number', () => {
+    expect(regionOf([ev('m/Lantern Road [JP+US]', eng)])).toBe('US');
+    expect(regionOf([ev('m/Lantern Road [JP]/a', eng), ev('m/Lantern Road [US]/b', eng)])).toBe('US');
+    expect(regionOf([ev('m/Lantern Road [US]', { catalogueNumbers: ['TCBD-0567'] })])).toBe('JP');
+  });
+});
+
+describe('regionOf with the main title\'s languages', () => {
+  const eng = { discTitles: [{ lang: 'eng', name: 'x' }] };
+  const langs = (audio: string[], subtitles: string[]) => ({ languages: { audio, subtitles } });
+  it('is Japan for Japanese subtitles on discs of Japanese and English alone', () => {
+    expect(regionOf([ev('m/a', { ...eng, ...langs(['eng', 'jpn'], ['jpn', 'eng']) })])).toBe('JP');
+    expect(regionOf([ev('m/a', langs(['jpn'], ['jpn']))])).toBe('JP');
+    expect(regionOf([ev('m/a', { ...eng, ...langs(['eng'], []) }), ev('m/b', { ...eng, ...langs(['eng'], ['jpn']) })])).toBe('JP');
+  });
+  it('is US for English with French or Spanish and nothing else', () => {
+    expect(regionOf([ev('m/a', langs(['eng', 'eng', 'fra', 'spa'], ['eng', 'fra', 'spa']))])).toBe('US');
+    expect(regionOf([ev('m/a', langs(['eng'], ['eng', 'spa']))])).toBe('US');
+  });
+  it('reads no country from Japanese audio alone, English alone or a wider set', () => {
+    expect(regionOf([ev('m/a', langs(['jpn', 'eng'], ['eng']))])).toBeNull();
+    expect(regionOf([ev('m/a', langs(['eng'], ['eng']))])).toBeNull();
+    expect(regionOf([ev('m/a', langs(['eng', 'fra', 'deu', 'ita', 'spa'], ['eng', 'fra', 'deu']))])).toBeNull();
+    // a disc made for many countries carries Japanese among the rest
+    expect(regionOf([ev('m/a', langs(['eng', 'fra', 'spa', 'jpn'], ['eng', 'fra', 'spa', 'jpn']))])).toBeNull();
+    expect(regionOf([ev('m/a', langs(['eng', 'deu', 'fra', 'jpn'], ['eng', 'deu', 'fra', 'jpn']))])).toBeNull();
+    expect(regionOf([ev('m/a', { ...eng, ...langs(['jpn', 'eng'], ['eng']) })])).toBe('US');
+  });
+  it('gives way to a folder tag and a Japanese catalogue number', () => {
+    expect(regionOf([ev('m/Lantern Road [UK]', langs(['eng'], ['jpn']))])).toBe('GB');
+    expect(regionOf([ev('m/a', { catalogueNumbers: ['TCBD-0567'], ...langs(['eng', 'fra'], ['eng', 'fra']) })])).toBe('JP');
+  });
+});
+
 describe('publisherOf', () => {
   it('names the publisher of the first known prefix', () => {
     expect(publisherOf(['ZZZZ-1', 'KAXA-1', 'PCXE-1234'])).toBe('Pony Canyon');
@@ -86,5 +135,10 @@ describe('languagesOf', () => {
     const a = ev('m/a', { languages: { audio: ['jpn', 'eng'], subtitles: ['eng'] } });
     const b = ev('m/b', { languages: { audio: ['eng', 'fra'], subtitles: ['jpn', 'eng'] } });
     expect(languagesOf([a, ev('m/c'), b])).toEqual({ audio: ['jpn', 'eng', 'fra'], subtitles: ['eng', 'jpn'] });
+  });
+  it('counts the two ISO 639-2 forms of a language as one, in the terminology form', () => {
+    const a = ev('m/a', { languages: { audio: ['jpn', 'fre'], subtitles: ['GER'] } });
+    const b = ev('m/b', { languages: { audio: ['fra'], subtitles: ['deu', 'tib'] } });
+    expect(languagesOf([a, b])).toEqual({ audio: ['jpn', 'fra'], subtitles: ['deu', 'bod'] });
   });
 });

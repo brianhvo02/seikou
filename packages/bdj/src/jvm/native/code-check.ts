@@ -105,8 +105,20 @@ export type CodeVerdict =
   | { readonly ok: true; readonly retTargets: Uint32Array | null; readonly wrongReturns: readonly number[] }
   | { readonly ok: false; readonly reason: string };
 
-/** Raised inside the check with the reason. */
-class Reject extends Error {}
+/**
+ * Raised inside the check with the reason; `format` when the class file breaks a rule of the Code attribute's format
+ * that HotSpot reports as ClassFormatError (measured: tests/bdj/verify/hotspot.json), and `budget` when the check
+ * stopped at its work budget.
+ */
+class Reject extends Error {
+  constructor(
+    message: string,
+    readonly format = false,
+    readonly budget = false,
+  ) {
+    super(message);
+  }
+}
 
 /**
  * Each opcode's length in bytes: 0 for an undefined one (0xcb too: the hooked goto is defined only where a hook is), -1
@@ -303,9 +315,40 @@ export const RETURN_NAMES: readonly string[] = ['ireturn', 'lreturn', 'freturn',
 export function checkCode(input: CodeInput): CodeVerdict {
   try {
     const wrongReturns: number[] = [];
-    return { ok: true, retTargets: check(input, wrongReturns), wrongReturns };
+    return { ok: true, retTargets: check(input, wrongReturns, true, false, Infinity).retTargets, wrongReturns };
   } catch (e) {
     if (e instanceof Reject) return { ok: false, reason: e.message };
+    throw e;
+  }
+}
+
+/**
+ * The first two passes of the check alone, instructions and targets, for a caller that computes the operand stack's
+ * depths itself (the bytecode verifier, which types every slot as it goes). Accepted: `starts` has a 1 at every pc an
+ * instruction starts at (a copy the caller may keep and write), and `retTargets` is the ret targets bitmap (null when
+ * the method has no jsr). A return instruction of another kind than the descriptor's passes here, as it does in
+ * checkCode. Either answer keeps the method it judged as `of`, so that whoever is handed the answer can tell it is
+ * for the method in hand and not another's. Never throws.
+ *
+ * Beyond checkCode's rules it refuses an exception handler whose entry is pc 0 (HotSpot 8 answers ClassFormatError
+ * for one, reached or not; measured). Its work is counted in the verifier's unit (`work`: a byte of code, an exception
+ * table entry, and every character of each distinct descriptor the code names), so that what it costs
+ * is bounded by `budget`: past it the method is refused with `budget` set. A refusal whose rule HotSpot reports as
+ * ClassFormatError has `format` set: the code's length, arguments past max_locals, an empty handler range, a handler's
+ * entry not on an instruction or at pc 0.
+ */
+export function checkStructure(
+  input: CodeInput,
+  budget = Infinity,
+): (
+  | { readonly ok: true; readonly starts: Uint8Array; readonly retTargets: Uint32Array | null; readonly work: number }
+  | { readonly ok: false; readonly reason: string; readonly format: boolean; readonly budget: boolean }
+) & { readonly of: CodeInput } {
+  try {
+    const { retTargets, work } = check(input, [], false, true, budget);
+    return { ok: true, starts: scratch.start.slice(0, input.code.length), retTargets, work, of: input };
+  } catch (e) {
+    if (e instanceof Reject) return { ok: false, reason: e.message, format: e.format, budget: e.budget, of: input };
     throw e;
   }
 }
@@ -427,14 +470,27 @@ function grow(n: number): void {
   scratch.depth = new Int32Array(size);
 }
 
-function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
+/**
+ * The check's passes over `input`: the first two always, the third (depths) when `depths` is set; `verifier` adds the
+ * rules only the bytecode verifier's structural pass keeps (checkStructure). The work done, counted as checkStructure
+ * says, is refused past `budget`.
+ */
+function check(input: CodeInput, wrongReturns: number[], depths: boolean, verifier: boolean, budget: number): { retTargets: Uint32Array | null; work: number } {
   const { code, maxStack, maxLocals, handlers, cp } = input;
   const n = code.length;
-  const fail = (why: string): never => {
-    throw new Reject(why);
+  const fail = (why: string, format = false): never => {
+    throw new Reject(why, format);
   };
-  if (n === 0 || n > 65535) fail(`code length ${n}: a method's code is 1 to 65535 bytes`);
-  if (input.argSlots > maxLocals) fail(`arguments take ${input.argSlots} slots, past max_locals ${maxLocals}`);
+  let spent = n + handlers.length + input.desc.length;
+  /** The descriptors' constants counted so far. */
+  const named = new Set<number>();
+  const spend = (w: number): void => {
+    spent += w;
+    if (spent > budget) throw new Reject('the method needs more work than the verifier does for one', false, true);
+  };
+  if (n === 0 || n > 65535) fail(`code length ${n}: a method's code is 1 to 65535 bytes`, true);
+  if (input.argSlots > maxLocals) fail(`arguments take ${input.argSlots} slots, past max_locals ${maxLocals}`, true);
+  spend(0);
   if (maxLocals + maxStack > THREAD_MAX_SLOTS) fail(`a frame of ${maxLocals + maxStack} slots passes a thread's ${THREAD_MAX_SLOTS}`);
   const returns = returnOpcode(input.desc);
   if (returns === null) fail(`the method's descriptor ${input.desc} is not one`);
@@ -471,7 +527,15 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
   const natDesc = (pc: number, natIndex: number): string => {
     const nat = natIndex > 0 && natIndex < cp.length ? cp[natIndex] : null;
     if (nat == null || nat.tag !== 'nat') fail(`pc ${pc}: constant ${natIndex} is not a name and type`);
-    return utf8(pc, (nat as { desc: number }).desc);
+    const descIndex = (nat as { desc: number }).desc;
+    const d = utf8(pc, descIndex);
+    // a descriptor is read once for each constant (later namings find the same string, whose hash is kept, in the
+    // cache), so its characters are counted the first time the method names it
+    if (!named.has(descIndex)) {
+      named.add(descIndex);
+      spend(d.length);
+    }
+    return d;
   };
   let pc = 0;
   let last = 0;
@@ -604,9 +668,17 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
     const where = (what: string, v: number): string => `handler ${i}: ${what} ${v} ${v < 0 || v > n || (what !== 'end' && v === n) ? 'outside the code' : 'not on an instruction boundary'}`;
     if (!onStart(h.startPc)) fail(where('start', h.startPc));
     if (h.endPc !== n && !onStart(h.endPc)) fail(where('end', h.endPc));
-    if (!onStart(h.handlerPc)) fail(where('entry', h.handlerPc));
-    if (h.endPc <= h.startPc) fail(`handler ${i}: empty range ${h.startPc} to ${h.endPc}`);
+    if (!onStart(h.handlerPc)) fail(where('entry', h.handlerPc), true);
+    if (h.endPc <= h.startPc) fail(`handler ${i}: empty range ${h.startPc} to ${h.endPc}`, true);
+    if (verifier && h.handlerPc === 0) fail(`handler ${i}: entry at pc 0`, true);
   });
+
+  let retTargets: Uint32Array | null = null;
+  if (afterJsr.length > 0) {
+    retTargets = new Uint32Array((n + 31) >>> 5);
+    for (const to of afterJsr) retTargets[to >>> 5]! |= 1 << (to & 31);
+  }
+  if (!depths) return { retTargets, work: spent };
 
   // pass 3: depths over reachable code
   const enterable = handlers.length === 0 ? null : new Handlers(handlers);
@@ -646,8 +718,5 @@ function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
     }
   }
 
-  if (afterJsr.length === 0) return null;
-  const bits = new Uint32Array((n + 31) >>> 5);
-  for (const to of afterJsr) bits[to >>> 5]! |= 1 << (to & 31);
-  return bits;
+  return { retTargets, work: spent };
 }

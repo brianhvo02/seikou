@@ -254,6 +254,34 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .titles-actions { display: flex; align-items: center; gap: 8px; }
 .title-icon-button { flex: none; min-width: 38px; }
 .title-search { box-sizing: border-box; width: 100%; padding: 10px 18px; border-radius: 999px; }
+/* the library's filters: a quiet row of pills under the search, each its name and value under a transparent native
+   select that covers it (a click anywhere opens the list, and the arrow keys measure the whole pill) */
+.title-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.title-filter { position: relative; box-sizing: border-box; display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; min-width: 0; padding: 9px 34px 9px 16px; border: 1px solid var(--control-rim); border-radius: 999px; background: var(--night-deep); font-size: 0.92rem; line-height: 1.25; }
+.title-filter.set { border-color: var(--rim-strong); }
+.title-filter:hover { border-color: var(--rim-strong); }
+.title-filter-name { flex: none; color: var(--mist); }
+.title-filter-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ice); }
+.title-filter.set .title-filter-value { font-weight: 600; }
+/* the chevron that says the pill opens a list */
+.title-filter::after { content: ''; position: absolute; right: 16px; top: 50%; width: 6px; height: 6px; margin-top: -5px; border-right: 1.5px solid var(--mist); border-bottom: 1.5px solid var(--mist); transform: rotate(45deg); pointer-events: none; }
+.title-filter select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: none; border-radius: 999px; opacity: 0; font-size: 1rem; cursor: pointer; appearance: none; }
+.title-filter select:focus-visible { outline: none; }
+.title-filter:has(select:focus-visible) { outline: 2px solid var(--laser); outline-offset: 2px; }
+.title-filter:has(select:focus) { border-color: var(--laser); }
+.title-filter select option { color: var(--ice); background: var(--night-deep); }
+.title-filters .title-filters-clear { flex: none; align-self: center; padding: 9px 6px; border: 1px solid transparent; font-size: 0.92rem; line-height: 1.25; }
+/* the marker in the pinned header while the filter row is scrolled off: one pill, its count (which brings the row back)
+   and a clear button, ringed in the accent so a filtered list never reads as the whole library */
+/* as tall as the header's buttons beside it (stretched to their row), never taller: no touch minimum on the height */
+.filter-marker { box-sizing: border-box; display: inline-flex; align-self: stretch; align-items: stretch; flex: none; border: 1px solid var(--laser); border-radius: 999px; background: var(--night-deep); }
+.filter-marker button { display: inline-flex; align-items: center; min-height: 0; background: none; border: none; font-size: 0.88rem; line-height: 1.2; white-space: nowrap; }
+.filter-marker-show { gap: 7px; padding: 6px 6px 6px 12px; border-radius: 999px 0 0 999px; color: var(--ice); font-weight: 600; font-variant-numeric: tabular-nums; }
+.filter-marker-show::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--laser); }
+.filter-marker-clear { justify-content: center; padding: 6px 12px 6px 8px; border-radius: 0 999px 999px 0; color: var(--mist); font-size: 1.1rem; }
+.filter-marker button:hover:not(:disabled) { background: var(--hover); color: var(--ice); }
+.filter-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.filter-empty .status { margin: 0; }
 .title-shelves { display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .title-shelves::-webkit-scrollbar { display: none; }
 .title-shelves .title-chip { flex: none; }
@@ -670,10 +698,15 @@ code { font-family: var(--mono); font-size: 0.9em; }
   .music-menu-list { position: fixed; top: auto; left: 0; right: 0; bottom: 0; min-width: 0; max-height: 60vh; overflow: auto; border-radius: var(--r-l) var(--r-l) 0 0; z-index: 40; padding: 6px max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left)); }
   .music-menu-list button { white-space: normal; }
   /* a compact pinned header: tighter rows, a smaller heading, and the shelves on one row that swipes sideways */
-  .titles-sticky { gap: 8px; padding-top: max(8px, env(safe-area-inset-top)); padding-bottom: 8px; }
+  /* the pinned header's background reaches the screen's edges, over the sideways rows that run into the margins */
+  .titles-sticky { gap: 8px; padding-top: max(8px, env(safe-area-inset-top)); padding-bottom: 8px; margin-inline: -16px; padding-inline: 16px; }
   .titles-sticky h2 { font-size: 1.35rem; }
   .titles-sticky .title-search { padding-top: 8px; padding-bottom: 8px; }
   .title-shelves { margin-inline: -16px; padding-inline: 16px; }
+  /* on a phone the pickers keep to one row that scrolls sideways, as the shelves do */
+  .title-filters { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; margin-inline: -16px; padding: 4px 16px; margin-block: -4px; }
+  .title-filters::-webkit-scrollbar { display: none; }
+  .title-filter { flex: none; }
   .continue-row { grid-auto-columns: minmax(170px, 72vw); gap: 12px; }
   /* on a phone the names go full width under the poster, which still sits on the banner's edge */
   .series-head { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
@@ -808,6 +841,9 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .films-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; }
 .films-rows label { grid-column: 1 / -1; font-weight: 600; }
 .films-rows select { font: inherit; padding: 6px 8px; min-width: 0; }
+.films-rows .owner-message { grid-column: 1 / -1; }
+.listing-what { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.listing-what input { font: inherit; width: 4.5em; padding: 6px 8px; }
 .season-row-item.has-menu { display: flex; align-items: center; gap: 6px; position: relative; }
 .season-row-item.has-menu > .title-row { flex: 1; min-width: 0; }
 .season-link { align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -825,6 +861,8 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .edition-option { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 14px; text-align: left; font-weight: 400; background: var(--deep); border: 1px solid var(--rim); border-radius: var(--r-l); }
 .edition-option.selected { border-color: var(--laser); box-shadow: inset 0 0 0 1px var(--laser); }
 .edition-option-label { font-weight: 600; overflow-wrap: anywhere; }
+.edition-option-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.edition-match { color: var(--laser-strong); border-color: currentColor; background: none; }
 .editions-section { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
 .editions-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .editions-head .title-section { margin: 0; }
@@ -860,3 +898,6 @@ code { font-family: var(--mono); font-size: 0.9em; }
 
 /* a control the arrow keys move to stays clear of the library's pinned header */
 .title-library :is(a, button, input, select) { scroll-margin-top: calc(var(--titles-sticky-h, 170px) + 12px); scroll-margin-bottom: 12px; }
+/* the pinned header's own controls are always in view: focusing one must not scroll the list (which would bring the
+   filter row back and take away the filter marker that was just focused) */
+.title-library .titles-sticky :is(a, button, input, select) { scroll-margin: 0; }

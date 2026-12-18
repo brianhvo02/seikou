@@ -145,6 +145,7 @@ export interface ElementQueryTelemetry {
  * - `bdj-tap-ignored`: a tap on a BD-J menu got no reaction.
  * - `bdj-failed`: BD-J started and failed or hung; the playlist picker takes over.
  * - `bdj-storage`: what a BD-J disc saves won't last (BDJ_STORAGE_MESSAGE).
+ * - `bdj-verify`: a BD-J disc's Java code broke a safety rule and that part of it was stopped (bdjVerifyMessage).
  * - `audio-disabled`: audio can't be played (no output, or the stream failed), so playback goes on without sound.
  * - `decoder-recovered`: the video decoder hit an error and resumed at the next key frame.
  * - `uo-masked`: the disc forbids the operation the user asked for here.
@@ -159,7 +160,7 @@ export interface ElementQueryTelemetry {
  * - `slow-unavailable`: slow motion was asked for where the video plays in the page's video element (SLOW_UNAVAILABLE_MESSAGE).
  * - `vcd-menu`: a Video CD's playback control menus are not run (VCD_MENU_MESSAGE); sent once when the disc opens.
  */
-export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu' | 'hddvd-menu' | 'vcd-menu' | 'slow-unavailable';
+export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'bdj-verify' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu' | 'hddvd-menu' | 'vcd-menu' | 'slow-unavailable';
 /** RemoteFailure: a NAS disc changed, the NAS cannot be reached, or this device is no longer paired. */
 export type ErrorCode = DiscErrorCode | RemoteFailure | 'corrupt-disc' | 'decoder-failed' | 'no-video' | 'internal';
 
@@ -327,6 +328,8 @@ export interface BdjTelemetry extends BdjStartup {
    * inputs were answered); null before any. Pointer moves are not counted.
    */
   readonly inputLatencyMs: { readonly last: number; readonly max: number; readonly count: number } | null;
+  /** How many times the worker has said the disc's Java code broke a safety rule and was refused, since the disc opened. */
+  readonly verifyRejected: number;
 }
 
 /** A set of mpv user shaders, in the order they run. */
@@ -1003,3 +1006,13 @@ export const VCD_MENU_MESSAGE = "This disc's own menus can't be shown here yet, 
  * @internal
  */
 export const BDJ_STORAGE_MESSAGE = "This disc's saved data can't be kept right now, so progress you make may be lost.";
+
+/**
+ * The message of the notice 'bdj-verify': a BD-J disc's Java code broke a safety rule (a bytecode rule, an access rule or
+ * a class-level rule) and the player stopped that part of it. `reason` is a fixed code of the player's, never a name from
+ * the disc. Sent at most once per disc open; it stays until dismissed or another disc opens.
+ * @internal
+ */
+export function bdjVerifyMessage(reason: string): string {
+  return `This disc's Java menu broke a safety rule (${reason}), and that part of it was stopped. If the menu doesn't work, choose a playlist.`;
+}

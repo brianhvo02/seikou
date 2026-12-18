@@ -1121,4 +1121,29 @@ describe('editions in the title routes', () => {
     await send('PUT', '/api/me/player-settings', mika, { editions: { 'anilist:990': null } });
     expect(await shown(mika)).toEqual(['kite-a', 2]);
   });
+
+  it('filters show the matching edition over a pick, mark every edition, and never touch the player settings', async () => {
+    await start({ gate: 'everyone', more: [...KITE_A, ...KITE_B] });
+    for (const [discs, key, region] of [[KITE_A, 'kite-a', 'JP'], [KITE_B, 'kite-b', 'US']] as const) {
+      discs.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key, region } }));
+    }
+    await service.runNow();
+    const mika = await token(false);
+    // Mika picked the American set
+    await send('PUT', '/api/me/player-settings', mika, { editions: { 'anilist:990': 'kite-b' } });
+    const settings = async (): Promise<string> => (await get('/api/me/player-settings', mika)).text();
+    const before = await settings();
+    const marks = async (query: string): Promise<[string, boolean, boolean | undefined][]> => {
+      const res = await get(`/api/titles/anilist%3A990${query}`, mika);
+      expect(res.status).toBe(200);
+      return ((await res.json()) as TitleDetail).seasons[0]!.editions.map((e) => [e.key, e.shown, e.matches]);
+    };
+    expect(await marks('?country=JP')).toEqual([['kite-a', true, true], ['kite-b', false, false]]);
+    // a lower-case country is read as the same filter
+    expect(await marks('?country=jp')).toEqual([['kite-a', true, true], ['kite-b', false, false]]);
+    // a malformed value is dropped: the pick shows, with no marks
+    expect(await marks('?country=JPN&audio=ja')).toEqual([['kite-a', false, undefined], ['kite-b', true, undefined]]);
+    expect(await marks('')).toEqual([['kite-a', false, undefined], ['kite-b', true, undefined]]);
+    expect(await settings()).toBe(before);
+  });
 });

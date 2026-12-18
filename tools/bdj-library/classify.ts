@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { TraceEntry } from '@seikou/bdj/host';
+import { REFUSAL_REASONS } from '@seikou/bdj/jvm/refusal';
 import { CONTROL_CALLS } from '../../tests/bdj/format';
 
 export type DiscVerdict = 'works' | 'unconfirmed' | 'libbluray-fails-too' | 'missing-class' | 'unsupported-video' | 'stall' | 'diverges' | 'error';
@@ -55,6 +56,21 @@ export interface RunRecord {
   /** selectPlaylistN calls that returned 0, with the playlist's video codec (null: no video stream or unreadable). */
   readonly rejectedPlaylists: readonly { readonly playlist: number; readonly video: string | null }[];
   readonly wallMs: number;
+  /**
+   * Ours only: what the run's JVMs verified (methods) and refused (each class by the hash of its bytes, with the rule's
+   * kind and fixed reason code, once per class and rule). Absent in records made before the verifier, or by libbluray.
+   */
+  readonly verify?: RunVerify;
+}
+
+/** A run's verification record (RunRecord.verify): counts, class hashes and reason codes, never a name. */
+export interface RunVerify {
+  /** The verification mode the run's JVMs ran with, as the JVM reports it (Jvm.verify); absent in older records. */
+  readonly mode?: string;
+  /** What ran the JVMs' threads, as the JVM reports it (Jvm.onLoop): `mixed` when its workers differed; absent in older records. */
+  readonly interpreter?: Interpreter;
+  readonly verified: number;
+  readonly refused: readonly { readonly classHash: string; readonly kind: string; readonly reason: string }[];
 }
 
 /** The generic script's steps (generic.keys), by index. */
@@ -431,4 +447,87 @@ export function classify(ours: RunRecord, lib: RunRecord | null): { verdict: Dis
     return { verdict: 'stall', detail: `ours: ${shortfall(ours)}${theirs}` };
   }
   return { verdict: 'diverges', detail: cmp?.first ?? `no libbluray run; ours: ${shortfall(ours)}` };
+}
+
+/** What ran a JVM's threads: the TypeScript interpreter or the C loop. */
+export type Interpreter = 'typescript' | 'c-loop' | 'mixed';
+
+/** What a summary's records must have run with: its label, the mode asked for (null: any, the JVM's default) and the interpreter. */
+export interface VerifierVariant {
+  readonly label: string;
+  readonly mode: string | null;
+  readonly interpreter: Interpreter;
+}
+
+const REFUSAL_KINDS: ReadonlySet<string> = new Set(['verify', 'access', 'class-change', 'loading-constraint', 'final']);
+
+/**
+ * A refusal's reason as a report may print it: the code before any detail (the part before a colon), when it is one of
+ * the JVM's fixed codes (REFUSAL_REASONS, the closed set RefusalReason types every refusal with); otherwise `unknown`.
+ * A detail, or a word shaped like a code, can name a class or member.
+ */
+export function reasonCode(reason: string): string {
+  const code = reason.split(':')[0]!.trim();
+  return REFUSAL_REASONS.has(code) ? code : 'unknown';
+}
+
+/** A refusal's kind, a class hash and a disc id as a report may print them; anything else becomes `unknown` or `?`. */
+const kindCode = (kind: string): string => (REFUSAL_KINDS.has(kind) ? kind : 'unknown');
+const hashCode = (h: string): string => (/^[0-9a-f]{16}$/.test(h) ? h : '?');
+const idCode = (id: string): string => (/^[0-9a-f]{10}$/.test(id) ? id : '?');
+
+/**
+ * The summary's verifier section, from ours' records (RunRecord.verify) made in the given variant: records whose
+ * recorded mode or interpreter is not the variant's are left out and listed by id; then discs run with the verifier, those with a refusal, methods verified, refusals by kind and reason (distinct classes and discs), each
+ * disc with a refusal, and each refused class by hash. It prints only disc ids, class hashes, kinds, reason codes
+ * (reasonCode) and counts: nothing a record holds besides those reaches it.
+ */
+export function verifierSection(results: readonly { readonly id: string; readonly ours: RunRecord }[], variant: VerifierVariant): string[] {
+  const recorded = results.filter((r) => r.ours.verify !== undefined);
+  const fits = (v: RunVerify): boolean => v.interpreter === variant.interpreter && v.mode !== undefined && (variant.mode === null || v.mode === variant.mode);
+  const word = (w: string | undefined): string => (w !== undefined && /^[a-z-]{1,20}$/.test(w) ? w : '?');
+  const mismatched = recorded.filter((r) => !fits(r.ours.verify!)).map((r) => `${idCode(r.id)} (${word(r.ours.verify!.mode)}, ${word(r.ours.verify!.interpreter)})`).sort();
+  const runs = recorded.filter((r) => fits(r.ours.verify!)).map((r) => ({
+    mode: word(r.ours.verify!.mode), id: idCode(r.id), refused: r.ours.verify!.refused.map((x) => ({ hash: hashCode(x.classHash), key: `${kindCode(x.kind)}:${reasonCode(x.reason)}` })), verified: r.ours.verify!.verified }));
+  const withRefusal = runs.filter((r) => r.refused.length > 0);
+  const byReason = new Map<string, { classes: Set<string>; discs: Set<string> }>();
+  const byClass = new Map<string, { keys: Set<string>; discs: Set<string> }>();
+  for (const r of runs) {
+    for (const x of r.refused) {
+      const e = byReason.get(x.key) ?? { classes: new Set<string>(), discs: new Set<string>() };
+      e.classes.add(x.hash);
+      e.discs.add(r.id);
+      byReason.set(x.key, e);
+      const c = byClass.get(x.hash) ?? { keys: new Set<string>(), discs: new Set<string>() };
+      c.keys.add(x.key);
+      c.discs.add(r.id);
+      byClass.set(x.hash, c);
+    }
+  }
+  const modes = [...new Set(runs.map((r) => r.mode))].sort().join('/') || (variant.mode !== null ? word(variant.mode) : 'none');
+  return [
+    `## Verifier (${word(variant.label)}): mode ${modes}, interpreter ${word(variant.interpreter)}`,
+    ``,
+    `Discs run with the verifier: ${runs.length}; with a refusal: ${withRefusal.length}; methods verified: ${runs.reduce((n, r) => n + r.verified, 0)}`,
+    ``,
+    ...(mismatched.length ? [`Mismatched (mode or interpreter not the variant's, left out): ${mismatched.length}: ${mismatched.join(', ')}`, ``] : []),
+    `| kind | reason | classes | discs |`,
+    `|---|---|---|---|`,
+    ...[...byReason]
+      .sort((a, b) => b[1].discs.size - a[1].discs.size || a[0].localeCompare(b[0]))
+      .map(([k, e]) => `| ${k.replace(':', ' | ')} | ${e.classes.size} | ${e.discs.size} |`),
+    ``,
+    `| id | refusals | kinds and reasons |`,
+    `|---|---|---|`,
+    ...withRefusal
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((r) => `| ${r.id} | ${r.refused.length} | ${[...new Set(r.refused.map((x) => x.key))].sort().join(', ')} |`),
+    ``,
+    `| class | kinds and reasons | discs |`,
+    `|---|---|---|`,
+    ...[...byClass]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([h, c]) => `| ${h} | ${[...c.keys].sort().join(', ')} | ${[...c.discs].sort().join(' ')} |`),
+    ``,
+  ];
 }

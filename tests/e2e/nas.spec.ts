@@ -1267,7 +1267,7 @@ test('a season with two editions shows the Japanese release first and the other 
       await other.click();
       await expect(other).toHaveAttribute('aria-checked', 'true');
       await expect(page.getByTestId('disc-card')).toHaveCount(2);
-      await expect(page.getByTestId('disc-copy').first()).toContainText('Paper Kite US/Paper Kite Vol.1');
+      await expect(page.getByTestId('disc-copy').first()).toContainText('Paper Kite [US]/Paper Kite Vol.1');
       await expect(page.getByTestId('disc-copy').first()).not.toContainText('TCBD');
     } finally {
       // put this person's pick back, so a rerun starts on the preferred edition
@@ -1275,6 +1275,103 @@ test('a season with two editions shows the Japanese release first and the other 
       await expect(japan).toHaveAttribute('aria-checked', 'true');
     }
   });
+});
+
+test('the library filters by country and opens the matching edition', async ({ page, browserName }) => {
+  // Paper Kite leads with its Japanese set (an AniList title prefers Japan); its other set's folder carries [US], so
+  // Country: US lists the title and opens it on that set, though it isn't the one the title leads with.
+  await exclusivelyAsync('catalogue', async () => {
+    await openTitles(page, browserName);
+    const country = page.getByTestId('filter-country');
+    await expect(country.locator('option', { hasText: /^US \(1\)$/ })).toHaveCount(1);
+    await country.selectOption('US');
+    await expect.poll(() => pathOf(page)).toBe('/nas?country=US');
+    // only the matching title is listed, and Recently added is gone
+    await expect(page.getByTestId('title-row')).toHaveCount(1);
+    await expect(page.getByTestId('title-row')).toHaveAttribute('data-name', 'Paper Kite');
+    await expect(page.getByTestId('fold-recent')).toHaveCount(0);
+
+    await page.getByTestId('title-row').click();
+    await expect(page.getByTestId('series-name')).toHaveText('Paper Kite');
+    await expect(page.getByTestId('filter-line')).toContainText('Showing editions from the US.');
+    await page.locator('[data-testid="season-row"][data-label="Season 1"]').click();
+    await expect(page.getByTestId('season-screen')).toBeVisible();
+    const options = page.getByTestId('edition-option');
+    const us = options.filter({ hasNotText: 'Japan' });
+    await expect(us).toHaveAttribute('aria-checked', 'true');
+    await expect(us).toHaveAttribute('data-match', 'true');
+    await expect(options.filter({ hasText: 'Japan' })).toHaveAttribute('aria-checked', 'false');
+    await expect(page.getByTestId('disc-copy').first()).toContainText('Paper Kite [US]/Paper Kite Vol.1');
+
+    // Back to the filtered list, the picker still set; a reload keeps it
+    await page.goBack();
+    await expect(page.getByTestId('series-name')).toHaveText('Paper Kite');
+    await page.goBack();
+    await expect(page.getByTestId('title-library')).toBeVisible();
+    expect(pathOf(page)).toBe('/nas?country=US');
+    await expect(country).toHaveValue('US');
+    await expect(page.getByTestId('title-row')).toHaveCount(1);
+    await page.reload();
+    await expect(page.getByTestId('filter-country')).toHaveValue('US', { timeout: 15_000 });
+    await expect(page.getByTestId('title-row')).toHaveCount(1);
+
+    // Clear filters: the whole library again, and Paper Kite on its Japanese set (a filter never saves a pick)
+    await page.getByTestId('filter-clear').click();
+    await expect.poll(() => pathOf(page)).toBe('/nas');
+    await expect(page.getByTestId('filter-country')).toHaveValue('');
+    await expect(page.getByTestId('fold-recent')).toBeVisible();
+    expect(await page.getByTestId('title-row').count()).toBeGreaterThan(1);
+    await page.locator('[data-testid="title-row"][data-name="Paper Kite"]').click();
+    await expect(page.getByTestId('filter-line')).toHaveCount(0);
+    await page.locator('[data-testid="season-row"][data-label="Season 1"]').click();
+    await expect(options.filter({ hasText: 'Japan' })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('disc-copy').first()).toContainText('[TCBD-9001]/Paper Kite Vol.1');
+  });
+});
+
+test('a marker in the pinned header says a filter is set once the filter row has scrolled off', async ({ page, browserName }) => {
+  // a short window, so the filtered list scrolls the filter row away under the pinned header
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await openTitles(page, browserName);
+  // English audio: the filter most of the stand-in's titles meet
+  const audio = page.getByTestId('filter-audio');
+  await expect(audio.locator('option', { hasText: /^English \(/ })).toHaveCount(1);
+  await audio.selectOption('eng');
+  await expect.poll(() => pathOf(page)).toBe('/nas?audio=eng');
+  const marker = page.getByTestId('filter-marker');
+  // the row is in view: no marker
+  await expect(marker).toHaveCount(0);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(marker).toBeVisible();
+  await expect(page.getByTestId('filter-marker-show')).toHaveText('1 filter');
+  await expect(page.getByTestId('filter-marker-status')).toHaveText('1 filter set.');
+  // it sits in the pinned header, on the heading's row
+  const head = (await page.locator('.titles-head').boundingBox())!;
+  const box = (await marker.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(head.y - 1);
+  expect(box.y + box.height).toBeLessThanOrEqual(head.y + head.height + 1);
+
+  // focused from the keyboard it stays (the page doesn't scroll the row back), and the arrow keys move within it
+  await page.getByTestId('filter-marker-show').focus();
+  await expect(marker).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByTestId('filter-marker-clear')).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByTestId('filter-marker-show')).toBeFocused();
+
+  // its count brings the row back and focuses the first picker; the marker goes
+  await page.keyboard.press('Enter');
+  await expect(audio).toBeFocused();
+  await expect(audio).toBeInViewport();
+  await expect(marker).toHaveCount(0);
+
+  // scrolled off again, the clear button clears the filter, and the marker goes
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(marker).toBeVisible();
+  await page.getByTestId('filter-marker-clear').click();
+  await expect.poll(() => pathOf(page)).toBe('/nas');
+  await expect(audio).toHaveValue('');
+  await expect(marker).toHaveCount(0);
 });
 
 test("tapping an episode plays the episode's playlist", async ({ page, browserName }) => {
@@ -1341,14 +1438,17 @@ test('on a phone the header is compact, and the alphabet bars sit clear of the l
     // the pinned header stays compact: heading, search and one row of shelves that swipes sideways
     const header = (await page.getByTestId('titles-sticky').boundingBox())!;
     expect(header.height).toBeLessThanOrEqual(170);
+    // the filters, below it, keep to one row that swipes sideways too
+    const filterRows = await page.locator('[data-testid="filter-bar"] .title-filter').evaluateAll((pills) => new Set(pills.map((p) => Math.round(p.getBoundingClientRect().top))).size);
+    expect(filterRows).toBe(1);
     const shelves = await page.locator('.title-shelves [data-testid="title-shelf"]').evaluateAll((chips) => new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top))).size);
     expect(shelves).toBe(1);
     // Starfall Wanderer reads ほしふり: a tap on は re-sorts by reading, a tap on S back to A–Z
     const heading = page.locator('.title-section', { hasText: /^Series / });
     await right.locator('[data-rail-key="は"]').tap();
-    await expect(heading).toHaveText('Series and movies 五十音順');
+    await expect(heading).toHaveText('Series and movies · 五十音順');
     await left.locator('[data-rail-key="S"]').tap();
-    await expect(heading).toHaveText('Series and movies A–Z');
+    await expect(heading).toHaveText('Series and movies · A–Z');
   } finally {
     await phone.close();
   }
@@ -1598,6 +1698,38 @@ test('a disc that keeps its episodes in one play-all lists them, and the second 
   // it starts there: the first time the clock is read it is already past the first episode
   expect((await telemetry(page))?.clockUs ?? 0).toBeGreaterThanOrEqual(4_000_000);
   await expect.poll(() => playLinkOf(page).pl).toBe('00000');
+});
+
+test('a disc listed in two seasons plays its later episode from the second', async ({ page, browserName }) => {
+  await libraryReady();
+  // disc1 has copies under other titles: the disc to list is the copy Tide Pool Diaries' first season holds
+  const detail = (await (await ownerApi('titles/anilist:900501')).json()) as { seasons: { number: number | null; discs: { copies: { discId: string; folder: string }[] }[] }[] };
+  const disc = { id: detail.seasons.find((s) => s.number === 1)!.discs.flatMap((d) => d.copies).find((c) => c.folder === 'Anime/Tide Pool Diaries/Tide Pool Diaries Vol.1')!.discId };
+  const listingsPath = `admin/discs/${encodeURIComponent(disc.id)}/listings`;
+  // the disc is Tide Pool Diaries' first season; its second episode is also listed as the sequel's only one
+  const put = async (listings: unknown[]): Promise<Response> =>
+    ownerApi(listingsPath, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ listings }) });
+  try {
+    expect((await put([
+      { titleId: 'anilist:900501', season: 1, playlistId: null, episodes: { from: 1, to: 2 } },
+      { titleId: 'anilist:900501', season: 2, playlistId: null, episodes: { from: 2, to: 2 } },
+    ])).status).toBe(200);
+    await openTitles(page, browserName);
+    await skipWithoutH264(page);
+    await page.locator('[data-testid="title-card"][data-name="Tide Pool Diaries"]').click();
+    // the catalogue is rebuilt after the owner's change: the title shows its second season once it has
+    await expect(page.locator('[data-testid="season-row"][data-label="Season 2"]')).toBeVisible({ timeout: 15_000 });
+    await page.locator('[data-testid="season-row"][data-label="Season 2"]').click();
+    await expect(page.getByTestId('episode-row')).toHaveCount(1);
+    await page.getByTestId('episode-row').click();
+    await page.getByTestId('nas-play').click();
+    await waitForPlaying(page);
+    expect((await telemetry(page))?.clockUs ?? 0).toBeGreaterThanOrEqual(4_000_000);
+    await expect.poll(() => playLinkOf(page).pl).toBe('00000');
+  } finally {
+    await put([]);
+    await ownerApi(`admin/discs/${encodeURIComponent(disc.id)}/choice`, { method: 'DELETE' });
+  }
 });
 
 test('watching a NAS episode saves its place on the NAS', async ({ page, browserName }) => {

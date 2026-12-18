@@ -46,7 +46,8 @@
  * an independent check gives, and the block must then equal a model on which graphics-plane.ts's loop copied the rows
  * of every call that was not refused, with its count of opaque pixels in RESULT_COUNT, nothing else.
  * Every part that compares the block across calls leaves out the module's C stack, which any export may write (a
- * frame of a function clang did not inline), and only it: where it lies is read from the module (nativeStackRange).
+ * frame of a function clang did not inline), and the loop's C call counters, and only them: where they lie is read from
+ * the module (nativeStackRange, nativeFixedData).
  *
  * BDJ_FUZZ_METHODS sets how many methods (default 20,000), BDJ_FUZZ_OBJECT_METHODS how many of the second kind
  * (default 5,000), BDJ_FUZZ_CALL_METHODS how many of the third (default 1,200) and BDJ_FUZZ_REF_CALL_METHODS how many of its natives' (default 400), BDJ_FUZZ_SEED the seed.
@@ -70,7 +71,7 @@ import type { JValue } from '@seikou/bdj/jvm/values';
 import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, PIXELS_BYTES, PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, KERNEL_BAD_ARGUMENT, NATIVE_AREA, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  BLEND_FLIP_X, BLEND_SRC, BLEND_SRC_OVER, BLEND_XOR, PIXELS_BYTES, PIXELS_NO_ALPHA, PNG_ROW_BYTES, PNG_ROW_RGB, PNG_ROW_RGBA, KERNEL_BAD_ARGUMENT, STREAM_ARENA, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_RESULT, RESULT_BYTES, RESULT_COUNT, STREAM_SLOT_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
@@ -83,7 +84,7 @@ import { adler32, crc32 } from '@seikou/bdj/jvm/zip';
 import { closeStream, openStream, type NativeStream } from '@seikou/bdj/jvm/native/streams';
 import { createNativeThread, growNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, slotAddress } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../helpers/jvm-asm';
-import { apartFromJarSlot, nativeStackRange, readNativeModule } from '../helpers/bdj-native';
+import { apartFromJarSlot, nativeFixedData, nativeStackRange, readNativeModule } from '../helpers/bdj-native';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const BOOT = [
@@ -344,15 +345,19 @@ let jvm: Jvm;
 let thread: JThread;
 /**
  * Where the module's C stack lies, [from, to) (nativeStackRange): every export may write there, a frame of a function
- * clang did not inline included, so the parts that compare the block across calls leave this range out, and only it.
+ * clang did not inline included, so the parts that compare the block across calls leave this range out (and, of the
+ * module's data, only the C call counters: fixedData).
  */
 let stack: readonly [number, number];
+/** The module's static data that no call changes: below its stack, its C call counters left out (nativeFixedData). */
+let fixedData: (readonly [number, number])[];
 
 /** A heap, module, virtual machine and native thread of their own, made afresh. */
 async function freshHeap(): Promise<void> {
   resetHeap();
   const bytes = readNativeModule();
   stack = nativeStackRange(bytes);
+  fixedData = nativeFixedData(bytes);
   native = await loadNativeModule(bytes, heapBlockSizes(SIZES));
   createHeapOn(SIZES, backingOf(native.memory));
   const clock = new VirtualClock();
@@ -435,7 +440,7 @@ function runBetweenCanaries(m: JMethod, window?: number): { exit: number; exitA:
 describe('random methods the check accepts', () => {
   it('the canaries see a write to a slot outside the window', () => {
     // iconst_0; istore_0; return: it writes local 0, the frame's first slot, here taken as outside
-    jvm.loader.define('z/Probe', assembleClass('z/Probe', [{ name: 'p', desc: '()V', maxLocals: 1, maxStack: 1, code: [0x03, 0x3b, 0xb1] }]), null, null);
+    jvm.loader.defineLibraryClass('z/Probe', assembleClass('z/Probe', [{ name: 'p', desc: '()V', maxLocals: 1, maxStack: 1, code: [0x03, 0x3b, 0xb1] }]));
     const m = jvm.loader.loadBoot('z/Probe')!.methods.get('p()V')!;
     expect(codeFor(m)).not.toBe(0);
     expect(runBetweenCanaries(m)).toEqual({ exit: EXIT_RETURNED, exitA: 0 });
@@ -450,7 +455,7 @@ describe('random methods the check accepts', () => {
     for (let c = 0; c * perClass < METHODS; c++) {
       const methods = Array.from({ length: Math.min(perClass, METHODS - c * perClass) }, (_, k) => makeMethod(r, `m${k}`));
       const name = `z/Fuzz${c}`;
-      jvm.loader.define(name, assembleClass(name, methods), null, null);
+      jvm.loader.defineLibraryClass(name, assembleClass(name, methods));
       const cls = jvm.loader.loadBoot(name)!;
       for (const am of methods) {
         counts.methods++;
@@ -488,9 +493,9 @@ const slotsOfDesc = (desc: string): number => (desc === 'J' || desc === 'D' ? 2 
 /** Defines the sandbox class (once) and initialises it through the driver, as a static access in C would have it. */
 function defineBox(): JClass {
   if (jvm.loader.loadBoot(BOX) === null) {
-    jvm.loader.define(BOX, assembleClass(BOX, [
+    jvm.loader.defineLibraryClass(BOX, assembleClass(BOX, [
       { name: 'touch', desc: '()I', maxLocals: 0, code: [0xb2, { c: ['field', BOX, 'si', 'I'] }, 0xac] },
-    ], BOX_FIELDS.map(([n, d]) => [`s${n}`, d] as [string, string]), 'java/lang/Object', { instanceFields: BOX_FIELDS }), null, null);
+    ], BOX_FIELDS.map(([n, d]) => [`s${n}`, d] as [string, string]), 'java/lang/Object', { instanceFields: BOX_FIELDS }));
   }
   const box = jvm.loader.loadBoot(BOX)!;
   expect(executeMethodNative(jvm, native, box.methods.get('touch()I')!, [], { thread })).toMatchObject({ exit: EXIT_RETURNED });
@@ -575,7 +580,7 @@ describe('random methods of objects and arrays, references forged', () => {
       const methods = Array.from({ length: Math.min(perClass, OBJECT_METHODS - c * perClass) }, (_, k) => makeMethod(r, `o${k}`, OBJECT_ENTRIES));
       generated += methods.length;
       const name = `z/Objects${c}`;
-      jvm.loader.define(name, assembleClass(name, methods), null, null);
+      jvm.loader.defineLibraryClass(name, assembleClass(name, methods));
       const cls = jvm.loader.loadBoot(name)!;
       for (const am of methods) {
         const m = cls.methods.get(am.name + am.desc)!;
@@ -607,10 +612,10 @@ describe('random methods of objects and arrays, references forged', () => {
     }
     // one method made by hand: a length forged over an int array's header (a long field written from 8 bytes before
     // the array), then an element read far past the array's real end, at an index the test writes
-    jvm.loader.define('z/Forge', assembleClass('z/Forge', [{
+    jvm.loader.defineLibraryClass('z/Forge', assembleClass('z/Forge', [{
       name: 'forge', desc: '()I', maxLocals: 0, maxStack: 3,
       code: [0x13, { c: ['int', 1] }, 0x14, { c: ['long', 2n] }, 0xb5, { c: ['field', BOX, 'j', 'J'] }, 0x13, { c: ['int', 3] }, 0x13, { c: ['int', 4] }, 0x2e, 0xac],
-    }]), null, null);
+    }]));
     const forgeClass = jvm.loader.loadBoot('z/Forge')!;
     const forge = forgeClass.methods.get('forge()I')!;
     expect(codeFor(forge)).not.toBe(0);
@@ -773,9 +778,9 @@ describe('random methods of objects and arrays through the driver', () => {
     // classes not yet initialised, each with an initialiser that allocates
     for (let k = 0; k < LATE_CLASSES; k++) {
       const name = `z/Late${k}`;
-      jvm.loader.define(name, assembleClass(name, [
+      jvm.loader.defineLibraryClass(name, assembleClass(name, [
         { name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, maxStack: 2, code: [0x10, 3, 0xbc, 10, 0x57, 0x10, 7, 0xb3, { c: ['field', name, 'x', 'I'] }, 0xb1] },
-      ], [['x', 'I']]), null, null);
+      ], [['x', 'I']]));
     }
     let late = 0;
     // The code check knows widths, not types, and neither interpreter tests an object's class at a field access: a
@@ -821,7 +826,7 @@ describe('random methods of objects and arrays through the driver', () => {
       const methods = Array.from({ length: Math.min(perClass, DRIVEN_METHODS - c * perClass) }, (_, k) => makeMethod(r, `d${k}`, entries));
       generated += methods.length;
       const name = `z/Driven${c}`;
-      jvm.loader.define(name, assembleClass(name, methods), null, null);
+      jvm.loader.defineLibraryClass(name, assembleClass(name, methods));
       const cls = jvm.loader.loadBoot(name)!;
       for (const am of methods) {
         const m = cls.methods.get(am.name + am.desc)!;
@@ -1062,17 +1067,17 @@ describe('random call graphs and exception tables through the driver', () => {
     };
     // a small hierarchy, an interface, and a native that returns or throws
     if (loader.loadBoot(CALL_I) === null) {
-      loader.define(CALL_I, assembleClass(CALL_I, [{ name: 'w', desc: '()V', access: 0x0401 }], [], 'java/lang/Object', { access: 0x0601 }), null, null);
+      loader.defineLibraryClass(CALL_I, assembleClass(CALL_I, [{ name: 'w', desc: '()V', access: 0x0401 }], [], 'java/lang/Object', { access: 0x0601 }));
       // sv, synchronized on its receiver: A's returns, B's throws, and A's enters its receiver's monitor again inside
-      loader.define(CALL_A, assembleClass(CALL_A, [
+      loader.defineLibraryClass(CALL_A, assembleClass(CALL_A, [
         { name: 'v', desc: '()V', access: 0x0001, maxLocals: 1, maxStack: 1, code: [0xb1] },
         { name: 'sv', desc: '()V', access: 0x0021, maxLocals: 1, maxStack: 2, code: [0x2a, 0xc2, 0x2a, 0xc3, 0xb1] },
-      ]), null, null);
-      loader.define(CALL_B, assembleClass(CALL_B, [
+      ]));
+      loader.defineLibraryClass(CALL_B, assembleClass(CALL_B, [
         { name: 'v', desc: '()V', access: 0x0001, maxLocals: 1, maxStack: 2, code: [0xbb, { c: ['class', 'java/lang/Error'] }, 0xbf] },
         { name: 'w', desc: '()V', access: 0x0021, maxLocals: 1, maxStack: 1, code: [0xb1] },
         { name: 'sv', desc: '()V', access: 0x0021, maxLocals: 1, maxStack: 2, code: [0xbb, { c: ['class', 'java/lang/Error'] }, 0xbf] },
-      ], [], CALL_A, { interfaces: [CALL_I] }), null, null);
+      ], [], CALL_A, { interfaces: [CALL_I] }));
       let n = 0;
       // natives of reference parameters, handed whatever the stack holds: each must see only null or objects
       const objects = (k: string, ...refs: JValue[]): undefined => {
@@ -1085,12 +1090,12 @@ describe('random call graphs and exception tables through the driver', () => {
         [`${CALL_NATIVE}.r(Ljava/lang/Object;J[I)V`]: (_ctx, a, _j, b) => objects('native of references called', a ?? null, b ?? null),
         [`${CALL_NATIVE}.p(Ljava/lang/Object;)V`]: (_ctx, self, a) => objects('instance native called', self ?? null, a ?? null),
       });
-      loader.define(CALL_NATIVE, assembleClass(CALL_NATIVE, [
+      loader.defineLibraryClass(CALL_NATIVE, assembleClass(CALL_NATIVE, [
         { name: 'n', desc: '()V', access: 0x0009 },
         { name: 'r', desc: '(Ljava/lang/Object;J[I)V', access: 0x0009 },
         { name: 'p', desc: '(Ljava/lang/Object;)V', access: 0x0001 },
-      ]), null, null);
-      CALL_UNRELATED.forEach((methods, k) => loader.define(unrelatedName(k), assembleClass(unrelatedName(k), [...methods]), null, null));
+      ]));
+      CALL_UNRELATED.forEach((methods, k) => loader.defineLibraryClass(unrelatedName(k), assembleClass(unrelatedName(k), [...methods])));
     }
     const targets: number[] = [];
     for (let k = 0; k < 8; k++) targets.push(allocate(box.classId, 0, false), allocate(loader.arrayOf(loader.primitive('I')).classId, 16, false));
@@ -1200,7 +1205,7 @@ describe('random call graphs and exception tables through the driver', () => {
           { name: 's3', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, 's2', '()V'] }, 0xb1] },
         );
         generated += methods.length - 1;
-        loader.define(name, assembleClass(name, methods), null, null);
+        loader.defineLibraryClass(name, assembleClass(name, methods));
         const cls = loader.loadBoot(name)!;
         for (const am of methods) {
           if (am.name === 'deepEnd') continue;
@@ -1255,12 +1260,12 @@ describe('random call graphs and exception tables through the driver', () => {
     };
     const wrong: string[] = [];
     let ran = 0;
-    // the header past the allocator's words: the result area, the C module's static data (below its stack), the stream
-    // arena
+    // the header past the allocator's words: the result area, the C module's static data (below its stack, its C call
+    // counters left out), the stream arena
     const header = (): number => {
       let h = 0x811c9dc5;
       // the class path's stream slot aside: every class the JVM loads changes it
-      for (const [from, to] of apartFromJarSlot(jvm, [[HEAP_STARTS, HEAP_MARKS_BYTES + 4], [NATIVE_AREA, stack[0]], [STREAM_ARENA, HEAP_HEADER_BYTES]])) {
+      for (const [from, to] of apartFromJarSlot(jvm, [[HEAP_STARTS, HEAP_MARKS_BYTES + 4], ...fixedData, [STREAM_ARENA, HEAP_HEADER_BYTES]])) {
         for (let i = from; i < to; i++) h = Math.imul(h ^ U8[i]!, 0x01000193);
       }
       return h >>> 0;
@@ -1332,9 +1337,9 @@ describe('random call graphs and exception tables through the driver', () => {
         0x1a, 0xac,
       ];
       if (loader.loadBoot(loopName) === null) {
-        loader.define(loopName, assembleClass(loopName, loops.map((x, k): AsmMethod => ({
+        loader.defineLibraryClass(loopName, assembleClass(loopName, loops.map((x, k): AsmMethod => ({
           name: `loop${k}`, desc: '()I', access: 0x0009, maxLocals: 1, maxStack: 2, code: loopCode(x), handlers: [[9, 12, 15, null]],
-        }))), null, null);
+        }))));
       }
       const loopCls = loader.loadBoot(loopName)!;
       loops.forEach((x, k) => {

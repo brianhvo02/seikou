@@ -27,14 +27,17 @@ export interface NativeExports {
   bdj_slot_check(thread: number, at: number, n: number, ref: number, mode: number): number;
   bdj_run(thread: number, budget: number): number;
   bdj_native_done(thread: number, slots: number, lo: number, hi: number): number;
+  bdj_c_call_count(which: number, answer: number): number;
   bdj_fmod(x: number, y: number): number;
   bdj_fmodf(x: number, y: number): number;
   bdj_collect(rootsAt: number, exactCount: number, maybeCount: number): number;
   bdj_crc32(crc: number, arr: number, off: number, len: number): number;
   bdj_adler32(adler: number, arr: number, off: number, len: number): number;
+  bdj_fnv64(arr: number, off: number, len: number): number;
   bdj_inflate_open(handle: number, window: number, nowrap: number): number;
   bdj_inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
   bdj_inflate_reset(handle: number): number;
+  bdj_inflate_adler(handle: number): number;
   bdj_inflate_close(handle: number): number;
   bdj_blend(dst: number, dstAt: number, dstStep: number, src: number, srcAt: number, srcStep: number, width: number, height: number, op: number, extraAlphaBits: number, xor: number): number;
   bdj_fill(dst: number, at: number, length: number, op: number, colour: number): number;
@@ -44,7 +47,7 @@ export interface NativeExports {
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row'];
+const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_c_call_count', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_fnv64', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_adler', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row'];
 
 /**
  * The plane copy a native host offers (packages/bdj/native/plane.c, bdj_plane_copy over the graphics plane the host
@@ -131,6 +134,12 @@ export interface NativeModule {
    * the value, having changed nothing.
    */
   nativeDone(thread: number, slots: number, lo: number, hi: number): number;
+  /**
+   * How many times the loop's C call number `which` (a C_CALL_ value of the layout) has answered `answer` (C_LEAVE,
+   * C_DONE or C_BYTECODE) since the module was instantiated (packages/bdj/native/bdj.h bdj_c_call_count), unsigned and
+   * wrapping at 2^32; 0 for a number from C_CALL_COUNT up or another answer. Read through kernels.ts cCallCounts.
+   */
+  cCallCount(which: number, answer: number): number;
   /** The C module's own floating-point remainder of two doubles, which Java's drem is: what `x % y` is in JavaScript. */
   fmod(x: number, y: number): number;
   /**
@@ -155,6 +164,12 @@ export interface NativeModule {
   /** The C module's Adler-32 (zlib's adler32) continuing from `adler`, over a byte[]'s range as `crc32`, with its answers. */
   adler32(adler: number, arr: number, off: number, len: number): number;
   /**
+   * The C module's FNV-1a 64 over a byte[]'s range, its low word in the result area's RESULT_SUM and its high word in
+   * RESULT_COUNT, with `crc32`'s answers: the hash a class file defined at run time is named by (kernels.ts
+   * kernelFnv64).
+   */
+  fnv64(arr: number, off: number, len: number): number;
+  /**
    * Opens the C module's inflate stream `handle` (packages/bdj/native/streams.c), raw when `nowrap` is 1,
    * zlib-wrapped when 0. On a WebAssembly module the handle is a slot of the header's STREAM_ARENA (1 to
    * HEAP_STREAM_SLOTS), where C keeps the state, and `window` a byte[] of exactly INFLATE_WINDOW_BYTES, the stream's
@@ -170,6 +185,8 @@ export interface NativeModule {
   inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
   /** Starts stream `handle` again (zlib's inflateReset): a KERNEL_ code. */
   inflateReset(handle: number): number;
+  /** Stream `handle`'s Adler-32 as Java's Inflater.getAdler answers it, into the result area's RESULT_SUM: a KERNEL_ code. */
+  inflateAdler(handle: number): number;
   /** Closes stream `handle` (zlib's inflateEnd, its table word cleared, a native host's memory given back): a KERNEL_ code. */
   inflateClose(handle: number): number;
   /**
@@ -321,15 +338,18 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     run: e.bdj_run,
     // called once a native call, so without a wrapper of its own
     nativeDone: e.bdj_native_done,
+    cCallCount: (which: number, answer: number) => e.bdj_c_call_count(which, answer) >>> 0,
     fmod: (x: number, y: number) => e.bdj_fmod(x, y),
     fmodf: (x: number, y: number) => e.bdj_fmodf(x, y),
     collect: (rootsAt: number, exactCount: number, maybeCount: number) => e.bdj_collect(rootsAt, exactCount, maybeCount) >>> 0,
     crc32: (crc: number, arr: number, off: number, len: number) => e.bdj_crc32(crc, arr, off, len),
     adler32: (adler: number, arr: number, off: number, len: number) => e.bdj_adler32(adler, arr, off, len),
+    fnv64: (arr: number, off: number, len: number) => e.bdj_fnv64(arr, off, len),
     inflateOpen: (handle: number, window: number, nowrap: number) => e.bdj_inflate_open(handle, window, nowrap),
     // called once an Inflater.inflateBytes, so without a wrapper of its own
     inflate: e.bdj_inflate,
     inflateReset: (handle: number) => e.bdj_inflate_reset(handle),
+    inflateAdler: (handle: number) => e.bdj_inflate_adler(handle),
     inflateClose: (handle: number) => e.bdj_inflate_close(handle),
     // called once a drawn span or image, so without wrappers of their own
     blend: e.bdj_blend,

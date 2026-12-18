@@ -12,4 +12,8 @@ export default async function example(): Promise<void> {
 
   // Unsure is null: the season claims four episodes, the disc shows three.
   if (guessEpisodes({ episodes: 4, runtimeMin: 24 }, [{ discId: 'disc-a', playlists }], 1) !== null) throw new Error('a wrong count was guessed');
+
+  // A disc shared between two seasons gives each its share: here only the disc's second episode.
+  const shared = guessEpisodes({ episodes: 1, runtimeMin: 24 }, [{ discId: 'disc-a', playlists, share: { from: 2, to: 2 } }], 1);
+  if (shared?.map((e) => e.playlistId).join() !== '00002') throw new Error('the share was not taken');
 }

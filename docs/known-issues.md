@@ -739,13 +739,98 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   `docs/superpowers/specs/2026-12-15-bdj-natives-in-c-design.md`) run only where the module is switched on: tests
   (`BDJ_NATIVE=1`) and the native host the Apple TV app will be built on. Browsers run the TypeScript interpreter and
   the TypeScript natives, which with a JIT are not the bottleneck; in Node the C loop's cold round is still about 14 ms
-  slower than the TypeScript interpreter's (56 against 42 ms). The C loop also trusts bytecode it has checked only for
-  its structure: reference values that bytecode stores into fields, statics and arrays are not type-checked, a
-  title's code can name members its access rules should hide, and a collection that meets a value made up as a
-  reference stops the runtime as a corrupt heap or writes over the runtime's own records in the block. The TypeScript
-  interpreter reads the same block and trusts the same bytecode, so this holds with the module off too. A typed
-  bytecode verifier, a later stage the owner chose to land before the branch merges, closes these for both. *Revisit when* that verifier has landed and the C module is weighed for
-  browsers.
+  slower than the TypeScript interpreter's (56 against 42 ms). Both interpreters run only bytecode the typed
+  verifier has passed (below), so the C module's safety no longer rests on the bytecode being well formed. *Revisit
+  when* the C module is weighed for browsers.
+- **A disc's Java bytecode is verified, and what that leaves open** (spec
+  `docs/superpowers/specs/2026-12-16-bdj-typed-verifier-design.md`). Every method of a class that is not the class
+  library's is verified by type, as HotSpot's `-Xverify:all` does, at its first call rather than when its class
+  links; access, class-change, loading-constraint and final-method rules are checked at resolution and link. A
+  method that breaks a rule throws the error Java names for it (`VerifyError`, `IllegalAccessError` and so on) and
+  the player shows the `bdj-verify` notice once per disc. `BDJ_VERIFY=off|count|on` (tests and tools only) changes
+  the mode; `on` is the default. Over the library copies (176 BD-J discs) the start-up and the generic key script of
+  the library check refuse nothing, in either interpreter, and give every disc the verdict it had before the
+  verifier. What stays open:
+  - **Structured locking is not verified** (the JVM specification makes it optional): a `monitorexit` by a thread
+    that does not hold the monitor, and a method that returns holding one, are matters for the run time.
+  - **An interface type is `Object` to the verifier**, as in HotSpot: the run-time tests at `invokeinterface`, at a
+    member reached through an interface-typed name, and at `checkcast`, `instanceof` and `aastore` stay, and carry
+    the proof there.
+  - **Subroutine shapes HotSpot refuses are refused here too** (a subroutine with two `ret`s, return addresses of
+    two subroutines meeting on the stack, a `ret` through a dead return address, and the others the corpus
+    records), and a nest of subroutines deep enough to pass the verifier's work or frame budget is refused as
+    `unsupported`. No disc in the library has one: all 421 distinct methods with a `jsr` are accepted.
+  - **There is no cache of verdicts**: each start of a disc verifies the methods it runs again.
+  - **It costs start-up time.** Measured on the Mac host with JavaScriptCore's JIT off and the C loop (Java's time to
+    the first playlist, medians of three alternating runs, 2026-12-17), switching the verifier and the checks around
+    it from `off` to `on` adds about 140 to 220 ms to a disc's Java start-up of 1.8 to 2.7 s, several times the 2%
+    the design allowed; the owner set that budget aside on 2026-12-16, to be measured
+    again after the Apple TV app's call work, with a C port of the verifier or a verdict cache on the device as the
+    ways to bring it down. The figures are in the spec's last section.
+  - **A disc built to be slow can stall its own start-up at link time.** The loading-constraint check's worst case
+    is per name: in the worst case measured, a 74-byte class beside the largest classes a disc may define cost about
+    270 ms to link under `on`, and a disc may hold many such classes under different names. Nothing but that disc's own start is slowed, and no disc
+    in the library comes near it. *Revisit if* a real disc links slowly: bound the selections a link may make.
+  - **A deep recursion of very large frames stops the TypeScript interpreter with a JavaScript `RangeError`**
+    where Java says `StackOverflowError`: a method with `max_locals` and `max_stack` of 65,535 that calls itself
+    grows the thread's value array past JavaScript's array limit before the 4,000-frame limit is reached. It was so
+    before the verifier and is so with it `off`; the C loop throws `StackOverflowError`. The disc's Java stops and
+    nothing outside its own objects is read or written. *Revisit when* the interpreter is next touched: bound the
+    value array's growth and throw `StackOverflowError` there.
+  - **A method that names a class nobody holds throws `NoClassDefFoundError` when it is reached**, as on HotSpot,
+    since its verification needs the class. The static count over the library copies found 402 such methods on 68
+    discs; none was reached by the library check.
+  - **Reading a public static constant of `sun.misc.Unsafe` through a method handle is refused** (`unsafe-member`)
+    though `getstatic` of the same field works: a handle to any member of `Unsafe` is refused to a disc, on purpose,
+    rather than telling its fields apart.
+  - **Three behaviours hold in every mode, `off` included**: a class loader (or `Class.forName` through one) that
+    answers a class of another name gives `ClassNotFoundException` for `Class.forName` and `NoClassDefFoundError`
+    when a constant is resolved; a `sun.reflect.ConstantPool` made with a null pool throws `NullPointerException` and
+    one with a pool that is not a `Class` throws (`VerifyError` under `on`, else `IllegalArgumentException`), where
+    the JVM used to stop with a fatal error; and `ret` through a value that is not a return address is a
+    `VerifyError`.
+  - **The library check covers start-up and one generic key script** on stub streams. Code past that (a feature's
+    own menus, real video) is covered only by the static run over every method (`bdj-library:verify`).
+  - **CI runs the BD-J suites in the default mode only**: every suite now runs with the verifier on, in the
+    TypeScript interpreter. No job runs them with `BDJ_VERIFY=off` or `count`, on the C loop (`BDJ_NATIVE=1`) or
+    under `BDJ_GC_STRESS=1`; those are run by hand.
+  - **The C module is still off in browsers** (above), so a browser runs the verified bytecode in the TypeScript
+    interpreter.
+  *Revisit if* a disc shows the `bdj-verify` notice, or start-up time is weighed again.
+- **The C loop finishes some calls itself, and what it leaves to TypeScript** (spec
+  `docs/superpowers/specs/2026-12-17-bdj-c-calls-design.md`). With the C module on, the loop serves 46 calls of the
+  class library without handing them back to JavaScript (26 of them since 2026-12-17: drawing spans and images, the
+  two CRCs, `Inflater.inflateBytes`, string, stream, list and big-integer routines and four that allocate once); each has a
+  TypeScript twin that stays the definition, and the two are compared by differential tests. What stays open:
+  - **The PNG decoder's CRC in C computes the standard CRC and does not read the class's own `crc_table`.** The
+    TypeScript twin falls back to that private table when it is not the standard one, so code that altered it would
+    get other CRCs on the C loop than on the TypeScript interpreter. The table is a private static of a trusted boot
+    class and no class library build alters it.
+  - **The inflate streams' table costs 20 KiB in every heap's header, even where the C module is off,** and at most
+    64 streams run in C; an `Inflater` opened beyond that inflates in TypeScript, as every one did before. The table
+    maps the handle `Inflater.init` gives out (before any stream exists) to its C stream. *Revisit if* the heap's
+    header is weighed again: size the table to the stream slots.
+  - **`Unsafe.compareAndSwapLong` stays in TypeScript.** Its twin answers false without storing when the field is
+    an `int`, `float` or `double`, and C cannot tell a long field from the offset alone. A narrower call on one known
+    class (`AtomicLong`'s value) could come later.
+  - **Large objects go back to TypeScript after some collections.** `bdj_alloc` refuses any size over 256 bytes
+    while the large free list is not empty, so a long `String` from bytes, a long `copyOfRange` or a large array's
+    `clone` is left to TypeScript then (with an exit), though it is still correct.
+  - **Neither interpreter checks an array's element kind on a store.** The C loop's element stores and the
+    TypeScript interpreter's `iastore` (through `checkIndex`) test the index against the array's length but not that
+    the array is an `int[]`, so a `byte[]` passed where an `int[]` is expected is written past its end. Verified disc
+    code cannot reach this: the type checker refuses such code, and the class library's private helpers that take
+    arrays are not accessible to a disc. Unverified class-library code, a test's stand-in, a forged slot, or
+    `BDJ_VERIFY=off|count` can. It was so before these calls moved into C and was left as found. *Owner's call*
+    whether to add the check to both interpreters.
+  - **What still leaves the loop.** On the Mac host with the JIT off, the calls handed back to TypeScript fell from
+    1,492 to 689 ms of BDJ_DISC_A's Java start-up, 972 to 592 ms of BDJ_DISC_B's and 631 to 389 ms of its menu change
+    (Java's time 2,592 to 1,892, 1,942 to 1,558 and 999 to 834 ms; the spec's section 8). What is left is the
+    class loader's natives (`defineClass1` alone about 60 to 75 ms a start-up), each first call into the disc's own
+    code (about 100 ms a start-up), `String.intern`, reflection, stack traces, synchronized `StringBuffer.append`
+    and, in a menu change, `Object.notifyAll` and `Object.wait` (177 ms of the change's 389). Resolution (`RESOLVE`,
+    575 to 619 ms a start-up) is now as large as every handed-back call together. *Revisit when* the Apple TV
+    measurement picks the next of resolution, the scheduler, the hooks or the verifier's cost.
 - **Some of BD-J's drawing and image work stays in TypeScript with the C module on.** Only the common cases moved
   into C: the `DirectColorModel` with eight contiguous bits a component (and no premultiplied alpha) and the
   `IndexColorModel`; 8-bit PNG rows (RGBA, RGB, palette and grey); and the SRC, SRC_OVER and XOR rules. Other colour
@@ -821,9 +906,8 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   itself enforces no BD-J authentication: the signer is never checked against the disc's root certificate
   (`BDMV/CERTIFICATE/app.discroot.crt` is not read), the permission request files (`bluray.*.perm`) are mounted but
   not used to grant anything (`BDJSecurityManager` applies one fixed sandbox to every xlet), and
-  `DSMCCObject.getSigners` is unimplemented. We run the same code, so the same holds here. There is no bytecode
-  verifier and there are no access checks: no `IllegalAccessError`, no `IncompatibleClassChangeError` for
-  `invokevirtual` on a static method, no check that a final method is not overridden.
+  `DSMCCObject.getSigners` is unimplemented. We run the same code, so the same holds here. The JVM verifies every
+  disc class's bytecode and checks access, class changes and final methods as HotSpot does (below).
 - **Disc preferences are per person, and Auto leaves audio and subtitles to the disc.** Each person sets audio,
   subtitle and menu language, country and region (Disc preferences, spec
   `docs/superpowers/specs/2026-11-16-disc-preferences-design.md`), kept on the NAS with their player settings and in a
@@ -1200,6 +1284,10 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
       it is logged, and the next open meets the same condition again if it persists.
   - **A disc without a disc ID** keys its BUDA scope by a fingerprint of its BDMV file list (ruling R15), so a
     re-ripped copy with other files starts with an empty BUDA scope.
+- **A resolution failure in an `invokedynamic` bootstrap's arguments is thrown as it is**, not wrapped in
+  BootstrapMethodError as JVMS 6.5 says, in every verify mode (it was so before the bytecode verifier too). No disc in
+  the library has `invokedynamic`; only the class library's own code reaches it. Left open: no case needs the
+  wrapping yet.
 
 ## Audio
 
@@ -1336,7 +1424,7 @@ Fill in from `probe.html` on each device.
 - **A removed device keeps its signalling attempts until its ticket expires.** A paired device's signalling ticket (signed by the NAS, valid 90 days) buys it 10 connection attempts a minute at the rendezvous Worker, and nothing revokes it there when the owner removes the device. The NAS still checks each offer's device signature against its own device list, so the removed device gets a socket but never an answer, and learns nothing about where the NAS is. *Revisit if* a removed device's attempts become a nuisance (for example, register revocations with the Worker).
 - **A device without a ticket connects through the shared window, which a flood can still fill.** A device paired before signalling tickets, or one unused for 90 days, has no valid ticket, so its first connection counts in the window every unproven connection to its NAS shares (30 a minute, plus 10 a minute per address). Once connected it asks `GET me` and holds a ticket from then on, but while someone with many addresses keeps that window full, that first connection gets 429. A device pairing with a code shows the code's hash instead, which has an allowance of its own. *Revisit if* it happens (for example, let the NAS hand tickets out over HTTPS ahead of need).
 - **An app page loaded before the signalling change gets `unauthorized` from a NAS that has it.** Such a page sends offers with no proof, and the NAS answers every one of them `unauthorized`, so the page can't connect over WebRTC until it is reloaded. The service worker's network-first navigation makes the next page load the new app.
-- **The server image grew from 82 MB to about 730 MB unpacked for the quality levels' ffmpeg.** It installs Debian 13's own `ffmpeg` (7.1, built with oneVPL), `intel-media-va-driver-non-free` (the iHD driver) and `libmfx-gen1.2` (the oneVPL GPU runtime), which the NAS's N150 (Alder Lake-N) needs for Quick Sync; `ffmpeg` pulls in about 500 MB of libraries, most of them (SDL, PulseAudio, X11, codecs the levels never use) for `libavdevice` and features the server doesn't touch. Until 2026-10-27 the image used jellyfin-ffmpeg7 instead, because Debian 12's ffmpeg (5.1, legacy Media SDK) can't drive that GPU; that build linked libfdk-aac, whose licence the FSF considers GPL-incompatible, so the published image would not have been redistributable. Debian's build links no non-free codec. On the NAS GPU it passed the encoder self-tests and every level pipeline (scaling, HEVC 10-bit, MPEG-2 deinterlacing, HDR passthrough and tonemapping to SDR, software decode with upload), its tonemapped pixels match jellyfin-ffmpeg's within 0.6% mean luma, and its QSV filters move PTS exactly as jellyfin-ffmpeg's did. A slimmer ffmpeg (a build of our own with only what the levels use) would cut the size; not done.
+- **The server image grew from 82 MB to about 730 MB unpacked for the quality levels' ffmpeg.** It installs Debian 13's own `ffmpeg` (7.1, built with oneVPL), `intel-media-va-driver-non-free` (the iHD driver) and `libmfx-gen1.2` (the oneVPL GPU runtime), which the NAS's N150 (Alder Lake-N) needs for Quick Sync; `ffmpeg` pulls in about 500 MB of libraries, most of them (SDL, PulseAudio, X11, codecs the levels never use) for `libavdevice` and features the server doesn't touch. Until 2026-10-27 the image used jellyfin-ffmpeg7 instead, because Debian 12's ffmpeg (5.1, legacy Media SDK) can't drive that GPU; that build linked libfdk-aac, whose licence the FSF considers GPL-incompatible, so the published image would not have been redistributable. Debian's build links no non-free codec. On the NAS GPU it passed the encoder self-tests and every level pipeline (scaling, HEVC 10-bit, MPEG-2 deinterlacing, HDR passthrough and tonemapping to SDR, software decode with upload), its tonemapped pixels match jellyfin-ffmpeg's within 0.6% mean luma, and its QSV filters move PTS exactly as jellyfin-ffmpeg's did. Since 2026-12-16 the image leaves out the graphics chain those libraries drag in and never load (Mesa's Gallium, LLVM and Z3, about 195 MB) and Node's npm, corepack and headers, which brings it to about 530 MB unpacked, and CI keeps its layers in a cache so an update downloads only what changed (spec `2026-12-16-slimmer-server-image-design.md`). A slimmer ffmpeg (a build of our own with only what the levels use) would cut it to about 300 MB; not done.
 - **Continuity-counter jumps on level streams are expected noise in the `continuityErrors` telemetry.** A level keeps an audio track's core (`server/src/levels/audio-core.ts`): the counters of a kept PES run on from its source packets, so where TrueHD's MLP units or a dropped DTS-HD extension sat between two kept PES, the counter jumps at the next PES start. Every Blu-ray audio PES declares its length, so the demuxer has already handed the PES over before the jump and loses nothing, but it counts the jump in `continuityErrors`. The re-encoded video's counters don't jump: each interval's video takes a multiple of 16 packets (`server/src/levels/remux.ts`), so they run on from one interval to the next. *Revisit if* the telemetry is used to judge a level's stream (renumber the kept PIDs' counters per interval, or ignore jumps at a unit start).
 - **Quality levels: a forced keyframe misses its EP entry if a build's PTS rounding comes within about a tick of a whole frame.** ffmpeg 7.1's QSV filters (`scale_qsv`, `vpp_qsv`; Debian's build and Jellyfin's alike) round every frame's PTS down to their frame-rate grid counted from 0 (a 23.976 frame at 378 000 000 becomes 377 998 871), which no ffmpeg option undoes; software decoding or encoding on either side of them keeps the PTS, and so do other builds. The encoder (`server/src/levels/encoder.ts`) gives every encoded frame back its source frame's PTS (the smallest source PTS at or after it, from the bytes it pipes to ffmpeg), so the levels stay on the source clock. ffmpeg also forces keyframes on the rounded PTS, so each EP entry's keyframe is forced one microsecond after its exact frame PTS less the clip's shortest frame time (the scan probe's, at most the CLPI rate's). That lands on the entry's frame unless the rounding takes off nearly a whole frame: source PTS are whole 90 kHz ticks against a 3753.75-tick grid at 23.976, so the band where it misses is about 1 to 1.5 ticks (11 to 17 µs) wide, and a clip whose PTS origin is a whole number of 23.976 frames from 0 (an origin derived from a timecode) is certain to land in it. 29.97 sources and deinterlaced 1080i (a whole-tick grid of 3003) are immune. Such a run gets its keyframe a frame late and fails loudly ("doesn't start with an IDR") rather than serve a wrong stream. *Revisit if* a run fails that way on a real disc: scale such clips in software, or `hwdownload` before scaling, so the QSV filters never round the PTS.
 - **Quality levels: a level's EP entries are at least 2 s apart, and an overflowing interval loses subtitles.** The plan merges EP intervals under 2 s (`MIN_INTERVAL_45` in `server/src/levels/levels.ts`), so a seek at a level lands up to 2 s before where it would on the original, and keyframes are forced only at the kept entries. A merged-away entry that was an angle change point (multi-angle clips) is gone from the level too; a seamless angle change at a level waits for the next kept one, or becomes a re-read when that is more than 5 s ahead. When an interval's kept packets still don't fit its budget with its video at the floor rate, the re-mux drops whole PES from it, PG streams first from the highest stream number and IG (menus) only once every PG stream is gone (`shedGraphics`; PG drops logged once per clip, IG drops every time), then tries 250 kbps; an interval that fits at no rate answers 500 (remembered until a restart); on 12 sampled discs no interval needed the drop. *Revisit if* the log shows it on real viewings (raise `PG_EXTRA_BPS` or `GRAPHICS_BURST_BYTES`), or seeks at a level feel coarse.
@@ -1555,11 +1643,12 @@ Fill in from `probe.html` on each device.
 
 ## Editions
 
-- **A disc under more than one movie is movies only, set by hand** (spec
-  `superpowers/specs/2026-12-11-films-on-a-disc-design.md`). A disc shared between a movie and a series, or two
-  series, can't be listed under both, and no disc is found to hold two films automatically. Beside a release of the
-  film alone, the shared disc is a second edition of that film, so the edition switch appears. A film's Continue
-  watching card shows the disc, not which film was opened. *Revisit if* a disc pairing a film with episodes turns up.
+- **A disc in more than one place is set by hand** (specs
+  `superpowers/specs/2026-12-11-films-on-a-disc-design.md` and `2026-12-13-places-on-a-disc-design.md`). An owner can
+  list a disc under up to eight films and seasons, a movie and a series together or two series, each with its share of
+  the disc's episodes; no disc is found to hold two films or two seasons automatically. Beside a release of the film
+  alone, the shared disc is a second edition of that film, so the edition switch appears. A film's Continue watching
+  card shows the disc, not which film was opened. *Revisit if* such discs turn up often enough that a guess is worth it.
 
 - **An edition's key comes from its first set.** The key is built from the set's lowest-numbered disc when the edition formed, so a lower-numbered disc arriving later starts a key the owner's settings (name, region, preferred, moved discs) don't name. The owner re-applies them.
 - **Picks follow the shown title.** A viewer's edition pick and the owner's preferred edition belong to the title as it is shown, so undoing a spin-off split drops them; pick again.
@@ -1571,6 +1660,41 @@ Fill in from `probe.html` on each device.
 - **One release re-read across parts can get two keys.** When season parts split a release's discs across two seasons, each season keys the edition from its own lowest disc.
 - **A lone disc keeps two sets from numbering apart.** Two sets numbered two ways are numbered each on its own only when each holds two discs or more and neither set folder sits in the other's. A single disc beside them could be either set's, so the season keeps one numbering and the differently numbered discs go to Unsorted with no disc number; the owner files them.
 - **Edition counts in lists.** A title card's disc count includes every edition's discs, and an unknown-region edition is labelled by its disc count alone.
+- **A filter can lead a season with an edition the app can't open.** A title opened from a filtered list shows the first matching edition, even when all its discs are of a format the app did not say it opens (an HD DVD or Video CD set on an older site); the season then lists no discs. An edition pick does the same today. *Revisit if* such sets sit beside a Blu-ray release of the same season.
+
+## A disc in more than one place
+
+Spec `superpowers/specs/2026-12-13-places-on-a-disc-design.md`.
+
+- **The encoder sees a disc only in its own filing.** The encoder app skips a disc's other places, so the episodes a
+  second filing holds aren't encoded from that place: encode them from the disc's own filing. A film listed only on
+  another movie's disc (Lantern Road on Starfall Wanderer's disc, say) no longer shows in the encoder's library at all.
+  *Revisit if* encoding a second filing's episodes is wanted.
+- **Saving keeps the matcher's filing as the owner's choice.** Save places pins where the matcher filed the disc as
+  the owner's choice, so a later change of match can't move it from under the places that share its episodes. **One
+  place only** clears the places but leaves that choice in place. *Revisit if* a pinned
+  filing gets in the way of a better match.
+- **A share needs the season's runtime.** A disc's episodes are found with the season's runtime, so a season with
+  none (an own title's season, or an entry with no runtime) can't hold a share of them: the panel says the NAS can't
+  tell the disc's episodes in that season, and such a season can only list the whole disc.
+- **After going back to an older NAS server, season places stop showing.** An older server reads only the films
+  record; season places are kept in `owner.json` beside it and come back with the newer server.
+- **A disc filed in Unsorted shows only in its other places.** Its own filing stays in Unsorted, and the places the
+  owner added list it as second filings. File it to have it shown in its own place too.
+- **On a disc with both episode playlists and a play-all whose counts differ, a share counts whichever list the
+  season's guess uses.** The guess may read either list, so a share's positions are counted in that list; the panel's
+  count is the larger of the two.
+- **A disc under two different series names the first one in Continue watching.** When a disc holds episodes of Tide
+  Pool Diaries and of another series, Continue watching and Up next name the episode of the first title that lists
+  the disc.
+- **A copy of another release takes a slot of its own.** A disc of another release with the split disc's number gets
+  its own slot in the season rather than sharing the split disc's, so the season shows two discs with that number.
+- **Episodes on a title with no seasons are accepted but can't be set in the panel.** The NAS takes a share of
+  episodes on a title whose entry is a series row with no seasons (an OVA row), but the panel offers such a title only
+  the whole disc or a playlist.
+- **The panel is checked by component tests; the browser test sets places through the API.** The NAS browser test
+  lists a disc in two seasons by calling the route, and the panel's own steps (search, season, episodes, Save) are
+  covered by its component tests only.
 
 ## Resolved (for reference)
 

@@ -39,9 +39,9 @@
 
 /*
  * heap header: The block's header: after the reserved bytes, the allocator's state as 32-bit words, then the C module's
- * own area and the inflate streams' arena. The start bitmap begins where the header ends (HEAP_HEADER_BYTES, past the C
- * module's area), the mark bitmap follows it, each sized for the block's maximum, and the first object follows them; a
- * block laid out otherwise is not one.
+ * own area, the inflate streams' arena and the inflaters' table. The start bitmap begins where the header ends
+ * (HEAP_HEADER_BYTES, past the C module's area), the mark bitmap follows it, each sized for the block's maximum, and
+ * the first object follows them; a block laid out otherwise is not one.
  */
 
 /*
@@ -219,9 +219,21 @@
 #define BDJ_STREAM_ARENA_BYTES 466944
 
 /*
- * The header's size, reserved bytes, the C module's area and the stream arena included: the start bitmap begins here.
+ * The offset of a 20480-byte field of the heap header: The inflaters' table in a heap on the C module's memory:
+ * INFLATER_ENTRIES entries (the "inflater entry" section), one for each java.util.zip.Inflater whose stream is open in
+ * the C module, found by the Inflater's handle (the long its natives are handed) hashed to the entry where linear
+ * probing from INFLATER_HASH's slot starts, an entry whose INFLATER_STREAM is 0 being empty. Written only by TypeScript
+ * (packages/bdj/src/jvm/native/streams.ts), when such a stream opens and closes, and read by TypeScript and the C loop,
+ * which takes nothing in it on trust: a stream it names is found again by bdj_inflate's own test of its handle. All
+ * zero in a new heap; unused in any other heap.
  */
-#define BDJ_HEAP_HEADER_BYTES 532736
+#define BDJ_INFLATERS 532736
+
+/*
+ * The header's size, reserved bytes, the C module's area, the stream arena and the inflaters' table included: the start
+ * bitmap begins here.
+ */
+#define BDJ_HEAP_HEADER_BYTES 553216
 
 /*
  * object header: An object's header, four 32-bit words. A field is 8 bytes at the header's end plus 8 times its slot;
@@ -292,6 +304,57 @@
  * TypeScript's, which hands it on.
  */
 #define BDJ_MONITOR_QUEUED 1
+
+/*
+ * inflater entry: One entry of the inflaters' table (INFLATERS): the Inflater whose handle is the key, which JVM it
+ * belongs to, and the C stream it inflates with. The handle is the long its natives are handed, given out by
+ * Inflater.init before the Inflater has a stream; the entry is made by the Inflater's first inflate, which opens the
+ * stream, and goes when the stream closes (Inflater.end, a collection finding the Inflater dead, the JVM's disposal).
+ * The Inflater's Adler-32 is kept in the C stream's own state, not here.
+ */
+
+/* The offset of a 4-byte field of the inflater entry: The handle's low word. */
+#define BDJ_INFLATER_KEY_LOW 0
+
+/* The offset of a 4-byte field of the inflater entry: The handle's high word. */
+#define BDJ_INFLATER_KEY_HIGH 4
+
+/*
+ * The offset of a 4-byte field of the inflater entry: The JVM the Inflater belongs to, as the class id of that JVM's
+ * java/util/zip/Inflater (the class loader's own): class ids are unique across live JVMs, and a JVM's entries go before
+ * its ids can be given again.
+ */
+#define BDJ_INFLATER_OWNER 8
+
+/*
+ * The offset of a 4-byte field of the inflater entry: The Inflater (its reference) that made the entry by its first
+ * inflate. Not a root: a collection that finds it dead closes the stream.
+ */
+#define BDJ_INFLATER_AT 12
+
+/*
+ * The offset of a 4-byte field of the inflater entry: The handle of the C stream (packages/bdj/native/streams.c) the
+ * Inflater inflates with; 0 for an empty entry.
+ */
+#define BDJ_INFLATER_STREAM 16
+
+/* The bytes of an inflater entry. */
+#define BDJ_INFLATER_ENTRY_BYTES 20
+
+/*
+ * The entries of the inflaters' table, a power of two. TypeScript fills at most three quarters of them; an Inflater
+ * whose first inflate finds the table that full runs on the TypeScript inflater for its life.
+ */
+#define BDJ_INFLATER_ENTRIES 1024
+
+/*
+ * The multiplier of the handle's hash (odd, the golden ratio's fraction of 2^32 negated): the entry a probe starts at
+ * is ((low ^ high * INFLATER_HASH) * INFLATER_HASH) >>> INFLATER_HASH_SHIFT, every product taken to 32 bits.
+ */
+#define BDJ_INFLATER_HASH 1640531527
+
+/* The shift of the handle's hash: 32 less log2 of INFLATER_ENTRIES. */
+#define BDJ_INFLATER_HASH_SHIFT 22
 
 /*
  * tables: Each class's and each method's record, reached by id through a directory of fixed-size chunks so that no
@@ -468,6 +531,14 @@
 #define BDJ_CLASS_IS_STRING 1024
 
 /*
+ * Flag: the class library's own class for the caller tests of Unsafe (boundary.ts isLibraryClass): a class of the boot
+ * jars, an anonymous class one of them hosts, or a class the library spins into java.lang.invoke. The loop's Unsafe
+ * call forms (C_CALL_UNSAFE_) run only for a caller whose class has it, and leave every other caller's call to
+ * TypeScript, whose natives test it.
+ */
+#define BDJ_CLASS_IS_LIBRARY 4096
+
+/*
  * method record: A method's record, by method id (a number the tables give each method a class declares when they keep
  * the class's record, unique among live records). 0 is no method id: a method made while Java runs (a call site's, a
  * method handle's) has id 0 and no record, and its call is handed to TypeScript; no vtable or method table holds such a
@@ -563,8 +634,19 @@
  */
 #define BDJ_METHOD_C_CALL 56
 
+/*
+ * The offset of a 4-byte field of the method record: The address of the parameter table of its C call (layout.json's C
+ * call parameters), for a METHOD_C_CALL number that has parameters: a table object of 32-bit words the method's own
+ * virtual machine wrote, whose word 0 is the call number it is for and whose words from 1 are the call's parameters
+ * (field offsets, class ids) at the indexes the call's C_PARAMS_ entries give. Methods of one virtual machine with the
+ * same number share one table; another virtual machine writes its own, so a class id or a field layout never passes
+ * from one to another. METHOD_C_CALL stays 0 until the table is written. 0 for every other method, and in a dead
+ * record.
+ */
+#define BDJ_METHOD_C_PARAMS 60
+
 /* The bytes of a method record. */
-#define BDJ_METHOD_RECORD_BYTES 60
+#define BDJ_METHOD_RECORD_BYTES 64
 
 /* Flag: the record describes a method of a live virtual machine. */
 #define BDJ_METHOD_IS_LIVE 1
@@ -1140,14 +1222,16 @@
  * java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;: the receiver of a class whose
  * CLASS_STRING_FIELDS is the method class's (not 0, not a String), the argument a CLASS_IS_STRING instance, both values
  * char[], the count at least 0 and the chars fitting in the builder's value as it is (no growth): copied after the
- * count, the count raised, the receiver answered.
+ * count, the count raised, the receiver answered. A null argument, or chars that do not fit (the builder must grow),
+ * with the receiver as above: C_BYTECODE, as TypeScript's twin declines both. Anything else: TypeScript's.
  */
 #define BDJ_C_CALL_APPEND_STRING 10
 
 /*
  * java/util/HashMap.hash(Ljava/lang/Object;)I: a null key answers 0; a CLASS_IS_STRING key its hash (cached, or
- * computed and cached as C_CALL_STRING_HASH_CODE, an empty value caching nothing) spread as h ^ (h >>> 16). Any other
- * key's hashCode may be overridden: TypeScript's.
+ * computed and cached as C_CALL_STRING_HASH_CODE, an empty value caching nothing) spread as h ^ (h >>> 16). A live key
+ * of any other class (whose hashCode may be overridden): C_BYTECODE, as TypeScript's twin declines it. A String whose
+ * hash C cannot read, or a key that is no live object: TypeScript's.
  */
 #define BDJ_C_CALL_HASHMAP_HASH 11
 
@@ -1162,8 +1246,11 @@
  * are initialised (as TypeScript's intrinsic requires; until then METHOD_C_CALL is 0). The receiver a CLASS_IS_STRING
  * instance, the chars a char[] (CLASS_IS_CHAR_ARRAY), the count above 0 and offset to offset + count inside it: a new
  * array of the chars' class allocated through bdj_alloc (its header written as newarray writes one), the chars copied
- * into it and it stored in the receiver's value field. When bdj_alloc finds no room, TypeScript's, with nothing
- * changed.
+ * into it and it stored in the receiver's value field. When bdj_alloc refuses (no room before a collection is due, or a
+ * size over the size classes' 256 bytes while the large free list is not empty, which TypeScript's allocator takes
+ * first), TypeScript's, with nothing changed. With the receiver as above, null chars, or a char[] with the offset below
+ * 0, the count 0 or below or offset + count past it: C_BYTECODE, as TypeScript's twin declines them (the empty string's
+ * array, or the exception the bytecode throws). Anything else: TypeScript's.
  */
 #define BDJ_C_CALL_STRING_FROM_CHARS 13
 
@@ -1175,22 +1262,25 @@
 #define BDJ_C_CALL_STRING_LAST_INDEX_OF 14
 
 /*
- * sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object; and getObjectVolatile (the natives): the object a
- * reference array (CLASS_IS_REF_ARRAY, not a table object) and the offset, a long, an index inside it (the scheme
- * natives/unsafe.ts gives arrays): the element. Any other object, and an offset outside, is TypeScript's.
+ * sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object; and getObjectVolatile (the natives): called from a
+ * method whose class is CLASS_IS_LIBRARY, the object a reference array (CLASS_IS_REF_ARRAY, not a table object) and the
+ * offset, a long, an index inside it (the scheme natives/unsafe.ts gives arrays): the element. Any other caller, any
+ * other object, and an offset outside, is TypeScript's.
  */
 #define BDJ_C_CALL_UNSAFE_GET_OBJECT 15
 
 /*
  * sun/misc/Unsafe.putObject(Ljava/lang/Object;JLjava/lang/Object;)V, putObjectVolatile and putOrderedObject (the
- * natives): as C_CALL_UNSAFE_GET_OBJECT, the value stored at the index with no store check, as TypeScript's native
- * stores it.
+ * natives): as C_CALL_UNSAFE_GET_OBJECT, the value null or a live object assignable to the array's component class (as
+ * aastore tests it), stored at the index. A value of another class is TypeScript's, whose native tests it as the
+ * verifier types it.
  */
 #define BDJ_C_CALL_UNSAFE_PUT_OBJECT 16
 
 /*
  * sun/misc/Unsafe.compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z (the native): as
- * C_CALL_UNSAFE_GET_OBJECT; the new value stored when the element is the expected reference, answering 1, else 0.
+ * C_CALL_UNSAFE_PUT_OBJECT for the new value; it is stored when the element is the expected reference, answering 1,
+ * else 0.
  */
 #define BDJ_C_CALL_UNSAFE_CAS_OBJECT 17
 
@@ -1205,6 +1295,717 @@
 
 /* java/lang/Float.floatToRawIntBits(F)I (the native): a float that is no NaN, its bits. A NaN is TypeScript's. */
 #define BDJ_C_CALL_FLOAT_TO_RAW_INT_BITS 20
+
+/*
+ * java/util/zip/CRC32.updateBytes(I[BII)I (the native): the array a live byte[] (the kernels' array check: not a
+ * boolean[], not a table object, its elements below HEAP_TOP), the offset and the length at least 0 and off + len at
+ * most the array's length (computed without overflow): the standard CRC-32 of the bytes continued from the finished
+ * value (inverted before and after), the length in work. Anything else is TypeScript's, which throws.
+ */
+#define BDJ_C_CALL_CRC32_UPDATE_BYTES 21
+
+/*
+ * sun/awt/image/PNGImageDecoder.update_crc(I[BII)I (the intrinsic): the same arguments tested as
+ * C_CALL_CRC32_UPDATE_BYTES, the running register form PNG decoders use (no inversion on entry or exit) over the bytes,
+ * the length in work. The C call computes the standard CRC-32 (zlib's, inverted around it) and does not read the
+ * class's own crc_table; the TypeScript twin tests that table and falls back to it when it is not the standard one, so
+ * the two differ only if that private table of a boot class has been altered. Anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_PNG_UPDATE_CRC 22
+
+/*
+ * java/awt/Rectangle.<init>(IIII)V (the intrinsic): its parameters C_PARAMS_RECTANGLE_INIT_. The receiver a live object
+ * whose class is assignable to the parameters' class (a subclass's constructor reaches this one through super), and
+ * every field offset at least OBJECT_HEADER_BYTES, 4-aligned and with its 4 bytes inside the receiver's class's
+ * CLASS_INSTANCE_BYTES, below HEAP_TOP: the four ints stored in x, y, width and height, in work 4. Anything else (null,
+ * an array, another class, a table missing or of another call) is TypeScript's.
+ */
+#define BDJ_C_CALL_RECTANGLE_INIT 23
+
+/*
+ * java/awt/BDGraphicsBase.drawSpanN(IIII)V (the intrinsic; x, y, length, rgb): its parameters C_PARAMS_DRAW_SPAN_,
+ * every field offset tested as C_CALL_RECTANGLE_INIT tests one against its object's class's CLASS_INSTANCE_BYTES, and
+ * every object read only once it passes BDJ_REF_OK for all its instance bytes. The receiver a live object whose class
+ * is assignable to BDGraphicsBase; its actualClip exactly a java/awt/Rectangle. The span's clip is the intersection of
+ * the clip rectangle with (x, y, length, 1): left and top the larger of the two, right and bottom the smaller of the
+ * two, in 64 bits. Finished with nothing drawn (work 0) when that is empty (right <= left or bottom <= top) or starts
+ * at a negative column or row. Otherwise finished, the pixels counted in work, when also: the backBuffer a live int[]
+ * (the kernels' array check); the dirty area exactly a java/awt/Area whose monitor is free for the calling thread (no
+ * OBJECT_MONITOR entry, or its entry, found as the loop's own monitor code finds it, owned by no thread or by the
+ * caller's THREAD_TOKEN, with MONITOR_QUEUED clear); y * width + the clipped left (32-bit, wrapping) not negative and
+ * the clipped span inside the back buffer; and either an xorColor exactly a java/awt/Color, whose value xored with rgb
+ * is xored into each pixel, or no xorColor and a composite exactly a java/awt/AlphaComposite whose rule is CLEAR (the
+ * pixels set to 0), SRC (set to rgb with its alpha scaled by extraAlpha, as applyComposite) or SRC_OVER (that colour
+ * blended over each, as alphaBlend). Then the dirty area takes the span: x0 and y0 the smaller, x1 and y1 the larger of
+ * theirs and the span's last column and row. Everything else is TypeScript's: a null clip, back buffer, dirty area or
+ * composite, any of them of another class (a subclass of Rectangle, Area, AlphaComposite or Color included, even one
+ * that does not override getRGB), the dirty area's monitor held by another thread or with threads queued, a span
+ * outside the back buffer, another composite rule, a table missing or of another call.
+ */
+#define BDJ_C_CALL_DRAW_SPAN 24
+
+/*
+ * java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z (the
+ * intrinsic; this, img, dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY, bg, observer: 14 argument slots): its parameters
+ * C_PARAMS_DRAW_IMAGE_, every field offset and object tested as C_CALL_DRAW_SPAN tests them. The receiver a live object
+ * whose class is assignable to BDGraphicsBase. Finished with false (work 0) when sw, sh, dw or dh is 0. Otherwise only
+ * when: bg is null; img is exactly a java/awt/BDImage, or exactly a java/awt/BDImageConsumer whose status has ALLBITS
+ * (32) set; with a negative sw or dw taken as the image's width and a negative sh or dh as its height, dw equals sw, dh
+ * equals sh and both are above 0; the image's backBuffer is a live int[]; and the image's rectangle (dx + originX, dy +
+ * originY, dw, dh; the sums 32-bit, wrapping) has its right and bottom inside int range. The clip is exactly a
+ * java/awt/Rectangle, and R is its intersection with that rectangle, computed as C_CALL_DRAW_SPAN computes a span's.
+ * Finished with true and nothing drawn (work 0) when R is empty: every row's span lies inside the image's rectangle, so
+ * the row-by-row drawing draws nothing. Finished with true when R starts at no negative column or row and also: the
+ * back buffer a live int[]; the dirty area exactly a java/awt/Area whose monitor is free for the calling thread (as
+ * C_CALL_DRAW_SPAN); either an xorColor exactly a java/awt/Color, or no xorColor and a composite exactly a
+ * java/awt/AlphaComposite whose rule is SRC or SRC_OVER; the whole source rows sy and sy + dh - 1 (from sx, at the
+ * image's width as stride, dw long, in 64 bits) inside the image's pixels; R's first and last rows (at the graphics
+ * object's width) inside the back buffer; and bdj_blend draws R's rows in the order the row loop draws them (from R's
+ * last back with flipY, each mirrored with flipX), refusing nothing. Then the dirty area takes R as C_CALL_DRAW_SPAN's
+ * takes a span; the pixels drawn in work. Everything else is TypeScript's, its row-by-row path included: a background
+ * colour, a scaled image, an image still loading, an image of any other class (a BufferedImage, a DVBBufferedImage, a
+ * subclass of BDImage), a null or foreign pixel array, back buffer or dirty area, a clip, area, composite or colour of
+ * another class, the dirty area's monitor held by another thread or queued, a CLEAR or other rule, R starting at a
+ * negative column or row, a source row or a row of R outside its array, rows the kernel refuses as overlapping, a table
+ * missing or of another call.
+ */
+#define BDJ_C_CALL_DRAW_IMAGE 25
+
+/*
+ * java/util/zip/Inflater.inflateBytes(J[BII)I (the native; this, the handle, b, off, len): its parameters
+ * C_PARAMS_INFLATE_BYTES_. The receiver a live object whose class is assignable to the parameters' Inflater, every
+ * field offset tested as C_CALL_RECTANGLE_INIT tests one and the receiver read only once it passes BDJ_REF_OK for all
+ * its instance bytes; the handle found in the inflaters' table (INFLATERS) under the parameters' Inflater class id as
+ * owner with the receiver as INFLATER_AT, its stream open and ready (its window array checked); a wrapped stream past
+ * its header (zlib's mode not HEAD nor DICTID) and not in zlib's BAD or MEM mode; the input (buf, off, len: nothing
+ * when buf is null) and the output (b, off, len) byte[] ranges passing the kernels' array checks. Then zlib inflates as
+ * bdj_inflate does, and when it answers Z_OK, Z_STREAM_END, Z_NEED_DICT (which a stream past its header does not
+ * answer) or Z_BUF_ERROR the call is finished: off and len advanced by the bytes read (when buf is not null), finished
+ * set on Z_STREAM_END and needDict on Z_NEED_DICT, the bytes written the result, the bytes read and written the work.
+ * When it answers Z_DATA_ERROR or Z_MEM_ERROR the call is left with zlib in its BAD or MEM mode, the bytes it wrote in
+ * b and the fields as they were: the native then finds that mode, which reads and writes nothing, and throws the same
+ * exception without inflating again, so the end state equals the TypeScript-only path's (the one case where leave
+ * follows a change). Everything else is TypeScript's, the stream and the fields untouched: a stream not yet open (an
+ * Inflater's first inflate opens it), a handle of 0, one never given out, one ended, another JVM's or another
+ * receiver's, a wrapped stream in its header or asking for a dictionary, a range outside its array, a table missing or
+ * of another call.
+ */
+#define BDJ_C_CALL_INFLATE_BYTES 26
+
+/*
+ * java/util/HashMap.tableSizeFor(I)I (the intrinsic): always: n = cap - 1 in 32-bit wrapping arithmetic, every bit
+ * below n's highest set bit set (n |= n >>> 1, 2, 4, 8, 16), then 1 when n is negative, 2^30 (MAXIMUM_CAPACITY) when n
+ * is at least 2^30, else n + 1: the smallest power of two at least cap for cap from 1 to 2^30, 1 for cap at most 0 but
+ * INT_MIN, and 2^30 above 2^30 and for INT_MIN.
+ */
+#define BDJ_C_CALL_TABLE_SIZE_FOR 27
+
+/*
+ * sun/misc/ASCIICaseInsensitiveComparator.lowerCaseHashCode(Ljava/lang/String;)I (the intrinsic): the argument a
+ * CLASS_IS_STRING instance whose value is a char[]: h = 31 * h + c over its chars from the first, from 0, where c is
+ * the char with 'A' to 'Z' taken to 'a' to 'z' and every other char as it is; nothing is cached. The chars in work.
+ * Null and anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_LOWER_CASE_HASH 28
+
+/*
+ * java/util/jar/Attributes$Name.isValid(Ljava/lang/String;)Z (the intrinsic): the argument as C_CALL_LOWER_CASE_HASH's:
+ * 1 when its length is 1 to 70 and every char is an ASCII letter, an ASCII digit, '_' or '-', else 0. The chars read in
+ * work. Null and anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_NAME_IS_VALID 29
+
+/*
+ * java/io/UnixFileSystem.normalize(Ljava/lang/String;)Ljava/lang/String; (the intrinsic; this, pathname): the receiver
+ * a live object and the path as C_CALL_LOWER_CASE_HASH's argument, when the path needs no change: no two '/' next to
+ * each other and no '/' at its end (the empty path included): the path itself answered. The chars read in work. A path
+ * with a doubled or a trailing '/' ("/" itself included: the bytecode answers its own "/"), null and anything else is
+ * TypeScript's.
+ */
+#define BDJ_C_CALL_NORMALIZE 30
+
+/*
+ * java/lang/Integer.parseInt(Ljava/lang/String;I)I (the intrinsic): given only once java/lang/Character,
+ * java/lang/CharacterData and java/lang/CharacterDataLatin1 of the method's virtual machine are initialised (as
+ * TypeScript's intrinsic requires; until then METHOD_C_CALL is 0). A radix of 2 to 36 and the string a CLASS_IS_STRING
+ * instance whose value is a char[] of an optional '-' or '+' and then one or more chars, each an ASCII digit of the
+ * radix ('0' to '9', 'a' to 'z' or 'A' to 'Z' as 10 to 35), whose value is at most 2147483647 (2147483648 after the
+ * '-'): its value, negated after the '-'. The chars in work. Anything else (null, a radix outside 2 to 36, an empty
+ * string, a lone sign, any other char, a non-ASCII digit, a value past those bounds) is TypeScript's.
+ */
+#define BDJ_C_CALL_PARSE_INT 31
+
+/*
+ * java/math/BigInteger.mulAdd([I[IIII)I (the intrinsic; out, in, offset, len, k): out and in live int[]s (the kernels'
+ * array check); len at least 0 and at most in's length; offset at least 0 and at most out's length - 1; len at most
+ * out's length - offset. From o = out's length - offset - 1, for j from len - 1 down to 0: p = in[j] * k + out[o] +
+ * carry, all unsigned 32-bit words in 64 bits; out[o] takes p's low word and o steps down; carry is p's high word. The
+ * final carry answered; len in work. Anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_BIG_MUL_ADD 32
+
+/*
+ * java/math/BigInteger.addOne([IIII)I (the intrinsic; a, offset, mlen, carry): a a live int[] (the kernels' array
+ * check) and o = a's length - 1 - mlen - offset (32-bit, wrapping) inside it: t = a[o] + carry as unsigned 32-bit words
+ * in 64 bits, a[o] takes its low word; 0 answered when t has no high word; else, while --mlen is at least 0: 1 answered
+ * when --o is negative, else a[o] incremented and 0 answered when it is not 0; then 1. The words touched in work.
+ * Anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_BIG_ADD_ONE 33
+
+/*
+ * java/math/BigInteger.destructiveMulAdd([III)V (the intrinsic; x, y, z): x a live int[] (the kernels' array check) of
+ * length at least 1: the big-endian magnitude x multiplied in place by y and z added to it, y and z unsigned 32-bit
+ * words, what carries past x's first word dropped. Twice x's length in work. An empty x (the bytecode's index of -1)
+ * and anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_BIG_DESTRUCTIVE_MUL_ADD 34
+
+/*
+ * sun/security/provider/ByteArrayAccess.b2iBig([BI[III)V (the intrinsic; in, inOfs, out, outOfs, len): in a live byte[]
+ * and out a live int[] (the kernels' array checks), len at least 0 and a multiple of 4, inOfs to inOfs + len inside in
+ * and outOfs to outOfs + len / 4 inside out: each 4 bytes of in from inOfs, the first the most significant, stored as
+ * an int at out[outOfs], outOfs stepping up. The bytes read in work. Anything else is TypeScript's.
+ */
+#define BDJ_C_CALL_B2I_BIG 35
+
+/*
+ * sun/security/provider/SHA.implCompress0([BI)V (the intrinsic; this, buf, ofs): its parameters C_PARAMS_SHA_COMPRESS_.
+ * The receiver a live object exactly of the parameters' class, read only once it passes BDJ_REF_OK for all its instance
+ * bytes, its two field offsets tested as C_CALL_RECTANGLE_INIT tests one; its state a live int[] of at least 5 and its
+ * W a live int[] of at least 80 (the kernels' array checks). One block of SHA-1 (FIPS 180-4, 6.1.2) from the 16 words
+ * already in W[0] to W[15] (the method's caller put the block's bytes there; buf and ofs are not read): W[16] to W[79]
+ * expanded in W, where they stay, and the five working words added into state[0] to state[4]. 80 plus 5 in work.
+ * Anything else is TypeScript's: null or short arrays, another class (a subclass included), a table missing or of
+ * another call.
+ */
+#define BDJ_C_CALL_SHA_COMPRESS 36
+
+/*
+ * java/util/ArrayList.get(I)Ljava/lang/Object; (the intrinsic; this, index): its parameters C_PARAMS_ARRAY_LIST_GET_.
+ * The receiver a live object exactly of the parameters' class (a subclass may override get), read only once it passes
+ * BDJ_REF_OK for all its instance bytes, its two field offsets tested as C_CALL_RECTANGLE_INIT tests one; its
+ * elementData a live reference array (CLASS_IS_REF_ARRAY, not a table object, its elements below HEAP_TOP); the index
+ * at least 0, below size and below elementData's length: elementData[index] answered (an element of the array the
+ * method's own code reads, whose declared type, Object, is the method's return type), 1 in work. Anything else is
+ * TypeScript's: an index outside, which throws; null or another class; a table missing or of another call.
+ */
+#define BDJ_C_CALL_ARRAY_LIST_GET 37
+
+/*
+ * java/awt/image/DirectColorModel.getRGB(I)I (the intrinsic; this, pixel): its parameters C_PARAMS_DIRECT_GET_RGB_. The
+ * receiver a live object exactly of the parameters' class, read only once it passes BDJ_REF_OK for all its instance
+ * bytes, every field offset tested as C_CALL_RECTANGLE_INIT tests one; is_sRGB 1, is_LinearRGB 0 and
+ * isAlphaPremultiplied 0; its red, green and blue masks each eight contiguous bits (255 shifted left by 0 to 24); its
+ * alpha mask 0 with supportsAlpha 0, or eight contiguous bits with supportsAlpha 1. Then A << 24 | R << 16 | G << 8 |
+ * B, each component the pixel's masked bits shifted down by its mask's lowest bit, and A 255 when the alpha mask is 0
+ * (the conversion bdj_pixels_direct makes); 1 in work. Anything else is TypeScript's: a premultiplied model, one that
+ * is not sRGB, masks of other widths (a 5-6-5 model), a subclass or another class, a table missing or of another call.
+ */
+#define BDJ_C_CALL_DIRECT_GET_RGB 38
+
+/*
+ * java/io/DataInputStream.readInt()I (the intrinsic; this): its parameters C_PARAMS_DIS_READ_. The receiver a live
+ * object exactly of the parameters' DataInputStream; its in exactly of the parameters' ByteArrayInputStream, every
+ * object read only once it passes BDJ_REF_OK for all its instance bytes and every field offset tested as
+ * C_CALL_RECTANGLE_INIT tests one; the stream's monitor free for the calling thread (its read is synchronized), tested
+ * as C_CALL_DRAW_SPAN tests the dirty area's; its buf a live byte[] (the kernels' array check); pos at least 0, count -
+ * pos at least 4 (in 64 bits) and pos + 4 at most buf's length: the four bytes from pos, the first the most
+ * significant, answered, and pos advanced by 4; 4 in work. Anything else is TypeScript's: fewer than four bytes left
+ * (the bytecode throws EOFException having read what there was), any other stream (a subclass of ByteArrayInputStream
+ * included), the stream's monitor held by another thread or with threads queued, a subclass of DataInputStream, a table
+ * missing or of another call.
+ */
+#define BDJ_C_CALL_DIS_READ_INT 39
+
+/*
+ * java/io/DataInputStream.readUnsignedShort()I (the intrinsic; this): as C_CALL_DIS_READ_INT with two bytes in place of
+ * four (count - pos at least 2, pos + 2 inside buf): (first << 8) | second, the bytes unsigned, answered, and pos
+ * advanced by 2; 2 in work. Its parameters are C_PARAMS_DIS_READ_ too, in a table of its own whose word 0 is this
+ * number.
+ */
+#define BDJ_C_CALL_DIS_READ_UNSIGNED_SHORT 40
+
+/*
+ * java/util/jar/Manifest$FastInputStream.readLine([BII)I (the intrinsic; this, b, off, len): its parameters
+ * C_PARAMS_MANIFEST_READ_LINE_. The receiver a live object exactly of the parameters' class, read only once it passes
+ * BDJ_REF_OK for all its instance bytes, every field offset tested as C_CALL_RECTANGLE_INIT tests one; its buf and b
+ * live byte[]s (the kernels' array check); off and len at least 0 and off + len at most b's length; pos at least 0 and
+ * below count, and count at most buf's length. With n the smaller of len and count - pos: the bytes from pos are
+ * scanned, at most n, for an LF (as the method's own code ends a line: a CR is a byte of the line like any other, a CR
+ * LF ending at its LF); when one is found, or when n is len, the bytes up to and including the end (or all n) are
+ * copied to b from off, pos advanced past them and their count answered; the bytes scanned in work. When len is 0, 0 is
+ * answered with nothing read. Anything else is TypeScript's, nothing copied: a buffer that runs out before the line's
+ * end or len bytes (the method refills it from the stream under it), an empty buffer, a range outside b, a subclass or
+ * another class, a table missing or of another call.
+ */
+#define BDJ_C_CALL_MANIFEST_READ_LINE 41
+
+/*
+ * java/awt/BDRootWindow.isBackBufferClear()Z (the intrinsic; this): its parameters C_PARAMS_BACK_BUFFER_CLEAR_. The
+ * receiver a live object whose class is assignable to the parameters' class, read only once it passes BDJ_REF_OK for
+ * all its instance bytes, every field offset tested as C_CALL_RECTANGLE_INIT tests one. n = height * width (32-bit,
+ * wrapping): 1 when n is 0 or below; else, when the backBuffer is a live int[] (the kernels' array check) of at least n
+ * elements, 1 when its first n elements are all 0 and 0 at the first that is not, the elements read in work. A null or
+ * shorter back buffer (which the twin declines), anything else, a table missing or of another call is TypeScript's.
+ */
+#define BDJ_C_CALL_BACK_BUFFER_CLEAR 42
+
+/*
+ * java/lang/String.<init>([BIILjava/lang/String;)V (the intrinsic; this, bytes, offset, length, charsetName): its
+ * parameters C_PARAMS_STRING_FROM_BYTES_; given only once java/lang/StringCoding, java/lang/StringCoding$StringDecoder
+ * and sun/nio/cs/UTF_8 of the method's virtual machine are initialised (as TypeScript's intrinsic requires; until then
+ * METHOD_C_CALL is 0). The receiver a CLASS_IS_STRING instance; the bytes a live byte[] (the kernels' array check);
+ * offset and length at least 0 and offset + length inside it; the charset name a CLASS_IS_STRING instance whose value
+ * is a char[] of at most 5 chars that are, with 'A' to 'Z' taken as 'a' to 'z', "utf-8" or "utf8"; every byte of the
+ * range below 0x80; the parameters' class a live char[] class (CLASS_IS_CHAR_ARRAY): a new char[] of that class and of
+ * length chars (length 0 too: TypeScript's twin makes a new empty array, it shares none), allocated through bdj_alloc
+ * after every test (its header written as newarray writes one), each byte its char, stored in the receiver's value
+ * field; the hash field untouched. The bytes in work. When bdj_alloc refuses (no room before a collection is due, or a
+ * size over the size classes' 256 bytes while the large free list is not empty, which TypeScript's allocator takes
+ * first), TypeScript's, with nothing changed. Anything else (null, another charset name or spelling, a byte of 0x80 or
+ * above, a range outside, a table missing or of another call) is TypeScript's.
+ */
+#define BDJ_C_CALL_STRING_FROM_BYTES 43
+
+/*
+ * java/util/Arrays.copyOfRange([CII)[C (the intrinsic; original, from, to): its parameters
+ * C_PARAMS_COPY_OF_RANGE_CHARS_; given only once java/lang/Math of the method's virtual machine is initialised (as
+ * TypeScript's intrinsic requires). The original a live char[] of exactly the parameters' class (a live char[] class);
+ * 0 <= from <= its length and from <= to (to - from in 64 bits, so that it cannot wrap): a new char[] of the
+ * parameters' class and of to - from chars, allocated through bdj_alloc after every test, holding original[from] to
+ * original[min(to, length) - 1] and zeros after, answered (an object the call allocated). The chars copied in work.
+ * When bdj_alloc refuses (no room before a collection is due, or a size over the size classes' 256 bytes while the
+ * large free list is not empty, which TypeScript's allocator takes first), TypeScript's, with nothing changed. Anything
+ * else (null, from > to, from outside, a table missing or of another call) is TypeScript's.
+ */
+#define BDJ_C_CALL_COPY_OF_RANGE_CHARS 44
+
+/*
+ * java/lang/Object.clone()Ljava/lang/Object; (the native; this): the receiver a live array (CLASS_IS_ARRAY, not a table
+ * object, element bytes 1, 2, 4 or 8, its elements below HEAP_TOP): a new array of the receiver's own class and length,
+ * allocated through bdj_alloc after every test (its header written as newarray writes one: no identity hash, no
+ * monitor), holding the same elements (a reference array's references copied as they are), answered (an object the call
+ * allocated). The elements in work. When bdj_alloc refuses (no room before a collection is due, or a size over the size
+ * classes' 256 bytes while the large free list is not empty, which TypeScript's allocator takes first), TypeScript's,
+ * with nothing changed. Any other receiver (an object that is no array, which TypeScript's native clones or refuses) is
+ * TypeScript's.
+ */
+#define BDJ_C_CALL_CLONE_ARRAY 45
+
+/*
+ * java/awt/Rectangle.intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle; (the intrinsic; this, r): its parameters
+ * C_PARAMS_RECTANGLE_INTERSECTION_. The receiver and r live objects of exactly the parameters' class (a subclass may
+ * override the method or the constructor), read only once each passes BDJ_REF_OK for all its instance bytes, every
+ * field offset tested as C_CALL_RECTANGLE_INIT tests one: in 64 bits, x = max(x1, x2), y = max(y1, y2), width = min(x1
+ * + w1, x2 + w2) - x and height = min(y1 + h1, y2 + h2) - y, each of width and height raised to INT_MIN when below it
+ * (it is never above INT_MAX), so an empty intersection keeps its x and y and its width or height 0 or below; a new
+ * object of the parameters' class (its CLASS_INSTANCE_BYTES, header as new writes one, the four fields stored),
+ * allocated through bdj_alloc after every test, answered (an object the call allocated), 4 in work. When bdj_alloc
+ * finds no room, TypeScript's, with nothing changed. Anything else (null r, a subclass, a table missing or of another
+ * call) is TypeScript's.
+ */
+#define BDJ_C_CALL_RECTANGLE_INTERSECTION 46
+
+/*
+ * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
+ * each number below it. The generator refuses a layout where it is not.
+ */
+#define BDJ_C_CALL_COUNT 47
+
+/* A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call. */
+#define BDJ_C_LEAVE 0
+
+/*
+ * A C call's answer: finished, its result (if any) written where the call's arguments began, one slot or, for a long or
+ * a double, two (the 64-bit value in the first slot, low word first, as bdj_native_done writes one); the loop's sp is
+ * the arguments' base plus the method's result slots.
+ */
+#define BDJ_C_DONE 1
+
+/*
+ * A C call's answer: nothing changed, and the method's own bytecode is to run as an ordinary call, given only where
+ * TypeScript's twin declines the same call. The loop enters the bytecode as it enters a plain method when METHOD_CODE
+ * is not 0 and the method has none of METHOD_IS_NATIVE, METHOD_IS_ABSTRACT, METHOD_CODE_REJECTED and
+ * METHOD_IS_SYNCHRONIZED; otherwise it treats the answer as C_LEAVE. The counters (bdj_c_call_count) count answers, not
+ * calls run: a C_BYTECODE answer the loop then treats as C_LEAVE is counted as C_BYTECODE, and a call the loop makes
+ * again (after EXIT_NEEDS_STACK, whose push found no room) is counted again.
+ */
+#define BDJ_C_BYTECODE 2
+
+/*
+ * C call parameters: The parameters a C call reads from its method's parameter table (METHOD_C_PARAMS), which tables.ts
+ * writes per virtual machine once the classes they come from are linked (CCall.params). For a call C_CALL_<CALL>, its
+ * parameters are named C_PARAMS_<CALL>_<NAME>, each the index of the 32-bit word that holds it (word 0 is the call
+ * number itself, so the indexes start at 1), and C_PARAMS_<CALL>_WORDS is the table's length in words: the call reads
+ * its table only through c_params, which answers 0 (the call is left to TypeScript) unless the table is a live table
+ * object of at least that many words whose word 0 is the call's number. A field's parameter is its byte offset in an
+ * instance (OBJECT_HEADER_BYTES plus 8 bytes a slot, as object.ts addresses one); a class's is its class id in that
+ * virtual machine.
+ */
+
+/* C_CALL_RECTANGLE_INIT: the byte offset of java/awt/Rectangle's int field x. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_X 1
+
+/* C_CALL_RECTANGLE_INIT: the byte offset of java/awt/Rectangle's int field y. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_Y 2
+
+/* C_CALL_RECTANGLE_INIT: the byte offset of java/awt/Rectangle's int field width. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_WIDTH 3
+
+/* C_CALL_RECTANGLE_INIT: the byte offset of java/awt/Rectangle's int field height. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_HEIGHT 4
+
+/* C_CALL_RECTANGLE_INIT: the class id of java/awt/Rectangle, to which the receiver's class must be assignable. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_CLASS 5
+
+/* C_CALL_RECTANGLE_INIT: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_RECTANGLE_INIT_WORDS 6
+
+/* C_CALL_DRAW_SPAN: the class id of java/awt/BDGraphicsBase, to which the receiver's class must be assignable. */
+#define BDJ_C_PARAMS_DRAW_SPAN_GRAPHICS 1
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's int field width. */
+#define BDJ_C_PARAMS_DRAW_SPAN_WIDTH 2
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's int[] field backBuffer. */
+#define BDJ_C_PARAMS_DRAW_SPAN_BACK_BUFFER 3
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's java/awt/Area field dirty. */
+#define BDJ_C_PARAMS_DRAW_SPAN_DIRTY 4
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's java/awt/AlphaComposite field composite. */
+#define BDJ_C_PARAMS_DRAW_SPAN_COMPOSITE 5
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's java/awt/Color field xorColor. */
+#define BDJ_C_PARAMS_DRAW_SPAN_XOR_COLOR 6
+
+/* C_CALL_DRAW_SPAN: the byte offset of BDGraphicsBase's java/awt/Rectangle field actualClip. */
+#define BDJ_C_PARAMS_DRAW_SPAN_ACTUAL_CLIP 7
+
+/* C_CALL_DRAW_SPAN: the class id of java/awt/Area, the dirty area's class exactly. */
+#define BDJ_C_PARAMS_DRAW_SPAN_AREA 8
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Area's int field x0. */
+#define BDJ_C_PARAMS_DRAW_SPAN_AREA_X0 9
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Area's int field y0. */
+#define BDJ_C_PARAMS_DRAW_SPAN_AREA_Y0 10
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Area's int field x1. */
+#define BDJ_C_PARAMS_DRAW_SPAN_AREA_X1 11
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Area's int field y1. */
+#define BDJ_C_PARAMS_DRAW_SPAN_AREA_Y1 12
+
+/* C_CALL_DRAW_SPAN: the class id of java/awt/AlphaComposite, the composite's class exactly. */
+#define BDJ_C_PARAMS_DRAW_SPAN_ALPHA_COMPOSITE 13
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/AlphaComposite's int field rule. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RULE 14
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/AlphaComposite's float field extraAlpha. */
+#define BDJ_C_PARAMS_DRAW_SPAN_EXTRA_ALPHA 15
+
+/* C_CALL_DRAW_SPAN: the class id of java/awt/Color, the xorColor's class exactly. */
+#define BDJ_C_PARAMS_DRAW_SPAN_COLOR 16
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Color's int field value. */
+#define BDJ_C_PARAMS_DRAW_SPAN_COLOR_VALUE 17
+
+/* C_CALL_DRAW_SPAN: the class id of java/awt/Rectangle, the clip's class exactly. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RECTANGLE 18
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Rectangle's int field x. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RECT_X 19
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Rectangle's int field y. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RECT_Y 20
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Rectangle's int field width. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RECT_WIDTH 21
+
+/* C_CALL_DRAW_SPAN: the byte offset of java/awt/Rectangle's int field height. */
+#define BDJ_C_PARAMS_DRAW_SPAN_RECT_HEIGHT 22
+
+/* C_CALL_DRAW_SPAN: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_DRAW_SPAN_WORDS 23
+
+/* C_CALL_DRAW_IMAGE: the class id of java/awt/BDGraphicsBase, to which the receiver's class must be assignable. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_GRAPHICS 1
+
+/* C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's int field width. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_WIDTH 2
+
+/* C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's int[] field backBuffer. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_BACK_BUFFER 3
+
+/* C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's java/awt/Area field dirty. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_DIRTY 4
+
+/* C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's java/awt/AlphaComposite field composite. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_COMPOSITE 5
+
+/* C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's java/awt/Color field xorColor. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_XOR_COLOR 6
+
+/* C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's java/awt/Rectangle field actualClip. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_ACTUAL_CLIP 7
+
+/* C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's int field originX. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_ORIGIN_X 8
+
+/* C_CALL_DRAW_IMAGE: the byte offset of BDGraphicsBase's int field originY. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_ORIGIN_Y 9
+
+/* C_CALL_DRAW_IMAGE: the class id of java/awt/Area, the dirty area's class exactly. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_AREA 10
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/Area's int field x0. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_AREA_X0 11
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/Area's int field y0. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_AREA_Y0 12
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/Area's int field x1. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_AREA_X1 13
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/Area's int field y1. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_AREA_Y1 14
+
+/* C_CALL_DRAW_IMAGE: the class id of java/awt/AlphaComposite, the composite's class exactly. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_ALPHA_COMPOSITE 15
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/AlphaComposite's int field rule. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_RULE 16
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/AlphaComposite's float field extraAlpha. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_EXTRA_ALPHA 17
+
+/* C_CALL_DRAW_IMAGE: the class id of java/awt/Color, the xorColor's class exactly. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_COLOR 18
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/Color's int field value. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_COLOR_VALUE 19
+
+/* C_CALL_DRAW_IMAGE: the class id of java/awt/Rectangle, the clip's class exactly. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_RECTANGLE 20
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/Rectangle's int field x. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_RECT_X 21
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/Rectangle's int field y. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_RECT_Y 22
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/Rectangle's int field width. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_RECT_WIDTH 23
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/Rectangle's int field height. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_RECT_HEIGHT 24
+
+/* C_CALL_DRAW_IMAGE: the class id of java/awt/BDImage, one of the image's two classes exactly. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_IMAGE 25
+
+/*
+ * C_CALL_DRAW_IMAGE: the byte offset of java/awt/BDImage's int field width (a BDImageConsumer's too: it extends
+ * BDImage).
+ */
+#define BDJ_C_PARAMS_DRAW_IMAGE_IMAGE_WIDTH 26
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/BDImage's int field height. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_IMAGE_HEIGHT 27
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/BDImage's int[] field backBuffer. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_IMAGE_BACK_BUFFER 28
+
+/* C_CALL_DRAW_IMAGE: the class id of java/awt/BDImageConsumer, the image's other class exactly. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_CONSUMER 29
+
+/* C_CALL_DRAW_IMAGE: the byte offset of java/awt/BDImageConsumer's int field status. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS 30
+
+/* C_CALL_DRAW_IMAGE: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_DRAW_IMAGE_WORDS 31
+
+/*
+ * C_CALL_INFLATE_BYTES: the class id of java/util/zip/Inflater, to which the receiver's class must be assignable and
+ * under which its stream is entered in the inflaters' table.
+ */
+#define BDJ_C_PARAMS_INFLATE_BYTES_CLASS 1
+
+/* C_CALL_INFLATE_BYTES: the byte offset of Inflater's byte[] field buf. */
+#define BDJ_C_PARAMS_INFLATE_BYTES_BUF 2
+
+/* C_CALL_INFLATE_BYTES: the byte offset of Inflater's int field off. */
+#define BDJ_C_PARAMS_INFLATE_BYTES_OFF 3
+
+/* C_CALL_INFLATE_BYTES: the byte offset of Inflater's int field len. */
+#define BDJ_C_PARAMS_INFLATE_BYTES_LEN 4
+
+/* C_CALL_INFLATE_BYTES: the byte offset of Inflater's boolean field finished. */
+#define BDJ_C_PARAMS_INFLATE_BYTES_FINISHED 5
+
+/* C_CALL_INFLATE_BYTES: the byte offset of Inflater's boolean field needDict. */
+#define BDJ_C_PARAMS_INFLATE_BYTES_NEED_DICT 6
+
+/* C_CALL_INFLATE_BYTES: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_INFLATE_BYTES_WORDS 7
+
+/* C_CALL_SHA_COMPRESS: the class id of sun/security/provider/SHA, the receiver's class exactly. */
+#define BDJ_C_PARAMS_SHA_COMPRESS_CLASS 1
+
+/* C_CALL_SHA_COMPRESS: the byte offset of SHA's int[] field state. */
+#define BDJ_C_PARAMS_SHA_COMPRESS_STATE 2
+
+/* C_CALL_SHA_COMPRESS: the byte offset of SHA's int[] field W. */
+#define BDJ_C_PARAMS_SHA_COMPRESS_W 3
+
+/* C_CALL_SHA_COMPRESS: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_SHA_COMPRESS_WORDS 4
+
+/* C_CALL_ARRAY_LIST_GET: the class id of java/util/ArrayList, the receiver's class exactly. */
+#define BDJ_C_PARAMS_ARRAY_LIST_GET_CLASS 1
+
+/* C_CALL_ARRAY_LIST_GET: the byte offset of ArrayList's Object[] field elementData. */
+#define BDJ_C_PARAMS_ARRAY_LIST_GET_ELEMENT_DATA 2
+
+/* C_CALL_ARRAY_LIST_GET: the byte offset of ArrayList's int field size. */
+#define BDJ_C_PARAMS_ARRAY_LIST_GET_SIZE 3
+
+/* C_CALL_ARRAY_LIST_GET: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_ARRAY_LIST_GET_WORDS 4
+
+/* C_CALL_DIRECT_GET_RGB: the class id of java/awt/image/DirectColorModel, the receiver's class exactly. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_CLASS 1
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of DirectColorModel's int field red_mask. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_RED_MASK 2
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of DirectColorModel's int field green_mask. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_GREEN_MASK 3
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of DirectColorModel's int field blue_mask. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_BLUE_MASK 4
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of DirectColorModel's int field alpha_mask. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_ALPHA_MASK 5
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of DirectColorModel's boolean field is_LinearRGB. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_LINEAR 6
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of ColorModel's boolean field supportsAlpha. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_SUPPORTS_ALPHA 7
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of ColorModel's boolean field isAlphaPremultiplied. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_PREMULTIPLIED 8
+
+/* C_CALL_DIRECT_GET_RGB: the byte offset of ColorModel's boolean field is_sRGB. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_SRGB 9
+
+/* C_CALL_DIRECT_GET_RGB: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_DIRECT_GET_RGB_WORDS 10
+
+/*
+ * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT (each a table of its own, word 0 its number): the class id of
+ * java/io/DataInputStream, the receiver's class exactly.
+ */
+#define BDJ_C_PARAMS_DIS_READ_CLASS 1
+
+/*
+ * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the byte offset of FilterInputStream's java/io/InputStream
+ * field in.
+ */
+#define BDJ_C_PARAMS_DIS_READ_IN 2
+
+/*
+ * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the class id of java/io/ByteArrayInputStream, the class of in
+ * exactly. The table waits for that class to be linked (until then the methods keep number 0): a DataInputStream over
+ * no ByteArrayInputStream has nothing the call could finish.
+ */
+#define BDJ_C_PARAMS_DIS_READ_STREAM 3
+
+/*
+ * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the byte offset of ByteArrayInputStream's byte[] field buf.
+ */
+#define BDJ_C_PARAMS_DIS_READ_BUF 4
+
+/* C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the byte offset of ByteArrayInputStream's int field pos. */
+#define BDJ_C_PARAMS_DIS_READ_POS 5
+
+/* C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the byte offset of ByteArrayInputStream's int field count. */
+#define BDJ_C_PARAMS_DIS_READ_COUNT 6
+
+/*
+ * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT: the words of each one's parameter table, the call number
+ * included.
+ */
+#define BDJ_C_PARAMS_DIS_READ_WORDS 7
+
+/* C_CALL_MANIFEST_READ_LINE: the class id of java/util/jar/Manifest$FastInputStream, the receiver's class exactly. */
+#define BDJ_C_PARAMS_MANIFEST_READ_LINE_CLASS 1
+
+/* C_CALL_MANIFEST_READ_LINE: the byte offset of Manifest$FastInputStream's byte[] field buf. */
+#define BDJ_C_PARAMS_MANIFEST_READ_LINE_BUF 2
+
+/* C_CALL_MANIFEST_READ_LINE: the byte offset of Manifest$FastInputStream's int field count. */
+#define BDJ_C_PARAMS_MANIFEST_READ_LINE_COUNT 3
+
+/* C_CALL_MANIFEST_READ_LINE: the byte offset of Manifest$FastInputStream's int field pos. */
+#define BDJ_C_PARAMS_MANIFEST_READ_LINE_POS 4
+
+/* C_CALL_MANIFEST_READ_LINE: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_MANIFEST_READ_LINE_WORDS 5
+
+/* C_CALL_BACK_BUFFER_CLEAR: the class id of java/awt/BDRootWindow, to which the receiver's class must be assignable. */
+#define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_CLASS 1
+
+/* C_CALL_BACK_BUFFER_CLEAR: the byte offset of the int field width BDRootWindow inherits. */
+#define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_WIDTH 2
+
+/* C_CALL_BACK_BUFFER_CLEAR: the byte offset of the int field height BDRootWindow inherits. */
+#define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_HEIGHT 3
+
+/* C_CALL_BACK_BUFFER_CLEAR: the byte offset of BDRootWindow's int[] field backBuffer. */
+#define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_BACK_BUFFER 4
+
+/* C_CALL_BACK_BUFFER_CLEAR: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_BACK_BUFFER_CLEAR_WORDS 5
+
+/* C_CALL_STRING_FROM_BYTES: the class id of char[] in the method's virtual machine, the new value's class. */
+#define BDJ_C_PARAMS_STRING_FROM_BYTES_CHARS 1
+
+/* C_CALL_STRING_FROM_BYTES: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_STRING_FROM_BYTES_WORDS 2
+
+/*
+ * C_CALL_COPY_OF_RANGE_CHARS: the class id of char[] in the method's virtual machine, the original's class exactly and
+ * the copy's.
+ */
+#define BDJ_C_PARAMS_COPY_OF_RANGE_CHARS_CHARS 1
+
+/* C_CALL_COPY_OF_RANGE_CHARS: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_COPY_OF_RANGE_CHARS_WORDS 2
+
+/*
+ * C_CALL_RECTANGLE_INTERSECTION: the class id of java/awt/Rectangle, the class of the receiver and the argument exactly
+ * and of the new object.
+ */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_CLASS 1
+
+/* C_CALL_RECTANGLE_INTERSECTION: the byte offset of java/awt/Rectangle's int field x. */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_X 2
+
+/* C_CALL_RECTANGLE_INTERSECTION: the byte offset of java/awt/Rectangle's int field y. */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_Y 3
+
+/* C_CALL_RECTANGLE_INTERSECTION: the byte offset of java/awt/Rectangle's int field width. */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_WIDTH 4
+
+/* C_CALL_RECTANGLE_INTERSECTION: the byte offset of java/awt/Rectangle's int field height. */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_HEIGHT 5
+
+/* C_CALL_RECTANGLE_INTERSECTION: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_RECTANGLE_INTERSECTION_WORDS 6
 
 /*
  * quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
@@ -1529,7 +2330,7 @@
 
 /*
  * The offset of a 4-byte field of the kernel result: A CRC-32 or an Adler-32 (unsigned): bdj_crc32's and bdj_adler32's
- * answer, and an inflate stream's running Adler-32.
+ * answer, and an inflate stream's running Adler-32; bdj_fnv64's low word.
  */
 #define BDJ_RESULT_SUM 8
 
@@ -1545,7 +2346,7 @@
 
 /*
  * The offset of a 4-byte field of the kernel result: The plane copy's change in the count of opaque pixels, a signed
- * word.
+ * word; bdj_fnv64's high word.
  */
 #define BDJ_RESULT_COUNT 20
 
@@ -1674,6 +2475,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xad863c4eu
+#define BDJ_LAYOUT_VERSION 0xabb3528bu
 
 #endif

@@ -15,7 +15,7 @@ export function libraryTabOf(route: NasRoute | null): LibraryTab {
 export const NARROW_BAR = '(max-width: 600px)';
 
 const TABS: readonly { readonly id: LibraryTab; readonly label: string; readonly route: NasRoute }[] = [
-  { id: 'discs', label: 'Discs', route: { kind: 'library', shelf: null, q: '' } },
+  { id: 'discs', label: 'Discs', route: { kind: 'library', shelf: null, q: '', filters: {} } },
   { id: 'encodes', label: 'Encodes', route: { kind: 'encodes', q: '' } },
 ];
 

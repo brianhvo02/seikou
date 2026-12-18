@@ -375,6 +375,17 @@ describe('re-reading discs', () => {
       [i < 3 ? [R1, `${R1}#season`, i + 1, null] : [R1, `${R2}#season`, i + 1, 'Box spans both parts']]));
   });
 
+  it('box spans parts leaves out a disc listed in more than one place', () => {
+    // seven discs of two episodes are 14, past Part 1 (6) and Part 2 (6); without the listed seventh they split after the third
+    const discs = [1, 2, 3, 4, 5, 6, 7].map((n) => ev(`media5/Kiln/S1 Vol ${n}`, episodes(2)));
+    const listings = new Map([[discs[6]!.discId, [{ titleId: R3, season: 1, playlistId: null, episodes: { from: 1, to: 1 } }]]]);
+    const choices = Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 1, i + 1)]));
+    const plain = build({ entries: kiln(), evidence: discs, owner: owner(choices), tmdb: kilnIndex });
+    expect(plain.rereadings).toEqual([]);
+    const cat = build({ entries: kiln(), evidence: discs, owner: { ...owner(choices), discListings: listings }, tmdb: kilnIndex });
+    expect(cat.rereadings.map((r) => [r.discId, r.reason])).toEqual(discs.slice(3, 6).map((d) => [d.discId, 'box-spans-parts']));
+  });
+
   it('box with no unique k stays', () => {
     const entries = kiln().map((en) => (en.id === R2 ? { ...en, episodes: 8 } : en));
     // a disc with no episodes at the cut: two ways to split

@@ -56,7 +56,7 @@ const LEVELS_TIMEOUT_MS = 10_000;
 /** A speed probe that didn't answer within the pre-flight's bound (LEVELS_TIMEOUT_MS) counts as no measurement. */
 const UNKNOWN_PLAYABILITY: WasmPlayability = { mpeg2: 'unknown', vc1: 'unknown' };
 
-const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '' };
+const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '', filters: {} };
 const NO_OFFER: ResumeOffer = { kind: 'none' };
 
 /** Where a launch opens the disc (undefined: as the disc starts), and the settings the player applies once it plays. */

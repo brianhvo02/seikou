@@ -4,6 +4,7 @@
  * key a pick sends, and what a refused edition change means. Original code.
  */
 import type { EditionSummary, SeasonDetail } from '@seikou/nas/nas-api';
+import { languageCode } from '@seikou/nas/offers';
 import { NasHttpError } from './nas-client';
 
 /** Plain names of the ISO 639-2 codes discs carry most (both the B and T forms where they differ). */
@@ -40,7 +41,8 @@ export function hasEditions(season: Pick<SeasonDetail, 'editions'>): boolean {
 export function originalLanguage(titleId: string, editions: readonly EditionSummary[]): string | null {
   if (titleId.startsWith('anilist:')) return 'jpn';
   const preferred = editions.find((e) => e.preferred) ?? editions[0];
-  return preferred?.languages.audio.find((c) => !NO_LANGUAGE.has(c.toLowerCase())) ?? null;
+  const code = preferred?.languages.audio.find((c) => !NO_LANGUAGE.has(c.toLowerCase()));
+  return code === undefined ? null : languageCode(code.toLowerCase());
 }
 
 /**
@@ -51,9 +53,10 @@ export function originalLanguage(titleId: string, editions: readonly EditionSumm
  * original with others' subtitles, 'English audio' for audio without the original; '' when no language is known.
  */
 export function editionLanguages(languages: EditionSummary['languages'], original: string | null): string {
-  const codes = (list: readonly string[]): string[] => [...new Set(list.map((c) => c.toLowerCase()).filter((c) => !NO_LANGUAGE.has(c)))];
+  // in lower case and folded as the filters fold (`fre` is `fra`), so one language is named once
+  const codes = (list: readonly string[]): string[] => [...new Set(list.map((c) => c.toLowerCase()).filter((c) => !NO_LANGUAGE.has(c)).map(languageCode))];
   const audio = codes(languages.audio);
-  const orig = original?.toLowerCase() ?? audio[0] ?? null;
+  const orig = (original === null ? undefined : languageCode(original.toLowerCase())) ?? audio[0] ?? null;
   const subs = codes(languages.subtitles).filter((c) => c !== orig);
   const everything = new Set([...audio, ...subs]);
   if (audio.length > 0 && everything.size === 1) return `${languageName(audio[0]!)} only`;

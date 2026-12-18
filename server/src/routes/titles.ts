@@ -8,6 +8,7 @@ import type { Handler, Response } from '../http';
 import type { RelayState } from '../rtc/relay';
 import { signalTicketFor } from '../rtc/signal-proof';
 import type { DiscSlot, TitleDetail } from '@seikou/nas/nas-api';
+import { readOfferFilters } from '@seikou/nas/offers';
 import type { OwnerStore } from '@seikou/titles/owner-store';
 import type { TitleService } from '../titles/service';
 import { bearerToken } from './admin';
@@ -54,7 +55,9 @@ export function decodeSegment(segment: string): string {
  * the device's signalling ticket from `issueTicket` (`signalTicket`, null without a rendezvous or an issuer), and the
  * server's build (`server`; only to paired devices, never in the open health check).
  * `GET titles/<id>` shows the requesting person's edition picks (`editionPicks`, from their player settings; none
- * without it), so each person sees the edition they picked and no one else's.
+ * without it), so each person sees the edition they picked and no one else's. It takes the library's filters
+ * (`audio`, `subs`, `country`, read by `readOfferFilters`, a malformed value dropped): each season then shows a matching
+ * edition and marks which match, for that answer only; a pick is never saved.
  */
 export function titleRoutes(
   auth: Auth,
@@ -90,7 +93,7 @@ export function titleRoutes(
     if (isTitles) {
       if (segments.length === 0) return json(200, { titles: catalogue.titles });
       // a joined-in title's id (`aliasOf`) answers the joined title
-      const detail = service.titleDetail(decodeSegment(segments[0]!), editionPicks?.(device.personId) ?? {});
+      const detail = service.titleDetail(decodeSegment(segments[0]!), editionPicks?.(device.personId) ?? {}, readOfferFilters(url.searchParams));
       return detail ? json(200, device.owner ? detail : withoutRereadReasons(detail)) : notFound();
     }
 

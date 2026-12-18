@@ -273,7 +273,7 @@ export function defineConformance(options: Partial<JvmOptions> = {}): void {
       const defined: string[] = [];
       const define = jvm.loader.define.bind(jvm.loader);
       const defineAnonymous = jvm.loader.defineAnonymous.bind(jvm.loader);
-      jvm.loader.define = (name, bytes, loader, pd) => (defined.push(name), define(name, bytes, loader, pd));
+      jvm.loader.define = (name, bytes, loader, pd, origin) => (defined.push(name), define(name, bytes, loader, pd, origin));
       jvm.loader.defineAnonymous = (host, bytes, patches) => {
         const c = defineAnonymous(host, bytes, patches);
         defined.push(c.name);

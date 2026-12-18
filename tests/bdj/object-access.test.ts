@@ -342,6 +342,27 @@ describe('object access convention', () => {
     expect(found).toEqual([]);
   });
 
+  it('the verifier knows nothing of the block: no import of block.ts, store.ts or the layout, a type included', () => {
+    const dir = 'packages/bdj/src/jvm/verify';
+    const files = sources(dir);
+    expect(files.length).toBeGreaterThanOrEqual(4);
+    expect(files.every((f) => !allowed(f))).toBe(true);
+    const found: string[] = [];
+    for (const f of files) {
+      const text = stripComments(readFileSync(join(ROOT, f), 'utf8'), true);
+      const statement = /\b(?:import|export)\b[^;]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+      for (let m = statement.exec(text); m !== null; m = statement.exec(text)) {
+        const mod = moduleOf(f, m[1] ?? m[2]!);
+        if (mod !== null && STORAGE_MODULES.has(mod)) found.push(`${f}: ${m[1] ?? m[2]}`);
+      }
+    }
+    expect(found).toEqual([]);
+    // the rule sees a type-only import, which the storage rule lets pass
+    expect(storageImports(`${dir}/x.ts`, "import type { Block } from '../block';\n")).toEqual([]);
+    expect(moduleOf(`${dir}/x.ts`, '../block')).toBe('packages/bdj/src/jvm/block');
+    expect(STORAGE_MODULES.has(moduleOf(`${dir}/x.ts`, '../native/layout')!) && STORAGE_MODULES.has(moduleOf(`${dir}/x.ts`, '../store')!)).toBe(true);
+  });
+
   it('the frames rule finds reads of frames (dotted, string-keyed, destructured), and not comments, strings, declarations or longer names', () => {
     expect(framesReads('const n = t.frames.length;\nconst f = ctx.thread.frames;\nconst g = t?.frames ?? [];\n').map((r) => r.line)).toEqual([1, 2, 3]);
     expect(framesReads('// t.frames\n/* t.frames */\nconst s = "t.frames";\nreadonly frames: Frame[] = [];\nx.framesPresented++;\n')).toEqual([]);

@@ -62,6 +62,41 @@ describe('stress mode checks the value a store writes', () => {
   });
 });
 
+describe('stress mode checks the class of the reference a store writes', () => {
+  it('an object of another class than the field\'s, the array\'s component or the static\'s throws; one of the class, a subclass or any class for an interface does not', () => {
+    const jvm = newJvm();
+    const fields: [string, string][] = [['s', 'Ljava/lang/String;'], ['n', 'Ljava/lang/Number;'], ['c', 'Ljava/lang/CharSequence;'], ['a', '[Ljava/lang/String;']];
+    const cls = jvm.loader.define('Typed', assembleClass('Typed', [], [['ss', 'Ljava/lang/String;']], 'java/lang/Object', { instanceFields: fields }), null, null);
+    const holder = jvm.heap.newObject(cls);
+    const strings = jvm.heap.newArray(jvm.loader.arrayOf(jvm.bootClass('java/lang/String')), 2);
+    const plain = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+    const str = jvm.heap.newObject(jvm.bootClass('java/lang/String'));
+    const int = jvm.heap.newObject(jvm.bootClass('java/lang/Integer'));
+    const ints = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), 1);
+    const keep = new Set<number>([holder, strings, plain, str, int, ints]);
+    jvm.natives.addRoots({ roots: (_exact, maybe) => keep.forEach((v) => maybe(v)) });
+    setStress(true);
+    const f = (n: string, d: string) => cls.declaredField(n, d)!;
+    const s = f('s', 'Ljava/lang/String;'), n = f('n', 'Ljava/lang/Number;'), c = f('c', 'Ljava/lang/CharSequence;'), a = f('a', '[Ljava/lang/String;');
+    const ss = cls.findField('ss', 'Ljava/lang/String;')!;
+    expect(() => O.setRef(holder, s.slot, plain)).toThrow('stored where Ljava/lang/String; is declared');
+    expect(() => O.setValue(holder, s, int)).toThrow('stored where Ljava/lang/String; is declared');
+    expect(() => O.setValue(holder, a, ints)).toThrow('stored where [Ljava/lang/String; is declared');
+    expect(() => O.setRefAt(strings, 0, plain)).toThrow('stored where Ljava/lang/String; is declared');
+    expect(() => O.setStatic(cls, ss, int)).toThrow('stored where Ljava/lang/String; is declared');
+    O.setValue(holder, s, str);
+    O.setValue(holder, n, int);
+    O.setValue(holder, c, plain);
+    O.setValue(holder, a, strings);
+    O.setRefAt(strings, 1, str);
+    O.setStatic(cls, ss, str);
+    // bytecode's stores (putValue, putStatic) and Unsafe's (putRefAt) leave the class to the verifier or their own rule
+    expect(() => O.putValue(holder, s, plain)).not.toThrow();
+    expect(() => O.putStatic(cls, ss, plain)).not.toThrow();
+    expect(() => O.putRefAt(strings, 0, plain)).not.toThrow();
+  });
+});
+
 describe('stress mode reports a thread that only holds', () => {
   it('a start chain that makes 10,001 objects outside any scope throws, naming the thread; in scopes it does not', () => {
     const jvm = newJvm();

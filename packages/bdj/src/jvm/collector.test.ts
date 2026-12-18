@@ -470,13 +470,16 @@ describe.each([
     if (native) expect(col.lastRescans).toBeGreaterThan(0);
   });
 
+  // About 1.5 s alone; the default 5 s is too little beside the rest of the suite on a busy machine.
+  const RANDOM_GRAPHS_TIMEOUT_MS = 60_000;
+
   it('frees exactly the unreachable objects of 200 random graphs and leaves survivors unchanged', () => {
     randomGraphs(false);
-  });
+  }, RANDOM_GRAPHS_TIMEOUT_MS);
 
   it('does the same under stress, where freed memory is poisoned', () => {
     randomGraphs(true);
-  });
+  }, RANDOM_GRAPHS_TIMEOUT_MS);
 
   /** Builds 200 random graphs and checks a collection (with `stress` as given) against a walk of the test's own. */
   function randomGraphs(stress: boolean): void {

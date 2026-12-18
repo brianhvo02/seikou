@@ -19,9 +19,10 @@
  * lie inside the area, the stack growing down from the area's end. The stack pointer: wasm-ld makes it a mutable i32
  * global when a function writes it (one that calls another with a frame of its own on the stack), and otherwise
  * writes its start into the code as a constant; the module may have no other global, and the stack pointer's global,
- * when there is one, must start exactly at the area's end. Writable static data cannot pass at all: for zero-initialised
- * data wasm-ld adds a start function that clears it (the memory being imported), and a start section fails the first
- * check of every link, the measuring one included.
+ * when there is one, must start exactly at the area's end. Zero-initialised static data left in .bss cannot pass: for it
+ * wasm-ld adds a start function that clears it (the memory being imported), and a start section fails the first check
+ * of every link, the measuring one included. build.sh compiles the module's own unit with -fno-zero-initialized-in-bss,
+ * so such data (loop.c's C call counters) has an active data segment of zeros inside the area like any other.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -30,7 +31,7 @@
 
 import { readFileSync } from 'node:fs';
 
-const EXPORTS = ['bdj_adler32', 'bdj_alloc', 'bdj_assignable', 'bdj_blend', 'bdj_class_record', 'bdj_collect', 'bdj_crc32', 'bdj_fill', 'bdj_fmod', 'bdj_fmodf', 'bdj_inflate', 'bdj_inflate_close', 'bdj_inflate_open', 'bdj_inflate_reset', 'bdj_layout_version', 'bdj_method_record', 'bdj_native_done', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_plane_copy', 'bdj_png_row', 'bdj_run', 'bdj_select', 'bdj_selftest', 'bdj_slot_check'];
+const EXPORTS = ['bdj_adler32', 'bdj_alloc', 'bdj_assignable', 'bdj_blend', 'bdj_c_call_count', 'bdj_class_record', 'bdj_collect', 'bdj_crc32', 'bdj_fill', 'bdj_fmod', 'bdj_fmodf', 'bdj_fnv64', 'bdj_inflate', 'bdj_inflate_adler', 'bdj_inflate_close', 'bdj_inflate_open', 'bdj_inflate_reset', 'bdj_layout_version', 'bdj_method_record', 'bdj_native_done', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_plane_copy', 'bdj_png_row', 'bdj_run', 'bdj_select', 'bdj_selftest', 'bdj_slot_check'];
 const SECTION_NAMES = { 0: 'custom', 1: 'type', 2: 'import', 3: 'function', 4: 'table', 5: 'memory', 6: 'global', 7: 'export', 8: 'start', 9: 'element', 10: 'code', 11: 'data', 12: 'data count' };
 const ALLOWED = new Set([0, 1, 2, 3, 4, 6, 7, 9, 10, 11, 12]);
 

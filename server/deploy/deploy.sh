@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The owner's deploy, run from the Mac: npm run server:deploy
-# Builds the server image, ships it to the NAS, writes the generic compose files, (re)starts the service and adds the
-# /bluray/* route to Caddy. The NAS's own settings stay on the NAS, in ~/bluray-server/.env and
-# ~/bluray-server/compose.override.yaml (the drive mounts and the proxy's network); this script never writes either.
+# Builds the server image, ships the layers the NAS lacks (ship-image.sh), writes the generic compose files,
+# (re)starts the service and adds the /bluray/* route to Caddy. The NAS's own settings stay on the NAS, in
+# ~/bluray-server/.env and ~/bluray-server/compose.override.yaml (the drive mounts and the proxy's network); this script
+# never writes either. The layers it was last sent are kept in ~/bluray-server/image-blobs.
 #
 # Settings, from the environment or from .env.local at the repo root (gitignored; KEY=value lines):
 #   BLURAY_NAS_HOST    the NAS's ssh host (required)
@@ -113,7 +114,8 @@ docker buildx build --platform linux/amd64 --load \
   -f server/Dockerfile server
 
 echo "==> Shipping the image to $HOST"
-docker save "bluray-server:$TAG" bluray-server:latest | gzip | ssh -- "$HOST" 'gunzip | docker load'
+# Only the layers the NAS doesn't hold yet (the whole image the first time, or when it can't take them on their own).
+bash server/deploy/ship-image.sh "$HOST" "bluray-server:$TAG" bluray-server:latest
 
 echo "==> Writing $REMOTE_DIR/compose.yaml and compose.gpu.yaml (and compose.encodes.yaml or compose.remux.yaml when ENCODES_MOUNT or REMUX_MOUNT is set) and starting the service"
 ssh -- "$HOST" "mkdir -p $REMOTE_DIR && cat > $REMOTE_DIR/compose.yaml" < server/deploy/compose.yaml

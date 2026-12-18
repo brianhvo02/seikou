@@ -22,12 +22,13 @@ const naturalOrder = (a: string, b: string): number => a.localeCompare(b, undefi
  * The episodes of a season's discs, given in disc order, numbered from `firstNumber` and continuing from disc to disc;
  * null when the runtime or episode count is unknown, when a disc's episodes can't be ordered, or when the total isn't
  * the season's episode count. A disc with no playlist per episode gives the parts of its play-all (`startS`, `endS`),
- * when the playlist's play items or chapters split it cleanly.
+ * when the playlist's play items or chapters split it cleanly. A disc with a `share` gives only those of its episodes
+ * (1-based positions among the ones found, inclusive); a share past the episodes found makes the guess null.
  * @example ../examples/guess-episodes.ts
  */
 export function guessEpisodes(
   season: { episodes: number | null; runtimeMin: number | null },
-  discs: readonly { discId: string; playlists: DiscEvidence['playlists'] }[],
+  discs: readonly { discId: string; playlists: DiscEvidence['playlists']; share?: EpisodeShare }[],
   firstNumber: number,
 ): EpisodeRef[] | null {
   const { episodes, runtimeMin } = season;
@@ -44,8 +45,14 @@ export function guessEpisodes(
   ];
   for (const order of orders) {
     if (order.some((found) => found === null)) continue;
+    const shared = order.map((found, i) => {
+      const share = discs[i]!.share;
+      if (share === undefined) return found!;
+      return found!.length < share.to ? null : found!.slice(share.from - 1, share.to);
+    });
+    if (shared.some((found) => found === null)) continue;
     const out: EpisodeRef[] = [];
-    order.forEach((found, i) => {
+    shared.forEach((found, i) => {
       for (const f of found!) {
         out.push({
           number: firstNumber + out.length, name: null, runtimeMin: Math.round(f.durationS / 60), discId: discs[i]!.discId, playlistId: f.playlistId,
@@ -57,6 +64,12 @@ export function guessEpisodes(
   }
   return null;
 }
+
+/**
+ * A share of the episodes found on a disc: positions among them, counted from 1, inclusive (`from` at most `to`).
+ * @internal
+ */
+export interface EpisodeShare { readonly from: number; readonly to: number }
 
 /** One episode found on a disc: its playlist, and its part of that playlist when the playlist holds several. */
 interface Found { readonly playlistId: string; readonly durationS: number; readonly startS?: number }
@@ -132,6 +145,20 @@ function chapterSplit(playlistId: string, total: number, marks: readonly number[
 export function discEpisodeCount(playlists: DiscEvidence['playlists'], runtimeMin: number): number | null {
   if (!(runtimeMin > 0)) return null;
   return discEpisodes(playlists, runtimeMin * 60)?.length ?? null;
+}
+
+/**
+ * How many episodes the guess finds on one disc: its episode playlists or the parts of its play-all, whichever are
+ * more (a disc may hold one episode alone and a play-all of two, and the guess reads either); null when it has neither
+ * or a runtime is uncertain.
+ * @internal
+ */
+export function foundEpisodeCount(playlists: DiscEvidence['playlists'], runtimeMin: number): number | null {
+  if (!(runtimeMin > 0)) return null;
+  const whole = discEpisodes(playlists, runtimeMin * 60);
+  const parts = playAllEpisodes(playlists, runtimeMin * 60);
+  const n = Math.max(whole?.length ?? 0, parts?.length ?? 0);
+  return n > 0 ? n : null;
 }
 
 /**

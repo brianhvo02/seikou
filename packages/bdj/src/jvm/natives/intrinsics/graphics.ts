@@ -41,7 +41,7 @@ const graphicsSlots = perClass((cls) => ({
 
 /** libbluray's java.awt.Area; null for anything else. */
 const areaSlots = perClass((cls) =>
-  cls.name === 'java/awt/Area' && cls.loader === null
+  cls.name === 'java/awt/Area' && cls.fromBootJars
     ? { x0: slotOf(cls, 'x0', 'I'), y0: slotOf(cls, 'y0', 'I'), x1: slotOf(cls, 'x1', 'I'), y1: slotOf(cls, 'y1', 'I') }
     : null,
 );
@@ -252,7 +252,7 @@ const ALLBITS = 32;
 
 /** libbluray's BDImage and BDImageConsumer (which adds `status`); null for any other image class. */
 const imageSlots = perClass((cls) => {
-  if (cls.loader !== null || (cls.name !== 'java/awt/BDImage' && cls.name !== 'java/awt/BDImageConsumer')) return null;
+  if (!cls.fromBootJars || (cls.name !== 'java/awt/BDImage' && cls.name !== 'java/awt/BDImageConsumer')) return null;
   const image = cls.name === 'java/awt/BDImage' ? cls : cls.superClass!;
   return {
     width: slotOf(image, 'width', 'I'),
@@ -264,13 +264,13 @@ const imageSlots = perClass((cls) => {
 
 /** The slot of BufferedImage.peer for a BufferedImage or a subclass of it; -1 for any other class. */
 const bufferedPeerSlot = perClass((cls): number => {
-  for (let c: JClass | null = cls; c; c = c.superClass) if (c.name === 'java/awt/image/BufferedImage' && c.loader === null) return slotOf(c, 'peer', 'Lsun/awt/image/BufferedImagePeer;');
+  for (let c: JClass | null = cls; c; c = c.superClass) if (c.name === 'java/awt/image/BufferedImage' && c.fromBootJars) return slotOf(c, 'peer', 'Lsun/awt/image/BufferedImagePeer;');
   return -1;
 });
 
 /** The slot of DVBBufferedImage.bufferedImage for exactly that class (a subclass could override getImage()); else -1. */
 const dvbImageSlot = perClass((cls): number =>
-  cls.name === 'org/dvb/ui/DVBBufferedImage' && cls.loader === null ? slotOf(cls, 'bufferedImage', 'Ljava/awt/image/BufferedImage;') : -1,
+  cls.name === 'org/dvb/ui/DVBBufferedImage' && cls.fromBootJars ? slotOf(cls, 'bufferedImage', 'Ljava/awt/image/BufferedImage;') : -1,
 );
 
 /**

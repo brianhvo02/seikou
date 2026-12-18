@@ -1,6 +1,7 @@
 /** Types shared by the NAS server and the app. No runtime code. */
 import type { DynamicRange } from './dynamic-range';
 import type { EncodeTitle } from './encode-title';
+import type { TitleOffer } from './offers';
 
 /**
  * One disc of the NAS library, as `GET discs` lists it (server to app).
@@ -220,8 +221,13 @@ export interface TitleSummary {
   readonly languages?: DiscLanguages | null;
   /** True when one of the title's discs holds a 3D picture; absent otherwise, and from a NAS older than it. */
   readonly threeD?: boolean;
-  /** True when one of the title's discs is a DVD; absent otherwise, and from a NAS older than it. */
+  /** True when one of the title's season discs is a DVD (extras left out, unless the title has nothing else); absent otherwise, and from a NAS older than it. */
   readonly dvd?: boolean;
+  /**
+   * The distinct facts (languages and country) of the title's editions, season by season, for the library's filters;
+   * absent when there are none, and from a NAS older than it.
+   */
+  readonly offers?: readonly TitleOffer[];
 }
 /** One copy of a disc in a title (server to app). */
 export interface DiscRef {
@@ -234,7 +240,7 @@ export interface DiscRef {
   readonly displayName: string | null;
   /** The disc's main title's HDR format from its CLPI, null for SDR; absent from a NAS older than it. */
   readonly dynamicRange?: DynamicRange | null;
-  /** The audio and subtitle languages of the disc's longest title; absent when unknown, and from a NAS older than it. */
+  /** The audio and subtitle languages of the disc's main title; absent when unknown, and from a NAS older than it. */
   readonly languages?: DiscLanguages | null;
   /** `dvd` for a DVD, `hddvd` for an HD DVD; absent for a Blu-ray, and from a NAS older than DVD support. */
   readonly format?: 'dvd' | 'hddvd' | 'vcd' | 'svcd';
@@ -273,6 +279,8 @@ export interface DiscSlot {
    * films on a disc.
    */
   readonly playlistId?: string;
+  /** A second listing of a disc filed elsewhere (`DiscListing`); absent on its own filing and from older NAS servers. */
+  readonly also?: true;
 }
 /** One episode of a season and where it plays (server to app). */
 export interface EpisodeRef {
@@ -341,6 +349,11 @@ export interface EditionSummary {
   readonly label: string;
   /** A country code (`JP`, `US`), else null. */
   readonly region: string | null;
+  /**
+   * Every country the edition's discs give, `region` first, present only when they are more than one: one edition
+   * tag sorted in two places of a season whose countries differ. The filters find the edition by any of them.
+   */
+  readonly countries?: readonly string[];
   readonly publisher: string | null;
   readonly catalogueNumbers: readonly string[];
   /** Audio and subtitle language codes over its discs' main playlists. */
@@ -348,6 +361,8 @@ export interface EditionSummary {
   readonly discCount: number;
   readonly preferred: boolean;
   readonly shown: boolean;
+  /** Whether the edition has every filter the detail was asked for with; present only on a detail asked for with filters. */
+  readonly matches?: boolean;
 }
 /**
  * `GET admin/editions/<titleId>`: a title's editions season by season, each season's as `SeasonDetail.editions` lists
@@ -428,6 +443,44 @@ export interface DiscFilm {
 export interface DiscFilms {
   readonly films: readonly (DiscFilm & { readonly titleName: string | null })[];
   readonly playlists: readonly { readonly id: string; readonly durationS: number; readonly chapters: number }[];
+}
+/**
+ * One place a disc is listed by the owner: a title and, for a series, a season, with the playlist that is the film or
+ * the share of the disc's episodes it holds. A film has a null season and null episodes, and may name a playlist.
+ * @internal
+ */
+export interface DiscListing {
+  readonly titleId: string;
+  readonly season: number | null;
+  readonly playlistId: string | null;
+  /** The disc's episodes, 1-based and inclusive, that this listing holds; null for all of them. Never set with a `playlistId`. */
+  readonly episodes: { readonly from: number; readonly to: number } | null;
+}
+/**
+ * A disc's listings as the owner set them, each with its title's name and how many of the disc's episodes the listing
+ * finds, beside the disc's own filing and its playlists to choose from.
+ * @internal
+ */
+export interface DiscListings {
+  /** Where the disc is filed itself (its own choice or the match), null when it is filed nowhere. */
+  readonly own: {
+    readonly titleId: string;
+    readonly season: number | null;
+    readonly label: string | null;
+    readonly titleName: string | null;
+    readonly fromMatch: boolean;
+    /**
+     * How many episodes the disc holds in its own filing's season, by that season's runtime; null when the season has
+     * no runtime or none is found, and from older NAS servers (absent).
+     */
+    readonly found?: number | null;
+  } | null;
+  /**
+   * Each listing with its title's name and how many of the disc's episodes its season finds: null when it finds none
+   * or the season has no runtime, and absent while the NAS doesn't hold the title yet (a matching run is looking it up).
+   */
+  readonly listings: readonly (DiscListing & { readonly titleName: string | null; readonly found?: number | null })[];
+  readonly playlists: DiscFilms['playlists'];
 }
 /**
  * A season as the library shows it: its number and, for a split season, which part this is.

@@ -169,10 +169,10 @@ const T_METHODS: AsmMethod[] = [
 function setup(): { jvm: Jvm; clock: VirtualClock; spawn: (name: string, desc?: string) => JThread; get: (f: string) => JValue } {
   const clock = new VirtualClock();
   const jvm = new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {} });
-  jvm.loader.define('T', assembleClass('T', T_METHODS, [['n', 'I'], ['done', 'I'], ['flag', 'I'], ['caught', 'I']]), null, null);
-  jvm.loader.define('C', assembleClass('C', [
+  jvm.loader.defineLibraryClass('T', assembleClass('T', T_METHODS, [['n', 'I'], ['done', 'I'], ['flag', 'I'], ['caught', 'I']]));
+  jvm.loader.defineLibraryClass('C', assembleClass('C', [
     { name: '<clinit>', desc: '()V', code: [INVOKESTATIC, method('T', 'burn', '()V'), BIPUSH, 5, PUTSTATIC, { c: ['field', 'C', 'x', 'I'] }, RETURN] },
-  ], [['x', 'I']]), null, null);
+  ], [['x', 'I']]));
   const t = jvm.loader.loadBoot('T')!;
   const m = (name: string, desc = '()V'): JMethod => t.methods.get(name + desc)!;
   return {
@@ -204,7 +204,7 @@ describe('yielding to the event loop', () => {
       stdout: () => {},
       stderr: () => {},
     });
-    jvm.loader.define('T', assembleClass('T', T_METHODS, [['n', 'I'], ['done', 'I'], ['flag', 'I'], ['caught', 'I']]), null, null);
+    jvm.loader.defineLibraryClass('T', assembleClass('T', T_METHODS, [['n', 'I'], ['done', 'I'], ['flag', 'I'], ['caught', 'I']]));
     jvm.threads.slice = 10;
     const t = jvm.threads.spawn(null, jvm.loader.loadBoot('T')!.methods.get('count()V')!, []);
     expect(await jvm.threads.run()).toBe('idle');
@@ -556,11 +556,11 @@ describe('time slicing', () => {
 
   it('preempt() also stops a native Invoke chain before its next native', async () => {
     const { jvm } = setup();
-    jvm.loader.define('Q', assembleClass('Q', [
+    jvm.loader.defineLibraryClass('Q', assembleClass('Q', [
       { name: 'a', desc: '()V' },
       { name: 'b', desc: '()V' },
       { name: 'go', desc: '()V', code: [INVOKESTATIC, method('Q', 'a', '()V'), RETURN] },
-    ]), null, null);
+    ]));
     const q = jvm.loader.loadBoot('Q')!;
     let bRan = 0;
     const abort = new AbortController();
@@ -589,10 +589,10 @@ describe('time slicing', () => {
 
   it('preempt() ends the running thread\'s slice at its next call', async () => {
     const { jvm, get } = setup();
-    jvm.loader.define('P', assembleClass('P', [
+    jvm.loader.defineLibraryClass('P', assembleClass('P', [
       { name: 'mark', desc: '()V' },
       { name: 'go', desc: '()V', code: [INVOKESTATIC, method('P', 'mark', '()V'), INVOKESTATIC, method('T', 'count', '()V'), RETURN] },
-    ]), null, null);
+    ]));
     const t = jvm.threads.spawn(null, jvm.loader.loadBoot('P')!.methods.get('go()V')!, []);
     const abort = new AbortController();
     jvm.natives.register({ 'P.mark()V': () => {

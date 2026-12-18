@@ -27,6 +27,8 @@
 #                                     globals (the stack pointer). Safari 26, Chrome and Firefox at stable−2 have all four.
 #   -O2 -std=c11                      as the C is written
 #   -fno-strict-aliasing              the block is read and written as words of several types
+#   -fno-zero-initialized-in-bss      static data that starts at zero (loop.c's C call counters) given a data segment
+#                                     of its zeros like any other, so that the link adds no start function to clear it
 #   -Wall -Wextra -Werror             a warning fails the build
 #   -Wframe-larger-than=1024          no function's stack frame over 1 KiB (an error, with -Werror): with no recursion,
 #                                     the deepest call chain's frames stay far inside the stack the area leaves
@@ -67,7 +69,7 @@ for f in adler32 crc32 inffast inflate inftrees zutil; do
 done
 link() { # <stack bytes> <output> [extra linker flags]
   "$BIN/clang" "${TARGET[@]}" \
-    -O2 -std=c11 -fno-strict-aliasing -Wall -Wextra -Werror -Wframe-larger-than=1024 -DZ_SOLO -DNO_GZIP \
+    -O2 -std=c11 -fno-strict-aliasing -fno-zero-initialized-in-bss -Wall -Wextra -Werror -Wframe-larger-than=1024 -DZ_SOLO -DNO_GZIP \
     -Wl,--no-entry -Wl,--import-memory -Wl,--no-stack-first "-Wl,--global-base=$AREA" "-Wl,-z,stack-size=$1" \
     -Wl,--strip-all ${3:-} \
     /out/exports.c "${ZLIB_OBJECTS[@]}" -o "$2"

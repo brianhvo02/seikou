@@ -385,7 +385,7 @@ function dataSegments(bytes: Uint8Array): { at: number; end: number }[] {
  * A hand-made module that imports a memory and exports, of `exports`, bdj_layout_version (answering `version`), and a
  * bdj_alloc and a bdj_selftest that always answer 0.
  */
-function tinyModule(version: number, exports = ['bdj_layout_version', 'bdj_alloc', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row']): Uint8Array<ArrayBuffer> {
+function tinyModule(version: number, exports = ['bdj_layout_version', 'bdj_alloc', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_c_call_count', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_fnv64', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_adler', 'bdj_inflate_close', 'bdj_blend', 'bdj_fill', 'bdj_pixels_direct', 'bdj_pixels_indexed', 'bdj_png_row']): Uint8Array<ArrayBuffer> {
   const leb = (n: number): number[] => {
     const out: number[] = [];
     for (;;) {

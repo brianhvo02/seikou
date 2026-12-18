@@ -7,7 +7,7 @@ import { hasEditions } from './edition-model';
 import { FansubEpisodePanel } from './FansubEpisodePanel';
 import { FansubLine } from './FansubLine';
 import { episodeMark, trackChip } from './fansub-model';
-import { DiscFilmsPanel } from './DiscFilmsPanel';
+import { DiscListingsPanel } from './DiscListingsPanel';
 import { FileDifferently, type OwnerFiling } from './FileDifferently';
 import type { NasClient } from './nas-client';
 import { episodePart, episodeProgress, type EpisodePart } from './resume-model';
@@ -15,7 +15,7 @@ import { SubtitleList, useDiscKeys, useManifests, useStoredSubtitles } from './S
 import { SubtitleUpload } from './SubtitleUpload';
 import { languageTag, ownerListing, seasonSubtitleTarget, shownEditionSubs, tagsByEpisode } from './subtitle-model';
 import type { PreflightDisc } from './Preflight';
-import { copiesLabel, discHeading, episodeMeta } from './title-model';
+import { copiesLabel, discHeading, episodeMeta, seasonLabel } from './title-model';
 import { nameLang } from '../name-lang';
 
 /** Opens a disc's pre-flight, at an episode's playlist when one is given, and at its part of that playlist when it is one. */
@@ -34,8 +34,8 @@ interface DiscListProps {
   readonly onOpen: OpenDisc;
   /** For owners: "File differently…" on each copy. */
   readonly owner?: OwnerFiling;
-  /** The movie these discs are listed under: owners then get "Films on this disc…" on each copy. */
-  readonly movie?: { readonly id: string; readonly name: string };
+  /** The title these discs are listed under: owners then get "Where this disc is listed…" on each copy. */
+  readonly title?: { readonly id: string; readonly name: string };
 }
 
 /**
@@ -43,7 +43,8 @@ interface DiscListProps {
  * for owners a way to file that copy differently and, on a disc shown elsewhere than it was filed, a "Re-filed" mark
  * with the reason.
  */
-export function DiscList({ season, discs, onOpen, owner, movie }: DiscListProps): ReactElement {
+export function DiscList({ season, discs, onOpen, owner, title }: DiscListProps): ReactElement {
+  const current = title && { ...title, season: season.number, seriesId: season.seriesId, seasonLabel: season.seasonNumber === null ? null : seasonLabel(season) };
   return (
     <ul className="title-list">
       {discs.map((d, i) => {
@@ -76,7 +77,7 @@ export function DiscList({ season, discs, onOpen, owner, movie }: DiscListProps)
                 <div key={c.discId} className="disc-copy-owned">
                   {copy}
                   <FileDifferently owner={owner} disc={c} label={c.displayName ?? lastSegment(c.folder)} />
-                  {movie && <DiscFilmsPanel owner={owner} disc={c} title={movie} label={c.displayName ?? lastSegment(c.folder)} />}
+                  {current && <DiscListingsPanel owner={owner} disc={c} title={current} label={c.displayName ?? lastSegment(c.folder)} />}
                 </div>
               );
             })}
@@ -146,6 +147,8 @@ interface SeasonScreenProps {
   readonly owner?: OwnerFiling;
   /** On a season of two or more editions: saves this person's pick and shows the title again with it. */
   readonly onPickEdition?: (edition: EditionSummary) => Promise<void>;
+  /** The library's filters' line (`FilterLine`) while the title was asked for with them, under the heading. */
+  readonly filterLine?: ReactNode;
 }
 
 type Tab = 'episodes' | 'discs';
@@ -155,7 +158,7 @@ const TABS: readonly Tab[] = ['episodes', 'discs'];
  * A season: Episodes and Discs tabs, or the discs alone when its episodes aren't known; on a season of two or more
  * editions, the edition switch above them, and only the shown edition's discs, episodes and stored subtitles.
  */
-export function SeasonScreen({ nas, titleId, seriesName, heading, season, seasonIds, seasonsBefore, onBack, onOpen, owner, onPickEdition }: SeasonScreenProps): ReactElement {
+export function SeasonScreen({ nas, titleId, seriesName, heading, season, seasonIds, seasonsBefore, onBack, onOpen, owner, onPickEdition, filterLine }: SeasonScreenProps): ReactElement {
   const episodes = season.episodes;
   /** Places by disc id and playlist id; null until known (or when the NAS has none to give). */
   const [progress, setProgress] = useState<Readonly<Record<string, Readonly<Record<string, PlaylistProgress>>>> | null>(null);
@@ -239,6 +242,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
           </button>
         )}
       </header>
+      {filterLine}
       {owner && adding && (
         <div id={uploadPanel}>
           <SubtitleUpload
@@ -326,11 +330,11 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
         </ul>
       )}
       <div {...(episodes ? { role: 'tabpanel', id: panelId('discs'), 'aria-labelledby': tabId('discs'), hidden: tab !== 'discs' } : {})}>
-        <DiscList season={season} discs={season.discs} onOpen={onOpen} owner={owner} />
+        <DiscList season={season} discs={season.discs} onOpen={onOpen} owner={owner} title={{ id: titleId, name: seriesName }} />
         {season.extras.length > 0 && (
           <>
             <h3 className="title-section">Extras</h3>
-            <DiscList season={{ ...season, episodes: null }} discs={season.extras} onOpen={onOpen} owner={owner} />
+            <DiscList season={{ ...season, episodes: null }} discs={season.extras} onOpen={onOpen} owner={owner} title={{ id: titleId, name: seriesName }} />
           </>
         )}
       </div>

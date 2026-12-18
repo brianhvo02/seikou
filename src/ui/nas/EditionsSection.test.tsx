@@ -126,3 +126,13 @@ it('on a movie or music title, the move note points at the switch above', async 
     cleanup();
   }
 });
+
+it('marks the editions the title, asked for with filters, says match', async () => {
+  // the owner's list carries no marks: they come from the detail, which was asked for with the filters
+  const admin = fakeAdmin();
+  render(<EditionsSection nas={{ admin }} detail={detail([{ ...JP, matches: false }, { ...US, matches: true }])} onChanged={() => {}} />);
+  const rows = await screen.findAllByTestId('edition-row');
+  expect(rows.map((r) => r.getAttribute('data-match'))).toEqual([null, 'true']);
+  expect(within(rows[1]!).getByTestId('edition-match').textContent).toBe('Matches');
+  expect(within(rows[0]!).queryByTestId('edition-match')).toBeNull();
+});

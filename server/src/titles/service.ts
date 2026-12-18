@@ -15,11 +15,12 @@ import { nasTitleId } from '@seikou/nas/encode-title';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
 import type { EncodeNames } from '@seikou/titles/encode-catalogue';
 import { normalizeTitle } from '@seikou/nas/title-text';
+import type { OfferFilters } from '@seikou/nas/offers';
 import { isCode, replaceAtomically } from '@seikou/titles/atomic-json';
 import type { LibraryRoot } from '../config';
 import type { Library } from '../library';
 import type { ArtCache } from '@seikou/titles/art';
-import { anilistSeries, artIdOf, buildCatalogue, byDiscPath, isAnilistTv, musicGroupOf } from '@seikou/titles/catalogue';
+import { anilistSeries, artIdOf, buildCatalogue, byDiscPath, isAnilistTv, musicGroupOf, withEditionFilters } from '@seikou/titles/catalogue';
 import type { Catalogue, CatalogueInput, FolderCover, Series } from '@seikou/titles/catalogue';
 import { completeChain, hasPlainSeasons, labelledChain, seasonLabels, seriesLinks, shiftable } from '@seikou/titles/season-labels';
 import type { SeasonLabel, TmdbSeasonIndex } from '@seikou/titles/season-labels';
@@ -426,6 +427,11 @@ export class TitleService {
     if (!titleId.endsWith(SPLIT_SUFFIX)) return titleId;
     const root = titleId.slice(0, -SPLIT_SUFFIX.length);
     return this.built.detail(titleId)?.seriesId ?? anilistSeries(this.filedEntries()).get(root)?.id ?? root;
+  }
+
+  /** The matcher's answer for disc `discId` as the last run left it, or undefined when it has none yet. */
+  matchOf(discId: string): DiscMatch | undefined {
+    return this.matches.get(discId);
   }
 
   /** The service's progress and counts, from the last built catalogue. */
@@ -1497,11 +1503,21 @@ export class TitleService {
    * A title's detail as one viewer sees it: with `picks` (title id to edition key, the person's player settings) naming
    * an edition one of its seasons holds and doesn't already show, the seasons holding it show it; else the shared
    * detail. Such a detail comes from a build with that one pick, made on first use and kept until the next rebuild (at
-   * most `MAX_PICK_BUILDS`), so the shared catalogue, other viewers and the fansub units never see a pick.
+   * most `MAX_PICK_BUILDS`), so the shared catalogue, other viewers and the fansub units never see a pick. With
+   * `filters` set, that detail is then marked and its seasons moved to a matching edition by `withEditionFilters`, from
+   * the built catalogue's season parts: no build, nothing cached, nothing saved.
    */
-  titleDetail(titleId: string, picks: Readonly<Record<string, string>>): TitleDetail | null {
+  titleDetail(titleId: string, picks: Readonly<Record<string, string>>, filters?: OfferFilters): TitleDetail | null {
     const shared = this.built.detail(titleId);
     if (!shared || !this.input) return shared;
+    const id = shared.title.id;
+    const built = this.built;
+    const detail = this.pickedDetail(shared, picks, this.input);
+    return detail !== null && filters !== undefined ? withEditionFilters(detail, filters, (seasonId, key) => built.seasonEdition(id, seasonId, key)) : detail;
+  }
+
+  /** `shared`, or the detail built with the person's pick of an edition it doesn't already show (`titleDetail`). */
+  private pickedDetail(shared: TitleDetail, picks: Readonly<Record<string, string>>, input: CatalogueInput): TitleDetail | null {
     const id = shared.title.id;
     // a pick by any key of an edition (an edition tag that joined it) names it, read in each season on its own: one
     // tag can join an edition in one season and be an edition of its own in another
@@ -1510,7 +1526,7 @@ export class TitleService {
     if (pick === null || !shared.seasons.some((s) => s.editions.some((e) => e.key === built.editionKey(id, s.id, pick) && !e.shown))) return shared;
     const cacheKey = `${id}\n${pick}`;
     if (this.pickBuilds.has(cacheKey)) return this.pickBuilds.get(cacheKey)!;
-    const detail = buildCatalogue({ ...this.input, editionPick: (t) => (t === id ? pick : null) }).detail(id);
+    const detail = buildCatalogue({ ...input, editionPick: (t) => (t === id ? pick : null) }).detail(id);
     this.pickBuilds.set(cacheKey, detail);
     while (this.pickBuilds.size > MAX_PICK_BUILDS) this.pickBuilds.delete(this.pickBuilds.keys().next().value!);
     return detail;
@@ -1875,8 +1891,8 @@ export class TitleService {
   }
 
   /**
-   * Loads the entries owner choices name (a choice must show its title), every entry on the TV PREQUEL/SEQUEL chain of a
-   * filed AniList entry (so its series has its root), and each TMDB series' full entry with its seasons where only a
+   * Loads the entries owner choices and a disc's listings name (a choice or listing must show its title), every entry on
+   * the TV PREQUEL/SEQUEL chain of a filed or listed AniList season (so its series has its root), and each TMDB series' full entry with its seasons where only a
    * search's copy is known. Answers the ids to keep, and whether a lookup failed.
    */
   private async loadEntries(entries: Map<string, Dated<Entry>>, matches: ReadonlyMap<string, DiscMatch>, cache: Map<string, Entry[]>, now: number): Promise<{ keep: Set<string>; failed: boolean }> {
@@ -1908,12 +1924,13 @@ export class TitleService {
         keep.add(c.titleId);
         if ((await load(c.titleId)) && sourceOf(c.titleId) === 'anilist') anilistStarts.push(c.titleId);
       }
-      // the films of a disc of more than one: each must show its title too
-      for (const films of this.opts.owner.snapshot().discFilms?.values() ?? []) {
-        for (const film of films) {
-          if (sourceOf(film.titleId) === null) continue;
-          keep.add(film.titleId);
-          await load(film.titleId);
+      // every listing of a disc in more than one place (films and seasons): each must show its title too, and a
+      // season's AniList entry has its chain walked as a filed one's is
+      for (const listings of this.opts.owner.snapshot().discListings?.values() ?? []) {
+        for (const listing of listings) {
+          if (sourceOf(listing.titleId) === null) continue;
+          keep.add(listing.titleId);
+          if ((await load(listing.titleId)) && listing.season !== null && sourceOf(listing.titleId) === 'anilist') anilistStarts.push(listing.titleId);
         }
       }
       for (const m of matches.values()) {

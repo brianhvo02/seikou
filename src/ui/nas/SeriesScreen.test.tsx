@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { SeasonDetail, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
+import type { EditionSummary, SeasonDetail, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
+import type { ReactNode } from 'react';
 import type { NasClient } from './nas-client';
 import { SeriesScreen } from './SeriesScreen';
 
@@ -212,5 +213,37 @@ describe('a joined title', () => {
     expect(row.tagName).not.toBe('BUTTON');
     fireEvent.click(row);
     expect(onTitle).not.toHaveBeenCalled();
+  });
+});
+
+describe('a title asked for with filters', () => {
+  const edition = (key: string, label: string, over: Partial<EditionSummary> = {}): EditionSummary => ({
+    key, label, region: null, publisher: null, catalogueNumbers: [], languages: { audio: ['jpn'], subtitles: [] }, discCount: 1, preferred: false, shown: false, ...over,
+  });
+  const MOVIE: TitleDetail = {
+    ...DETAIL,
+    title: { ...TITLE, kind: 'movie' },
+    seasons: [{ ...season('tmdb:mv5#movie', 1, null, null), editions: [edition('set:jp', 'Japan', { region: 'JP', shown: true, preferred: true, matches: false }), edition('set:us', 'US', { region: 'US', matches: true })] }],
+  };
+  function showWith(detail: TitleDetail, filterLine?: ReactNode): void {
+    const nas = { admin: {} } as unknown as NasClient;
+    render(
+      <SeriesScreen nas={nas} detail={detail} onBack={() => {}} onSeason={() => {}} onExtras={() => {}} onTitle={() => {}} onOpen={() => {}}
+        onPickEdition={async () => {}} filterLine={filterLine} />,
+    );
+  }
+
+  it('shows the filter line it is given above the seasons', () => {
+    showWith(DETAIL, <p data-testid="filter-line">line</p>);
+    const line = screen.getByTestId('filter-line');
+    expect(line.compareDocumentPosition(screen.getAllByTestId('season-row')[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('marks the matching editions in the switch', () => {
+    showWith(MOVIE);
+    const options = screen.getAllByTestId('edition-option');
+    expect(options.map((o) => o.getAttribute('data-match'))).toEqual([null, 'true']);
+    expect(within(options[1]!).getByTestId('edition-match').textContent).toBe('Matches');
+    expect(within(options[0]!).queryByTestId('edition-match')).toBeNull();
   });
 });

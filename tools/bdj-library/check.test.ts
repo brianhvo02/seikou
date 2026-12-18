@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TraceEntry } from '@seikou/bdj/host';
 import { parseKeyScript } from '../../tests/bdj/key-script';
 import { libRunArgs } from './lib-run';
-import { classify, countedGaps, discId, EMPTY_PLANE_HASH, gapOf, missingClassesFromLog, parseLibblurayRun, progress, type RunRecord, type RunStep } from './classify';
+import { classify, countedGaps, discId, EMPTY_PLANE_HASH, gapOf, missingClassesFromLog, parseLibblurayRun, progress, reasonCode, verifierSection, type RunRecord, type RunStep } from './classify';
 
 // Made-up runs of the generic script: playlist 7 behind the menu, ok starts playlist 8.
 const sel = (pl: number, ret = 1): TraceEntry => ({ call: 'selectPlaylistN', args: [pl, -1, -1, '-1'], ret });
@@ -270,5 +270,85 @@ describe('libRunArgs', () => {
     const retry = libRunArgs('run.sh', '/d', 'generic.keys', limits, 2, 'bdjlib-x-2');
     expect(retry.join(' ')).toContain('--jvm-option -Dsun.zip.disableMemoryMapping=true');
     expect(retry.slice(-2)).toEqual(['--name', 'bdjlib-x-2']);
+  });
+});
+
+describe('verifierSection', () => {
+  const COUNT_TS = { label: 'count', mode: 'count', interpreter: 'typescript' } as const;
+  const A = '0123456789abcdef';
+  const B = 'fedcba9876543210';
+  it('lists each refused class by hash with its kind and reason, the discs with a refusal and the methods verified', () => {
+    const results = [
+      { id: 'aaaaaaaaaa', ours: run({ verify: { mode: 'count', interpreter: 'typescript', verified: 120, refused: [{ classHash: A, kind: 'verify', reason: 'missing-class' }, { classHash: B, kind: 'access', reason: 'unsafe-caller' }] } }) },
+      { id: 'bbbbbbbbbb', ours: run({ verify: { mode: 'count', interpreter: 'typescript', verified: 80, refused: [] } }) },
+      { id: 'cccccccccc', ours: run() }, // a record made before the verifier: not counted
+    ];
+    const text = verifierSection(results, COUNT_TS).join('\n');
+    expect(text).toContain('## Verifier (count): mode count, interpreter typescript');
+    expect(text).toContain('Discs run with the verifier: 2; with a refusal: 1; methods verified: 200');
+    expect(text).toContain('| verify | missing-class | 1 | 1 |');
+    expect(text).toContain('| access | unsafe-caller | 1 | 1 |');
+    expect(text).toContain(`| ${A} | verify:missing-class | aaaaaaaaaa |`);
+    expect(text).toContain(`| ${B} | access:unsafe-caller | aaaaaaaaaa |`);
+    expect(text).toContain('| aaaaaaaaaa | 2 | access:unsafe-caller, verify:missing-class |');
+    expect(text).not.toContain('bbbbbbbbbb');
+  });
+
+  it('carries no name from a record: only ids, hashes, fixed reason codes and counts', () => {
+    const names = ['Starfall Wanderer', 'com/lanternroad/menu/MainXlet', 'drawFrame', 'lanternGlow', 'StarfallMenu.jar'];
+    const results = [
+      {
+        id: 'dddddddddd',
+        ours: run({
+          end: 'error',
+          endDetail: 'java.lang.VerifyError: com/lanternroad/menu/MainXlet.drawFrame in Starfall Wanderer',
+          missingClasses: ['com.lanternroad.menu.MainXlet'],
+          verify: {
+            mode: 'count',
+            interpreter: 'typescript',
+            verified: 3,
+            refused: [
+              { classHash: A, kind: 'verify', reason: 'structure: field lanternGlow of com/lanternroad/menu/MainXlet' },
+              { classHash: 'StarfallMenu.jar', kind: 'Starfall Wanderer', reason: 'drawFrame' },
+            ],
+          },
+        }),
+      },
+      { id: 'Starfall Wanderer', ours: run({ verify: { mode: 'count', interpreter: 'typescript', verified: 1, refused: [{ classHash: B, kind: 'final', reason: 'final-method-overridden' }] } }) },
+    ];
+    const text = verifierSection(results, COUNT_TS).join('\n');
+    for (const n of names) expect(text).not.toContain(n);
+    expect(text).toContain(`| ${A} | verify:structure | dddddddddd |`);
+    expect(text).toContain('| unknown | unknown | 1 | 1 |');
+    expect(text).toContain('| final | final-method-overridden | 1 | 1 |');
+  });
+
+  it('leaves out, and lists by id, records whose mode or interpreter is not the variant\'s', () => {
+    const results = [
+      { id: 'aaaaaaaaaa', ours: run({ verify: { mode: 'count', interpreter: 'c-loop', verified: 10, refused: [{ classHash: A, kind: 'verify', reason: 'missing-class' }] } }) },
+      { id: 'bbbbbbbbbb', ours: run({ verify: { mode: 'count', interpreter: 'typescript', verified: 20, refused: [] } }) },
+      { id: 'cccccccccc', ours: run({ verify: { mode: 'off', interpreter: 'c-loop', verified: 0, refused: [] } }) },
+      { id: 'dddddddddd', ours: run({ verify: { verified: 5, refused: [{ classHash: B, kind: 'verify', reason: 'wrong-type' }] } }) }, // no mode recorded
+    ];
+    const native = verifierSection(results, { label: 'count-native', mode: 'count', interpreter: 'c-loop' }).join('\n');
+    expect(native).toContain('## Verifier (count-native): mode count, interpreter c-loop');
+    expect(native).toContain('Discs run with the verifier: 1; with a refusal: 1; methods verified: 10');
+    expect(native).toContain('Mismatched (mode or interpreter not the variant\'s, left out): 3: bbbbbbbbbb (count, typescript), cccccccccc (off, c-loop), dddddddddd (?, ?)');
+    expect(native).not.toContain(B);
+    // the plain run asks for no mode: any recorded mode is taken, on the TypeScript interpreter
+    const plain = verifierSection(results, { label: 'default', mode: null, interpreter: 'typescript' }).join('\n');
+    expect(plain).toContain('## Verifier (default): mode count, interpreter typescript');
+    expect(plain).toContain('Discs run with the verifier: 1; with a refusal: 0; methods verified: 20');
+  });
+});
+
+describe('reasonCode', () => {
+  it('keeps a code of the closed set, the part before any detail, and nothing else', () => {
+    for (const code of ['missing-class', 'structure', 'unsafe-caller', 'handle-internals-caller', 'final-method-overridden', 'boot-name-held', 'field-not-accessible', 'invokestatic-instance']) {
+      expect(reasonCode(code)).toBe(code);
+    }
+    expect(reasonCode('structure: field lanternGlow of com/lanternroad/Glow')).toBe('structure');
+    // shaped like a code, but no code: a made-up member's name is never printed
+    for (const word of ['draw', 'lantern-glow', 'missing-classes', '']) expect(reasonCode(word)).toBe('unknown');
   });
 });

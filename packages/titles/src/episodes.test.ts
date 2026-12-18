@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DiscEvidence } from './disc-evidence';
-import { guessEpisodes } from './episodes';
+import { foundEpisodeCount, guessEpisodes } from './episodes';
 
 type Playlist = DiscEvidence['playlists'][number];
 
@@ -151,5 +151,46 @@ describe('guessEpisodes in a play-all', () => {
 
   it('is null for evidence without the parts (cached before they were recorded)', () => {
     expect(guessEpisodes({ episodes: 4, runtimeMin: 24 }, [{ discId: 'd1', playlists: [pl('00003', 96, ['a', 'b', 'c', 'd'])] }], 1)).toBeNull();
+  });
+});
+
+describe('guessEpisodes with shares', () => {
+  const parts = (id: string, items: readonly number[]): Playlist => ({
+    id, durationS: items.reduce((a, n) => a + n, 0) * 60, chapters: 0, clips: items.map((_, i) => `${id}-${i}`), items: items.map((n) => n * 60), marks: [],
+  });
+  const playAll = (discId: string, n: number, share?: { from: number; to: number }): { discId: string; playlists: Playlist[]; share?: { from: number; to: number } } => ({
+    discId, playlists: [parts('00001', Array.from({ length: n }, () => 24))], ...(share ? { share } : {}),
+  });
+  const season = (episodes: number): { episodes: number; runtimeMin: number } => ({ episodes, runtimeMin: 24 });
+
+  it('takes the first part of a shared disc last', () => {
+    const got = guessEpisodes(season(12), [playAll('a', 2), playAll('b', 3), playAll('c', 3), playAll('d', 3), playAll('e', 3, { from: 1, to: 1 })], 1);
+    expect(got).toHaveLength(12);
+    expect(got![11]).toMatchObject({ discId: 'e', startS: 0 });
+  });
+
+  it('takes the last parts of a shared disc first', () => {
+    const got = guessEpisodes(season(14), [playAll('a', 3, { from: 2, to: 3 }), playAll('b', 3), playAll('c', 3), playAll('d', 3), playAll('e', 3)], 1);
+    expect(got).toHaveLength(14);
+    expect(got!.slice(0, 2).map((e) => [e.discId, e.startS])).toEqual([['a', 1440], ['a', 2880]]);
+  });
+
+  it('is null for a share past the disc\'s episodes', () => {
+    expect(guessEpisodes(season(2), [playAll('a', 3, { from: 3, to: 4 })], 1)).toBeNull();
+  });
+
+  it('takes one playlist of a disc with a playlist per episode', () => {
+    const d = { discId: 'a', share: { from: 2, to: 2 }, playlists: [pl('00001', 24, ['x1']), pl('00002', 24, ['x2']), pl('00003', 24, ['x3'])] };
+    expect(guessEpisodes(season(1), [d], 1)?.map((e) => e.playlistId)).toEqual(['00002']);
+  });
+
+  it('counts the episodes a disc holds', () => {
+    expect(foundEpisodeCount([parts('00001', [24, 24, 24])], 24)).toBe(3);
+    expect(foundEpisodeCount([pl('00001', 24, ['x1']), pl('00002', 24, ['x2']), pl('00003', 24, ['x3'])], 24)).toBe(3);
+    expect(foundEpisodeCount([pl('00001', 1.5, ['x1'])], 24)).toBeNull();
+    // one episode alone beside a play-all of two: the guess may read either, so the larger count stands
+    expect(foundEpisodeCount([{ ...pl('00000', 48, ['x1', 'x2']), items: [24 * 60, 24 * 60] }, pl('00001', 24, ['x2'])], 24)).toBe(2);
+    // three episodes on their own playlists beside a play-all of two parts: the separate playlists outnumber the parts
+    expect(foundEpisodeCount([{ ...pl('00000', 48, ['y1', 'y2']), items: [24 * 60, 24 * 60] }, pl('00001', 24, ['x1']), pl('00002', 24, ['x2']), pl('00003', 24, ['x3'])], 24)).toBe(3);
   });
 });

@@ -3,6 +3,7 @@
  * Sorting one season's placed discs into editions: the releases a season's discs come from. Original code.
  */
 import type { EditionTag } from '@seikou/nas/nas-api';
+import { regionName } from '@seikou/nas/offers';
 import type { DiscEvidence } from './disc-evidence';
 import { languagesOf, publisherOf, regionOf, setOf } from './edition-facts';
 import type { OwnerSnapshot } from './owner-store';
@@ -31,18 +32,17 @@ export interface Edition {
   readonly keys: readonly string[];
   readonly discs: readonly EditionDisc[];
   readonly region: string | null;
+  /**
+   * Every country of the places one key was sorted in within a season, `region` first, only when they are more than
+   * one (`mergeEditions` in the catalogue); absent otherwise.
+   */
+  readonly countries?: readonly string[];
   readonly publisher: string | null;
   readonly catalogueNumbers: readonly string[];
   readonly languages: { audio: readonly string[]; subtitles: readonly string[] };
   readonly label: string;
   readonly firstSeen: number;
 }
-
-/** Country names for the built label; any other region shows as its code. */
-const REGION_NAMES: Readonly<Record<string, string>> = {
-  JP: 'Japan', US: 'US', GB: 'UK', CA: 'Canada', AU: 'Australia', NZ: 'New Zealand', FR: 'France', DE: 'Germany',
-  IT: 'Italy', ES: 'Spain', KR: 'Korea', TW: 'Taiwan', HK: 'Hong Kong', CN: 'China',
-};
 
 /** The identity of a disc: its fingerprint, or its id when it has none. Copies share it. */
 const same = (x: EditionDisc): string => x.e.fingerprint ?? `id:${x.e.discId}`;
@@ -233,7 +233,7 @@ const setKey = (discs: readonly EditionDisc[]): string => {
  */
 export function builtLabel(region: string | null, count: number): string {
   const parts: string[] = [];
-  if (region !== null) parts.push(REGION_NAMES[region] ?? region);
+  if (region !== null) parts.push(regionName(region) ?? region);
   parts.push(count === 1 ? '1 disc' : `${count} discs`);
   return parts.join(' · ');
 }

@@ -1,0 +1,9 @@
+{
+  "accepted": 3706,
+  "refused": [],
+  "shadowed": [
+    "java.io.DefaultFileSystem",
+    "java.io.FileInputStream",
+    "java.io.FileInputStream$1"
+  ]
+}

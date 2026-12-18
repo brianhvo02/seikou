@@ -511,3 +511,26 @@ the profiler's two clock readings a call cost the same before and after. The ris
 spread evenly over the calls, about 80 ms on BDJ_DISC_A's start-up; its cause is not known (the intrinsic's own
 code is the same but for the module's checks).
 
+
+**On the Apple TV.** The app (JavaScriptCore with no JIT, the C loop unless stated) on an Apple TV 4K (2nd
+generation), the discs read from the NAS, keys scripted, one run each unless a range is given. The two goals this
+work serves, a start-up under 5 s and a menu drawn at 25 frames a second or more, are both missed.
+
+| | BDJ_DISC_A | BDJ_DISC_B |
+|---|---|---|
+| Java time to the first playlist call, C loop | 5.2 s | 8.0 to 9.1 s |
+| the same, TypeScript interpreter | not measured | 14.2 s |
+| first drawing on the screen | 10.5 s | about 43.5 s (after the disc's intro video) |
+| exits to JavaScript during start-up, `CALL` | 128,008 (2,438 ms) | not counted |
+| exits to JavaScript during start-up, `RESOLVE` | 48,491 (1,474 ms) | not counted |
+| drawings after `ok` | 5, one every 167 ms or so (55 ms of Java) | 28 to 42, 6 to 7 a second overall |
+| exits during the change after `ok`, `CALL` | not counted | 71,000 to 76,000 (1,082 to 1,184 ms) |
+| exits during the change after `ok`, `HOOK` | not counted | 6,696 (about 209 ms) |
+| the same change, TypeScript interpreter | not measured | 2 drawings in 8 s |
+
+BDJ_DISC_B's menu animation settles at one drawing every 83 ms. The app's timers are not the cause: running them
+when due, between frames, changed nothing. The disc's own animation thread sleeps 40 ms a frame (29 such waits in the
+change) and its Java takes about 35 ms a frame, nearly all of it in calls the loop hands back; with no Java time at
+all the disc would draw 25 frames a second. The clock steps 17 ms a frame but for one 3.7 s stall at the playlist
+change. On both discs the time left is in the exits: calls the C loop hands back to JavaScript (`CALL`), resolution
+(`RESOLVE`) and hooks (`HOOK`). Moving those into C is the next work.

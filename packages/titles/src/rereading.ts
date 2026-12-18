@@ -82,6 +82,8 @@ export interface ReadDisc {
   readonly plainAt: RawPlace | null;
   /** The edition it belongs to: discs are grouped, counted and split only with discs of the same edition. */
   readonly edition?: string;
+  /** The owner listed the disc in more than one place, so where its episodes go is said: rule 3 leaves it out. */
+  readonly shared?: true;
 }
 
 /**
@@ -337,7 +339,7 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
 
   // rule 3: a box filed under one part of a split season
   const byShown = new Map<string, ReadDisc[]>();
-  for (const d of discs) if (d.shownAt !== null && !out.has(d.discId)) byShown.set(inEdition(d, d.shownAt), [...(byShown.get(inEdition(d, d.shownAt)) ?? []), d]);
+  for (const d of discs) if (d.shownAt !== null && !d.shared && !out.has(d.discId)) byShown.set(inEdition(d, d.shownAt), [...(byShown.get(inEdition(d, d.shownAt)) ?? []), d]);
   for (const shown of byShown.values()) {
     if (!shown.some(movable)) continue;
     const at = shown[0]!.shownAt!;

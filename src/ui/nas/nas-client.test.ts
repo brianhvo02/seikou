@@ -313,6 +313,29 @@ describe('NasClient', () => {
     ]);
   });
 
+  it("sends a title's filters as audio, subs and country, and none when there are none", async () => {
+    const server = fakeServer();
+    const nas = client(server);
+    await nas.pair(await server.code(), 'iPad');
+    await nas.session();
+    const asked: { route: string; formats: string | null; rest: string }[] = [];
+    server.seesFormats = true;
+    server.nas = async (url) => {
+      const formats = url.searchParams.get('formats');
+      url.searchParams.delete('formats');
+      asked.push({ route: url.pathname.slice(new URL(BASE).pathname.length), formats, rest: url.search });
+      return Response.json({ title: { id: 'anilist:1' }, seasons: [] });
+    };
+    await nas.title('anilist:1', { audio: 'jpn', subtitles: 'eng', country: 'JP' });
+    await nas.title('anilist:1');
+    await nas.title('anilist:1', {});
+    expect(asked).toEqual([
+      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,parts', rest: '?audio=jpn&subs=eng&country=JP' },
+      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,parts', rest: '' },
+      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,parts', rest: '' },
+    ]);
+  });
+
   it('resolves a disc key, null when the NAS has none', async () => {
     const server = fakeServer();
     const nas = client(server);
