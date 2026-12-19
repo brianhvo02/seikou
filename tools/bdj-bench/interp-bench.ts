@@ -173,6 +173,84 @@ if (host.args[1] === 'micro') {
   }
   host.exit(0);
 }
+/**
+ * `handoff` as the second argument times the hand-off between two threads: a producer and a consumer pass N items
+ * through a one-slot queue guarded by a class's monitor, each side waiting (`wait`) while the slot is not its to use
+ * and waking the other (`notifyAll`) once it is, so every item is two hand-offs. A pass is one item through the slot.
+ */
+if (host.args[1] === 'handoff') {
+  const jvm = newJvm();
+  await jvm.boot();
+  type Code = NonNullable<AsmMethod['code']>;
+  const lock = { c: ['class', 'H'] } as const;
+  const full = { c: ['field', 'H', 'full', 'I'] } as const;
+  const value = { c: ['field', 'H', 'value', 'I'] } as const;
+  const sum = { c: ['field', 'H', 'sum', 'I'] } as const;
+  const notifyAll = { c: ['method', 'java/lang/Object', 'notifyAll', '()V'] } as const;
+  // `timed` as the third argument: every wait is wait(10000), as a watchdog's are, which sets a timer and cancels it
+  const timed = host.args[2] === 'timed';
+  // JavaScriptCore's shell has setTimeout but no clearTimeout, which a wait that ends early needs
+  if (timed && typeof (globalThis as { clearTimeout?: unknown }).clearTimeout !== 'function') {
+    host.log('handoff (timed waits): this host has no clearTimeout; run it in the native host');
+  } else {
+    const waitCall: Code = timed
+      ? [0x2c, 0x14, { c: ['long', 10000n] }, 0xb6, { c: ['method', 'java/lang/Object', 'wait', '(J)V'] }]
+      : [0x2c, 0xb6, { c: ['method', 'java/lang/Object', 'wait', '()V'] }];
+    const d = timed ? 3 : 0; // the bytes the timed wait adds
+    const s16 = (v: number): [number, number] => [(v >> 8) & 0xff, v & 0xff];
+    jvm.loader.define('H', assembleClass('H', [
+      {
+        // for (i = 1; i <= n; i++) synchronized (H.class) { while (full != 0) wait(); value = i; full = 1; notifyAll(); }
+        // locals: 0 = n, 1 = i, 2 = the lock; offsets as without `timed`
+        name: 'produce', desc: '(I)V', code: [
+          0x04, 0x3c, // 0: i = 1
+          0x1b, 0x1a, 0xa3, ...s16(42 + d), // 2: if (i > n) goto 46
+          0x13, lock, 0x59, 0x4d, 0xc2, // 7: monitorenter
+          0xb2, full, 0x99, ...s16(10 + d), // 13: if (full == 0) goto 26
+          ...waitCall, 0xa7, ...s16(-(10 + d)), // 19: wait(); goto 13
+          0x1b, 0xb3, value, 0x04, 0xb3, full, // 26: value = i; full = 1
+          0x2c, 0xb6, notifyAll, 0x2c, 0xc3, // 34: notifyAll(); monitorexit
+          0x84, 1, 1, 0xa7, ...s16(-(41 + d)), // 40: i++; goto 2
+          0xb1, // 46
+        ],
+      },
+      {
+        // for (i = 0; i < n; i++) synchronized (H.class) { while (full == 0) wait(); sum += value; full = 0; notifyAll(); }
+        // return sum;   locals: 0 = n, 1 = i, 2 = the lock; offsets as without `timed`
+        name: 'consume', desc: '(I)I', code: [
+          0x03, 0x3c, // 0: i = 0
+          0x1b, 0x1a, 0xa2, ...s16(48 + d), // 2: if (i >= n) goto 52
+          0x13, lock, 0x59, 0x4d, 0xc2, // 7: monitorenter
+          0xb2, full, 0x9a, ...s16(10 + d), // 13: if (full != 0) goto 26
+          ...waitCall, 0xa7, ...s16(-(10 + d)), // 19: wait(); goto 13
+          0xb2, sum, 0xb2, value, 0x60, 0xb3, sum, // 26: sum += value
+          0x03, 0xb3, full, // 36: full = 0
+          0x2c, 0xb6, notifyAll, 0x2c, 0xc3, // 40: notifyAll(); monitorexit
+          0x84, 1, 1, 0xa7, ...s16(-(47 + d)), // 46: i++; goto 2
+          0xb2, sum, 0xac, // 52: return sum
+        ],
+      },
+    ], [['full', 'I'], ['value', 'I'], ['sum', 'I']]), null, null);
+    const produce = jvm.loader.loadBoot('H')!.methods.get('produce(I)V')!;
+    const N = 2000;
+    const each = (N * (N + 1)) / 2;
+    let before = 0;
+    const times: number[] = [];
+    for (let r = 0; r < 6; r++) {
+      const t0 = performance.now();
+      jvm.threads.spawn(null, produce, [N]);
+      const after = (await jvm.callStatic('H', 'consume', '(I)I', [N])) as number;
+      // the producer's last turns after its last item (an increment and a return)
+      await jvm.threads.run();
+      const ms = performance.now() - t0;
+      if (after - before !== each) { wrong++; host.log(`WRONG SUM: ${after - before}, not ${each}`); }
+      before = after;
+      if (r > 0) times.push(ms);
+    }
+    host.log(`handoff${timed ? ' (timed waits)' : ''}: ${N} passes, ${(median(times) * 1000 / N).toFixed(2)} µs a pass (median of ${times.length}), on ${engine}`);
+  }
+  host.exit(wrong ? 1 : 0);
+}
 /** `each` as the second argument times and counts each repeatable program apart: what a Java instruction and a call cost. */
 if (host.args[1] === 'each') {
   const jvm = newJvm();
@@ -194,7 +272,7 @@ if (host.args[1] === 'each') {
 }
 const cold: number[] = [];
 const warm: number[] = [];
-for (let r = 0; r < (counting || host.args[1] === 'each' || host.args[1] === 'micro' ? 0 : rounds); r++) {
+for (let r = 0; r < (counting || host.args[1] === 'each' || host.args[1] === 'micro' || host.args[1] === 'handoff' ? 0 : rounds); r++) {
   const c0 = performance.now();
   const jvm = newJvm();
   await jvm.boot();
@@ -210,13 +288,13 @@ for (let r = 0; r < (counting || host.args[1] === 'each' || host.args[1] === 'mi
   const h = heapStats();
   host.log(`heap: ${h.collections} collections taking ${h.collectMs.toFixed(0)} ms, ${(h.allocatedBytes / 1e6).toFixed(0)} MB allocated, ${(h.usedBytes / 1e6).toFixed(1)} MB in use, a block of ${(h.blockBytes / 1e6).toFixed(0)} MB`);
 }
-if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro') host.log(`${engine}: cold ${median(cold).toFixed(0)} ms (${cold.map((x) => x.toFixed(0)).join(' ')}); warm ${median(warm).toFixed(0)} ms (${warm.map((x) => x.toFixed(0)).join(' ')}); medians of ${rounds}; ${wrong ? `${wrong} WRONG` : 'all outputs right'}`);
+if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro' && host.args[1] !== 'handoff') host.log(`${engine}: cold ${median(cold).toFixed(0)} ms (${cold.map((x) => x.toFixed(0)).join(' ')}); warm ${median(warm).toFixed(0)} ms (${warm.map((x) => x.toFixed(0)).join(' ')}); medians of ${rounds}; ${wrong ? `${wrong} WRONG` : 'all outputs right'}`);
 /**
  * With the C loop, one more round whose warm part is counted: the calls of the C loop, the instructions it ran and its
  * exits by kind. In the native host, host.c also times the C loop and the time from each exit to the next call of the
  * loop (the JavaScript work the exit caused, both crossings included), by the kind of exit.
  */
-if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro' && native() !== undefined) {
+if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro' && host.args[1] !== 'handoff' && native() !== undefined) {
   const jvm = newJvm();
   await jvm.boot();
   for (const p of PROGRAMS) await runMain(jvm, p);

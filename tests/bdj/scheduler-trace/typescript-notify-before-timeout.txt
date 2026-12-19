@@ -1,0 +1,12 @@
+spawn 0 timedWait
+spawn 1 notifyOne
+0 timed-waiting owner=-
+1 runnable owner=0
+0 terminated owner=-
+1 terminated owner=-
+run: idle
+clock +200 ms
+run: idle
+thread 0: terminated, uncaught -
+thread 1: terminated, uncaught -
+n=0 done=1 flag=1 caught=0 sum=0
