@@ -129,6 +129,13 @@ describe('parseClassFile against the parser it replaced', () => {
     expect(() => parseClassFile(bytes)).toThrow('long/double constant at the end of the pool');
   });
 
+  it('agrees on short headers: bad magic, old and new versions, cut before the pool', () => {
+    const head = [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 0, 1];
+    for (const bytes of [[0xde, 0xad, 0xbe, 0xef], [0xde, 0xad, 0xbe, 0xef, 0, 0], [...head.slice(0, 6), 0, 53], [...head.slice(0, 6), 0, 44, 0], head.slice(0, 9), head]) {
+      sameParse(new Uint8Array(bytes));
+    }
+  });
+
   it('keeps no part of the class file and shares no mutable array', () => {
     const empties: (readonly string[])[] = [];
     for (const bytes of libraryClasses()) {
