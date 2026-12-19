@@ -649,7 +649,11 @@ export class Scheduler {
       t.wakeResult = null;
       const k = t.continuation ?? undefined;
       t.continuation = null;
-      this.inThread(t, () => {
+      // inThread's work, written out: a wake-up is the hand-off's commonest step, and this makes no closure for it
+      const previous = this.jvm.currentThread;
+      this.jvm.currentThread = t;
+      const holder = setHolder(t);
+      try {
         let r: NativeResult;
         let v: NativeResult = undefined;
         let thrown: ThrowResult | null = null;
@@ -667,7 +671,10 @@ export class Scheduler {
           r = new ThrowResult(e.obj);
         }
         this.complete(t, r);
-      });
+      } finally {
+        this.jvm.currentThread = previous;
+        setHolder(holder);
+      }
       if (t.state !== 'runnable') return;
     }
     if (Scheduler.timeRuns) {
