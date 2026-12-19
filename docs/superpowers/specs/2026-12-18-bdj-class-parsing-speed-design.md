@@ -59,6 +59,20 @@ On the TV that is about 0.5 s saved by the tuned parser alone.
 
 `tools/bdj-bench` gains a parse bench (the spike's, kept): every class file of the class library, timed in JavaScriptCore with the JIT off and on. The TV start-up of `BDJ_DISC_A` and `BDJ_DISC_B` is measured again with the owner.
 
+## Measured
+
+On a Mac, 18 December, with `sh tools/bdj-bench/run-parse-jsc.sh` over the class library's 3,709 class files (the parser before is `tests/helpers/classfile-reference.ts`):
+
+| | before | after |
+|---|---|---|
+| JavaScriptCore, no JIT | 126 µs a class | 51 µs |
+| JavaScriptCore, JIT on | 21 µs | 9 µs |
+| Node (V8) | 9 µs | 8 µs |
+
+The first version of the faster parser called a read helper inside the constant pool's loop: JavaScriptCore's optimising JIT then ran it at 15 µs a class, slower than the parser it replaced. That loop now reads inline, and the helpers are made after it.
+
+`BDJ_DISC_A`'s start-up on the Mac's no-JIT host (`ENGINE=c sh tools/bdj-bench/native-host/run.sh disc BDJ_DISC_A`, two runs each): Java's time 1,900 ms before, 1,735 ms after; first-use lookups (RESOLVE), where classes are loaded, 615 ms before, 465 ms after. The Apple TV runs Java about three times slower, so about 0.5 s there, to be measured.
+
 ## Left to the builder
 
 - The exact chunk size for long ASCII strings, and whether the reference test's byte changes use 200 or 2,000 seeds (it must stay under a few seconds).
