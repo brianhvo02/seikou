@@ -1,6 +1,6 @@
 # BD-J: a cheaper hand-off between threads where there is no JIT
 
-Status: design, for the owner's approval (2026-12-19).
+Status: built (2026-12-19). The hand-off cost a tenth less, not half: see Measured.
 
 ## Why
 
@@ -88,3 +88,41 @@ a thread lost or woken twice; a root the collector no longer sees (an object wai
 
 The benchmark's exact program and pass count; the field names on `JThread`; the order of the trims; which further
 trims the benchmark suggests, under the rule above.
+
+## Measured
+
+On a Mac with the JIT off, the 1-minute load between 1.8 and 3.3 (another machine's virtual machine ran throughout).
+
+The hand-off benchmark (`interp-bench.ts handoff`, 2,000 passes of one item between a producer and a consumer, two
+hand-offs a pass), µs a pass, the median of three runs, after each trim the benchmark kept:
+
+| | TypeScript interpreter | C loop | C loop, timed waits |
+|---|---|---|---|
+| Before | 14.56 | 12.30 | 13.09 |
+| Waiting, timer, wake-up and continuation on the thread, not in maps | 14.12 | 12.03 | 12.81 |
+| Waiters woken without copying the wait set | 13.79 | 11.62 | 12.58 |
+| Owner compared by token | 13.56 | 11.41 | 12.18 |
+| The run queue's mark on the thread; no copy of an empty yield list | 13.36 | 11.12 | 12.03 |
+| No closure made for a wake-up | 13.19 | 10.83 | 11.66 |
+| In all | −9% | −12% | −11% |
+
+One trim made no difference and was dropped: one shared blocked `Suspend` and one shared empty wake-up result, in
+place of new ones each time.
+
+The local discs on the C loop, main's scheduler and this one taken in turn, three rounds, Java time in milliseconds
+(medians, the range in brackets):
+
+| | Main | This stage |
+|---|---|---|
+| BDJ_DISC_B's start-up | 1,468 (1,362–1,471) | 1,357 (1,355–1,390) |
+| BDJ_DISC_B's change after `ok` | 823 (681–834) | 789 (782–799) |
+| BDJ_DISC_A's start-up | 1,739 (1,700–1,753) | 1,753 (1,696–1,762) |
+
+Each disc drew the same planes on both. The disc figures move about as much from round to round as between the two
+schedulers: disc B gains perhaps 30 to 100 ms, disc A nothing that shows.
+
+The goal of half was not reached. The steps this stage could change were a smaller share of the hand-off than the
+function timings suggested: what is left of the 5 to 7 µs a hand-off costs is mostly the interpreter's or the C
+loop's own exits and the native call that each `wait` and `notifyAll` is (about 2.5 µs to leave and re-enter the C
+loop alone), which this stage left alone. A further gain needs that path, or the hand-off in the C loop.
+

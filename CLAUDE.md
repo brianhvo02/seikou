@@ -63,6 +63,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | Library filters (audio, subtitles, country) | `2026-12-16-library-filters-design.md` |
 | BD-J calls the C loop finishes itself (drawing, CRC, inflate, small class-library routines) | `2026-12-17-bdj-c-calls-design.md` |
 | BD-J class file parsing, faster where there is no JIT | `2026-12-18-bdj-class-parsing-speed-design.md` |
+| BD-J threads handing work to each other, cheaper where there is no JIT | `2026-12-19-bdj-thread-handoff-speed-design.md` |
 
 Documentation: `docs/integrating.md` is for people embedding the packages (not a help page). The player documentation (`getting-started.md`, `playing-discs.md`, `nas.md`, `troubleshooting.md`, `self-hosting.md`) is served at `/help` (`src/ui/help/`; `vite/markdown.ts` builds `virtual:help-pages` from `docs/*.md` and rewrites links with `helpHref`; help navigation goes through `NasHistory.pushPath`); `contributing.md` stays on GitHub. Change a page's statements when the behaviour they describe changes. The developer reference is the static site at `/developers/<package>/<export>`.
 
