@@ -379,8 +379,17 @@ export class Scheduler {
   }
 
   private wakeWaiters(m: BlockMonitor, all: boolean): void {
-    const waiters = m.waitSet.filter((w) => w.waitingOn!.count > 0);
-    for (const w of all ? waiters : waiters.slice(0, 1)) this.endWait(w, () => undefined);
+    // in the wait set's order, without a copy: endWait takes the woken thread out of the set, at the index read
+    const set = m.waitSet;
+    for (let i = 0; i < set.length; ) {
+      const w = set[i]!;
+      if (w.waitingOn!.count === 0) {
+        i++; // a class initialisation's waiter, which only initFinished wakes
+        continue;
+      }
+      this.endWait(w, () => undefined);
+      if (!all) return;
+    }
   }
 
   /**
@@ -457,7 +466,12 @@ export class Scheduler {
   initFinished(c: JClass): void {
     const m = c.mirror ? monitorOf(c.mirror) : null;
     if (!m) return;
-    for (const w of m.waitSet.filter((x) => x.waitingOn!.count === 0)) this.endWait(w, () => undefined);
+    const set = m.waitSet;
+    for (let i = 0; i < set.length; ) {
+      const w = set[i]!;
+      if (w.waitingOn!.count === 0) this.endWait(w, () => undefined);
+      else i++;
+    }
   }
 
   /** Parks the thread until `p` settles, its value becoming the pending native call's result. */
