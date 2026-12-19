@@ -147,6 +147,13 @@ const T_METHODS: AsmMethod[] = [
       LDC_W, cls('java/lang/String'), DUP, ASTORE_1, MONITORENTER, ALOAD_1, MONITOREXIT, ALOAD_0, MONITOREXIT, RETURN,
     ],
   },
+  {
+    // Unsafe.getUnsafe().park(false, 0L); caught = 1
+    name: 'parker', desc: '()V', code: [
+      INVOKESTATIC, method('sun/misc/Unsafe', 'getUnsafe', '()Lsun/misc/Unsafe;'), ICONST_0, 0x09, // lconst_0
+      INVOKEVIRTUAL, method('sun/misc/Unsafe', 'park', '(ZJ)V'), ICONST_1, PUTSTATIC, caught, RETURN,
+    ],
+  },
   { name: 'yielder', desc: '()V', code: [INVOKESTATIC, method('java/lang/Thread', 'yield', '()V'), GETSTATIC, n, PUTSTATIC, done, RETURN] },
   { name: 'badExit', desc: '()V', code: [LDC_W, TCLASS, MONITOREXIT, RETURN] },
   { name: 'badNotify', desc: '()V', code: [LDC_W, TCLASS, INVOKEVIRTUAL, method('java/lang/Object', 'notify', '()V'), RETURN] },
@@ -493,6 +500,30 @@ describe('wait and notify', () => {
     const b = spawn('getX', '()I');
     expect(await runWithClock(jvm, clock)).toBe('idle');
     expect([a.uncaught, b.uncaught, a.result, b.result]).toEqual([null, null, 5, 5]);
+  });
+});
+
+describe('the scheduler\'s records of waiting threads', () => {
+  it('halt with threads waiting, sleeping and parked: none runs again and later timers do nothing', async () => {
+    const { jvm, clock, spawn, get } = setup();
+    const ts = [spawn('timedWait'), spawn('sleeper'), spawn('parker')];
+    expect(await jvm.threads.run()).toBe('idle');
+    expect(ts.map((t) => t.state)).toEqual(['timed-waiting', 'sleeping', 'parked']);
+    jvm.threads.halt();
+    clock.advance(1000);
+    jvm.threads.unpark(ts[2]!);
+    expect(await jvm.threads.run()).toBe('idle');
+    expect(ts.map((t) => t.state)).toEqual(['terminated', 'terminated', 'terminated']);
+    expect([get('done'), get('caught')]).toEqual([0, 0]);
+  });
+
+  it('roots() names the object a waiting thread waits on as an exact root', async () => {
+    const { jvm, spawn } = setup();
+    spawn('waiter');
+    expect(await jvm.threads.run()).toBe('deadlock');
+    const exact: number[] = [];
+    jvm.threads.roots((at) => exact.push(at), () => {});
+    expect(exact).toContain(jvm.mirror(jvm.loader.loadBoot('T')!));
   });
 });
 
