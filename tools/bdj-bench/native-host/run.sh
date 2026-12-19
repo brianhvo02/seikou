@@ -8,7 +8,8 @@
 # Java on the C loop (the TypeScript interpreter by default), KEY=<menu key> also times one menu change and
 # KEY=<key>,<key>,... a sequence of them, each once the plane has been still for 1.5 s (STILL=<ms> changes that wait),
 # and PROFILE=natives, count, link or verify (the bytecode verifier over the methods a start-up runs) measures what
-# disc-bench.ts says; BDJ_VERIFY=off|count|on chooses the JVM's verification (on when unset). Without the disc it says so and stops
+# disc-bench.ts says; PROFILE=sample samples the start-up and each change with JavaScriptCore's own profiler and prints
+# each sum as a SAMPLED line (samples.mjs); BDJ_VERIFY=off|count|on chooses the JVM's verification (on when unset). Without the disc it says so and stops
 # (exit 0).
 set -e
 cd "$(dirname "$0")/../../.."
@@ -50,4 +51,10 @@ if grep -qE '^(import|export) ' "$OUT/bundle.mjs"; then echo "the bundle imports
 case "${BDJ_VERIFY:-}" in ''|off|count|on) ;; *) echo "BDJ_VERIFY is off, count or on" >&2; exit 2;; esac
 { echo 'globalThis.say = (s) => print(s);'; [ -n "${BDJ_VERIFY:-}" ] && echo "globalThis.process = { env: { BDJ_VERIFY: '$BDJ_VERIFY' } };"; cat tools/bdj-bench/jsc-shims.js "$HERE/timers.js"; } > "$OUT/prelude.js"
 if [ -n "$JIT" ]; then USE_JIT=1; else USE_JIT=0; fi
+if [ "${PROFILE:-}" = sample ]; then
+  echo 'globalThis.__enableSamplingProfiler?.();' >> "$OUT/prelude.js"
+  JSC_useSamplingProfiler=1 JSC_exposeProfilersOnGlobalObject=1 JSC_sampleInterval=500 JSC_useJIT=$USE_JIT \
+    "$OUT/native-host" "$OUT/bundle.js" "$OUT/prelude.js" "$@" 2>&1 | node "$HERE/samples.mjs"
+  exit 0
+fi
 JSC_useJIT=$USE_JIT exec "$OUT/native-host" "$OUT/bundle.js" "$OUT/prelude.js" "$@"
