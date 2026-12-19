@@ -286,10 +286,14 @@ final class Bench: ObservableObject {
             next += 1.0 / 60
             // the rest of the frame goes to queued work (BD-J's Java), a turn at a time, so its promises settle between
             if let idle = ctx.objectForKeyedSubscript("idle"), !idle.isUndefined {
+                let hasWork = ctx.objectForKeyedSubscript("hasWork").flatMap { $0.isUndefined ? nil : $0 }
                 // (the promises a turn settles run before call returns, so a turn's whole cost is timed here)
                 while CACurrentMediaTime() < next - 0.003 {
                     let t0 = CACurrentMediaTime()
-                    let more = idle.call(withArguments: []).toBool()
+                    // idle() answers before the promise jobs its call settled have run, and those jobs are what queue Java's
+                    // next turn (the scheduler's yield): asked again once they have, so Java is not left waiting a frame
+                    var more = idle.call(withArguments: []).toBool()
+                    if !more, let pending = hasWork { more = pending.call(withArguments: []).toBool() }
                     Bench.idleWorst = max(Bench.idleWorst, (CACurrentMediaTime() - t0) * 1000); Bench.idleTotal += (CACurrentMediaTime() - t0) * 1000
                     if !more {
                         // nothing queued: a timer due before the frame's end (a Java sleep ending) is waited for and run

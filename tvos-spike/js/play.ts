@@ -47,7 +47,7 @@ const waits = { timers: new Map<number, number>(), steps: [] as number[], stepAt
  * class-library frames, the disc's own code only as "disc code"), how late each timer under a second ran, by the
  * function that set it, and each gap between drawings split into Java, the frame loop and the rest.
  */
-const why = { on: false, samples: 0, states: new Map<string, number>(), late: new Map<string, { n: number; total: number; worst: number }>(), frameMs: 0 };
+const why = { engineAt: 0, javaAt: 0, on: false, samples: 0, states: new Map<string, number>(), late: new Map<string, { n: number; total: number; worst: number }>(), frameMs: 0 };
 /** The function that called setTimeout, from a stack line ("name@url:line:col"); the bundle's names, nothing of a disc's. */
 function setter(): string {
   const lines = String(new Error().stack ?? '').split('\n');
@@ -78,6 +78,21 @@ function whereIs(t: any): string {
     }
   } catch { out.push('(frames unreadable)'); }
   return out.join(' < ') || '(no frames)';
+}
+/** Four times a second after a key: what the player's start-up and reading wait on. */
+function engineLine(): void {
+  const p: any = player; const s: any = p.session;
+  // the threads not in an idle wait (queues, reference handling, the event queue, idle timers), and Java's time since the last line
+  const th: any = bdjHandle()?.runtime?.jvm?.threads;
+  if (th) {
+    const IDLE = /^(waiting: Object\.wait < (BDJActionQueue|BDJAppProxy|Reference\.tryHandlePending|TimerThread\.mainLoop)|waiting: ReferenceQueue\.remove|parked: LockSupport\.park < AbstractQueuedSynchronizer\$ConditionObject\.await < EventQueue|timed-waiting: AWTAutoShutdown)/;
+    const busy: string[] = [];
+    for (const t of th.live ?? []) { const k = `${t.yielding ? 'yielding' : t.state}: ${whereIs(t)}`; if (!IDLE.test(k)) busy.push(k); }
+    const j = idleTotal(); say(`  java ${(time() - trail.at).toFixed(0)}: ${(j - why.javaAt).toFixed(0)} ms; ${busy.join(' | ')}`); why.javaAt = j;
+  }
+  if (!s) { say(`  engine ${(time() - trail.at).toFixed(0)}: state ${p.state}, no session`); return; }
+  let blocked = '?'; try { blocked = String(p.readerBlocked(s)); } catch { /* */ }
+  say(`  engine ${(time() - trail.at).toFixed(0)}: state ${p.state}${p.wantPlaying ? ' (wants playing)' : ''}${p.held ? ' held' : ''}, video ${s.videoState}, presenter ${p.presenter?.size}${p.presenter?.current ? '+current' : ''}, queue ${s.decoder?.queueSize}, pending ${s.pendingVideo?.length}, eof ${s.eof}, flush ${s.flushStarted}, blocked ${blocked}, audio ${s.audioActive}, clock ${p.clock?.mode} ${(p.clock?.nowUs() / 1e6).toFixed(2)} s, read ${s.pipeline?.readUs !== undefined ? (s.pipeline.readUs / 1e6).toFixed(2) : '-'}`);
 }
 /** Each frame in the 8 s after a key: every live Java thread's state and place, counted. */
 function sampleThreads(): void {
@@ -144,6 +159,8 @@ function runDueTimers(): void {
   if (due.length) { timers = timers.filter((t) => t.due > a); for (const t of due) t.fn(); }
 }
 let timersLive = false;
+/** Whether a turn is queued, asked by the app after idle()'s promise jobs have run (they queue Java's next turn). */
+g.hasWork = (): boolean => immediates.length > 0;
 g.idle = (): boolean => { if (timersLive && !(globalThis as any).TIMERS_AT_FRAME) runDueTimers(); const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
 /** Milliseconds to the earliest timer (-1: none, or timers are not running), for the app to wait no longer than that. */
 g.nextTimerMs = (): number => { if (!timersLive || (globalThis as any).TIMERS_AT_FRAME || !timers.length) return -1; let d = Infinity; for (const t of timers) if (t.due < d) d = t.due; return Math.max(0, d - time()); };
@@ -373,9 +390,11 @@ const player = new Player({
     // as a stutter. With these the hardware has most of a second in hand.
     // a new decoder is a new stream (a seek or another playlist): the pictures the screen still holds from the last one
     // go first, or they keep their later times ahead of the new ones and the picture freezes on the old stream
-    create: (init: any) => { vtFlush(); sent.flushes++; const held: any[] = []; const out = (c: any): void => init.output({ timestamp: c.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined }); return { state: 'unconfigured', decodeQueueSize: 0, hevc: false, configure(config: any) { this.state = 'configured'; this.hevc = /^(hvc|hev)/.test(config?.codec ?? ''); say('video ' + config?.codec); },
-      decode(chunk: any) { vtDecode(chunk.data, chunk.timestamp, chunk.type === 'key', this.hevc); sent.units++; sent.bytes += chunk.data.length; if (chunk.type === 'key') sent.keys++; held.push(chunk); if (held.length > HELD) out(held.shift()); }, // not a Java object
-      async flush() { while (held.length) out(held.shift()); vtDrain(); }, reset() { held.length = 0; this.state = 'unconfigured'; vtFlush(); sent.flushes++; }, close() { this.state = 'closed'; } }; },
+    // The first picture of a stream is told at once: the player starts its clock only when one has come out, and a
+    // clip shorter than HELD pictures (a menu's third-of-a-second transition) would otherwise never start.
+    create: (init: any) => { vtFlush(); sent.flushes++; const held: any[] = []; let first = true; const out = (c: any): void => init.output({ timestamp: c.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined }); return { state: 'unconfigured', decodeQueueSize: 0, hevc: false, configure(config: any) { this.state = 'configured'; this.hevc = /^(hvc|hev)/.test(config?.codec ?? ''); say('video ' + config?.codec); },
+      decode(chunk: any) { vtDecode(chunk.data, chunk.timestamp, chunk.type === 'key', this.hevc); sent.units++; sent.bytes += chunk.data.length; if (chunk.type === 'key') sent.keys++; if (first) { first = false; out(chunk); } else { held.push(chunk); if (held.length > HELD) out(held.shift()); } }, // not a Java object
+      async flush() { while (held.length) out(held.shift()); vtDrain(); }, reset() { held.length = 0; first = true; this.state = 'unconfigured'; vtFlush(); sent.flushes++; }, close() { this.state = 'closed'; } }; },
     isConfigSupported: async (config: any) => ({ supported: true, config }),
     makeChunk: (init: any) => init,
   },
@@ -413,10 +432,49 @@ const net = { requests: 0, bytes: 0 };
 g.fetch = (url: any, init: any = {}): Promise<any> => new Promise((res, rej) => {
   const id = netId++;
   if (init.signal?.aborted) { rej(init.signal.reason ?? new DOMException('aborted', 'AbortError')); return; }
+  if (why.on) {
+    // after a key: each read's kind of file (its extension only, never a path), its size and how long it took
+    const at = time(); const k = (time() - trail.at).toFixed(0);
+    const seg = decodeURIComponent(String(url).split('?')[0]!.split('/').pop() ?? ''); const ext = /\.([A-Za-z0-9]{1,5})$/.exec(seg)?.[1]?.toLowerCase() ?? '-';
+    const m = /bytes=(\d+)-(\d*)/.exec(init.headers?.Range ?? ''); const size = m ? (m[2] ? `${Number(m[2]) - Number(m[1]) + 1} B` : 'to the end') : 'whole';
+    const done = (how: string): void => { if (why.on) say(`  net ${k}: ${ext} ${size}, ${how} after ${(time() - at).toFixed(0)} ms`); };
+    const r0 = res; const j0 = rej;
+    res = ((v: any) => { done('answered ' + (v?.status ?? '')); r0(v); }) as any; rej = ((e: any) => { done('failed'); j0(e); }) as any;
+  }
   waiting.set(id, { res, rej });
   netStart(id, String(url), init.headers?.Range ?? '', init.headers?.Authorization ?? '', typeof init.body === 'string' ? init.body : '');
   init.signal?.addEventListener('abort', () => { if (waiting.delete(id)) { netCancel(id); rej(init.signal.reason ?? new DOMException('aborted', 'AbortError')); } });
 });
+// Java's calls into the player and the player's word back to Java, logged in the 8 s after a key (not the frequent
+// position reports): the name, the arguments (playlist ids and numbers), and when a call's promise settles
+{
+  const t = (): string => (time() - trail.at).toFixed(0);
+  const short = (a: unknown[]): string => JSON.stringify(a).slice(0, 80);
+  const orig = (player as any).bdjPort.bind(player);
+  (player as any).bdjPort = (live?: () => boolean) => {
+    const port = orig(live);
+    for (const k of Object.keys(port)) {
+      const f = port[k];
+      if (typeof f !== 'function' || k === 'currentClipTime45' || k === 'playlistOpen') continue;
+      port[k] = (...a: unknown[]) => {
+        if (k === 'setListener' && a[0]) {
+          const l: any = a[0];
+          for (const lk of Object.keys(l).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(l) ?? {}))) {
+            const lf = l[lk];
+            if (typeof lf !== 'function' || lk === 'constructor' || lk === 'position') continue;
+            l[lk] = (...b: unknown[]) => { if (why.on) say(`  to Java ${t()}: ${lk} ${short(b)}`); return lf.apply(l, b); };
+          }
+        }
+        const on = why.on; const at = t();
+        const r = f(...a);
+        if (on) say(`  from Java ${at}: ${k} ${short(a)}${r instanceof Promise ? ' (promise)' : ''}`);
+        if (on && r instanceof Promise) r.then((v: unknown) => say(`  from Java ${at}: ${k} settled at ${t()} with ${String(v)}`), (e: unknown) => say(`  from Java ${at}: ${k} failed at ${t()}: ${String(e).slice(0, 80)}`));
+        return r;
+      };
+    }
+    return port;
+  };
+}
 function netPump(): void {
   for (const [id, status, bytes, retryAfter] of netTake()) {
     const w = waiting.get(id); if (!w) continue; waiting.delete(id);
@@ -486,7 +544,7 @@ g.frame = (): void => {
   vtClock(us - lead * 1e6, state === 'playing' && a - movedAt < 400);
   lastUs = us;
   const took = time() - a; worst = Math.max(worst, took); work += took; why.frameMs += took;
-  if (why.on) sampleThreads();
+  if (why.on) { sampleThreads(); if (a - why.engineAt >= 250) { why.engineAt = a; engineLine(); } }
   if (a - lastSay >= 1000) { const r = audioRoute(); if (r !== lastRoute) { lastRoute = r; say('sound out: ' + r); } }
   if (a - lastSay >= 5000) {
     say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; network ${net.requests} reads, ${(net.bytes / 1e6).toFixed(0)} MB; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
@@ -540,7 +598,7 @@ g.setActive = (on: boolean): void => {
 function remote(k: string): void {
   keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time(); bdjStat.busyAtKey = idleTotal(); trail.at = time(); trail.busy = idleTotal();
   waits.timers.clear(); waits.steps = []; waits.stepAt = time();
-  why.on = true; why.samples = 0; why.states.clear(); why.late.clear(); gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
+  why.javaAt = idleTotal(); why.on = true; why.samples = 0; why.states.clear(); why.late.clear(); gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
   change.key = k; change.at = javaNow(); change.last = null; change.draws = []; change.javaMs = 0;
   if (profile && profileKeys && bdjStat.keys === 1) { setBytecodeProfile(profile); setTimeout(reportProfile, 25_000); }
   if (k === 'playpause') {
