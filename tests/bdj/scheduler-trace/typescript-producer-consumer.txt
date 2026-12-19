@@ -1,0 +1,46 @@
+spawn 0 produce
+spawn 1 consume
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 waiting owner=-
+1 runnable owner=0
+0 terminated owner=-
+1 terminated owner=-
+run with clock: idle
+thread 0: terminated, uncaught -
+thread 1: terminated, uncaught -
+n=0 done=0 flag=0 caught=0 sum=210

@@ -1,0 +1,19 @@
+spawn 0 getX
+spawn 1 waiterOnC
+spawn 2 getX
+spawn 3 notifyEveryOnC
+0 runnable owner=-
+1 waiting owner=-
+2 waiting owner=-
+3 runnable owner=1
+0 runnable owner=1
+1 terminated owner=-
+3 terminated owner=-
+0 terminated owner=-
+2 terminated owner=-
+run with clock: idle
+thread 0: terminated, uncaught -
+thread 1: terminated, uncaught -
+thread 2: terminated, uncaught -
+thread 3: terminated, uncaught -
+n=0 done=1 flag=1 caught=0 sum=0
