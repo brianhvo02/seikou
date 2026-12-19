@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # Runs interp-bench.ts in the native host (main.swift): a JSContext with JavaScriptCore's JIT off, the BD-J C module
-# compiled for this machine running its loop: sh tools/bdj-bench/native-host/run.sh [rounds [micro|each|count|handoff]]
+# compiled for this machine running its loop: sh tools/bdj-bench/native-host/run.sh [rounds [micro|each|count|handoff|trip]]
 # (JIT=1 leaves the JIT on, for comparison).
 # sh tools/bdj-bench/native-host/run.sh disc <alias> runs a local BD-J disc's Java start-up instead (disc-bench.ts):
 # the disc is fixtures/local/<alias> of this checkout, or of the main checkout when this is a worktree; ENGINE=c runs
