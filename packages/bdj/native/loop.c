@@ -854,6 +854,8 @@ static inline int32_t compare_f(double a, double b, int32_t nan) {
   return a > b ? 1 : a < b ? -1 : a == b ? 0 : nan;
 }
 
+static uint32_t bdj_apply_result(uint32_t t, uint32_t slots, uint32_t lo, uint32_t hi);
+
 int32_t bdj_run(uint32_t t, int32_t budget) {
   uint32_t depth = bdj_thread_depth(t);
   if (depth == 0) {
@@ -892,6 +894,23 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       bdj_set_i32(t + BDJ_THREAD_BUDGET, budget);
       bdj_thread_exit(t, BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0);
       return BDJ_EXIT_UNSUPPORTED;
+    }
+  }
+  /*
+   * A native's value TypeScript left in the record (THREAD_RESULT) instead of calling bdj_native_done: handed to its
+   * caller first, with exactly bdj_native_done's checks; one they refuse ends the run before anything else changes.
+   */
+  {
+    uint32_t pending = bdj_u32(t + BDJ_THREAD_RESULT);
+    if (pending != 0) {
+      bdj_set_u32(t + BDJ_THREAD_RESULT, 0);
+      uint32_t refused = bdj_apply_result(t, pending - 1, bdj_u32(t + BDJ_THREAD_RESULT_LO), bdj_u32(t + BDJ_THREAD_RESULT_HI));
+      if (refused != 0) {
+        bdj_set_i32(t + BDJ_THREAD_BUDGET, budget);
+        bdj_thread_exit(t, BDJ_EXIT_BAD_RESULT, refused, 0);
+        return BDJ_EXIT_BAD_RESULT;
+      }
+      depth = bdj_thread_depth(t);
     }
   }
   uint32_t f = frames_off + (depth - 1) * BDJ_FRAME_RECORD_BYTES;
@@ -2235,6 +2254,11 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
 }
 
 uint32_t bdj_native_done(uint32_t t, uint32_t slots, uint32_t lo, uint32_t hi) {
+  return bdj_apply_result(t, slots, lo, hi);
+}
+
+/* bdj_native_done's work, also bdj_run's for a value left in THREAD_RESULT */
+static uint32_t bdj_apply_result(uint32_t t, uint32_t slots, uint32_t lo, uint32_t hi) {
   /*
    * The thread's top frame must be a native's marker over a caller, inside the frames area and the frame limit; the
    * value's slots inside the caller's frame, which lies inside the values area. Anything else changes nothing.

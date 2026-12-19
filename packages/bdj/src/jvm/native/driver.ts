@@ -110,6 +110,7 @@ import { NoRoomForTables, codeFor, writtenCode, codeRejection, methodBeside, met
 import {
   EXIT_BUDGET,
   EXIT_CALL,
+  EXIT_BAD_RESULT,
   EXIT_HOOK,
   EXIT_INIT_CLASS,
   EXIT_MONITOR,
@@ -165,6 +166,9 @@ import {
   THREAD_EXIT_B,
   THREAD_FRAMES,
   THREAD_PC,
+  THREAD_RESULT,
+  THREAD_RESULT_HI,
+  THREAD_RESULT_LO,
   THREAD_SP,
   THREAD_UNWIND_FROM,
   THREAD_VALUES,
@@ -259,7 +263,7 @@ export interface NativeRunOptions {
 const EXIT_NAMES: Readonly<Record<number, string>> = {
   [EXIT_NEEDS_STACK]: 'NEEDS_STACK', [EXIT_BUDGET]: 'BUDGET', [EXIT_RETURNED]: 'RETURNED', [EXIT_CALL]: 'CALL',
   [EXIT_RESOLVE]: 'RESOLVE', [EXIT_INIT_CLASS]: 'INIT_CLASS', [EXIT_THROW_NEW]: 'THROW_NEW', [EXIT_THROW]: 'THROW',
-  [EXIT_MONITOR]: 'MONITOR', [EXIT_NO_ROOM]: 'NO_ROOM', [EXIT_UNSUPPORTED]: 'UNSUPPORTED', [EXIT_HOOK]: 'HOOK',
+  [EXIT_MONITOR]: 'MONITOR', [EXIT_NO_ROOM]: 'NO_ROOM', [EXIT_UNSUPPORTED]: 'UNSUPPORTED', [EXIT_HOOK]: 'HOOK', [EXIT_BAD_RESULT]: 'BAD_RESULT',
 };
 
 /** Thread ids for the threads executeMethodNative makes, far from the scheduler's. */
@@ -347,6 +351,14 @@ function drive(jvm: Jvm, t: JThread, run: Run): ExitReason {
 }
 
 function driveOn(jvm: Jvm, t: JThread, run: Run): ExitReason {
+  const reason = driveLoop(jvm, t, run);
+  // a native's value the loop did not run again to take: handed to its caller before anything else reads the frames
+  flushResult(t);
+  return reason;
+}
+
+/** driveOn's runs and exits, a native's value left in the record for the next run (THREAD_RESULT) when one follows. */
+function driveLoop(jvm: Jvm, t: JThread, run: Run): ExitReason {
   const native = moduleOf(jvm);
   const n = t.native!;
   const at = n.at;
@@ -396,8 +408,10 @@ function driveOn(jvm: Jvm, t: JThread, run: Run): ExitReason {
     const scopes = t.scopes.length;
     const mark = t.held.length;
     try {
-      if (exit === EXIT_CALL) callExit(jvm, t);
-      else if (handle(jvm, t, exit, run)) return 'budget';
+      if (exit === EXIT_CALL) {
+        callExit(jvm, t);
+        if (prof !== null) flushResult(t);
+      } else if (handle(jvm, t, exit, run)) return 'budget';
     } catch (e) {
       raise(jvm, t, e);
     } finally {
@@ -410,6 +424,26 @@ function driveOn(jvm: Jvm, t: JThread, run: Run): ExitReason {
       prof.calls.set(callee, (prof.calls.get(callee) ?? 0) + 1);
     }
   }
+}
+
+/** Hands a native's value left on `t` (NativeThread.result) to its caller now, through bdj_native_done. */
+function flushResult(t: JThread): void {
+  const n = t.native!;
+  if (!n.live) return;
+  const at = n.at;
+  const result = U32[(at + THREAD_RESULT) >>> 2]!;
+  if (result === 0) return;
+  const lo = U32[(at + THREAD_RESULT_LO) >>> 2]!;
+  const hi = U32[(at + THREAD_RESULT_HI) >>> 2]!;
+  U32[(at + THREAD_RESULT) >>> 2] = 0;
+  U32[(at + THREAD_RESULT_LO) >>> 2] = 0;
+  U32[(at + THREAD_RESULT_HI) >>> 2] = 0;
+  if (n.tables.native.nativeDone(at, result - 1, lo, hi) !== 0) throw badResult(t);
+}
+
+/** The fatal error of a native's value whose thread's records are no native's marker over its caller. */
+function badResult(t: JThread): Error {
+  return new Error(`fatal: thread #${t.id}'s records are no native's marker over its caller: the BD-J heap or the thread's records are corrupt`);
 }
 
 /** Sets the exception `t`'s next run unwinds (0 for none), its search from the top frame's first entry. */
@@ -427,6 +461,8 @@ const pending = (t: JThread): number => U32[(t.native!.at + THREAD_EXCEPTION) >>
  * slice ends here (an allocation found no room: the scheduler collects first).
  */
 function handle(jvm: Jvm, t: JThread, exit: number, run: Run): boolean {
+  // a value the run left pending, had it stopped before taking it (a values area it refused at entry)
+  flushResult(t);
   if (exit === EXIT_CALL) {
     callExit(jvm, t);
     return false;
@@ -438,6 +474,8 @@ function handle(jvm: Jvm, t: JThread, exit: number, run: Run): boolean {
   switch (exit) {
     case EXIT_BUDGET:
       return false;
+    case EXIT_BAD_RESULT:
+      throw badResult(t);
     case EXIT_NEEDS_STACK: {
       const grown = growNativeThread(t, exitA, exitB);
       if (grown === 'overflow') throw new PendingThrow('java/lang/StackOverflowError');
@@ -1731,9 +1769,10 @@ function nativeAtMarker(jvm: Jvm, t: JThread, id: number, depth: number, marker:
         }
       }
       if (n.continuations.length >= depth) n.continuations.length = depth - 1;
-      if (n.tables.native.nativeDone(at, slots, lo, hi) !== 0) {
-        throw new Error(`fatal: thread #${t.id}'s records are no native's marker over its caller: the BD-J heap or the thread's records are corrupt`);
-      }
+      // left for the loop's next run to hand to the caller, or handed back by flushResult when the drive ends first
+      U32[(at + THREAD_RESULT) >>> 2] = slots + 1;
+      U32[(at + THREAD_RESULT_LO) >>> 2] = lo;
+      U32[(at + THREAD_RESULT_HI) >>> 2] = hi;
       return;
     }
     popNativeFrame(t);
@@ -1765,6 +1804,7 @@ export function callExitForTests(jvm: Jvm, t: JThread, quick: boolean): void {
   const at = t.native!.at;
   if (quick) {
     callExit(jvm, t);
+    flushResult(t);
     return;
   }
   const top = nativeTopFrame(t);

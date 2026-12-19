@@ -2221,6 +2221,50 @@ static void check_native_marker(uint32_t first) {
   }
   exit = bdj_run(rec, 1000);
   if (exit != BDJ_EXIT_RETURNED || bdj_slot_int(rec, 0) != 42) fail("the caller did not return the native's value", (unsigned)exit);
+  /*
+   * The value left in the thread's record instead (THREAD_RESULT, its slots plus one): bdj_run applies it on entry as
+   * bdj_native_done does, clearing it; a value bdj_native_done refuses ends the run with EXIT_BAD_RESULT, its reason in
+   * THREAD_EXIT_A, the records unchanged but for THREAD_RESULT cleared and the exit's own words.
+   */
+  ENTER(native, 4);
+  if (bdj_run(rec, 1000) != BDJ_EXIT_CALL) fail("the loop did not stop at the native again", 0);
+  set_word(rec + BDJ_THREAD_RESULT, 2);
+  set_word(rec + BDJ_THREAD_RESULT_LO, 42);
+  set_word(rec + BDJ_THREAD_RESULT_HI, 0);
+  exit = bdj_run(rec, 1000);
+  if (exit != BDJ_EXIT_RETURNED || bdj_slot_int(rec, 0) != 42 || word(rec + BDJ_THREAD_RESULT) != 0) fail("bdj_run did not apply the pending value", (unsigned)exit);
+  for (uint32_t slots = 0; slots <= 2; slots += 2) {
+    ENTER(native, 4);
+    if (bdj_run(rec, 1000) != BDJ_EXIT_CALL) fail("the loop did not stop at the native again", slots);
+    set_word(rec + BDJ_THREAD_RESULT, slots + 1);
+    set_word(rec + BDJ_THREAD_RESULT_LO, 0x11);
+    set_word(rec + BDJ_THREAD_RESULT_HI, 0x22);
+    exit = bdj_run(rec, 0);
+    int applied = exit == BDJ_EXIT_BUDGET && bdj_thread_depth(rec) == 1 && word(frames + BDJ_FRAME_PC) == 5 && word(frames + BDJ_FRAME_SP) == 2 + slots &&
+                  word(rec + BDJ_THREAD_RESULT) == 0;
+    if (slots == 2) applied = applied && word(values + 2 * BDJ_SLOT_BYTES) == 0x11 && word(values + 2 * BDJ_SLOT_BYTES + 4) == 0x22;
+    if (!applied) fail("bdj_run did not apply a pending value of these slots", slots);
+  }
+  for (unsigned k = 0; k < sizeof forged / sizeof forged[0]; k++) {
+    ENTER(native, 4);
+    if (bdj_run(rec, 1000) != BDJ_EXIT_CALL) fail("the loop did not stop at the native again", k);
+    uint32_t was = word(forged[k].at);
+    set_word(forged[k].at, forged[k].value);
+    set_word(rec + BDJ_THREAD_RESULT, forged[k].slots + 1);
+    set_word(rec + BDJ_THREAD_RESULT_LO, 7);
+    set_word(rec + BDJ_THREAD_RESULT_HI, 7);
+    memcpy(before, block + rec, sizeof before);
+    exit = bdj_run(rec, 1000);
+    int ok = exit == BDJ_EXIT_BAD_RESULT && word(rec + BDJ_THREAD_EXIT_KIND) == BDJ_EXIT_BAD_RESULT && word(rec + BDJ_THREAD_EXIT_A) == forged[k].want &&
+             word(rec + BDJ_THREAD_RESULT) == 0 && (int32_t)word(rec + BDJ_THREAD_BUDGET) == 1000;
+    /* all else as it was */
+    const uint32_t own[] = {BDJ_THREAD_RESULT, BDJ_THREAD_BUDGET, BDJ_THREAD_EXIT_KIND, BDJ_THREAD_EXIT_A, BDJ_THREAD_EXIT_B};
+    for (unsigned i = 0; i < sizeof own / sizeof own[0]; i++) memcpy(block + rec + own[i], before + own[i], 4);
+    if (!ok || !SAME()) fail("bdj_run took a pending value bdj_native_done refuses", k);
+    set_word(rec + BDJ_THREAD_RESULT, 0);
+    set_word(forged[k].at, was);
+  }
+  set_word(rec + BDJ_THREAD_RESULT, 0);
   /* no marker: a synchronized native, one with an intrinsic, a full frames area; the caller's next pc for TypeScript */
   const uint32_t flags[3] = {native | BDJ_METHOD_IS_SYNCHRONIZED, native | BDJ_METHOD_HAS_INTRINSIC, native};
   const uint32_t capacities[3] = {4, 4, 1};
