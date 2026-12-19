@@ -20,6 +20,7 @@ import { appDrawingIntrinsics, appPixelIntrinsics, imageStat } from './bdj-pixel
 import { appNative, exitsLine, hostModule, sessionPlane } from './native-module';
 import { fillIntrinsics } from './bdj-fills';
 import { setBytecodeProfile } from '../../packages/bdj/src/jvm/interpreter';
+import { frameCount, frameMethod } from '../../packages/bdj/src/jvm/native/frames';
 import { arrayLength, bytes as arrayBytes } from '../../packages/bdj/src/jvm/object';
 
 declare const readBin: (p: string) => Uint8Array<ArrayBuffer>; declare const say: (s: string) => void; declare const now: () => number;
@@ -41,7 +42,54 @@ interface Timer { id: number; due: number; fn: () => void }
 let timers: Timer[] = []; let nextTimer = 1;
 /** What the 8 s after a key waited on: the lengths of the timers set, and the steps of the playback clock (ms). */
 const waits = { timers: new Map<number, number>(), steps: [] as number[], stepAt: 0 };
-g.setTimeout = (fn: () => void, ms = 0): number => { const r = Math.round(ms); waits.timers.set(r, (waits.timers.get(r) ?? 0) + 1); timers.push({ id: nextTimer, due: time() + ms, fn }); return nextTimer++; };
+/**
+ * Why a change waits, in the 8 s after a key: what each Java thread is doing at every frame (its state and its innermost
+ * class-library frames, the disc's own code only as "disc code"), how late each timer under a second ran, by the
+ * function that set it, and each gap between drawings split into Java, the frame loop and the rest.
+ */
+const why = { on: false, samples: 0, states: new Map<string, number>(), late: new Map<string, { n: number; total: number; worst: number }>(), frameMs: 0 };
+/** The function that called setTimeout, from a stack line ("name@url:line:col"); the bundle's names, nothing of a disc's. */
+function setter(): string {
+  const lines = String(new Error().stack ?? '').split('\n');
+  const names: string[] = [];
+  for (const l of lines.slice(1, 8)) { const n = l.split('@')[0]!.trim(); if (n && n !== 'setter' && n !== 'setTimeout' && n !== 'setInterval' && names.length < 2) names.push(n); }
+  return names.join(' < ') || '?';
+}
+g.setTimeout = (fn: () => void, ms = 0): number => {
+  const r = Math.round(ms); waits.timers.set(r, (waits.timers.get(r) ?? 0) + 1);
+  const due = time() + ms;
+  let run = fn;
+  if (why.on && ms < 1000) {
+    const site = `${setter()} ${r} ms`;
+    run = () => { const l = time() - due; const e = why.late.get(site) ?? { n: 0, total: 0, worst: 0 }; e.n++; e.total += l; e.worst = Math.max(e.worst, l); why.late.set(site, e); fn(); };
+  }
+  timers.push({ id: nextTimer, due, fn: run }); return nextTimer++;
+};
+const LIBRARY = /^(java|javax|org\/havi|org\/dvb|org\/bluray|org\/davic|org\/videolan|sun|com\/sun|jdk)\//;
+/** A thread's innermost frames, up to three, class-library methods by name and the disc's runs as "disc code". */
+function whereIs(t: any): string {
+  const out: string[] = [];
+  try {
+    for (let i = frameCount(t) - 1; i >= 0 && out.length < 3; i--) {
+      const m: any = frameMethod(t, i);
+      const c = m?.cls;
+      const name = c && c.loader === null && c.fromBootJars && LIBRARY.test(c.name) ? `${c.name.split('/').pop()}.${m.name}` : 'disc code';
+      if (out[out.length - 1] !== name) out.push(name);
+    }
+  } catch { out.push('(frames unreadable)'); }
+  return out.join(' < ') || '(no frames)';
+}
+/** Each frame in the 8 s after a key: every live Java thread's state and place, counted. */
+function sampleThreads(): void {
+  const th: any = bdjHandle()?.runtime?.jvm?.threads;
+  if (!th) return;
+  why.samples++;
+  for (const t of th.live ?? []) {
+    const state = t.yielding ? 'yielding' : t.state;
+    const k = `${state}: ${whereIs(t)}`;
+    why.states.set(k, (why.states.get(k) ?? 0) + 1);
+  }
+}
 g.clearTimeout = (id: number): void => { timers = timers.filter((t) => t.id !== id); };
 g.setInterval = (fn: () => void, ms = 0): number => { const id = nextTimer++; const again = (): void => { timers.push({ id, due: time() + ms, fn: () => { again(); fn(); } }); }; again(); return id; };
 g.clearInterval = g.clearTimeout;
@@ -101,6 +149,8 @@ g.idle = (): boolean => { if (timersLive && !(globalThis as any).TIMERS_AT_FRAME
 g.nextTimerMs = (): number => { if (!timersLive || (globalThis as any).TIMERS_AT_FRAME || !timers.length) return -1; let d = Infinity; for (const t of timers) if (t.due < d) d = t.due; return Math.max(0, d - time()); };
 /** The last key press: every drawing in the eight seconds after it is logged, to time a change of menu. */
 const trail = { at: 0, busy: 0 };
+/** The previous drawing after a key (or the key): its time, Java's total and the frame loop's total then. */
+const gapAt = { t: 0, java: 0, frame: 0 };
 const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, busyAtKey: 0, keyToDraw: [] as string[], javaAtBoot: null as ReturnType<typeof javaNow> };
 /** The last key's change: Java's counters at the key, and the drawings after it (their times from the key, ms). */
 const change = { key: '', at: null as ReturnType<typeof javaNow>, last: null as ReturnType<typeof javaNow>, draws: [] as number[], busy: 0, javaMs: 0 };
@@ -297,7 +347,9 @@ function drawBdj(plane: any): void {
         say(`BD-J start-up: ${javaLine(bdjStat.javaAtBoot, javaNow())}`);
       }
       if (trail.at && time() - trail.at < 8000) {
-        say(`  drawing ${(time() - trail.at).toFixed(0)} ms after the key (Java ${(idleTotal() - trail.busy).toFixed(0)} ms)`);
+        const gap = time() - gapAt.t; const gj = idleTotal() - gapAt.java; const gf = why.frameMs - gapAt.frame;
+        say(`  drawing ${(time() - trail.at).toFixed(0)} ms after the key (Java ${(idleTotal() - trail.busy).toFixed(0)} ms); gap ${gap.toFixed(0)}: Java ${gj.toFixed(0)}, frame loop ${gf.toFixed(0)}, rest ${(gap - gj - gf).toFixed(0)}`);
+        gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
         change.draws.push(time() - trail.at); change.last = javaNow(); change.javaMs = idleTotal() - trail.busy;
       }
       if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(`${(time() - bdjStat.lastKeyAt).toFixed(0)} (Java ${(idleTotal() - bdjStat.busyAtKey).toFixed(0)})`); bdjStat.lastKeyAt = 0; }
@@ -433,7 +485,8 @@ g.frame = (): void => {
   if (us !== lastUs) { waits.steps.push(Math.round(a - waits.stepAt)); waits.stepAt = a; movedAt = a; } else if (state === 'playing') still++;
   vtClock(us - lead * 1e6, state === 'playing' && a - movedAt < 400);
   lastUs = us;
-  const took = time() - a; worst = Math.max(worst, took); work += took;
+  const took = time() - a; worst = Math.max(worst, took); work += took; why.frameMs += took;
+  if (why.on) sampleThreads();
   if (a - lastSay >= 1000) { const r = audioRoute(); if (r !== lastRoute) { lastRoute = r; say('sound out: ' + r); } }
   if (a - lastSay >= 5000) {
     say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; network ${net.requests} reads, ${(net.bytes / 1e6).toFixed(0)} MB; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
@@ -449,6 +502,14 @@ g.frame = (): void => {
       say(`BD-J change after ${change.key}: ${d.length} drawings, the first ${d.length ? d[0]!.toFixed(0) : '-'} ms and the last ${d.length ? d[d.length - 1]!.toFixed(0) : '-'} ms after the key, ${rate}; Java ${change.javaMs.toFixed(0)} ms`);
       if (change.last !== null || typeof bdjNative === 'string') say(`BD-J change after ${change.key}: ${javaLine(change.at, change.last ?? javaNow())}`);
       say(`BD-J waits after ${change.key}: timers set (ms x count) ${[...waits.timers].sort((x, y) => y[1] - x[1]).slice(0, 12).map(([m, n]) => `${m}x${n}`).join(' ')}; clock steps (ms between moves) ${waits.steps.slice(0, 60).join(' ')}`);
+      if (why.samples) {
+        const top = [...why.states].sort((x, y) => y[1] - x[1]).slice(0, 16);
+        say(`BD-J threads after ${change.key} (${why.samples} frames; share of frames each thread was so):`);
+        for (const [k, n] of top) say(`  ${(100 * n / why.samples).toFixed(0)}% ${k}`);
+      }
+      const late = [...why.late].sort((x, y) => y[1].total - x[1].total).slice(0, 12);
+      say(`BD-J timers after ${change.key} (set by, delay: count, mean late, worst late): ` + late.map(([k, e]) => `${k}: ${e.n}, ${(e.total / e.n).toFixed(1)}, ${e.worst.toFixed(0)}`).join('; '));
+      why.on = false;
       change.key = '';
     }
     lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
@@ -479,6 +540,7 @@ g.setActive = (on: boolean): void => {
 function remote(k: string): void {
   keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time(); bdjStat.busyAtKey = idleTotal(); trail.at = time(); trail.busy = idleTotal();
   waits.timers.clear(); waits.steps = []; waits.stepAt = time();
+  why.on = true; why.samples = 0; why.states.clear(); why.late.clear(); gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
   change.key = k; change.at = javaNow(); change.last = null; change.draws = []; change.javaMs = 0;
   if (profile && profileKeys && bdjStat.keys === 1) { setBytecodeProfile(profile); setTimeout(reportProfile, 25_000); }
   if (k === 'playpause') {
