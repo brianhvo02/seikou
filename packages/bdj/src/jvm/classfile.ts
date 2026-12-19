@@ -206,26 +206,18 @@ export function parseClassFile(bytes: Uint8Array): ClassFile {
   const n = b.length;
   const view = new DataView(b.buffer, b.byteOffset, n);
   let p = 0;
-  const u2 = (): number => {
-    if (p + 2 > n) truncated();
-    const v = (b[p]! << 8) | b[p + 1]!;
-    p += 2;
-    return v;
-  };
-  const u4 = (): number => {
-    if (p + 4 > n) truncated();
-    const v = view.getUint32(p);
-    p += 4;
-    return v;
-  };
 
-  if (u4() !== 0xcafebabe) throw new ClassFormatError('bad magic number');
-  const minor = u2();
-  const major = u2();
+  // the header in the order its checks were always made: a short file is truncated only where a read runs out
+  if (n < 4) truncated();
+  if (view.getUint32(0) !== 0xcafebabe) throw new ClassFormatError('bad magic number');
+  if (n < 8) truncated();
+  const minor = (b[4]! << 8) | b[5]!;
+  const major = (b[6]! << 8) | b[7]!;
   if (major < 45) throw new ClassFormatError(`bad class file version ${major}.${minor}`);
   if (major > 52) throw new UnsupportedClassVersionError(`class file version ${major}.${minor} is not supported`);
-
-  const cpCount = u2();
+  if (n < 10) truncated();
+  const cpCount = (b[8]! << 8) | b[9]!;
+  p = 10;
   if (cpCount === 0) throw new ClassFormatError('empty constant pool');
   const cp = new Array<CpEntry>(cpCount);
   cp[0] = null;
@@ -234,7 +226,9 @@ export function parseClassFile(bytes: Uint8Array): ClassFile {
     const tag = b[p++]!;
     switch (tag) {
       case 1: {
-        const len = u2();
+        if (p + 2 > n) truncated();
+        const len = (b[p]! << 8) | b[p + 1]!;
+        p += 2;
         if (p + len > n) truncated();
         cp[i] = { tag: 'utf8', value: utf8At(b, p, len) };
         p += len;
@@ -260,10 +254,14 @@ export function parseClassFile(bytes: Uint8Array): ClassFile {
         cp[++i] = null;
         break;
       case 7:
-        cp[i] = { tag: 'class', name: u2() };
+        if (p + 2 > n) truncated();
+        cp[i] = { tag: 'class', name: (b[p]! << 8) | b[p + 1]! };
+        p += 2;
         break;
       case 8:
-        cp[i] = { tag: 'string', utf8: u2() };
+        if (p + 2 > n) truncated();
+        cp[i] = { tag: 'string', utf8: (b[p]! << 8) | b[p + 1]! };
+        p += 2;
         break;
       case 9:
       case 10:
@@ -289,12 +287,30 @@ export function parseClassFile(bytes: Uint8Array): ClassFile {
         break;
       }
       case 16:
-        cp[i] = { tag: 'mtype', desc: u2() };
+        if (p + 2 > n) truncated();
+        cp[i] = { tag: 'mtype', desc: (b[p]! << 8) | b[p + 1]! };
+        p += 2;
         break;
       default:
         throw new ClassFormatError(`unknown constant pool tag ${tag}`);
     }
   }
+
+  // Helpers for the reads after the constant pool. They are made here, after its loop, and that loop reads inline:
+  // with a function that moves `p` called in or around it, JavaScriptCore's optimising JIT ran the parser at about
+  // half its speed.
+  const u2 = (): number => {
+    if (p + 2 > n) truncated();
+    const v = (b[p]! << 8) | b[p + 1]!;
+    p += 2;
+    return v;
+  };
+  const u4 = (): number => {
+    if (p + 4 > n) truncated();
+    const v = view.getUint32(p);
+    p += 4;
+    return v;
+  };
 
   const utf8 = (i: number): string => {
     const e = cp[i];
