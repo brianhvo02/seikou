@@ -72,6 +72,7 @@ describe('the library\'s filters', () => {
     return {
       art: vi.fn(),
       titles: vi.fn(async () => titles),
+      library: vi.fn(async () => ({ folders: [{ name: 'mediaA', path: 'mediaA', discs: 1200 }, { name: 'mediaB', path: 'mediaB', discs: 34 }], discs: [], scanning: false })),
       // Starfall Wanderer lists Lantern Road as related
       title: vi.fn(async (id: string, filters: OfferFilters = {}) => detailOf(titles.find((t) => t.id === id)!, filters, id === STARFALL.id ? titles.filter((t) => t.id === LANTERN.id) : [])),
       titleProgress: vi.fn(async () => ({})),
@@ -122,6 +123,24 @@ describe('the library\'s filters', () => {
     expect(screen.queryByText('Recently added')).toBeNull();
     expect(screen.queryByTestId('continue-row')).toBeNull();
     expect((screen.getByTestId('filter-audio') as HTMLSelectElement).value).toBe('jpn');
+  });
+
+  it('says how many discs the NAS holds beside the heading, each counted once', async () => {
+    const fake = open('/nas');
+    expect((await screen.findByTestId('library-disc-count')).textContent).toBe('1,234 discs');
+    expect(fake.library).toHaveBeenCalledWith('');
+  });
+
+  it('leaves the count out when the NAS doesn\'t answer it', async () => {
+    window.history.replaceState(null, '', '/nas');
+    const fake = { ...fakeNas(LIBRARY_TITLES), library: vi.fn(async () => { throw new Error('offline'); }) };
+    const noop = (): void => {};
+    render(
+      <TitleLibrary nas={fake as unknown as NasClient} controller={{} as PlayerController} history={new NasHistory(window)} playingRoute={{} as PlayingRoute} places={{} as PlaceSaver}
+        onLaunch={noop} owner={false} onGateClosed={noop} onTitleMissing={noop} onClose={noop} />,
+    );
+    await screen.findAllByTestId('title-card');
+    expect(screen.queryByTestId('library-disc-count')).toBeNull();
   });
 
   it('shows the whole library, with Recently added, with no filter set', async () => {

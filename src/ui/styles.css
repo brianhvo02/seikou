@@ -227,6 +227,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .titles { display: flex; flex-direction: column; gap: 18px; }
 .titles h2 { margin: 0; }
 .titles-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.titles-heading { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 /* the title library takes a wider column than the other screens, with more posters a row and its lists in columns */
 .landing:has(.title-library) { max-width: 1440px; }
 @media (min-width: 1000px) {
