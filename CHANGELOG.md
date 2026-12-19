@@ -8,6 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **The NAS library says how many discs it holds**, beside its heading, each disc counted once however many titles list it. The owner's NAS settings give the same total under **Drives**.
 - **Filter the library by language and country:** **Audio**, **Subtitles** and **Country** pickers under the search box narrow the NAS library to titles with a release that fits, each choice showing how many titles it leaves. Filters set together must fit one release. A title opened from a filtered list shows the matching release first, without changing the one you picked for yourself, and the filters stay in the address for Back, reloads and bookmarks. Needs the NAS updated.
 - **A BD-J disc whose Java code breaks Java's safety rules is stopped from running that code, and the player says so.**
 

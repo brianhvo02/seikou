@@ -2,6 +2,7 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import type { NasDrive } from '@seikou/nas/nas-api';
 import { driveLine, forgetDriveError, forgetDriveQuestion } from './admin-model';
+import { discCountText } from './library-model';
 import { NasHttpError, type NasClient } from './nas-client';
 
 /**
@@ -54,6 +55,11 @@ export function DrivesSection({ nas }: { nas: { admin: Pick<NasClient['admin'], 
   return (
     <section className="admin-drives" data-testid="nas-drives" aria-labelledby="admin-drives-head">
       <h3 id="admin-drives-head">Drives</h3>
+      {drives !== null && (
+        <p className="title-muted" data-testid="nas-drives-total">
+          {discCountText(drives.reduce((n, d) => n + d.discs, 0))} in all
+        </p>
+      )}
       {failed && drives === null ? (
         <p className="status">The drives didn't load.</p>
       ) : (

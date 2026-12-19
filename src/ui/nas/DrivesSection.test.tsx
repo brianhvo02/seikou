@@ -47,3 +47,8 @@ it('shows nothing on a NAS without the drives route, and says so when the list f
   render(<DrivesSection nas={{ admin: { drives: async () => Promise.reject(new Error('offline')), forgetDrive: async () => [] } }} />);
   expect(await screen.findByText("The drives didn't load.")).toBeTruthy();
 });
+
+it('says how many discs the drives hold in all, missing drives\' kept discs too', async () => {
+  render(<DrivesSection nas={{ admin: { drives: async () => drives, forgetDrive: vi.fn() } }} />);
+  expect((await screen.findByTestId('nas-drives-total')).textContent).toBe('15 discs in all');
+});

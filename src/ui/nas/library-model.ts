@@ -41,6 +41,21 @@ export type LibraryRow = { readonly kind: 'folder'; readonly folder: FolderEntry
 
 const byName = (a: { name: string }, b: { name: string }): number => a.name.localeCompare(b.name, 'ja');
 
+/**
+ * How many discs a library holds, from its top folder's listing: the discs below each folder plus those at the top.
+ * Each disc counts once, however many titles list it.
+ */
+export function discTotal(listing: { readonly folders: readonly FolderEntry[]; readonly discs: readonly DiscEntry[] }): number {
+  let n = listing.discs.length;
+  for (const f of listing.folders) n += f.discs;
+  return n;
+}
+
+/** A number of discs in words: `1 disc`, `1,234 discs`. */
+export function discCountText(n: number): string {
+  return n === 1 ? '1 disc' : `${n.toLocaleString('en-US')} discs`;
+}
+
 /** Folders first, then discs, each in Japanese collation order. */
 export function sortRows(listing: { readonly folders: readonly FolderEntry[]; readonly discs: readonly DiscEntry[] }): LibraryRow[] {
   return [

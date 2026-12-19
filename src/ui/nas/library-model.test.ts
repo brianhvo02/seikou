@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DiscEntry, DiscManifest, FolderEntry } from '@seikou/nas/nas-api';
 import { fakeNas } from '../../../tests/helpers/fake-nas';
 import { fixtureDiscFiles } from '../../../tests/helpers/fixture-disc';
-import { breadcrumbs, discBadges, discFacts, dynamicRangeBadge, folderMemory, formatSize, mainPlaylist, openFailed, playlistOf, preflightLines, sortRows, wasmVideoCoding } from './library-model';
+import { breadcrumbs, discBadges, discCountText, discFacts, discTotal, dynamicRangeBadge, folderMemory, formatSize, mainPlaylist, openFailed, playlistOf, preflightLines, sortRows, wasmVideoCoding } from './library-model';
 
 const folder = (name: string, path = `media5/${name}`): FolderEntry => ({ name, path, discs: 1 });
 const disc = (name: string, kind: DiscEntry['kind'] = 'folder', sizeBytes = 1): DiscEntry => ({ id: name, name, path: `media5/${name}`, kind, sizeBytes });
@@ -42,6 +42,26 @@ const makeHdr = (dynamicRange: number, hdrPlus = false) => (clpi: Uint8Array): v
     }
   }
 };
+
+describe('discTotal', () => {
+  it('adds the discs below each top folder to the discs at the top', () => {
+    const folder = (name: string, discs: number): FolderEntry => ({ name, path: name, discs });
+    const disc = { id: 'd1', name: 'Loose', path: 'Loose', kind: 'folder', sizeBytes: 1 } as DiscEntry;
+    expect(discTotal({ folders: [folder('mediaA', 12), folder('mediaB', 3)], discs: [disc] })).toBe(16);
+  });
+
+  it('is 0 for an empty library', () => {
+    expect(discTotal({ folders: [], discs: [] })).toBe(0);
+  });
+});
+
+describe('discCountText', () => {
+  it('says one disc, or the number with a thousands separator', () => {
+    expect(discCountText(1)).toBe('1 disc');
+    expect(discCountText(0)).toBe('0 discs');
+    expect(discCountText(1234)).toBe('1,234 discs');
+  });
+});
 
 describe('breadcrumbs', () => {
   it('names the NAS, then each folder of the path', () => {
