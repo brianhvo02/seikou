@@ -103,6 +103,19 @@ export class JThread {
    * native/frames.ts, which answers for either kind.
    */
   native: NativeThread | null = null;
+  /** The scheduler's, for this thread: what the thread does when it next runs (a wakeup's result, or an Invoke to retry); null for nothing. */
+  wakeResult: (() => NativeResult) | null = null;
+  /** The scheduler's, for this thread: the continuation of its Suspend; null for none. */
+  continuation: ((r: JValue | undefined | ThrowResult) => NativeResult) | null = null;
+  /** The scheduler's, for this thread: what cancels its sleep's, timed wait's or park's timer; null while it has none. */
+  timerCancel: (() => void) | null = null;
+  /**
+   * The scheduler's, for this thread: the object it waits on in Object.wait (with the recursion count to take its
+   * monitor back at) or for a class's initialisation (count 0); null while it waits on neither.
+   */
+  waitingOn: { readonly o: JObject; readonly count: number } | null = null;
+  /** The scheduler's, for this thread: a woken waiter's place in a monitor's entry set, with the count and result it takes the monitor back with; null otherwise. */
+  reacquire: { readonly count: number; readonly result: () => NativeResult } | null = null;
   /** The thread's monitor token, unique in the process and never 0: what a monitor it owns records as its owner. */
   readonly token: number = registerThread(this);
   constructor(
@@ -189,14 +202,6 @@ const YIELD_EVERY = 50;
 /** setTimeout's largest delay; a longer timed wait wakes early, which Java allows. */
 const MAX_TIMER_MS = 0x7fffffff;
 
-type Settled = JValue | undefined | ThrowResult;
-
-interface Waiting {
-  readonly o: JObject;
-  /** The recursion count to reacquire; 0 for a wait on another thread's class initialisation. */
-  readonly count: number;
-}
-
 const blocked = (): Suspend => new Suspend(BLOCKED);
 
 /**
@@ -209,14 +214,8 @@ export class Scheduler {
   private threads: JThread[] = [];
   private readonly queue: JThread[] = [];
   private readonly queued = new Set<JThread>();
-  /** What a thread does when it next runs: a wakeup's result, or an Invoke to retry. */
-  private readonly pending = new Map<JThread, () => NativeResult>();
-  /** The continuation of a thread's Suspend. */
-  private readonly conts = new Map<JThread, (r: Settled) => NativeResult>();
-  private readonly timers = new Map<JThread, () => void>();
-  private readonly waiting = new Map<JThread, Waiting>();
-  /** Woken waiters queued in a monitor's entry set, with the count to take it back with. */
-  private readonly reacquiring = new Map<JThread, { readonly count: number; readonly result: () => NativeResult }>();
+  /** The threads with a timer set (JThread.timerCancel not null). */
+  private timerCount = 0;
   private readonly permits = new Set<JThread>();
   private readonly yielded: JThread[] = [];
   private timerWaiters: (() => void)[] = [];
@@ -264,7 +263,7 @@ export class Scheduler {
 
   /** Some thread sleeps, parks or waits with a timeout. */
   get timersPending(): boolean {
-    return this.timers.size > 0;
+    return this.timerCount > 0;
   }
 
   /** Settles when the next sleep, park or timed wait times out. */
@@ -363,7 +362,7 @@ export class Scheduler {
     if (m?.owner !== t) return this.jvm.throwNew('java/lang/IllegalMonitorStateException');
     if (ms < 0) return this.jvm.throwNew('java/lang/IllegalArgumentException', 'timeout value is negative');
     if (takeInterrupt(t)) return this.jvm.throwNew('java/lang/InterruptedException');
-    this.waiting.set(t, { o, count: m.count });
+    t.waitingOn = { o, count: m.count };
     t.blocker = o;
     m.waitSet.push(t);
     t.state = ms > 0 ? 'timed-waiting' : 'waiting';
@@ -380,7 +379,7 @@ export class Scheduler {
   }
 
   private wakeWaiters(m: BlockMonitor, all: boolean): void {
-    const waiters = m.waitSet.filter((w) => this.waiting.get(w)!.count > 0);
+    const waiters = m.waitSet.filter((w) => w.waitingOn!.count > 0);
     for (const w of all ? waiters : waiters.slice(0, 1)) this.endWait(w, () => undefined);
   }
 
@@ -401,7 +400,7 @@ export class Scheduler {
   yield(t: JThread): NativeResult {
     t.yielding = true;
     t.state = 'sleeping';
-    this.pending.set(t, () => undefined);
+    t.wakeResult = () => undefined;
     this.yielded.push(t);
     return blocked();
   }
@@ -433,10 +432,10 @@ export class Scheduler {
   /** A sleeping or waiting thread throws InterruptedException and the flag clears; a parked one just returns. */
   interrupt(t: JThread): void {
     t.interrupted = true;
-    if (t.state === 'sleeping' && this.timers.has(t)) {
+    if (t.state === 'sleeping' && t.timerCancel !== null) {
       t.interrupted = false;
       this.resume(t, () => this.jvm.throwNew('java/lang/InterruptedException', 'sleep interrupted'));
-    } else if (this.waiting.get(t)?.count) {
+    } else if (t.waitingOn?.count) {
       t.interrupted = false;
       this.endWait(t, () => this.jvm.throwNew('java/lang/InterruptedException'));
     } else if (t.state === 'parked') {
@@ -448,7 +447,7 @@ export class Scheduler {
   awaitInit(t: JThread, c: JClass): NativeResult {
     const o = this.jvm.mirror(c);
     this.ensureMonitor(o).waitSet.push(t);
-    this.waiting.set(t, { o, count: 0 });
+    t.waitingOn = { o, count: 0 };
     t.blocker = o;
     t.state = 'waiting';
     return blocked();
@@ -458,7 +457,7 @@ export class Scheduler {
   initFinished(c: JClass): void {
     const m = c.mirror ? monitorOf(c.mirror) : null;
     if (!m) return;
-    for (const w of m.waitSet.filter((x) => this.waiting.get(x)!.count === 0)) this.endWait(w, () => undefined);
+    for (const w of m.waitSet.filter((x) => x.waitingOn!.count === 0)) this.endWait(w, () => undefined);
   }
 
   /** Parks the thread until `p` settles, its value becoming the pending native call's result. */
@@ -468,7 +467,7 @@ export class Scheduler {
 
   /** Parks the thread on a Suspend; a BLOCKED one is woken by the scheduler instead of its promise. */
   suspend(t: JThread, s: Suspend): void {
-    if (s.k) this.conts.set(t, s.k);
+    if (s.k) t.continuation = s.k;
     if (s.promise === BLOCKED) return;
     t.state = 'suspended-native';
     this.io++;
@@ -508,10 +507,12 @@ export class Scheduler {
     this.queue.length = 0;
     this.queued.clear();
     dropPerClassFastPaths();
-    this.pending.clear();
-    this.conts.clear();
-    this.waiting.clear();
-    this.reacquiring.clear();
+    for (const t of this.threads) {
+      t.wakeResult = null;
+      t.continuation = null;
+      t.waitingOn = null;
+      t.reacquire = null;
+    }
     this.yielded.length = 0;
     this.wake?.();
   }
@@ -529,12 +530,12 @@ export class Scheduler {
   /** The thread, already blocked, does `r` when it next runs. */
   later(t: JThread, r: NativeResult): void {
     if (r instanceof Invoke) for (const a of r.args) hold(t, a);
-    this.pending.set(t, () => r);
+    t.wakeResult = () => r;
   }
 
   /** The thread, already blocked, computes its result with `fn` when it next runs (to retry a monitor entry). */
   onWake(t: JThread, fn: () => NativeResult): void {
-    this.pending.set(t, fn);
+    t.wakeResult = fn;
   }
 
   /**
@@ -543,7 +544,7 @@ export class Scheduler {
    */
   dump(frameText: (m: JMethod, pc: number) => string, depth = 8): string[] {
     const lines = [
-      `threads: ${this.live.length} live, ${this.queue.length} queued, ${this.yielded.length} yielded, ${this.io} on I/O, ${this.timers.size} timed, ` +
+      `threads: ${this.live.length} live, ${this.queue.length} queued, ${this.yielded.length} yielded, ${this.io} on I/O, ${this.timerCount} timed, ` +
         `${this.timerWaiters.length} timer waiters${this.running ? ', running' : ''}${this.halted ? ', halted' : ''}`,
     ];
     for (const t of this.live) {
@@ -551,9 +552,9 @@ export class Scheduler {
       const o = t.blocker;
       if (o && (t.state === 'blocked-monitor' || t.state === 'waiting' || t.state === 'timed-waiting')) {
         const owner = monitorOf(o)?.owner;
-        on = ` on ${objectText(this.jvm.heap, o)}${this.waiting.get(t)?.count === 0 ? ' (class initialisation)' : ''}${owner ? `, owned by #${owner.id}` : ''}`;
+        on = ` on ${objectText(this.jvm.heap, o)}${t.waitingOn?.count === 0 ? ' (class initialisation)' : ''}${owner ? `, owned by #${owner.id}` : ''}`;
       }
-      const flags = `${this.timers.has(t) ? ', timer' : ''}${this.queued.has(t) ? ', queued' : ''}${this.pending.has(t) ? ', woken' : ''}${this.permits.has(t) ? ', permit' : ''}`;
+      const flags = `${t.timerCancel !== null ? ', timer' : ''}${this.queued.has(t) ? ', queued' : ''}${t.wakeResult !== null ? ', woken' : ''}${this.permits.has(t) ? ', permit' : ''}`;
       lines.push(`#${t.id} "${this.threadName(t)}" ${t.yielding ? 'yielding' : t.state}${on}${flags}`);
       const n = frameCount(t);
       for (let i = n - 1; i >= Math.max(0, n - depth); i--) lines.push(`    at ${frameText(frameMethod(t, i), framePc(t, i))}`);
@@ -617,7 +618,7 @@ export class Scheduler {
           this.wake = null;
           continue;
         }
-        return this.timers.size > 0 || this.live.length === 0 ? 'idle' : 'deadlock';
+        return this.timerCount > 0 || this.live.length === 0 ? 'idle' : 'deadlock';
       }
     } finally {
       this.running = false;
@@ -628,11 +629,11 @@ export class Scheduler {
   }
 
   private step(t: JThread): void {
-    const result = this.pending.get(t);
+    const result = t.wakeResult;
     if (result) {
-      this.pending.delete(t);
-      const k = this.conts.get(t);
-      this.conts.delete(t);
+      t.wakeResult = null;
+      const k = t.continuation ?? undefined;
+      t.continuation = null;
       this.inThread(t, () => {
         let r: NativeResult;
         let v: NativeResult = undefined;
@@ -711,7 +712,7 @@ export class Scheduler {
       const held = t.held;
       for (let i = 0; i < held.length; i += 2) maybe(held[i]!);
     }
-    for (const w of this.waiting.values()) exact(w.o);
+    for (const t of this.threads) if (t.waitingOn !== null) exact(t.waitingOn.o);
   }
 
   private enqueue(t: JThread): void {
@@ -730,7 +731,7 @@ export class Scheduler {
 
   private resume(t: JThread, result: () => NativeResult): void {
     this.cancelTimer(t);
-    this.pending.set(t, result);
+    t.wakeResult = result;
     this.makeRunnable(t);
   }
 
@@ -747,13 +748,13 @@ export class Scheduler {
     const next = m.entrySet.shift();
     if (!next) return;
     m.entrySetChanged();
-    const re = this.reacquiring.get(next);
+    const re = next.reacquire;
     if (!re) {
       this.makeRunnable(next);
       this.preempt();
       return;
     }
-    this.reacquiring.delete(next);
+    next.reacquire = null;
     m.owner = next;
     m.count = re.count;
     this.resume(next, re.result);
@@ -761,9 +762,9 @@ export class Scheduler {
   }
 
   private endWait(t: JThread, result: () => NativeResult): void {
-    const w = this.waiting.get(t);
+    const w = t.waitingOn;
     if (!w) return;
-    this.waiting.delete(t);
+    t.waitingOn = null;
     this.cancelTimer(t);
     const m = monitorOf(w.o)!;
     m.waitSet.splice(m.waitSet.indexOf(t), 1);
@@ -777,7 +778,7 @@ export class Scheduler {
       t.state = 'blocked-monitor';
       m.entrySet.push(t);
       m.entrySetChanged();
-      this.reacquiring.set(t, { count: w.count, result });
+      t.reacquire = { count: w.count, result };
     }
   }
 
@@ -785,21 +786,24 @@ export class Scheduler {
     this.cancelTimer(t);
     let cancel: () => void = () => {};
     const fire = (): void => {
-      if (this.timers.get(t) !== cancel) return;
-      this.timers.delete(t);
+      if (t.timerCancel !== cancel) return;
+      t.timerCancel = null;
+      this.timerCount--;
       fn();
       const waiters = this.timerWaiters;
       this.timerWaiters = [];
       for (const w of waiters) w();
     };
     cancel = this.opts.setTimer(Math.min(ms, MAX_TIMER_MS), fire);
-    this.timers.set(t, cancel);
+    t.timerCancel = cancel;
+    this.timerCount++;
   }
 
   private cancelTimer(t: JThread): void {
-    const cancel = this.timers.get(t);
+    const cancel = t.timerCancel;
     if (!cancel) return;
-    this.timers.delete(t);
+    t.timerCancel = null;
+    this.timerCount--;
     cancel();
   }
 
