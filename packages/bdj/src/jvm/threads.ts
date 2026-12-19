@@ -116,6 +116,8 @@ export class JThread {
   waitingOn: { readonly o: JObject; readonly count: number } | null = null;
   /** The scheduler's, for this thread: a woken waiter's place in a monitor's entry set, with the count and result it takes the monitor back with; null otherwise. */
   reacquire: { readonly count: number; readonly result: () => NativeResult } | null = null;
+  /** The scheduler's, for this thread: whether it is in the run queue. */
+  queued = false;
   /** The thread's monitor token, unique in the process and never 0: what a monitor it owns records as its owner. */
   readonly token: number = registerThread(this);
   constructor(
@@ -213,7 +215,6 @@ export class Scheduler {
   private nextId = 1;
   private threads: JThread[] = [];
   private readonly queue: JThread[] = [];
-  private readonly queued = new Set<JThread>();
   /** The threads with a timer set (JThread.timerCancel not null). */
   private timerCount = 0;
   private readonly permits = new Set<JThread>();
@@ -518,8 +519,8 @@ export class Scheduler {
       t.frames.length = 0;
       t.state = 'terminated';
     }
+    for (const q of this.queue) q.queued = false;
     this.queue.length = 0;
-    this.queued.clear();
     dropPerClassFastPaths();
     for (const t of this.threads) {
       t.wakeResult = null;
@@ -568,7 +569,7 @@ export class Scheduler {
         const owner = monitorOf(o)?.owner;
         on = ` on ${objectText(this.jvm.heap, o)}${t.waitingOn?.count === 0 ? ' (class initialisation)' : ''}${owner ? `, owned by #${owner.id}` : ''}`;
       }
-      const flags = `${t.timerCancel !== null ? ', timer' : ''}${this.queued.has(t) ? ', queued' : ''}${t.wakeResult !== null ? ', woken' : ''}${this.permits.has(t) ? ', permit' : ''}`;
+      const flags = `${t.timerCancel !== null ? ', timer' : ''}${t.queued ? ', queued' : ''}${t.wakeResult !== null ? ', woken' : ''}${this.permits.has(t) ? ', permit' : ''}`;
       lines.push(`#${t.id} "${this.threadName(t)}" ${t.yielding ? 'yielding' : t.state}${on}${flags}`);
       const n = frameCount(t);
       for (let i = n - 1; i >= Math.max(0, n - depth); i--) lines.push(`    at ${frameText(frameMethod(t, i), framePc(t, i))}`);
@@ -606,10 +607,10 @@ export class Scheduler {
           throw error;
         }
         if (signal?.aborted) return 'aborted';
-        for (const y of this.yielded.splice(0)) this.makeRunnable(y);
+        if (this.yielded.length > 0) for (const y of this.yielded.splice(0)) this.makeRunnable(y);
         const t = this.queue.shift();
         if (t) {
-          this.queued.delete(t);
+          t.queued = false;
           if (t.state === 'runnable') {
             try {
               this.step(t);
@@ -730,8 +731,8 @@ export class Scheduler {
   }
 
   private enqueue(t: JThread): void {
-    if (this.queued.has(t)) return;
-    this.queued.add(t);
+    if (t.queued) return;
+    t.queued = true;
     this.queue.push(t);
   }
 
