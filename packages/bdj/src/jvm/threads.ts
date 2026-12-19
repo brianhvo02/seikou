@@ -359,7 +359,7 @@ export class Scheduler {
    */
   wait(t: JThread, o: JObject, ms: number): NativeResult {
     const m = monitorOf(o);
-    if (m?.owner !== t) return this.jvm.throwNew('java/lang/IllegalMonitorStateException');
+    if (m?.ownerToken !== t.token) return this.jvm.throwNew('java/lang/IllegalMonitorStateException');
     if (ms < 0) return this.jvm.throwNew('java/lang/IllegalArgumentException', 'timeout value is negative');
     if (takeInterrupt(t)) return this.jvm.throwNew('java/lang/InterruptedException');
     t.waitingOn = { o, count: m.count };
@@ -374,7 +374,7 @@ export class Scheduler {
   /** Object.notify (the first waiter) and notifyAll (`all`). Throws IllegalMonitorStateException when `t` does not own the monitor. */
   notify(o: JObject, all: boolean, t: JThread): void {
     const m = monitorOf(o);
-    if (m?.owner !== t) throw this.illegalMonitorState();
+    if (m?.ownerToken !== t.token) throw this.illegalMonitorState();
     this.wakeWaiters(m, all);
   }
 
@@ -784,7 +784,7 @@ export class Scheduler {
     m.waitSet.splice(m.waitSet.indexOf(t), 1);
     if (w.count === 0) {
       this.resume(t, result);
-    } else if (m.owner === null) {
+    } else if (m.ownerToken === 0) {
       m.owner = t;
       m.count = w.count;
       this.resume(t, result);
