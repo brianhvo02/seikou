@@ -2,11 +2,12 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make each call of a native, intrinsic or hook from the C loop cost less in TypeScript, with nothing a native sees or does changed.
+**Goal:** Make each call of a native from the C loop cost less (the TypeScript trip trimmed, its value handed back on the loop's next entry), with nothing a native sees or does changed, and commit the sampling the stage was sized from.
 
 **Architecture:** A benchmark of the trip alone comes first, then a step-by-step split of it with throwaway timers, then
 guard tests committed before any change, then trims to `packages/bdj/src/jvm/native/driver.ts`, one commit each, kept
-only when the benchmark shows a gain. Nothing in C changes.
+only when the benchmark shows a gain; then the value handed back through the thread record on `bdj_run`'s entry (C,
+`layout.json`, `bdj.wasm`); then `PROFILE=sample` in the disc bench.
 
 **Tech Stack:** TypeScript, Vitest, the JavaScriptCore shell with the JIT off (`run-jsc.sh`) and the native host
 (`tools/bdj-bench/native-host/run.sh`).
@@ -15,7 +16,7 @@ only when the benchmark shows a gain. Nothing in C changes.
 
 ## Global Constraints
 
-- No change to `bdj.wasm`, `packages/bdj/native/*.c` or `layout.json`.
+- C changes only for the value on the next entry (Task 4): `layout.json` through `npm run bdj-native:layout`, `bdj.wasm` only through `npm run wasm:build:bdj`, `tools/bdj-native/native-check.sh` passing.
 - Nothing a native sees or does changes: the same arguments, the same context, the same result written, the same exceptions, the same holds on what it allocated, the same scheduling.
 - No check is removed: the marker check, the forged-reference check, the return value's check and the fatal errors stay; one may be made cheaper only if it refuses exactly what it refuses now.
 - A trim is kept only if the trip benchmark falls by more than about 3% and nothing rises; otherwise it is reverted and a `Ruling:` line records it.
@@ -66,6 +67,7 @@ git commit -m "bench(bdj): time a native call's trip out of the C loop and back"
 - [ ] **Step 1: Write the tests**, each under `describe.each(['typescript', 'loop'])`:
   - `'a native's context is its own thread and method, read in its continuation after another native ran'`: native `a()I` returns an `Invoke` of a Java method that calls native `b()I`; `a`'s continuation records `ctx.thread` and `ctx.method` and answers 1. Expect `a`'s record to be `a`'s method and the calling thread, `b`'s record `b`'s method.
   - `'natives on two threads, a wait between their calls, each see their own thread'`: two threads, each calling native `who()I` (recording `ctx.thread.id`), then `wait`ing on a shared lock the other notifies, then `who()I` again. Expect each thread's two records to be its own id.
+  - `'a native that answers and then yields its thread still hands its value to its caller'`: native `y()I` calls `Thread.yield`'s path (sets the scheduler's `preempted`) and answers 41; the caller returns it plus 1; expect 42.
   - `'a native's result of each kind reaches its caller'`: natives answering int `-7`, long `2n ** 40n`, float `1.5`, double `-0.25`, a reference (a new `byte[4]`, its length checked by the caller), null, and void; a Java caller returns each (or a sum). Expect the values exactly.
 - [ ] **Step 2: Run them on today's code.**
   Run: `npx vitest run tests/bdj/native-trip.test.ts`
@@ -97,7 +99,41 @@ against the commit before it; keep it only by the Global Constraints' rule, runn
   Run: `BDJ_GC_STRESS=1 npx vitest run packages/bdj tests/bdj --testTimeout=120000`, `BDJ_NATIVE=1 npx vitest run packages/bdj tests/bdj`, `BDJ_VERIFY=count npx vitest run packages/bdj tests/bdj`
   Expected: all pass.
 
-### Task 4: Measure and record
+### Task 4: The value on the loop's next entry
+
+**Files:**
+- Modify: `packages/bdj/native/layout.json` (`THREAD_RESULT` at 68, `THREAD_RESULT_LO` at 72, `THREAD_RESULT_HI` at 76, `THREAD_RECORD_BYTES` 80; `EXIT_BAD_RESULT` 13), then `npm run bdj-native:layout`
+- Modify: `packages/bdj/native/loop.c` (`bdj_run`'s entry; `bdj_native_done`'s body shared by both)
+- Modify: `packages/bdj/src/jvm/native/driver.ts` (`nativeAtMarker` leaves the value; `driveOn` passes or flushes it; `handle` throws on `EXIT_BAD_RESULT`)
+- Modify: `tools/bdj-native/native-check.c`; rebuild `packages/bdj/native/bdj.wasm` (`npm run wasm:build:bdj`)
+
+**Interfaces:**
+- Produces: C `static uint32_t bdj_apply_result(uint32_t t, uint32_t slots, uint32_t lo, uint32_t hi)` (today's `bdj_native_done` body; `bdj_native_done` calls it), and `bdj_run` applying `THREAD_RESULT` first (clearing it either way); TS `n.pendingResult` (slots plus one, 0 for none) with `pendingLo`, `pendingHi` on the thread's native state.
+
+- [ ] **Step 1: C tests first** in `native-check.c`, beside the `bdj_native_done` cases: a pending int, long and void on the hand-laid marker, then `bdj_run` with a budget of 0 (applies, writes, pops, clears `THREAD_RESULT`, returns `EXIT_BUDGET`); each forged case `bdj_native_done` refuses, given as a pending value, makes `bdj_run` return `EXIT_BAD_RESULT` with the records unchanged but `THREAD_RESULT` cleared.
+  Run: `sh tools/bdj-native/native-check.sh`
+  Expected: FAIL (the fields do not exist yet).
+- [ ] **Step 2: Layout and C.** The fields and exit in `layout.json`, `npm run bdj-native:layout`, `bdj_apply_result`, the entry check in `bdj_run`.
+  Run: `sh tools/bdj-native/native-check.sh && npx vitest run tests/bdj/native-layout.test.ts`
+  Expected: PASS.
+- [ ] **Step 3: TypeScript.** `nativeAtMarker` stores the value in `n` instead of calling `nativeDone`; at the top of `driveOn`'s loop, a pending value is flushed through `nativeDone` (with today's fatal error on refusal) unless the thread is runnable, the run has no outcome, nothing is preempted, budget is left, no retry is due and no profile is on; just before `runLoop` a pending value is written to the record's three words and cleared in `n`. `handle` throws today's message for `EXIT_BAD_RESULT`.
+- [ ] **Step 4: Rebuild `bdj.wasm`** with `npm run wasm:build:bdj` (Docker).
+- [ ] **Step 5: Test.**
+  Run: `npx vitest run tests/bdj/native-trip.test.ts tests/bdj/native-arguments.test.ts && BDJ_NATIVE=1 npx vitest run packages/bdj tests/bdj && npx vitest run packages/bdj tests/bdj && sh tools/bdj-bench/native-host/run.sh 1 trip`
+  Expected: PASS; the trip lower than after Task 3 (kept only by the Global Constraints' rule; otherwise reverted with a `Ruling:`).
+- [ ] **Step 6: Commit** as `perf(bdj): a native's value handed back on the loop's next entry`, with the gain.
+
+### Task 5: Sampling in the disc bench
+
+**Files:**
+- Modify: `tools/bdj-bench/native-host/disc-bench.ts`, `tools/bdj-bench/native-host/run.sh`
+
+- [ ] **Step 1:** `PROFILE=sample` makes `run.sh` set `JSC_useSamplingProfiler=1 JSC_exposeProfilersOnGlobalObject=1 JSC_sampleInterval=500` and start the profiler in the prelude; `disc-bench.ts` dumps at the playlist, before each key and after each change, reads each dump file back (its path is the last `Dumped sampling profiler samples to` line JSC writes; the host gives the file to the script through a new `readFile` host function if it has none) and adds to the result, for `startup` and each change, `samples: { ms, underDriveOn: [[call, ms]…], underNativeAtMarker: [[call, ms]…] }`, only traces whose stack holds `step`.
+  Run: `PROFILE=sample ENGINE=c KEY=ok sh tools/bdj-bench/native-host/run.sh disc BDJ_DISC_B`
+  Expected: a `RESULT` whose change has `samples` with `runLoop`, `callExit` and `handle` among `underDriveOn`.
+- [ ] **Step 2: Commit** as `bench(bdj): sample a disc's Java with JavaScriptCore's profiler`.
+
+### Task 6: Measure and record
 
 **Files:**
 - Modify: `docs/superpowers/specs/2026-12-19-bdj-native-trip-speed-design.md` (Status line, a Measured section)

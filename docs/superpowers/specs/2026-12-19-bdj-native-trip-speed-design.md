@@ -1,6 +1,6 @@
 # BD-J: a cheaper trip out of the C loop for a native call, where there is no JIT
 
-Status: design, for the owner's approval (2026-12-19).
+Status: re-scoped (2026-12-19), after sampling showed the timed probes' figures five times too high: see Sampled.
 
 ## Why
 
@@ -33,12 +33,32 @@ checks its return value against the method's return type (`checkedReturn`), conv
 through `nativeDone`; then `driveOn` loops: the thread's state, `preempted`, depth, budget and retry checks, the entry
 depth and the budget's arithmetic, and `native.run` again.
 
+## Sampled
+
+The figures above came from probes that read the clock at each step; in JavaScriptCore with no JIT a read costs about
+0.25–0.3 µs, so they mostly measured themselves. The trip benchmark (Design, 1) puts a trivial native's trip at about
+0.8 µs on the C loop, not 4. JavaScriptCore's sampling profiler (a stack every 0.5 ms; `PROFILE=sample`, Design, 4)
+splits disc B's change after `ok`, about 540 ms of Java, so:
+
+| Part | Mac |
+|---|---|
+| The C loop running bytecode | ~177 ms |
+| Native calls | ~187 ms: the natives' own work ~85, the trip's bookkeeping ~50 |
+| of the bookkeeping, `bdj_native_done` (a second call into the C module after each native, to hand its value back) | ~25 ms |
+| Class-library hooks (PNG rows and the like) | ~60 ms |
+| Lock hand-offs and returns | ~40 ms |
+| Collection | ~27 ms |
+
+The scheduler's clock reads the samples also showed (~25 ms) are the bench's own (`Scheduler.timeRuns`, set only by
+measurements), not a cost a player pays. So the stage is two things: the trip's trims, and the value handed back on
+the loop's next entry instead of by a call of its own; together about 40–50 ms of the change on the Mac (8–10%),
+about 0.1 s on the TV.
+
 ## Approaches
 
 1. **Trim the trip, keeping every rule** (chosen). The same calls leave the loop; each costs less in TypeScript. Low
-   risk, helps every native, intrinsic and hook on every disc. Expected: a third to a half of the trip's ~180 ms, so
-   ~60–90 ms of the change on the Mac, ~0.12–0.18 s on the TV. Uncertain: the last stage expected half and got a tenth,
-   so the benchmark comes first and decides.
+   risk, helps every native, intrinsic and hook on every disc. Expected: a third to a half of the trip, which
+   sampling puts at ~50 ms of the change (see Sampled): ~20–25 ms on the Mac.
 2. **The small class questions in C** (`isAssignableFrom`, access flags, `getComponentType`, `getCallerClass`, the
    clock, `Unsafe`, `String.intern`): ~14,000 to 18,000 trips fewer in the change, ~60–100 ms on the Mac today, less
    after approach 1. Overturns the C calls design's ruling that these stay in TypeScript, and needs the class
@@ -59,7 +79,6 @@ depth and the budget's arithmetic, and `native.run` again.
 
 ## Not in this stage
 
-- Anything in C: no change to `bdj.wasm`, `loop.c` or `layout.json`.
 - Moving any native into C (approach 2) or the scheduler (approach 3).
 - The TypeScript interpreter's native path (`callNative` in `interpreter.ts`), except where the C loop's path shares a
   helper with it.
@@ -83,7 +102,18 @@ depth and the budget's arithmetic, and `native.run` again.
      depth's write);
    - a direct path in `callExit` for the marker case, ahead of the reads it does not need;
    - fewer typed-array reads where one read serves twice.
-3. **Measure**: the benchmark, disc B's change and disc A's start-up, main and the branch taken in turn, three rounds,
+3. **The value on the next entry.** A native that answers at once writes its value into its thread's record
+   (`THREAD_RESULT`, the value's slots plus one, 0 for none; `THREAD_RESULT_LO`, `THREAD_RESULT_HI`; the record grows
+   from 72 to 80 bytes in `layout.json`) instead of calling `bdj_native_done`, and `bdj_run` applies it on entry with
+   exactly `bdj_native_done`'s checks; a value they refuse ends the run with a new exit, `EXIT_BAD_RESULT`, on which
+   TypeScript throws the fatal error it throws today. The value is only ever left for the loop when the drive's very
+   next step is `bdj_run`: wherever the drive would return to the scheduler first (budget, preemption, a state
+   change, a retry, profiling), TypeScript hands it back by `bdj_native_done` as now, so no collection, unwind or
+   stack walk ever sees a marker whose value is pending. `bdj.wasm` is rebuilt with `npm run wasm:build:bdj`.
+4. **Sampling in the bench**: `PROFILE=sample` on `run.sh disc` turns on JavaScriptCore's sampling profiler and writes,
+   for start-up and each change, the samples inside the scheduler's steps grouped by the call under `driveOn` and under
+   `nativeAtMarker`: the figures later stages are sized from.
+5. **Measure**: the benchmark, disc B's change and disc A's start-up, main and the branch taken in turn, three rounds,
    with each disc's drawn planes compared.
 
 ## Proof
@@ -94,6 +124,10 @@ depth and the budget's arithmetic, and `native.run` again.
   value; a forged reference).
 - If the context object is shared, a test that a native's context is its own thread's and method's on every call,
   across threads and nested calls.
+- `bdj_run` given a pending value of each kind applies it as `bdj_native_done` does, and one `bdj_native_done` refuses
+  ends the run with `EXIT_BAD_RESULT` and changes nothing (the C module's own tests, `tools/bdj-native/native-check.c`).
+- A native that answers and then preempts its thread (a `yield`), with the collection stress on: the value reaches the
+  caller.
 - Both local discs draw the same planes as on main; the library check `--native` with the owner.
 
 ## Left to the builder
