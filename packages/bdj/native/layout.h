@@ -1608,10 +1608,28 @@
 #define BDJ_C_CALL_RECTANGLE_INTERSECTION 46
 
 /*
+ * The copy loop of java/awt/BDImageConsumer.setPixels(IIIILjava/awt/image/ColorModel;[III)V, served at its hooked goto
+ * (opcode word 0xcb), not at a call of the method: its parameters C_PARAMS_SET_PIXELS_. The loop hands the frame's
+ * locals (this, x, y, w, h, cm, pixels, offset, scansize, X already advanced, Y). The receiver a live object of exactly
+ * the parameters' consumer class, its backBuffer and the pixels live int[]s, the model a live object of exactly the
+ * parameters' DirectColorModel class that passes C_CALL_DIRECT_GET_RGB's tests; every remaining row's first and last
+ * index inside both arrays, by exact sums: the rows' remaining pixels converted as that call converts one, each read
+ * just before it is written, locals 9 and 10 left as the loop leaves them, and the frame goes on at the parameters'
+ * exit pc. Anything else is left, with nothing written, to TypeScript's loop hook.
+ */
+#define BDJ_C_CALL_SET_PIXELS_INTS 47
+
+/*
+ * The copy loop of java/awt/BDImageConsumer.setPixels(IIIILjava/awt/image/ColorModel;[BII)V, as C_CALL_SET_PIXELS_INTS
+ * with a table of its own: the pixels a live byte[] (not a boolean[]), each taken & 0xff.
+ */
+#define BDJ_C_CALL_SET_PIXELS_BYTES 48
+
+/*
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-#define BDJ_C_CALL_COUNT 47
+#define BDJ_C_CALL_COUNT 49
 
 /* A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call. */
 #define BDJ_C_LEAVE 0
@@ -1904,6 +1922,33 @@
 
 /* C_CALL_DIRECT_GET_RGB: the words of its parameter table, the call number included. */
 #define BDJ_C_PARAMS_DIRECT_GET_RGB_WORDS 10
+
+/*
+ * C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES (each a table of its own, word 0 its number): the pc after the
+ * method's copy loops, where the frame goes on.
+ */
+#define BDJ_C_PARAMS_SET_PIXELS_EXIT_PC 1
+
+/*
+ * C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES: the class id of java/awt/BDImageConsumer, the receiver's class
+ * exactly.
+ */
+#define BDJ_C_PARAMS_SET_PIXELS_CLASS 2
+
+/* C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES: the byte offset of BDImage's int field width. */
+#define BDJ_C_PARAMS_SET_PIXELS_WIDTH 3
+
+/* C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES: the byte offset of BDImage's int[] field backBuffer. */
+#define BDJ_C_PARAMS_SET_PIXELS_BACK_BUFFER 4
+
+/*
+ * C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES: what is added to a C_PARAMS_DIRECT_GET_RGB_ index (1 to 9) for
+ * the same parameter of the DirectColorModel in this table (words 5 to 13).
+ */
+#define BDJ_C_PARAMS_SET_PIXELS_DIRECT 4
+
+/* C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES: the words of the parameter table, the call number included. */
+#define BDJ_C_PARAMS_SET_PIXELS_WORDS 14
 
 /*
  * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT (each a table of its own, word 0 its number): the class id of
@@ -2475,6 +2520,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xabb3528bu
+#define BDJ_LAYOUT_VERSION 0xae2fb864u
 
 #endif

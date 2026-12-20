@@ -60,5 +60,13 @@ int bdj_call_copy_of_range_chars(uint32_t args, uint32_t params, uint32_t first,
 int bdj_call_clone_array(uint32_t args, uint32_t first, uint32_t top, uint32_t *work);
 /* C_CALL_RECTANGLE_INTERSECTION: Rectangle.intersection(Rectangle), its parameter table at `params`. Allocates the result once. */
 int bdj_call_rectangle_intersection(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+/*
+ * C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES (consumer.c): the copy loop of BDImageConsumer.setPixels at its
+ * hooked goto, over the frame's locals at the block address `locals` (8 bytes a slot, `max_locals` of them), its
+ * parameter table at `params` (C_PARAMS_SET_PIXELS_WORDS words), `flags` PIXELS_BYTES for the byte[] overload, the
+ * method's code `code_length` words. C_DONE with the rows converted, locals 9 and 10 set, the pc the frame goes on at
+ * in *next_pc and the pixels written in *work; C_LEAVE otherwise, with nothing written.
+ */
+int bdj_hook_set_pixels(uint32_t locals, uint32_t max_locals, uint32_t params, uint32_t flags, uint32_t code_length, uint32_t first, uint32_t top, uint32_t *work, uint32_t *next_pc);
 
 #endif
