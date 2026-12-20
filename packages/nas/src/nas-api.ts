@@ -1631,3 +1631,18 @@ export interface PlayerSettingsBody {
    */
   readonly editions?: Readonly<Record<string, string | null>>;
 }
+
+/**
+ * An episode as one release holds it: a playlist of a disc, or the stretch of a play-all playlist between `startS`
+ * and `endS` (seconds of playlist time).
+ * @internal
+ */
+export interface ReleaseSide {
+  readonly discId: string;
+  /** The playlist's five digits, such as `00001`. */
+  readonly playlistId: string;
+  /** Where the episode starts in a play-all; absent when the playlist is the episode. */
+  readonly startS?: number;
+  /** Where it ends (exclusive); absent with `startS`. */
+  readonly endS?: number;
+}
