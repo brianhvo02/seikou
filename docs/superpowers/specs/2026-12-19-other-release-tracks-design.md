@@ -81,6 +81,13 @@ detail lists only the shown edition's. A pair is made on the NAS:
   audio or subtitle language the playing disc's don't (`DiscEvidence.languages`). With several such editions, the
   preferred one first, then by key.
 - A pair names both sides fully: disc id, playlist, and for a part of a play-all its start and end.
+- "Preferred" is the catalogue's preferred edition (the owner's choice), never a person's pick, so a pair is the
+  same for everyone. A line-up is keyed by its two sides, so a changed preference loses no work.
+- Two guards before any decode (builder's call, 2026-12-19): the two editions must list the same number of
+  episodes for the season, and the two episodes' lengths must be within five minutes of each other (room for logos
+  and a next-episode preview). A pair that fails either is `refused` as `no-match` without a job.
+- There is no screen to edit or veto a pair in these stages. A wrong pair is refused by the matcher; the owner's
+  count (4.4) shows it.
 
 A pair is an identity, not yet an offer: the offer needs the line-up (4.2) and the streams (4.3).
 
@@ -108,6 +115,10 @@ scaler's details cancel; the encoder's cached line-ups are not reused.
 - **Speed is not known.** Software decode of 1080p on the NAS's processor has not been measured; the plan's first
   task measures it, with and without QSV decoding, and the choice between them is made from that figure.
 
+- **Order.** Pairs of titles someone watched most recently first, then the rest by title.
+- **Thresholds.** The matcher's thresholds become parameters with today's values as defaults. Stage 1 checks them
+  on a real season against the offsets the remux found for the same pairs; they change only if that check fails.
+
 The answer is one number, as the remux's: the other episode's frame that shows this episode's frame 0, at a shared
 frame rate. As a time: `other = this + offset`, on each side's own episode time.
 
@@ -130,6 +141,18 @@ are handed on, the borrowed units are handed on up to that read's time plus half
 its own episode time less the offset. Outside the stretch both episodes share (before the other's start, past its
 end) the audio is silence and no subtitle shows.
 
+Only the pictures are lined up; each disc's audio and subtitles keep their own time stamps against their own
+picture, as in the remux, so no correction per stream is needed and the result is exact below a frame. The dub plays
+through the excused two minutes at each end (the credits differ in text, not in timing), as the remux keeps them.
+
+The second source is not a `ByteSource`: it is a reader of source packets by clip and packet span, feeding the
+demuxer's packet parser. It asks in spans of a few seconds found from the other clip's EP map, ahead of the main
+read; a seek drops what it holds and asks again from the EP entry at or before the new time.
+
+The borrowed pick lives in the `Player`, keyed by the playlist and stretch it was made on. It survives a seek and a
+video span's reopening of the same playlist, and whatever menu or program starts that playlist again; another
+playlist drops it unless that playlist has an offer naming the same streams (the next episode's).
+
 - **Audio** goes to the audio sink with its coding type, so the disc's decoders play it; switching to or from a
   borrowed track restarts at the current time, as any audio switch does.
 - **PG** goes to the PG decoder as a stream of its own. A seek starts the read early enough to pass an epoch start,
@@ -148,6 +171,9 @@ end) the audio is silence and no subtitle shows.
 - `GET discs/<id>/other-release?playlist=<id>` answers what the playing playlist can borrow: for each episode on
   it, its stretch, the other side (disc key, playlist, stretch), the release labels, the streams worth offering with
   their names, and the line-up's state: `ready` with the offset, `pending`, or `refused` with its code.
+- **Streams offered** are read from the other playlist's own stream table (in its manifest), not from the disc's
+  evidence: every audio and PGS stream there in a language this playlist's table lacks. A second audio stream in
+  the same language (a commentary) is offered too, numbered (`[USBD] English 2`).
 - **Names** follow the remux: `[<label>] English Dub` for English audio, `[<label>] Full Subtitles` and
   `[<label>] Signs & Songs` for English PGS (the signs stream told as the remux tells it), `[<label>] <Language>`
   otherwise. A label is the edition's country and medium (`USBD`, `JPBD`), from the edition's facts.
