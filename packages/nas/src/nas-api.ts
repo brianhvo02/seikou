@@ -1646,3 +1646,21 @@ export interface ReleaseSide {
   /** Where it ends (exclusive); absent with `startS`. */
   readonly endS?: number;
 }
+
+/**
+ * Episode `number` of a season as two editions hold it: the one playing (`own`) and the one whose tracks it can
+ * borrow (`other`).
+ * @internal
+ */
+export interface ReleasePair {
+  readonly titleId: string;
+  readonly seasonId: string;
+  readonly number: number;
+  readonly own: ReleaseSide;
+  readonly other: ReleaseSide;
+  /** The edition keys of the two sides. */
+  readonly ownEdition: string;
+  readonly otherEdition: string;
+  /** What the other edition's tracks are named by: its country and medium, such as `USBD`. */
+  readonly otherLabel: string;
+}
