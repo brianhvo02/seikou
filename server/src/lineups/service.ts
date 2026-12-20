@@ -16,6 +16,13 @@ import { stretchPieces } from './stretch';
 const IDLE_STEP_MS = 30_000;
 /** A scan that ends by day starts nothing: the night begins at 18:00. */
 const NIGHT_STARTS_MIN = 18 * 60;
+/** How long a disc's navigation files, once read, serve the pairs that follow, and how many discs' are kept. */
+const DISC_KEPT_MS = 60_000;
+const DISCS_KEPT = 8;
+/** A pair's key is found again after this long: a disc replaced in place gets its new key without a rescan. */
+const KEY_KEPT_MS = 10 * 60_000;
+/** Asked pairs waiting beyond this many give way, the oldest first: they stay pending for the night. */
+const MAX_ASKED = 16;
 /** Two episodes whose lengths differ by more than this many seconds are not lined up. */
 const MAX_LENGTH_DIFFERENCE_S = 300;
 
@@ -27,10 +34,30 @@ export interface SideReader {
   fingerprint(side: ReleaseSide, signal: AbortSignal): Promise<Fingerprints>;
 }
 
-/** A `SideReader` over the library's discs, decoding with ffmpeg. `disc` answers null for a disc the library no longer has. */
-export function discSides(o: { disc: (discId: string) => Promise<DiscInfo | null>; ffmpegPath: string; decode: VideoDecode }): SideReader {
+/**
+ * A `SideReader` over the library's discs, decoding with ffmpeg. `disc` answers null for a disc the library no longer
+ * has. A disc's navigation files, once read, serve for a minute (the eight discs read last): a pair's job reads each
+ * disc once, and a season's pairs share them. A stamp still looks at the clips each time.
+ */
+export function discSides(o: { disc: (discId: string) => Promise<DiscInfo | null>; ffmpegPath: string; decode: VideoDecode; now?: () => number }): SideReader {
+  const now = o.now ?? Date.now;
+  const read = new Map<string, { at: number; disc: Promise<DiscInfo | null> }>();
+  const load = (discId: string): Promise<DiscInfo | null> => {
+    const kept = read.get(discId);
+    if (kept && now() - kept.at < DISC_KEPT_MS) return kept.disc;
+    const disc = o.disc(discId);
+    read.delete(discId);
+    read.set(discId, { at: now(), disc });
+    // a failed read, or a disc that is gone, is asked for again
+    void disc.then((d) => d === null && read.get(discId)?.disc === disc && read.delete(discId), () => read.get(discId)?.disc === disc && read.delete(discId));
+    for (const id of read.keys()) {
+      if (read.size <= DISCS_KEPT) break;
+      read.delete(id);
+    }
+    return disc;
+  };
   const open = async (side: ReleaseSide): Promise<DiscInfo> => {
-    const disc = await o.disc(side.discId);
+    const disc = await load(side.discId);
     if (!disc) throw new Error(`line-up: disc ${side.discId} is gone`);
     return disc;
   };
@@ -101,7 +128,11 @@ export class OtherReleaseService {
   private nightly: Promise<void> | null = null;
   private nightStartedAt = 0;
   private wake: AbortController | null = null;
-  private indexed: { catalogue: Catalogue; index: Indexed; keys: Map<string, Promise<string | null>> } | null = null;
+  private indexed: { catalogue: Catalogue; index: Indexed } | null = null;
+  /** Each pair's key in the store and when it was found. */
+  private readonly keys = new Map<string, { at: number; key: Promise<string | null> }>();
+  /** The decode running or waiting to: one at a time, the night's and an asked pair's alike. */
+  private turn: Promise<void> = Promise.resolve();
 
   constructor(private readonly opts: OtherReleaseOptions) {
     this.now = opts.now ?? Date.now;
@@ -125,12 +156,16 @@ export class OtherReleaseService {
     return this.opts.store.get(key)?.value ?? { state: 'pending' };
   }
 
-  /** Lines `pair` up next, whatever the hour and whoever is watching; nothing when it is already asked for or running. */
+  /**
+   * Lines `pair` up next, after the decode in flight, whatever the hour and whoever is watching; nothing when it is
+   * already asked for or running. At most sixteen wait: the oldest give way and stay pending for the night.
+   */
   ask(pair: ReleasePair): void {
     if (this.closing.signal.aborted || this.guardRefused(pair)) return;
     const id = pairId(pair);
     if (this.running.has(id) || this.asked.some((p) => pairId(p) === id)) return;
     this.asked.unshift(pair);
+    this.asked.length = Math.min(this.asked.length, MAX_ASKED);
     this.wake?.abort();
     this.work();
   }
@@ -190,7 +225,7 @@ export class OtherReleaseService {
     this.wake?.abort();
   }
 
-  private index(): { index: Indexed; keys: Map<string, Promise<string | null>> } {
+  private index(): { index: Indexed } {
     const catalogue = this.opts.titles.catalogue();
     if (this.indexed?.catalogue === catalogue) return this.indexed;
     const byPlaying = new Map<string, ReleasePair[]>();
@@ -206,7 +241,7 @@ export class OtherReleaseService {
         byPlaying.set(at, [...(byPlaying.get(at) ?? []), pair]);
       }
     }
-    this.indexed = { catalogue, index: { byPlaying, byTitle }, keys: new Map() };
+    this.indexed = { catalogue, index: { byPlaying, byTitle } };
     return this.indexed;
   }
 
@@ -215,24 +250,36 @@ export class OtherReleaseService {
     return this.index().index.byTitle.get(pair.titleId)?.refused.some((p) => pairId(p) === id) ?? false;
   }
 
-  /** The pair's key in the store, found once per catalogue; null when a side can't be read. */
+  /** The pair's key in the store, kept ten minutes; null when a side can't be read now, which is not kept. */
   private keyOf(pair: ReleasePair): Promise<string | null> {
-    const { keys } = this.index();
     const id = pairId(pair);
-    let key = keys.get(id);
-    if (!key) {
-      key = Promise.all([this.opts.sides.plan(pair.own), this.opts.sides.plan(pair.other)]).then(
-        ([own, other]) => pairKey(own.stamp, other.stamp),
-        () => null,
-      );
-      keys.set(id, key);
-    }
+    const kept = this.keys.get(id);
+    if (kept && this.now() - kept.at < KEY_KEPT_MS) return kept.key;
+    if (this.keys.size > 10_000) for (const [k, v] of this.keys) if (this.now() - v.at >= KEY_KEPT_MS) this.keys.delete(k);
+    const key: Promise<string | null> = Promise.all([this.opts.sides.plan(pair.own), this.opts.sides.plan(pair.other)]).then(
+      ([own, other]) => pairKey(own.stamp, other.stamp),
+      () => {
+        if (this.keys.get(id)?.key === key) this.keys.delete(id);
+        return null;
+      },
+    );
+    this.keys.set(id, { at: this.now(), key });
     return key;
+  }
+
+  /** Runs `job` when the decode before it has ended. */
+  private inTurn(job: () => Promise<void>): Promise<void> {
+    const done = this.turn.then(job);
+    this.turn = done.catch(() => {});
+    return done;
   }
 
   private work(): void {
     this.worker ??= (async () => {
-      while (this.asked.length > 0 && !this.closing.signal.aborted) await this.run(this.asked.shift()!);
+      while (this.asked.length > 0 && !this.closing.signal.aborted) {
+        const pair = this.asked.shift()!;
+        await this.inTurn(() => this.run(pair));
+      }
     })().finally(() => {
       this.worker = null;
     });
@@ -254,7 +301,7 @@ export class OtherReleaseService {
         const kept = this.opts.store.get(key);
         if (kept && !(kept.value.state === 'refused' && kept.value.code === 'failed' && kept.at < retryBefore)) continue;
         if (!(await this.waitIdle(endAt))) return;
-        await this.run(pair);
+        await this.inTurn(() => this.run(pair));
       }
     }
   }
@@ -290,6 +337,7 @@ export class OtherReleaseService {
     try {
       const [own, other] = await Promise.all([sides.plan(pair.own), sides.plan(pair.other)]);
       const key = pairKey(own.stamp, other.stamp);
+      this.keys.set(id, { at: this.now(), key: Promise.resolve(key) });
       const kept = store.get(key);
       if (kept && !(kept.value.state === 'refused' && kept.value.code === 'failed')) return;
       let answer: Exclude<OtherReleaseLineUp, { state: 'pending' }>;

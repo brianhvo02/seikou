@@ -56,23 +56,35 @@ interface Harness {
   svc: OtherReleaseService;
   store: LineUpStore;
   decoded: string[];
+  /** Each `plan` call, and the most decodes that ran at one time. */
+  plans: string[];
+  running: { now: number; peak: number };
   clock: { t: number };
   busy: { disc: boolean; other: boolean };
   sleeps: number[];
   pair: (titleId: string, number: number) => ReleasePair;
 }
 
-function setup(over: Partial<Omit<OtherReleaseOptions, 'watched'>> & { fail?: (side: ReleaseSide) => Error | null; lengths?: (side: ReleaseSide) => number; watched?: Record<string, number>; stayBusy?: boolean } = {}): Harness {
+function setup(over: Partial<Omit<OtherReleaseOptions, 'watched'>> & { fail?: (side: ReleaseSide) => Error | null; lengths?: (side: ReleaseSide) => number; watched?: Record<string, number>; stayBusy?: boolean; planFail?: (side: ReleaseSide) => Error | null; decodeMs?: number } = {}): Harness {
   const store = new LineUpStore(dir, 1 << 30);
   const decoded: string[] = [];
+  const plans: string[] = [];
+  const running = { now: 0, peak: 0 };
   const clock = { t: new Date(2026, 0, 10, 23, 0).getTime() };
   const busy = { disc: false, other: false };
   const sleeps: number[] = [];
   const sides: SideReader = {
-    plan: async (side) => ({ stamp: `stamp-${side.discId}-${side.playlistId}`, durationS: over.lengths?.(side) ?? 1440 }),
+    plan: async (side) => {
+      plans.push(`${side.discId}/${side.playlistId}`);
+      const err = over.planFail?.(side);
+      if (err) throw err;
+      return { stamp: `stamp-${side.discId}-${side.playlistId}`, durationS: over.lengths?.(side) ?? 1440 };
+    },
     fingerprint: async (side, signal) => {
       decoded.push(`${side.discId}/${side.playlistId}`);
-      await new Promise((r) => setTimeout(r, 1));
+      running.peak = Math.max(running.peak, ++running.now);
+      await new Promise((r) => setTimeout(r, over.decodeMs ?? 1));
+      running.now--;
       signal.throwIfAborted();
       const err = over.fail?.(side);
       if (err) throw err;
@@ -81,7 +93,7 @@ function setup(over: Partial<Omit<OtherReleaseOptions, 'watched'>> & { fail?: (s
   };
   const svc = new OtherReleaseService({
     store, sides,
-    titles: { catalogue: (() => { const c = catalogue(); return () => c; })() },
+    titles: over.titles ?? { catalogue: (() => { const c = catalogue(); return () => c; })() },
     watched: () => new Map(Object.entries(over.watched ?? {})),
     activity: { busy: () => busy.disc },
     busy: () => busy.other,
@@ -94,7 +106,7 @@ function setup(over: Partial<Omit<OtherReleaseOptions, 'watched'>> & { fail?: (s
     ...(over.windowEnd ? { windowEnd: over.windowEnd } : {}),
   });
   const pair = (titleId: string, number: number): ReleasePair => svc.pairsFor(titleId === 't1' ? 'a-jp' : 'b-jp', String(number).padStart(5, '0'))[0]!;
-  return { svc, store, decoded, clock, busy, sleeps, pair };
+  return { svc, store, decoded, plans, running, clock, busy, sleeps, pair };
 }
 
 describe('OtherReleaseService', () => {
@@ -214,5 +226,51 @@ describe('OtherReleaseService', () => {
     await again.svc.idle();
     expect(again.decoded).toEqual([]);
     expect(await again.svc.state(p)).toEqual({ state: 'ready', offsetFrames: 7, fpsNum: 24, fpsDen: 1 });
+  });
+
+  it('runs one decode at a time, an asked pair after the night job in flight', async () => {
+    const h = setup({ decodeMs: 15 });
+    const night = h.svc.startNightly();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(h.running.now).toBe(1);
+    const manual: ReleasePair = { ...h.pair('t1', 1), own: { discId: 'c-jp', playlistId: '00001' }, other: { discId: 'c-us', playlistId: '00001' } };
+    h.svc.ask(manual);
+    await night;
+    await h.svc.idle();
+    expect(h.running.peak).toBe(1);
+    expect((await h.svc.state(manual)).state).toBe('ready');
+    // the asked pair ran before the rest of the night's
+    expect(h.decoded.indexOf('c-jp/00001')).toBeLessThan(h.decoded.length - 2);
+  });
+
+  it('asks again for a side that could not be read once', async () => {
+    let fail = true;
+    const h = setup({ planFail: () => (fail ? new Error('drive asleep') : null) });
+    const p = h.pair('t1', 1);
+    expect(await h.svc.state(p)).toEqual({ state: 'refused', code: 'failed' });
+    fail = false;
+    expect(await h.svc.state(p)).toEqual({ state: 'pending' });
+  });
+
+  it('keeps the newest sixteen asked pairs waiting; the rest stay pending for the night', async () => {
+    const h = setup();
+    const made = Array.from({ length: 20 }, (_, i): ReleasePair => ({ ...h.pair('t1', 1), own: { discId: `m${i}-jp`, playlistId: '00001' }, other: { discId: `m${i}-us`, playlistId: '00001' } }));
+    for (const p of made) h.svc.ask(p);
+    await h.svc.idle();
+    const states = await Promise.all(made.map(async (p) => (await h.svc.state(p)).state));
+    // the first started at once; of the nineteen after it the oldest three were let go
+    expect(states).toEqual(['ready', 'pending', 'pending', 'pending', ...Array.from({ length: 16 }, () => 'ready')]);
+  }, 60_000);
+
+  it('reads a pair\'s sides once across catalogue rebuilds, and again after ten minutes', async () => {
+    const h = setup({ titles: { catalogue: () => catalogue() } });
+    const p = h.pair('t1', 1);
+    await h.svc.state(p);
+    await h.svc.state(p);
+    await h.svc.counts('t1', 's1');
+    expect(h.plans.filter((x) => x === 'a-jp/00001')).toHaveLength(1);
+    h.clock.t += 11 * 60_000;
+    await h.svc.state(p);
+    expect(h.plans.filter((x) => x === 'a-jp/00001')).toHaveLength(2);
   });
 });

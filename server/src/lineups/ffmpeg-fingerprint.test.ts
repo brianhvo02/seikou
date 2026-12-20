@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { FINGERPRINT_SIZE } from '@seikou/lineup';
@@ -18,7 +21,7 @@ describe('fingerprintArgs', () => {
   it('reads a folder clip by its byte range and keeps the pictures from half a frame before in to half a frame before out', () => {
     const args = fingerprintArgs(piece, { fpsNum: 24000, fpsDen: 1001 }, 'software', { path: '/discs/a/00001.m2ts' });
     expect(args.slice(args.indexOf('-i'), args.indexOf('-i') + 2)).toEqual(['-i', 'subfile,,start,1920,end,19200,,:/discs/a/00001.m2ts']);
-    expect(args[args.indexOf('-vf') + 1]).toBe("select='gte(pts,898123)*lt(pts,988123)',scale=64:36:flags=bilinear,format=gray");
+    expect(args[args.indexOf('-vf') + 1]).toBe("select='gte(pts,898123)*lt(pts,988123)',scale=64:36:flags=bilinear,format=gray,showinfo=checksum=0");
     expect(args).toContain('-copyts');
     expect(args.slice(-3)).toEqual(['-f', 'rawvideo', 'pipe:1']);
     expect(args).not.toContain('-hwaccel');
@@ -89,5 +92,19 @@ describe.skipIf(!haveFfmpeg)('fingerprintSide', () => {
   it('rejects with what ffmpeg said when it fails', async () => {
     const info = await disc('disc1');
     await expect(fingerprintSide({ disc: info, side: { discId: 'disc1', playlistId: '00000' }, ffmpegPath: 'false', decode: 'software', signal: new AbortController().signal })).rejects.toThrow(/line-up: ffmpeg/);
+  });
+
+  it('rejects a piece whose first picture is not the one at its in time', async () => {
+    const info = await disc('disc1');
+    const dir = mkdtempSync(join(tmpdir(), 'lineup-late-'));
+    try {
+      // stands in for an ffmpeg that dropped the first pictures: one frame out, stamped five seconds after the in time
+      const late = stretchPieces(info, { discId: 'disc1', playlistId: '00000' }).pieces[0]!.inPts90 + 450_000;
+      const fake = join(dir, 'ffmpeg');
+      writeFileSync(fake, `#!/bin/sh\nprintf '[Parsed_showinfo_3 @ 0x1] n:   0 pts: ${late} pts_time:1 duration: 3754\\n' >&2\nhead -c ${FINGERPRINT_SIZE} /dev/zero\n`, { mode: 0o755 });
+      await expect(fingerprintSide({ disc: info, side: { discId: 'disc1', playlistId: '00000' }, ffmpegPath: fake, decode: 'software', signal: new AbortController().signal })).rejects.toThrow(/line-up: .* starts 5000 ms after/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -29,7 +29,8 @@ const QSV_DECODERS = new Map<number, string>([
 /**
  * ffmpeg's arguments for one piece: the clip's byte range as a transport stream with its own time stamps kept, the
  * frames stamped from half a frame before the in time to half a frame before the out time (a frame stamped a tick
- * early is still the piece's), each as 64 by 36 grey bytes on standard output. `qsv` decodes on the GPU where the
+ * early is still the piece's), each as 64 by 36 grey bytes on standard output, and each one's time stamp on standard
+ * error (`showinfo`), which is how `fingerprintSide` knows the first picture is the piece's first. `qsv` decodes on the GPU where the
  * coding has a Quick Sync decoder here (VC-1 never).
  */
 export function fingerprintArgs(piece: StretchPiece, rate: { fpsNum: number; fpsDen: number }, decode: VideoDecode, input: ClipInput): string[] {
@@ -38,11 +39,11 @@ export function fingerprintArgs(piece: StretchPiece, rate: { fpsNum: number; fps
   const decoder = decode === 'qsv' ? QSV_DECODERS.get(piece.codingType) : undefined;
   const select = `select='gte(pts,${piece.inPts90 - half})*lt(pts,${piece.outPts90 - half})'`;
   return [
-    '-nostdin', '-loglevel', 'error', '-copyts',
+    '-nostdin', '-hide_banner', '-nostats', '-loglevel', 'info', '-copyts',
     ...(decoder ? ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv', '-c:v', decoder] : []),
     '-f', 'mpegts', '-i', source,
     '-map', '0:v:0', '-an', '-sn',
-    '-vf', `${select}${decoder ? ',hwdownload,format=nv12' : ''},scale=${FINGERPRINT_WIDTH}:${FINGERPRINT_HEIGHT}:flags=bilinear,format=gray`,
+    '-vf', `${select}${decoder ? ',hwdownload,format=nv12' : ''},scale=${FINGERPRINT_WIDTH}:${FINGERPRINT_HEIGHT}:flags=bilinear,format=gray,showinfo=checksum=0`,
     '-fps_mode', 'passthrough',
     '-f', 'rawvideo', 'pipe:1',
   ];
@@ -78,7 +79,9 @@ export interface FingerprintSideOptions {
 /**
  * The fingerprints of `side`'s frames, in order, one ffmpeg run per piece at a lowered priority, with the side's
  * stamp (`sideStamp`, taken before the first read). Rejects with the signal's reason when aborted, with an `Error`
- * naming ffmpeg's last words when it fails or ends inside a frame, and with what `stretchPieces` throws.
+ * naming ffmpeg's last words when it fails or ends inside a frame, with an `Error` when a piece's first picture is
+ * stamped a frame or more after its in time (the frames before it did not decode, and every index would be off), and
+ * with what `stretchPieces` throws.
  */
 export async function fingerprintSide(o: FingerprintSideOptions): Promise<Fingerprints & { stamp: string }> {
   const stretch = stretchPieces(o.disc, o.side);
@@ -95,10 +98,15 @@ export async function fingerprintSide(o: FingerprintSideOptions): Promise<Finger
 
 function runPiece(o: FingerprintSideOptions, piece: StretchPiece, stretch: Stretch, input: ClipInput, frames: Int8Array[]): Promise<void> {
   return new Promise<void>((resolve, reject) => {
+    const frame90 = (90_000 * stretch.fpsDen) / stretch.fpsNum;
     const child = (o.spawn ?? nodeSpawn)(o.ffmpegPath, fingerprintArgs(piece, stretch, o.decode, input), { stdio: ['pipe', 'pipe', 'pipe'] });
     let settled = false;
     let stderr = Buffer.alloc(0);
     let held = Buffer.alloc(0);
+    // standard error up to the first picture's line: its stamp says whether the decoder gave the piece's first picture
+    let head = '';
+    let firstPts: number | null = null;
+    let count = 0;
     const feed = 'read' in input ? input.read(piece.fromByte, piece.toByte ?? undefined) : null;
     const finish = (err?: unknown): void => {
       if (settled) return;
@@ -127,17 +135,28 @@ function runPiece(o: FingerprintSideOptions, piece: StretchPiece, stretch: Stret
     } else child.stdin.end();
     child.stderr.on('data', (chunk: Buffer) => {
       stderr = Buffer.concat([stderr, chunk]).subarray(-STDERR_TAIL_BYTES);
+      if (firstPts !== null) return;
+      head = (head + chunk.toString('latin1')).slice(-STDERR_TAIL_BYTES);
+      const first = /showinfo[^\n]*\bn: *0 +pts: *(-?\d+)/.exec(head);
+      if (first) {
+        firstPts = Number(first[1]);
+        head = '';
+      }
     });
     child.stdout.on('data', (chunk: Buffer) => {
       const data = held.length ? Buffer.concat([held, chunk]) : chunk;
       const whole = data.length - (data.length % FINGERPRINT_SIZE);
+      count += whole / FINGERPRINT_SIZE;
       for (let at = 0; at < whole; at += FINGERPRINT_SIZE) frames.push(normaliseFingerprint(data.subarray(at, at + FINGERPRINT_SIZE)));
       held = Buffer.from(data.subarray(whole));
     });
     child.on('close', (code) => {
       if (code !== 0) finish(new Error(`line-up: ffmpeg ended with ${code ?? 'a signal'} on ${piece.clipPath}: ${stderr.toString('utf8').trim()}`));
       else if (held.length) finish(new Error(`line-up: ffmpeg ended inside a frame of ${piece.clipPath}`));
-      else finish();
+      else if (count > 0 && firstPts === null) finish(new Error(`line-up: ffmpeg did not say when the first picture of ${piece.clipPath} is`));
+      else if (firstPts !== null && firstPts >= piece.inPts90 + frame90) {
+        finish(new Error(`line-up: ${piece.clipPath} starts ${Math.round((firstPts - piece.inPts90) / 90)} ms after its in time: the first pictures did not decode`));
+      } else finish();
     });
   });
 }

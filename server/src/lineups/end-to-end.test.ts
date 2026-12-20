@@ -22,11 +22,15 @@ describe.skipIf(!hasFfmpeg)('two releases lined up through ffmpeg', () => {
   let dir: string;
   let svc: OtherReleaseService;
   let decodes = 0;
+  const loads: string[] = [];
 
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'lineup-e2e-'));
     const real = discSides({
-      disc: async (id) => loadDisc(id, folderDiscSource(join(SYNTHETIC, id), { id, name: id } as DiscEntry)),
+      disc: async (id) => {
+        loads.push(id);
+        return loadDisc(id, folderDiscSource(join(SYNTHETIC, id), { id, name: id } as DiscEntry));
+      },
       ffmpegPath: 'ffmpeg',
       decode: 'software',
     });
@@ -62,13 +66,15 @@ describe.skipIf(!hasFfmpeg)('two releases lined up through ffmpeg', () => {
   it('finds the US episode 72 frames later, after its logo, from a stretch of each play-all', async () => {
     const answer = await lined(pair(1, JP1, { discId: 'disc-pair-us', playlistId: '00000', startS: 0, endS: 303 }));
     expect(answer).toMatchObject({ state: 'ready', fpsNum: 24000, fpsDen: 1001 });
-    expect(Math.abs((answer as { offsetFrames: number }).offsetFrames - 72)).toBeLessThanOrEqual(1);
+    expect((answer as { offsetFrames: number }).offsetFrames).toBe(72);
+    // a pair's whole job reads each disc's navigation files once
+    expect(loads.sort()).toEqual(['disc-pair-jp', 'disc-pair-us']);
   }, 240_000);
 
   it('finds the US episode that is a playlist of its own 12 frames earlier', async () => {
     const answer = await lined(pair(2, JP2, { discId: 'disc-pair-us', playlistId: '00001' }));
     expect(answer.state).toBe('ready');
-    expect(Math.abs((answer as { offsetFrames: number }).offsetFrames + 12)).toBeLessThanOrEqual(1);
+    expect((answer as { offsetFrames: number }).offsetFrames).toBe(-12);
   }, 240_000);
 
   it('refuses the release with a cut in the middle, saying where, and decodes the side it already has no more', async () => {
