@@ -10,6 +10,7 @@ import type { Handler, Response } from '../http';
 import type { Library } from '../library';
 import { LEVEL_LABELS } from '../levels/level-service';
 import type { LevelService } from '../levels/level-service';
+import type { OtherReleaseService } from '../lineups/service';
 import type { RelayState } from '../rtc/relay';
 import type { DiscEvidence } from '../titles/evidence';
 import { groupKey } from '@seikou/titles/match';
@@ -40,6 +41,8 @@ export interface AdminOptions {
   titles?: TitleLibrary;
   /** The Cloudflare relay's settings and usage; `admin/relay` answers 404 without it. */
   relay?: RelayState;
+  /** The line-ups of episodes two editions both hold: a season's counts go out with its editions. */
+  lineUps?: Pick<OtherReleaseService, 'counts'>;
   /** The quality levels; `admin/encoding` answers 404 without them. */
   levels?: Pick<LevelService, 'encodingNow'>;
   /** The clock in milliseconds since the epoch (the lookup limiter's); default `Date.now`. */
@@ -221,7 +224,7 @@ export function adminRoutes(auth: Auth, opts: AdminOptions): Handler {
       if (route === 'GET lookup') return lookupRoute(url, device.id, opts.titles, lookups, opts.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS);
       if (route === 'GET anilist-place/:id') return anilistPlaceRoute(id!, device.id, opts.titles, lookups, opts.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS);
       if (route === 'GET anilist-seasons/:id') return anilistSeasonsRoute(id!, device.id, opts.titles, lookups, opts.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS);
-      const answer = await titleAdminRoute(route, id === undefined ? undefined : decode(id), req, url, opts.library, opts.titles);
+      const answer = await titleAdminRoute(route, id === undefined ? undefined : decode(id), req, url, opts.library, opts.titles, opts.lineUps);
       if (answer) return answer;
     }
     if (opts.relay && (route === 'GET relay' || route === 'PUT relay')) return relayRoute(req, opts.relay);
@@ -869,7 +872,7 @@ function musicReleaseDiscs(titles: TitleLibrary, library: Library, id: string): 
 }
 
 /** The owner's title routes, or null for another route. `id` is decoded. `route` is `<METHOD> <collection>[/:id]`. */
-async function titleAdminRoute(route: string, id: string | undefined, req: Parameters<Handler>[0], url: URL, library: Library, titles: TitleLibrary): Promise<Response | null> {
+async function titleAdminRoute(route: string, id: string | undefined, req: Parameters<Handler>[0], url: URL, library: Library, titles: TitleLibrary, lineUps?: Pick<OtherReleaseService, 'counts'>): Promise<Response | null> {
   const { service, owner } = titles;
   switch (route) {
     case 'GET unsorted': {
@@ -1021,7 +1024,7 @@ async function titleAdminRoute(route: string, id: string | undefined, req: Param
     // a title's editions season by season, and an edition's name, region and merge, by its key
     case 'GET editions/:id':
     case 'PUT editions/:id':
-      return editionRoute(route, id!, req, library, titles);
+      return editionRoute(route, id!, req, library, titles, lineUps);
     // owner choices shown elsewhere than filed, or suggested, and the disc's "Keep as filed"
     case 'GET rereadings':
       return json(200, service.rereadings());
@@ -1057,17 +1060,24 @@ async function editionKeyBody(req: Parameters<Handler>[0]): Promise<string | nul
 
 /**
  * `GET admin/editions/<titleId>` answers `{seasons: [{seasonId, editions}]}`, each season's editions as the shared
- * catalogue shows them (empty for a season of one; 404 `unknown title`). `PUT admin/editions/<key> {label?, region?,
+ * catalogue shows them (empty for a season of one; 404 `unknown title`), with `lineUps` (how many of its episode pairs
+ * across editions are lined up, waiting and can't be) when it has a pair. `PUT admin/editions/<key> {label?, region?,
  * mergeInto?}` sets the owner's label and region of an edition (a field left out keeps its value, null clears it) and
  * merges it into another edition (null undoes the merge), then rebuilds (204). The key is percent-decoded and must be an
  * edition key (400 `bad key`); a bad body is 400 `bad edition`, and a merge that would make a cycle 409 `merge-cycle`.
  */
-async function editionRoute(route: string, rawKey: string, req: Parameters<Handler>[0], library: Library, titles: TitleLibrary): Promise<Response> {
+async function editionRoute(route: string, rawKey: string, req: Parameters<Handler>[0], library: Library, titles: TitleLibrary, lineUps?: Pick<OtherReleaseService, 'counts'>): Promise<Response> {
   const { service, owner } = titles;
   if (route === 'GET editions/:id') {
     const detail = service.catalogue().detail(rawKey);
     if (!detail) return json(404, { error: 'unknown title' });
-    return json(200, { seasons: detail.seasons.map((x) => ({ seasonId: x.id, editions: x.editions })) });
+    const seasons = [];
+    for (const x of detail.seasons) {
+      const counts = x.editions.length > 1 ? await lineUps?.counts(rawKey, x.id) : undefined;
+      const any = counts !== undefined && counts.ready + counts.pending + counts.refused > 0;
+      seasons.push({ seasonId: x.id, editions: x.editions, ...(any ? { lineUps: counts } : {}) });
+    }
+    return json(200, { seasons });
   }
   const key = editionKey(rawKey);
   const body = await readJson(req);

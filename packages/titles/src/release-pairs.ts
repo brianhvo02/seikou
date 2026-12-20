@@ -28,15 +28,15 @@ function adds(other: EditionSummary, own: EditionSummary): boolean {
   return lacks(other.languages.audio, own.languages.audio) || lacks(other.languages.subtitles, own.languages.subtitles);
 }
 
-function mediumOf(part: SeasonEdition): 'bd' | 'dvd' {
-  const copies = part.discs.flatMap((d) => d.copies);
-  return copies.length > 0 && copies.every((c) => c.format === 'dvd') ? 'dvd' : 'bd';
+/** Whether every disc of the edition's part is a Blu-ray: the only discs lined up so far. */
+function allBluRay(part: SeasonEdition): boolean {
+  return part.discs.every((d) => d.copies.every((c) => c.format === undefined));
 }
 
 /**
  * Every pair of a title: for each season with two or more editions and each of them as the playing one, the same
  * episode numbers of the one other edition that adds a language (the catalogue's preferred edition first, else the
- * lowest key). An edition whose episodes can't be told pairs with nothing. `durationS` gives a side's length in
+ * lowest key). An edition whose episodes can't be told, or that holds a disc that is not a Blu-ray, pairs with nothing. `durationS` gives a side's length in
  * seconds, or null when it isn't known. A pair is `refused` as `no-match`, never lined up, when the two editions list
  * different numbers of episodes for the season or the two lengths are more than five minutes apart.
  * @internal
@@ -53,15 +53,15 @@ export function releasePairs(
     const parts = new Map(season.editions.map((ed) => [ed.key, catalogue.seasonEdition(titleId, season.id, ed.key)]));
     for (const own of season.editions) {
       const ownPart = parts.get(own.key);
-      if (!ownPart?.episodes) continue;
+      if (!ownPart?.episodes || !allBluRay(ownPart)) continue;
       const other = season.editions
-        .filter((ed) => ed.key !== own.key && adds(ed, own) && parts.get(ed.key)?.episodes)
+        .filter((ed) => ed.key !== own.key && adds(ed, own) && parts.get(ed.key)?.episodes && allBluRay(parts.get(ed.key)!))
         .sort((a, b) => Number(b.preferred) - Number(a.preferred) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))[0];
       if (!other) continue;
       const otherPart = parts.get(other.key)!;
       const theirs = new Map(otherPart.episodes!.map((e) => [e.number, e]));
       const sameCount = ownPart.episodes.length === otherPart.episodes!.length;
-      const otherLabel = releaseLabel(other, mediumOf(otherPart));
+      const otherLabel = releaseLabel(other, 'bd');
       for (const mine of ownPart.episodes) {
         const match = theirs.get(mine.number);
         if (!match) continue;

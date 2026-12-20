@@ -51,8 +51,8 @@ export interface OtherReleaseOptions {
   readonly store: LineUpStore;
   readonly sides: SideReader;
   readonly titles: { catalogue(): Catalogue };
-  /** When a title was last watched (ms), 0 for never: the night starts with the latest. */
-  readonly lastWatched: (titleId: string) => number;
+  /** When each disc was last watched (ms), read once as a night starts: the night begins with the title watched last. */
+  readonly watched: () => ReadonlyMap<string, number>;
   /** Whether a disc is being read (someone is watching). */
   readonly activity: { busy(): boolean };
   /** Whether other heavy work runs: a level encoding, a fansub job. */
@@ -240,7 +240,12 @@ export class OtherReleaseService {
 
   private async night(endAt: number, retryBefore: number): Promise<void> {
     const { index } = this.index();
-    const titles = [...index.byTitle.keys()].sort((a, b) => this.opts.lastWatched(b) - this.opts.lastWatched(a) || (a < b ? -1 : 1));
+    const watched = this.opts.watched();
+    const last = new Map<string, number>();
+    for (const [titleId, { pairs }] of index.byTitle) {
+      last.set(titleId, Math.max(0, ...pairs.flatMap((p) => [watched.get(p.own.discId) ?? 0, watched.get(p.other.discId) ?? 0])));
+    }
+    const titles = [...index.byTitle.keys()].sort((a, b) => last.get(b)! - last.get(a)! || (a < b ? -1 : 1));
     for (const titleId of titles) {
       for (const pair of index.byTitle.get(titleId)!.pairs) {
         if (this.closing.signal.aborted) return;

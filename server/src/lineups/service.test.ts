@@ -62,7 +62,7 @@ interface Harness {
   pair: (titleId: string, number: number) => ReleasePair;
 }
 
-function setup(over: Partial<OtherReleaseOptions> & { fail?: (side: ReleaseSide) => Error | null; lengths?: (side: ReleaseSide) => number; watched?: Record<string, number>; stayBusy?: boolean } = {}): Harness {
+function setup(over: Partial<Omit<OtherReleaseOptions, 'watched'>> & { fail?: (side: ReleaseSide) => Error | null; lengths?: (side: ReleaseSide) => number; watched?: Record<string, number>; stayBusy?: boolean } = {}): Harness {
   const store = new LineUpStore(dir, 1 << 30);
   const decoded: string[] = [];
   const clock = { t: new Date(2026, 0, 10, 23, 0).getTime() };
@@ -82,7 +82,7 @@ function setup(over: Partial<OtherReleaseOptions> & { fail?: (side: ReleaseSide)
   const svc = new OtherReleaseService({
     store, sides,
     titles: { catalogue: (() => { const c = catalogue(); return () => c; })() },
-    lastWatched: (titleId) => over.watched?.[titleId] ?? 0,
+    watched: () => new Map(Object.entries(over.watched ?? {})),
     activity: { busy: () => busy.disc },
     busy: () => busy.other,
     now: () => clock.t,
@@ -91,7 +91,7 @@ function setup(over: Partial<OtherReleaseOptions> & { fail?: (side: ReleaseSide)
       clock.t += ms;
       if (!over.stayBusy) busy.disc = busy.other = false;
     },
-    ...over,
+    ...(over.windowEnd ? { windowEnd: over.windowEnd } : {}),
   });
   const pair = (titleId: string, number: number): ReleasePair => svc.pairsFor(titleId === 't1' ? 'a-jp' : 'b-jp', String(number).padStart(5, '0'))[0]!;
   return { svc, store, decoded, clock, busy, sleeps, pair };
@@ -134,7 +134,7 @@ describe('OtherReleaseService', () => {
   });
 
   it('lines the library up at night, the title watched last first', async () => {
-    const h = setup({ watched: { t2: 50, t1: 10 } });
+    const h = setup({ watched: { 'b-us': 50, 'a-jp': 10 } });
     await h.svc.startNightly();
     expect(h.decoded.filter((d) => d.includes('-jp/'))).toEqual(['b-jp/00001', 'a-jp/00001', 'a-jp/00002']);
     expect(await h.svc.counts('t1', 's1')).toEqual({ ready: 2, pending: 0, refused: 0 });

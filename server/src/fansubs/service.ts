@@ -578,6 +578,11 @@ export class FansubService {
     return promise;
   }
 
+  /** Whether a job is running or waits to: other background work holds off while it does. */
+  busy(): boolean {
+    return this.active !== null || this.queue.length > 0;
+  }
+
   private pump(): void {
     if (this.active || this.closed) return;
     const job = this.queue.shift();

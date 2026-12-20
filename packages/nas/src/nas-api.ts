@@ -370,7 +370,12 @@ export interface EditionSummary {
  * @internal
  */
 export interface TitleEditions {
-  readonly seasons: readonly { readonly seasonId: string; readonly editions: readonly EditionSummary[] }[];
+  readonly seasons: readonly {
+    readonly seasonId: string;
+    readonly editions: readonly EditionSummary[];
+    /** How many of the season's episode pairs across editions are lined up, waiting, and can't be; absent for a season with none, and from a NAS that lines nothing up. */
+    readonly lineUps?: { readonly ready: number; readonly pending: number; readonly refused: number };
+  }[];
 }
 /** `poster` and `banner` are art ids for `GET art/<id>`, never source URLs. */
 export interface TitleDetail {
@@ -1677,3 +1682,27 @@ export type OtherReleaseLineUp =
   | { readonly state: 'ready'; readonly offsetFrames: number; readonly fpsNum: number; readonly fpsDen: number }
   | { readonly state: 'pending' }
   | { readonly state: 'refused'; readonly code: 'frame-rate' | 'no-match' | 'differs' | 'too-long' | 'failed'; readonly atMs?: number };
+
+/**
+ * One episode of a playing playlist and the other release it can borrow tracks from, in the answer of
+ * `GET discs/<id>/other-release?playlist=<id>`.
+ * @internal
+ */
+export interface OtherReleaseEpisode {
+  readonly number: number;
+  /** Where the episode sits in a play-all, in seconds of playlist time; absent when the playlist is the episode. */
+  readonly startS?: number;
+  readonly endS?: number;
+  /** The other release's disc (its link key and id), playlist and stretch, and the label its tracks go by (`USBD`). */
+  readonly other: { readonly discKey: string; readonly discId: string; readonly playlistId: string; readonly startS?: number; readonly endS?: number; readonly label: string };
+  readonly lineUp: OtherReleaseLineUp;
+}
+
+/**
+ * `GET discs/<id>/other-release?playlist=<id>`: the episodes of that playlist that another release of the season also
+ * holds; empty for a playlist with none. A NAS without the route answers 404.
+ * @internal
+ */
+export interface OtherReleaseAnswer {
+  readonly episodes: readonly OtherReleaseEpisode[];
+}

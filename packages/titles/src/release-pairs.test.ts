@@ -96,8 +96,8 @@ describe('releaseLabel', () => {
     expect(releaseLabel({ region: null, label: 'Collector box' }, 'bd')).toBe('COLLECTORBOX');
   });
 
-  it('names a DVD edition as one in a pair', () => {
-    const { pairs } = releasePairs(catalogue([JP, US], { jp: part(episodes('d-jp', 1)), us: part(episodes('d-us', 1), 'dvd') }), 't1', everyLength);
-    expect(pairs.find((p) => p.ownEdition === 'jp')!.otherLabel).toBe('USDVD');
+  it('pairs nothing with an edition that holds a disc that is not a Blu-ray', () => {
+    const found = releasePairs(catalogue([JP, US], { jp: part(episodes('d-jp', 1)), us: part(episodes('d-us', 1), 'dvd') }), 't1', everyLength);
+    expect(found).toEqual({ pairs: [], refused: [] });
   });
 });

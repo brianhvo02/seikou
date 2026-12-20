@@ -8,6 +8,8 @@ import type { PlayerSettingsStore } from './player-settings-store';
 import { playerSettingsRoutes } from './routes/player-settings';
 import { fansubRoutes } from './routes/fansubs';
 import type { FansubRouteOptions } from './routes/fansubs';
+import type { OtherReleaseService } from './lineups/service';
+import { otherReleaseRoutes, type OtherReleaseRouteOptions } from './routes/other-release';
 import { subtitleRoutes } from './routes/subtitles';
 import type { SubtitleStore } from './subtitle-store';
 import type { CodeRegistrar } from './codes';
@@ -86,6 +88,8 @@ export interface AppOptions {
   isoTrees?: IsoTrees;
   /** Told of every disc file read, so background work can wait while someone watches. */
   activity?: DiscActivity;
+  /** The line-ups of episodes two editions both hold; without them (`LINEUPS=off`) the route answers 404 and the editions carry no counts. */
+  otherRelease?: { service: OtherReleaseRouteOptions['service'] & Pick<OtherReleaseService, 'counts'>; discKey: OtherReleaseRouteOptions['discKey'] };
   /** Fansubs from SeaDex and Anime Tosho; without them, their routes answer 404. */
   fansubs?: FansubRouteOptions;
 }
@@ -119,11 +123,13 @@ export function appHandlers(opts: AppOptions): Handler[] {
       ...(opts.playbackStore ? [playbackRoutes(auth, opts.playbackStore, { titles: opts.titles, library: opts.library, encodes: opts.encodes, encodesWaitMs: opts.encodesWaitMs })] : []),
       adminRoutes(auth, {
         library: opts.library, bdjStore: opts.bdjStore, publicBase: opts.publicBase, appUrl: opts.appUrl, rendezvousUrl: opts.rendezvousUrl, registrar: opts.registrar, registrarDeadlineMs: opts.registrarDeadlineMs,
-        titles: opts.titles, relay: opts.relay, levels: opts.levels, now: opts.now, lookupTimeoutMs: opts.lookupTimeoutMs,
+        titles: opts.titles, relay: opts.relay, levels: opts.levels, now: opts.now, lookupTimeoutMs: opts.lookupTimeoutMs, lineUps: opts.otherRelease?.service,
       }),
       libraryRoute(opts.library),
       ...(opts.titles ? [titleRoutes(auth, opts.titles, opts.relay, opts.nasId ?? null, opts.levels !== undefined, opts.issueTicket, pickedEditions, opts.build ?? SERVER_BUILD)] : []),
       encodeRoutes(opts.auth, opts.encodes, opts.titles, opts.encodesWaitMs, opts.encodeUploads),
+      // before the disc routes, which answer every other path under a disc
+      ...(opts.otherRelease ? [otherReleaseRoutes(opts.otherRelease)] : []),
       discRoutes(opts.library, opts.levels && { service: opts.levels, auth }, opts.isoTrees, opts.activity),
     ]),
   ];

@@ -1,7 +1,7 @@
 import { withFormats } from '@seikou/nas/disc-formats';
 import { writeOfferFilters, type OfferFilters } from '@seikou/nas/offers';
 import { isBuildInfo, type BuildInfo } from '@seikou/nas/build-info';
-import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscListing, DiscListings, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubChosenRequest, FansubChosenRun, FansubBatch, FansubBatchRequest, FansubPick, FansubPickRequest, FansubPickStatus, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscListing, DiscListings, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, OtherReleaseAnswer, EncodesStatus, EncodingNow, FansubChosenRequest, FansubChosenRun, FansubBatch, FansubBatchRequest, FansubPick, FansubPickRequest, FansubPickStatus, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { continueItemFromWire, encodeShowFromWire, rereadingsFromWire, titleDetailFromWire } from './wire-compat';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
@@ -1054,6 +1054,17 @@ export class NasClient {
     if (res.status === 404) return null;
     if (!res.ok) throw await httpError(res);
     return (await res.json()) as FansubChosenRun;
+  }
+
+  /**
+   * The episodes of a disc's playlist that another release of the season also holds, and whether each pair is lined
+   * up; asking starts a pending pair's line-up. No episodes from a NAS that doesn't line releases up.
+   */
+  async otherRelease(discId: string, playlistId: string): Promise<OtherReleaseAnswer> {
+    const res = await this.authed(`discs/${encodeURIComponent(discId)}/other-release?playlist=${encodeURIComponent(playlistId)}`);
+    if (res.status === 404) return { episodes: [] };
+    if (!res.ok) throw await httpError(res);
+    return (await res.json()) as OtherReleaseAnswer;
   }
 
   /** A release's files and tracks, with the file that is the episode the disc's playlist holds. */
