@@ -34,6 +34,7 @@ describe('loadConfig', () => {
       rtc: { port: 47998 },
       levels: { backend: 'qsv', cacheBytes: 50_000_000_000, ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe' },
       fansubs: { seadexUrl: 'https://seadex.moe', toshoFeedUrl: 'https://feed.animetosho.net', toshoUrl: 'https://animetosho.net', windowEnd: { hour: 8, minute: 0 }, storeBytes: 20_000_000_000, cacheBytes: 5_000_000_000, picksBytes: 2_000_000_000 },
+      lineups: { enabled: true, decode: 'software', fingerprintBytes: 2 * 1024 ** 3 },
     });
   });
 
@@ -57,6 +58,7 @@ describe('loadConfig', () => {
       rtc: { port: 47998 },
       levels: { backend: 'qsv', cacheBytes: 50_000_000_000, ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe' },
       fansubs: { seadexUrl: 'https://seadex.moe', toshoFeedUrl: 'https://feed.animetosho.net', toshoUrl: 'https://animetosho.net', windowEnd: { hour: 8, minute: 0 }, storeBytes: 20_000_000_000, cacheBytes: 5_000_000_000, picksBytes: 2_000_000_000 },
+      lineups: { enabled: true, decode: 'software', fingerprintBytes: 2 * 1024 ** 3 },
     });
   });
 
@@ -187,6 +189,13 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...REQUIRED, FANSUB_STORE_BYTES: '20GB' })).toThrow('FANSUB_STORE_BYTES');
     expect(() => loadConfig({ ...REQUIRED, FANSUB_CACHE_BYTES: 'x' })).toThrow('FANSUB_CACHE_BYTES');
     expect(() => loadConfig({ ...REQUIRED, FANSUB_PICKS_BYTES: '2GB' })).toThrow('FANSUB_PICKS_BYTES');
+  });
+
+  it('reads the line-up settings, on with software decoding by default', () => {
+    expect(loadConfig(REQUIRED).lineups).toEqual({ enabled: true, decode: 'software', fingerprintBytes: 2 * 1024 ** 3 });
+    expect(loadConfig({ ...REQUIRED, LINEUPS: 'off', LINEUP_DECODE: 'qsv', LINEUP_FINGERPRINT_BYTES: '1000' }).lineups).toEqual({ enabled: false, decode: 'qsv', fingerprintBytes: 1000 });
+    expect(() => loadConfig({ ...REQUIRED, LINEUP_DECODE: 'gpu' })).toThrow('LINEUP_DECODE');
+    expect(() => loadConfig({ ...REQUIRED, LINEUPS: 'no' })).toThrow('LINEUPS');
   });
 
   it.each(['SEADEX_URL', 'TOSHO_FEED_URL', 'TOSHO_URL'])('refuses an http base for %s unless it is loopback', (name) => {

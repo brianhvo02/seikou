@@ -1664,3 +1664,16 @@ export interface ReleasePair {
   /** What the other edition's tracks are named by: its country and medium, such as `USBD`. */
   readonly otherLabel: string;
 }
+
+/**
+ * Whether a pair of episodes is lined up: `ready` with the other side's frame that shows this side's frame 0 (negative
+ * when the other starts later) and the frame rate both run at; `pending` while the NAS has not got to it; `refused`
+ * when it can't be: the rates differ (`frame-rate`), the pictures match nowhere (`no-match`) or part ways at `atMs` of
+ * this side (`differs`), an episode is over three hours (`too-long`), or the decode failed (`failed`, tried again on
+ * a later night).
+ * @internal
+ */
+export type OtherReleaseLineUp =
+  | { readonly state: 'ready'; readonly offsetFrames: number; readonly fpsNum: number; readonly fpsDen: number }
+  | { readonly state: 'pending' }
+  | { readonly state: 'refused'; readonly code: 'frame-rate' | 'no-match' | 'differs' | 'too-long' | 'failed'; readonly atMs?: number };
