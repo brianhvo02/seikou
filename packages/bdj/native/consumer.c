@@ -46,8 +46,11 @@ int bdj_hook_set_pixels(uint32_t locals, uint32_t max_locals, uint32_t p, uint32
   if (!direct_shifts(cm, p + 4u * BDJ_C_PARAMS_SET_PIXELS_DIRECT, first, top, &shifts)) return BDJ_C_LEAVE;
   /* x + w and y + h as Java's int arithmetic gives them */
   int32_t x_end = (int32_t)((uint32_t)x + (uint32_t)w), y_end = (int32_t)((uint32_t)y + (uint32_t)h);
-  /* the goto is inside both loops: a frame that is not is not the loop's */
-  if (Y >= y_end) return BDJ_C_LEAVE;
+  /*
+   * The goto is inside both loops, which count up from x and y: a frame that is not there is not the loop's. With X
+   * and Y no lower than x and y, every sum below fits in 64 bits.
+   */
+  if (Y >= y_end || Y < y || X < x) return BDJ_C_LEAVE;
   /*
    * Every index the remaining iterations use must be in range, or the bytecode runs and throws where Java does. The
    * int arithmetic agrees with these exact sums modulo 2^32, so an exact sum in range is the index Java uses.
@@ -71,7 +74,8 @@ int bdj_hook_set_pixels(uint32_t locals, uint32_t max_locals, uint32_t p, uint32
       int32_t src_at = (int32_t)((uint32_t)offset + ((uint32_t)Y - (uint32_t)y) * (uint32_t)scansize - (uint32_t)x + (uint32_t)X);
       int32_t count = x_end - X;
       if (bdj_pixels_direct(buf, dst_at, pixels, src_at, count, shifts, flags) != BDJ_KERNEL_OK) {
-        /* the kernel repeats the checks made above: only a first call can be refused, with nothing written */
+        /* the kernel repeats the checks made above, so it refuses nothing; were a later row refused, the rows done stay
+           and the locals say where the loop stands, for TypeScript's hook to go on from (the one leave that has written) */
         if (done != 0) {
           bdj_set_u64(locals + 9u * BDJ_SLOT_BYTES, (uint32_t)X);
           bdj_set_u64(locals + 10u * BDJ_SLOT_BYTES, (uint32_t)Y);

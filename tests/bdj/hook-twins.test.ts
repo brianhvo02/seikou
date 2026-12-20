@@ -60,7 +60,7 @@ const BYTES_DESC = `(IIIIL${CM};[BII)V`;
 
 /** A colour model, as data: made anew in each virtual machine. */
 type Model =
-  | { readonly kind: 'direct' | 'premultiplied' | 'sub' | 'subOwn'; readonly bits: number; readonly masks: readonly [number, number, number, number] }
+  | { readonly kind: 'direct' | 'premultiplied' | 'linear' | 'sub' | 'subOwn'; readonly bits: number; readonly masks: readonly [number, number, number, number] }
   | { readonly kind: 'index'; readonly bits: number; readonly size: number; readonly set?: readonly (readonly [string, string, JValue])[] }
   | { readonly kind: 'null' };
 
@@ -85,6 +85,12 @@ export interface Case {
   readonly inPlace?: boolean;
   /** The byte[] of pixels is a boolean[], handed through a caller that takes it as an int. */
   readonly booleans?: boolean;
+  /** The consumer has no back buffer. */
+  readonly noBuffer?: boolean;
+  /** Handed where the byte[] goes, through that caller: an int[] of the pixels' length, or the consumer itself. */
+  readonly wrongPixels?: 'ints' | 'object';
+  /** The consumer itself handed where the model goes, through a caller that takes the model as an int. */
+  readonly wrongModel?: boolean;
 }
 
 /** What a case left: the call's outcome as text, the back buffer and the pixels. */
@@ -145,6 +151,20 @@ export function setPixelsCases(): Case[] {
   }
   // what javac never emits and the code check passes: baload reads a boolean[] as it reads a byte[]
   for (const m of [ARGB, INDEX2, RGB565]) out.push(base(`bytes: a boolean[] as the pixels, ${m.kind} ${m.bits}`, m, true, { booleans: true }));
+  const LINEAR: Model = { ...ARGB, kind: 'linear' };
+  for (const bytes of [false, true]) {
+    const k = bytes ? 'bytes' : 'ints';
+    out.push(base(`${k}: no back buffer`, ARGB, bytes, { noBuffer: true }));
+    out.push(base(`${k}: a linear RGB model`, LINEAR, bytes));
+    out.push(base(`${k}: a negative consumer width`, ARGB, bytes, { width: -1 }));
+    out.push(base(`${k}: a scansize of 2^30`, ARGB, bytes, { scansize: 0x40000000 }));
+    out.push(base(`${k}: a scansize of -2^31`, ARGB, bytes, { scansize: -0x80000000 }));
+    // more rows left than one answer of the twin converts: TypeScript's hook takes them
+    out.push(base(`${k}: 65,538 rows of one pixel`, ARGB, bytes, { width: 1, buffer: 65_540, x: 0, y: 0, w: 1, h: 65_538, scansize: 1, pixels: 65_538 }));
+  }
+  out.push(base('bytes: an int[] as the pixels', ARGB, true, { wrongPixels: 'ints' }));
+  out.push(base('bytes: an object as the pixels', ARGB, true, { wrongPixels: 'object' }));
+  out.push(base('bytes: an object that is no model as the model', ARGB, true, { wrongModel: true }));
   out.push(base('ints: converted in place, forwards', ARGB, false, { inPlace: true, x: 2, y: 1, offset: 0, scansize: 8 }));
   out.push(base('ints: converted in place, onto themselves', ABGR, false, { inPlace: true, x: 0, y: 0, w: 8, h: 3, offset: 0, scansize: 8 }));
   out.push(base('ints: converted in place, backwards', INDEX256, false, { inPlace: true, x: 0, y: 0, w: 5, h: 3, offset: 9, scansize: 8 }));
@@ -203,6 +223,11 @@ async function runAll(mode: KernelMode, cases: readonly Case[], after?: (jvm: Jv
         NEW, { c: ['class', DCM] }, DUP, 0x11, 0x03, 0xe8, INVOKESTATIC, { c: ['method', 'java/awt/color/ColorSpace', 'getInstance', '(I)Ljava/awt/color/ColorSpace;'] },
         ...iloads(0, 5), 0x04, 0x06, INVOKESPECIAL, { c: ['method', DCM, '<init>', '(Ljava/awt/color/ColorSpace;IIIIIZI)V'] }, ARETURN,
       ] },
+      // the same over ColorSpace.CS_LINEAR_RGB, not premultiplied
+      { name: 'linear', desc: `(IIIII)L${CM};`, maxLocals: 5, maxStack: 10, code: [
+        NEW, { c: ['class', DCM] }, DUP, 0x11, 0x03, 0xec, INVOKESTATIC, { c: ['method', 'java/awt/color/ColorSpace', 'getInstance', '(I)Ljava/awt/color/ColorSpace;'] },
+        ...iloads(0, 5), 0x03, 0x06, INVOKESPECIAL, { c: ['method', DCM, '<init>', '(Ljava/awt/color/ColorSpace;IIIIIZI)V'] }, ARETURN,
+      ] },
       { name: 'index', desc: `(II[B[B[B)L${CM};`, maxLocals: 5, maxStack: 7, code: [
         NEW, { c: ['class', ICM] }, DUP, ...iloads(0, 2), ALOAD, 2, ALOAD, 3, ALOAD, 4, INVOKESPECIAL, { c: ['method', ICM, '<init>', '(II[B[B[B)V'] }, ARETURN,
       ] },
@@ -215,6 +240,8 @@ async function runAll(mode: KernelMode, cases: readonly Case[], after?: (jvm: Jv
       { name: 'bytes', desc: `(L${CONSUMER};IIIIL${CM};[BII)V`, maxLocals: 9, maxStack: 9, code: [...loads('LIIIILLII'), INVOKEVIRTUAL, { c: ['method', CONSUMER, 'setPixels', BYTES_DESC] }, RETURN] },
       // the pixels taken as an int, as a title's bytecode can hand any array where a byte[] goes
       { name: 'forged', desc: `(L${CONSUMER};IIIIL${CM};III)V`, maxLocals: 9, maxStack: 9, code: [...loads('LIIIILIII'), INVOKEVIRTUAL, { c: ['method', CONSUMER, 'setPixels', BYTES_DESC] }, RETURN] },
+      // and the model taken as an int
+      { name: 'forgedModel', desc: `(L${CONSUMER};IIIII[BII)V`, maxLocals: 9, maxStack: 9, code: [...loads('LIIIIILII'), INVOKEVIRTUAL, { c: ['method', CONSUMER, 'setPixels', BYTES_DESC] }, RETURN] },
       // BDImageConsumer is package-private: the caller has the class library's own access
     ] as never, [], 'sun/reflect/MagicAccessorImpl'));
     const I = jvm.loader.arrayOf(jvm.loader.primitive('I'));
@@ -235,8 +262,7 @@ async function runAll(mode: KernelMode, cases: readonly Case[], after?: (jvm: Jv
         made = kept.keep((await jvm.callStatic(PX, 'index', `(II[B[B[B)L${CM};`, [m.bits, m.size, channel(7), channel(13), channel(29)]))!);
         for (const [name, desc, v] of m.set ?? []) jvm.setField(made as never, name, desc, v);
       } else {
-        const name = m.kind === 'premultiplied' ? 'premultiplied' : m.kind;
-        made = kept.keep((await jvm.callStatic(PX, name, `(IIIII)L${CM};`, [m.bits, ...m.masks]))!);
+        made = kept.keep((await jvm.callStatic(PX, m.kind, `(IIIII)L${CM};`, [m.bits, ...m.masks]))!);
       }
       models.set(key, made);
       return made;
@@ -249,9 +275,14 @@ async function runAll(mode: KernelMode, cases: readonly Case[], after?: (jvm: Jv
       intsOf(buffer).set(Array.from({ length: c.buffer }, (_, k) => ~(k * 0x01020305)));
       const consumer = scope.keep((await jvm.callStatic(PX, 'consumer', `()L${CONSUMER};`, []))!);
       jvm.setField(consumer as never, 'width', 'I', c.width);
-      jvm.setField(consumer as never, 'backBuffer', '[I', buffer);
+      jvm.setField(consumer as never, 'backBuffer', '[I', c.noBuffer === true ? null : buffer);
       let pixels: JArray | null = null;
-      if (c.inPlace === true) pixels = buffer;
+      let handed: JValue | undefined;
+      if (c.wrongPixels === 'object') handed = consumer;
+      else if (c.wrongPixels === 'ints') {
+        pixels = scope.keep(jvm.heap.newArray(I, c.pixels) as JArray);
+        intsOf(pixels).set(Array.from({ length: c.pixels }, (_, k) => Math.imul(k + 1, 0x9e3779b1)));
+      } else if (c.inPlace === true) pixels = buffer;
       else if (c.pixels >= 0) {
         pixels = scope.keep(jvm.heap.newArray(c.bytes ? (c.booleans === true ? Z : B) : I, c.pixels) as JArray);
         if (c.bytes) bytesOf(pixels).set(Array.from({ length: c.pixels }, (_, k) => (c.booleans === true ? k & 1 : (k * 37 + 11) & 0xff)));
@@ -260,9 +291,10 @@ async function runAll(mode: KernelMode, cases: readonly Case[], after?: (jvm: Jv
       const cm = await model(c.model);
       let outcome: string;
       try {
-        const name = c.booleans === true ? 'forged' : c.bytes ? 'bytes' : 'ints';
-        const desc = `(L${CONSUMER};IIIIL${CM};${c.booleans === true ? 'I' : c.bytes ? '[B' : '[I'}II)V`;
-        await jvm.callStatic(PX, name, desc, [consumer, c.x, c.y, c.w, c.h, cm, pixels, c.offset, c.scansize]);
+        const forged = c.booleans === true || c.wrongPixels !== undefined;
+        const name = c.wrongModel === true ? 'forgedModel' : forged ? 'forged' : c.bytes ? 'bytes' : 'ints';
+        const desc = c.wrongModel === true ? `(L${CONSUMER};IIIII[BII)V` : `(L${CONSUMER};IIIIL${CM};${forged ? 'I' : c.bytes ? '[B' : '[I'}II)V`;
+        await jvm.callStatic(PX, name, desc, [consumer, c.x, c.y, c.w, c.h, c.wrongModel === true ? consumer : cm, handed ?? pixels, c.offset, c.scansize]);
         outcome = 'returned';
       } catch (e) {
         outcome = (e as Error).message;
@@ -270,7 +302,7 @@ async function runAll(mode: KernelMode, cases: readonly Case[], after?: (jvm: Jv
       out.push({
         outcome,
         buffer: Array.from(intsOf(buffer)),
-        pixels: pixels === null ? [] : c.bytes ? Array.from(bytesOf(pixels)) : Array.from(intsOf(pixels)),
+        pixels: pixels === null ? [] : c.bytes && c.wrongPixels === undefined ? Array.from(bytesOf(pixels)) : Array.from(intsOf(pixels)),
       });
       after?.(jvm, c, i);
       scope.release();
@@ -306,10 +338,17 @@ describe('BDImageConsumer.setPixels on the C loop and on the TypeScript interpre
     expect(took(true)).toBeGreaterThan(10);
     for (const [i, c] of cases.entries()) {
       // the twin takes only the exact class, sRGB and not premultiplied, over a real int[] or byte[]
-      if (c.model.kind !== 'direct' || c.booleans === true) expect(done[i], c.label).toBe(0);
+      if (c.model.kind !== 'direct' || c.booleans === true || c.wrongPixels !== undefined || c.wrongModel === true || c.noBuffer === true) expect(done[i], c.label).toBe(0);
+      // nor more rows than one answer converts
+      if (c.h > 65_536) expect(done[i], c.label).toBe(0);
       // and never a call that throws: the bytecode runs to the instruction that does
       if (loop[i]!.outcome !== 'returned') expect(done[i], c.label).toBe(0);
     }
+    // pixels that are the back buffer are the twin's too, in the loop's order
+    for (const [i, c] of cases.entries()) {
+      if (c.inPlace === true && c.model.kind === 'direct' && loop[i]!.outcome === 'returned') expect(done[i], c.label).toBe(1);
+    }
+    expect(cases.filter((c, i) => c.inPlace === true && done[i] === 1).length).toBe(2);
     // every plain case of rows through a direct model is the twin's
     for (const [i, c] of cases.entries()) {
       if (c.model.kind === 'direct' && c.model.bits !== 16 && /: (rows|a full row)$/.test(c.label) && loop[i]!.outcome === 'returned' && c.w * c.h > 1) expect(done[i], c.label).toBe(1);
@@ -326,6 +365,14 @@ describe('BDImageConsumer.setPixels on the C loop and on the TypeScript interpre
   });
 
   it.each(cases.map((c, i) => [c.label, i] as const))('%s', (_label, i) => {
+    // a receiver that is no model fails at the first pixel's getRGB, before the hook, and the two interpreters name
+    // that differently (the caller here is a library class, which nothing verifies): both must throw, having drawn nothing
+    if (cases[i]!.wrongModel === true) {
+      expect(loop[i]!.outcome).not.toBe('returned');
+      expect(typescript[i]!.outcome).not.toBe('returned');
+      expect(loop[i]!.buffer).toEqual(typescript[i]!.buffer);
+      return;
+    }
     expect(loop[i]).toEqual(typescript[i]);
   });
 
