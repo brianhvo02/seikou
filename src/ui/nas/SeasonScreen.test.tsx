@@ -141,6 +141,28 @@ describe('fansubs on the season screen', () => {
   });
 });
 
+describe('＋ Subtitles: Anime Tosho', () => {
+  it("offers the search where the NAS takes a chosen release, starting from the series' name", async () => {
+    const searchTosho = vi.fn(async () => []);
+    const nas = fakeNas({ fansubTitle: vi.fn(async () => ({ ...NEVER_RUN, takesChosen: true })), searchTosho });
+    show(nas, true);
+    fireEvent.click(await screen.findByTestId('subtitle-add'));
+    fireEvent.click(await screen.findByTestId('subtitle-upload-tosho'));
+    expect(await screen.findByTestId('tosho-choose')).toBeTruthy();
+    expect(searchTosho).toHaveBeenCalledWith('Starfall Wanderer', 't1');
+    fireEvent.click(screen.getByTestId('subtitle-upload-files-instead'));
+    expect(screen.getByTestId('subtitle-upload-files')).toBeTruthy();
+  });
+
+  it('offers none on an older NAS', async () => {
+    show(fakeNas(), true);
+    fireEvent.click(await screen.findByTestId('subtitle-add'));
+    await screen.findByTestId('subtitle-upload-files');
+    await Promise.resolve();
+    expect(screen.queryByTestId('subtitle-upload-tosho')).toBeNull();
+  });
+});
+
 describe('re-filed discs', () => {
   const copy = { discId: 'd1', root: 'Anime', folder: 'Willow Gate S2 Disc 1', displayName: null };
   const reread = { ...SEASON, discs: [{ number: 1, label: 'Disc 1', copies: [copy], rereadReason: 'Filed as Season 2 of Willow Gate Season 2', episodes: null }] };

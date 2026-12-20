@@ -63,6 +63,18 @@ function makePicks(): FansubPicks {
   return picks;
 }
 
+/** The same request's pick, lined up, from a store of its own. */
+async function makeLinedUp(): Promise<{ id: string }> {
+  const dir = tmp;
+  tmp = mkdtempSync(join(tmpdir(), 'fansub-picks-'));
+  try {
+    return await makePicks().pick('p2', req());
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    tmp = dir;
+  }
+}
+
 const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 async function until(check: () => boolean): Promise<void> {
   for (let i = 0; i < 500 && !check(); i++) await new Promise((r) => setTimeout(r, 2));
@@ -121,6 +133,58 @@ describe('FansubPicks', () => {
     disc.open();
     await work;
     expect(picks.status(req())).toBe('ready');
+  });
+
+  it("a pick on the release's own timing is never lined up, and carries its offset", async () => {
+    const picks = makePicks();
+    const stages = new Set<string>();
+    const dl = gate();
+    downloadGate = dl.wait;
+    const work = picks.pick('p1', { ...req(), timing: { kind: 'own', offsetMs: -1500 } });
+    await until(() => downloads.length > 0);
+    stages.add(picks.status(req()));
+    dl.open();
+    const pick = await work;
+    expect(discsAsked).toBe(0);
+    expect(stages).toEqual(new Set(['downloading']));
+    expect(pick.source.alignment).toEqual({ kind: 'original' });
+    expect(pick.offsetMs).toBe(-1500);
+    expect(pick.id).toBe((await makeLinedUp()).id);
+  });
+
+  it('a pick asked for with one timing while it is being made with another gets its own timing', async () => {
+    const picks = makePicks();
+    const [lined, own] = await Promise.all([
+      picks.pick('p1', { ...req(), timing: { kind: 'line-up' } }),
+      picks.pick('p2', { ...req(), timing: { kind: 'own', offsetMs: 250 } }),
+    ]);
+    expect(lined.source.alignment.kind).not.toBe('original');
+    expect([own.source.alignment.kind, own.offsetMs]).toEqual(['original', 250]);
+  });
+
+  it('a kept pick is made again only when the viewer asks for another timing', async () => {
+    const picks = makePicks();
+    const own = await picks.pick('p1', { ...req(), timing: { kind: 'own', offsetMs: 0 } });
+    const before = downloads.length;
+    // no timing (Up next, a resume): the kept one, as it is
+    expect(await picks.pick('p1', req())).toEqual(own);
+    // the same timing: the kept one
+    expect(await picks.pick('p1', { ...req(), timing: { kind: 'own', offsetMs: 0 } })).toEqual(own);
+    expect(downloads.length).toBe(before);
+    // another offset: made again, under the same id
+    const moved = await picks.pick('p1', { ...req(), timing: { kind: 'own', offsetMs: 250 } });
+    expect(moved.id).toBe(own.id);
+    expect(moved.offsetMs).toBe(250);
+    // lined up after all: made again, and the disc is asked for
+    const lined = await picks.pick('p1', { ...req(), timing: { kind: 'line-up' } });
+    expect(lined.id).toBe(own.id);
+    expect(discsAsked).toBeGreaterThan(0);
+    expect(lined.source.alignment.kind).not.toBe('original');
+    expect(lined.offsetMs).toBe(0);
+    // and a lined-up pick asked for lined up is kept
+    const again = downloads.length;
+    expect(await picks.pick('p1', { ...req(), timing: { kind: 'line-up' } })).toEqual(lined);
+    expect(downloads.length).toBe(again);
   });
 
   it('whenNoInteractive waits for an urgent build and not for a non-urgent one', async () => {

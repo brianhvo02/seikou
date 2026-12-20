@@ -193,6 +193,15 @@ Layout A of the mockups, inside the existing Subtitles menu, one step per screen
 - Every paired person can search (the gate of `TITLE_LIBRARY` doesn't apply; it's their own viewing). The NAS limits
   how many fetches one person starts in an hour.
 
+## 9a. A release the owner chose (2026-12-19)
+
+The owner asked for two things the search in the player and the automatic pass did not give: not lining a track up when they know the release already fits, and choosing the release and which file goes to which episode.
+
+- **Timing of a viewer's pick.** After a track is picked in the player the player asks: line it up with the disc, or use the release's own timing moved by seconds typed there (`FansubPickTiming`, at most ten minutes either way). Own timing stores the release's text with alignment `original` and the move as the pick's `offsetMs`; no audio is decoded. A pick's id does not carry its timing, so Up next and a resume, which send none, get the kept pick as it was last timed; a request with a timing that differs makes the kept pick again. A season batch follows the pick's timing. The release listing says `timings: true`, and without it the player asks nothing, because an older NAS refuses a body with a key it does not know.
+- **The owner's form.** **＋ Subtitles** gains **Search Anime Tosho…** where the title's fansub state says `takesChosen`. The form lists a release's files, each with the episode its name gives (mapped onto the season as the MKV form maps it; the first file of an episode only) or Skip, and its tracks with English and the NAS's languages ticked; one timing for all. `POST fansubs/titles/<id>/chosen` takes the list; the service checks every file, track and episode before anything starts (`ChosenRefused`), then works through the files as an urgent job in its own queue and keeps the run's state per title for the life of the process (`GET` of the same route).
+- **What a chosen file does to its episode.** Its tracks replace the episode's fansubs, as a run's do, and carry `source.chosen`. An episode holding chosen tracks is left alone by Find fansubs and the nightly pass, as one holding a release upload is; deleting the tracks gives it back. A release upload is never replaced: that file fails with `release-upload` and the rest go on. A track the owner deleted earlier is fetched all the same, since choosing it is asking for it.
+- **Left out.** Files of two releases in one run; a chosen run that survives a restart (its unreached files are simply not attached, and the form can be sent again).
+
 ## 10. What's left to the builder
 
 - The alignment algorithm, its thresholds and its tests (§6).

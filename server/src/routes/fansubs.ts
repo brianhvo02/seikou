@@ -1,5 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
+import { parseChosenRequest, parsePickTiming } from '@seikou/nas/nas-api';
 import type { FansubBatchRequest, FansubPickRequest, FansubPickStatus, FansubTitleState, SeaDexRank, StoredSubtitle, ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
 import { parseDiscKey } from '@seikou/nas/disc-key';
 import type { Auth } from '../auth';
@@ -13,6 +14,7 @@ import type { BatchTarget, BatchTargets, FansubBatches } from '../fansubs/batche
 import { PickNotFound, TooManyPicks } from '../fansubs/picks';
 import type { FansubPicks } from '../fansubs/picks';
 import type { SeaDex } from '@seikou/fansubs/seadex';
+import { ChosenRefused } from '../fansubs/service';
 import type { FansubService } from '../fansubs/service';
 import type { FansubState } from '../fansubs/state';
 import { NotFoundOnTosho } from '@seikou/fansubs/tosho';
@@ -98,14 +100,16 @@ export function batchTargets(catalogue: () => Catalogue, lookup: FansubDiscs): (
 /**
  * `/api/fansubs/…`, behind `requireToken` (401 `unauthorized` without a device). The owner's routes answer 403 `forbidden`
  * to anyone else: `GET` and `PUT languages {languages}` (400 `bad-request`), `GET titles/<id>` (the title's state),
+ * `POST titles/<id>/chosen {releaseId, timing, items}` (a release the owner chose, each file to the episode given: 202 the run; 409
+ * `chosen-refused` with the `reason`) and `GET` of the same (the latest run, 404 when none),
  * `POST titles/<id>/run` (202, the title runs next) and `POST titles/<id>/undelete` (204), `POST subtitles/<id>/realign`
  * (200 the subtitle, or 503 `busy` with `Retry-After: 60` when the line-up outlasts the wait and carries on) and
  * `POST subtitles/<id>/original`. The viewer routes are open to every paired person whatever `TITLE_LIBRARY` says, since a
  * pick is their own viewing (spec 2026-10-23-fansubs-design): `GET search?q&titleId`, `GET releases/<id>?discKey&playlistId`,
- * `POST picks {fileId, track, discKey, playlistId, part?}`, `GET picks/status?fileId&track&discKey&playlistId[&fromMs&toMs]` (`{stage}`, how far
+ * `POST picks {fileId, track, discKey, playlistId, part?, timing?}`, `GET picks/status?fileId&track&discKey&playlistId[&fromMs&toMs]` (`{stage}`, how far
  * the pick has got), `GET picks/<id>/file` and `picks/<id>/fonts/<name>`, and the season batches (spec
  * 2026-12-09-subtitle-downloads-design): `GET batches/preview?releaseId&trackName&discKey&playlistId` (`{count}`),
- * `POST batches {releaseId, trackName, discKey, playlistId}` (201 the batch; 409 `nothing-to-get`, or `batch-running` with
+ * `POST batches {releaseId, trackName, discKey, playlistId, timing?}` (201 the batch; 409 `nothing-to-get`, or `batch-running` with
  * the running batch's `id`), and `GET` or `DELETE` (stop) `batches/<id>`, 404 to anyone but the person who made it. Behind a
  * closed gate a guest's search just gets no SeaDex ranks and no file matched to the playing episode, and a guest gets no
  * batches (a preview counts 0, a start is 409 `nothing-to-get`). Another method on a known route is 405, a malformed ask
@@ -204,16 +208,20 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
       release: result(release, new Map()),
       files: files.map(({ file, tracks }) => ({ id: file.id, name: file.name, episode: episodeOfFile(file.name), tracks })),
       matchedFileId: matched?.id ?? null,
+      timings: true,
     };
     return json(200, body, { 'Cache-Control': 'no-store' });
   };
 
   const parsePick = (v: unknown): FansubPickRequest | null => {
-    if (!isObject(v) || !['discKey,fileId,playlistId,track', 'discKey,fileId,part,playlistId,track'].includes(Object.keys(v).sort().join())) return null;
+    const keys = isObject(v) ? Object.keys(v).filter((k) => k !== 'timing').sort().join() : '';
+    if (!isObject(v) || !['discKey,fileId,playlistId,track', 'discKey,fileId,part,playlistId,track'].includes(keys)) return null;
     const { fileId, track, discKey, playlistId } = v;
+    const timing = 'timing' in v ? parsePickTiming(v.timing) : undefined;
+    if (timing === null) return null;
     const part = 'part' in v ? parsePart(isObject(v.part) ? v.part.fromMs : null, isObject(v.part) ? v.part.toMs : null) : undefined;
     return part !== null && isIndex(fileId) && isIndex(track) && typeof discKey === 'string' && parseDiscKey(discKey) !== null && typeof playlistId === 'string' && PLAYLIST.test(playlistId)
-      ? { fileId, track, discKey, playlistId, ...(part ? { part } : {}) }
+      ? { fileId, track, discKey, playlistId, ...(part ? { part } : {}), ...(timing ? { timing } : {}) }
       : null;
   };
   /** One episode's stretch of a playlist: whole milliseconds, at least a minute long and inside a day. */
@@ -227,10 +235,12 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
   const queryIndex = (v: string | null): number | null => (v !== null && /^\d{1,10}$/.test(v) && isIndex(Number(v)) ? Number(v) : null);
 
   const parseBatch = (v: unknown): FansubBatchRequest | null => {
-    if (!isObject(v) || Object.keys(v).sort().join() !== 'discKey,playlistId,releaseId,trackName') return null;
+    if (!isObject(v) || Object.keys(v).filter((k) => k !== 'timing').sort().join() !== 'discKey,playlistId,releaseId,trackName') return null;
     const { releaseId, trackName, discKey, playlistId } = v;
+    const timing = 'timing' in v ? parsePickTiming(v.timing) : undefined;
+    if (timing === null) return null;
     return isIndex(releaseId) && isTrackName(trackName) && isPlaying(discKey, playlistId)
-      ? { releaseId, trackName, discKey: discKey as string, playlistId: playlistId as string }
+      ? { releaseId, trackName, discKey: discKey as string, playlistId: playlistId as string, ...(timing ? { timing } : {}) }
       : null;
   };
   const batchQuery = (q: URLSearchParams): FansubBatchRequest | null => {
@@ -329,7 +339,20 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
       if (!cat || !detail) return notFound();
       // a joined-in title's id answers the joined title: its runs, its state and its deleted tracks are the joined title's
       const titleId = detail.title.id;
-      if (action === undefined) return allow('GET') ?? json(200, joinedState(titleId, cat), { 'Cache-Control': 'no-store' });
+      if (action === undefined) return allow('GET') ?? json(200, { ...joinedState(titleId, cat), ...(service.takesChosen(titleId) ? { takesChosen: true as const } : {}) }, { 'Cache-Control': 'no-store' });
+      if (action === 'chosen') {
+        if (method === 'GET') {
+          const run = service.chosenRun(titleId);
+          return run ? json(200, run, { 'Cache-Control': 'no-store' }) : notFound();
+        }
+        if (method !== 'POST') return json(405, { error: 'method not allowed' }, { Allow: 'GET, POST' });
+        const ask = parseChosenRequest(await readJson(req));
+        if (!ask) return bad();
+        const { run, done } = await service.chooseRelease(titleId, ask);
+        // the work goes on after the answer; what each file came to is in the run
+        done.catch((e: unknown) => console.warn(`fansubs: chosen release for ${titleId}: ${e instanceof Error ? e.message : String(e)}`));
+        return json(202, run, { 'Cache-Control': 'no-store' });
+      }
       if (action === 'run') {
         const refused = allow('POST');
         if (refused) return refused;
@@ -381,6 +404,7 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
       if (e instanceof TooManyPicks) return json(429, { error: 'too-many' }, { 'Retry-After': '600' });
       if (e instanceof PickNotFound) return notFound(e.reason);
       if (e instanceof NothingToGet) return json(409, { error: 'nothing-to-get' });
+      if (e instanceof ChosenRefused) return json(409, { error: 'chosen-refused', reason: e.reason });
       if (e instanceof BatchRunning) return json(409, { error: 'batch-running', id: e.id });
       if (e instanceof NotFoundOnTosho) return notFound('gone');
       if (e instanceof TooLargeArchive || e instanceof PickTooLarge) return json(413, { error: 'too-large' });

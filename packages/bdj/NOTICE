@@ -49,6 +49,7 @@ libbluray (https://www.videolan.org/developers/libbluray.html), LGPL-2.1-or-late
     native/draw.c         from src/libbluray/bdj/java/java/awt/BDGraphicsBase.java (alphaBlend, applyComposite, drawSpanN,
                           drawImageN), Area.java (add) and BDRootWindow.java (isBackBufferClear), through
                           jvm/natives/intrinsics/graphics.ts
+    native/consumer.c     from src/libbluray/bdj/java/java/awt/BDImageConsumer.java (setPixels)
     native/plane.c        from src/libbluray/bdj/native/org_videolan_Libbluray.c (_updateGraphic), through graphics-plane.ts
     jvm/natives/intrinsics/image.ts from src/libbluray/bdj/java/java/awt/BDImageConsumer.java (setPixels)
     jvm/natives/havi.ts   from src/libbluray/bdj/java/org/havi/ui/HStillImageBackgroundConfiguration.java
