@@ -1033,7 +1033,7 @@ export interface FansubTitleState {
   readonly nothingFound: boolean;
   readonly seasons: Readonly<Record<string, FansubSeasonLine>>;
   readonly episodes: Readonly<Record<string, FansubEpisodeMark>>;
-  /** True from a NAS that takes a release the owner chose for the title (`FansubChosenRequest`). */
+  /** True from a NAS that takes a release the owner chose (`FansubChosenRequest`), for a title it can take one for. */
   readonly takesChosen?: true;
 }
 

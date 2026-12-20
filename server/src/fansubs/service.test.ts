@@ -925,6 +925,31 @@ describe('FansubService: a release the owner chose', () => {
     expect(fansubsOf(store, 1).map((s) => [(s.source as { toshoFileId: number }).toshoFileId, s.source!.track, (s.source as { chosen?: true }).chosen])).toEqual([[101, 0, undefined], [101, 1, undefined]]);
   });
 
+  it('sent again lined up, the tracks carry no move left from the own-timing run before', async () => {
+    const aligner = fakeAligner({ kind: 'offset', offsetMs: -800, confidence: 0.9 });
+    const { svc, store } = setup({ aligner: aligner.align });
+    await (await svc.chooseRelease(TITLE, { releaseId: 2, timing: { kind: 'own', offsetMs: 2000 }, items: [item(201, 1)] })).done;
+    await (await svc.chooseRelease(TITLE, { releaseId: 2, timing: { kind: 'line-up' }, items: [item(201, 1)] })).done;
+    expect(fansubsOf(store, 1).map((s) => s.offsetMs)).toEqual([0, 0]);
+  });
+
+  it('starts though the nightly pass waits for a disc being read', async () => {
+    // a wait that ends only when it is hurried, as the nightly pass's does while a disc is read
+    const sleep = (_ms: number, signal: AbortSignal): Promise<void> => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    const { svc, store, activity } = setup({ sleep });
+    activity.note();
+    svc.runTitle(TITLE).catch(() => {});
+    await new Promise((r) => setTimeout(r, 20));
+    const ended = await (await svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(201, 1)] })).done;
+    expect(ended.items).toMatchObject([{ state: 'attached' }]);
+    expect(fansubsOf(store, 1)[0]!.source!.group).toBe('GroupB');
+  }, 5000);
+
+  it('says which titles it can take a chosen release for', () => {
+    const { svc } = setup();
+    expect([svc.takesChosen(TITLE), svc.takesChosen('tmdb:1')]).toEqual([true, false]);
+  });
+
   it('never replaces a release upload: that file is refused and the others go on', async () => {
     const { svc, store } = setup();
     const upload = await releaseUpload(store, 1, 3, FULL);

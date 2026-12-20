@@ -827,7 +827,7 @@ describe('admin series joins', () => {
     fansubState = new FansubState(data);
     const enc = (n: number) => ({ id: `${n}-1`, path: '/x', title: { source: 'anilist' as const, anilistId: n }, titleName: null, anilistId: n, episode: 1, episodeTitle: null, durationMs: 1000 });
     const encodes = { ready: async () => true, list: () => [enc(820), enc(822)], unfiled: () => [] } as unknown as EncodeIndex;
-    const fansubs = { service: {}, state: fansubState, seadex: {}, tosho: {}, picks: {}, lookup: {} } as unknown as FansubRouteOptions;
+    const fansubs = { service: { takesChosen: () => false }, state: fansubState, seadex: {}, tosho: {}, picks: {}, lookup: {} } as unknown as FansubRouteOptions;
     const server = createServer(appHandlers({
       auth, library, bdjStore: store, relay, now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner },
       playbackStore: new PlaybackStore(data), encodes, fansubs,

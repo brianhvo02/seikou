@@ -241,6 +241,11 @@ export class FansubService {
     const seadex: SeaDexRelease = { tracker: '', infoHash: null, isBest: false, dualAudio: false, group: groupOf(release.title), tags: [], files: [] };
     const candidate: Candidate = { release, seadex, rank: 'other' };
     const started = snapshot();
+    // the owner is waiting: a run in the nightly pass's wait for an idle NAS is hurried through, as the owner's button hurries it
+    if (this.active && !this.active.urgent) {
+      this.active.urgent = true;
+      this.active.wake?.abort();
+    }
     const done = this.enqueue(`chosen:${titleId}:${run.id}`, true, null, async (job) => {
       const set = (i: number, state: ChosenItem['state'], reason?: FansubChosenReason): void => {
         run.items[i] = { ...run.items[i]!, state, ...(reason ? { reason } : {}) };
@@ -280,6 +285,11 @@ export class FansubService {
       return snapshot();
     }, undefined, false);
     return { run: started, done };
+  }
+
+  /** Whether a chosen release can be sent to the title: it has a season or a film the fansub runs know (an AniList one). */
+  takesChosen(titleId: string): boolean {
+    return titleUnits(this.opts.titles.catalogue(), titleId).length > 0;
   }
 
   /** How far the title's latest chosen release has got, or null when none ran since the NAS started. */
@@ -904,7 +914,8 @@ export class FansubService {
         made.push(store.createFansub(
           {
             name: was?.name ?? `${choice.candidate.seadex.group} · ${trackName}`, language: was?.language ?? languageTag(track.language),
-            offsetMs: chosen?.kind === 'own' ? chosen.offsetMs : was?.offsetMs ?? 0, attachment, source, ...(fonts === null ? { fontsMissing: true } : {}),
+            // a chosen release states its timing whole: no move is carried over from the tracks it replaces
+            offsetMs: chosen ? (chosen.kind === 'own' ? chosen.offsetMs : 0) : was?.offsetMs ?? 0, attachment, source, ...(fonts === null ? { fontsMissing: true } : {}),
           },
           { name: `${choice.file.id}-${track.track}.ass`, data, original },
           fonts ?? [],

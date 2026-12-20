@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { FansubChosenRun, ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
+import { NasHttpError } from './nas-client';
 import { ToshoChoose, type ToshoChooseNas } from './ToshoChoose';
 
 const SEASON = 'anilist:900001#season';
@@ -99,12 +100,25 @@ describe('ToshoChoose', () => {
   });
 
   it("says why the NAS wouldn't start, and keeps the rows", async () => {
-    view({ chooseRelease: vi.fn(async () => { throw new Error('409'); }) });
+    view({ chooseRelease: vi.fn(async () => { throw new NasHttpError(409, 'chosen-refused'); }) });
     await toRelease();
     fireEvent.click(screen.getByTestId('tosho-choose-get'));
     await tick();
-    expect(screen.getByTestId('tosho-choose-problem').textContent).toBe("Couldn't start. Another release may still be on its way for this title; try again when it is done.");
+    expect(screen.getByTestId('tosho-choose-problem').textContent).toBe('Another release is still on its way for this title; try again when it is done.');
     expect(episodeOf(7101).value).toBe('1');
+  });
+
+  it('stops following a run the NAS no longer has, and says what was not added', async () => {
+    const chosenRun = vi.fn<ToshoChooseNas['chosenRun']>().mockResolvedValue(null);
+    view({ chosenRun });
+    await toRelease();
+    fireEvent.click(screen.getByTestId('tosho-choose-get'));
+    await tick();
+    await tick(1500);
+    expect(screen.getByTestId('tosho-choose-status').textContent).toBe('0 of 2 files added.');
+    expect(screen.getByTestId('tosho-choose-state-7101').textContent).toBe("Couldn't get this file's subtitles.");
+    await tick(5000);
+    expect(chosenRun).toHaveBeenCalledTimes(1);
   });
 
   it("offers a film's files the film or nothing", async () => {

@@ -67,7 +67,7 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
   /** How the pick going now, or the last one placed, was timed: its bar's steps, and the other episodes' timing. */
   const [timing, setTiming] = useState<FansubPickTiming | undefined>(undefined);
   /** The track picked here and placed, for the other episodes' button. */
-  const [placed, setPlaced] = useState<{ readonly fileId: number; readonly track: number } | null>(null);
+  const [placed, setPlaced] = useState<{ readonly fileId: number; readonly track: number; readonly timing?: FansubPickTiming } | null>(null);
   /** The other episodes the NAS counts for a track (keyed `release:file:track`), and what came of starting their batch. */
   const [others, setOthers] = useState<{ readonly key: string; readonly count: number } | null>(null);
   const [batch, setBatch] = useState<{ readonly key: string; readonly state: 'starting' | 'started' | 'failed' } | null>(null);
@@ -157,7 +157,7 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
       : search.pick(listed.release.id, file.id, t, listed.files, listed.matchedFileId, how)
     ).then(
       (ok) => {
-        if (live.current && ok) setPlaced({ fileId: file.id, track: t.track });
+        if (live.current && ok) setPlaced({ fileId: file.id, track: t.track, ...(how ? { timing: how } : {}) });
       },
       () => undefined, // the player shows its own notice
     ).finally(() => {
@@ -210,7 +210,9 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
   const getOthers = (releaseId: number, name: string, key: string): void => {
     if (batch?.key === key || !search.startBatch) return;
     setBatch({ key, state: 'starting' });
-    (timing === undefined ? search.startBatch(releaseId, name) : search.startBatch(releaseId, name, timing)).then(
+    // the other episodes are timed as the pick that was placed, not as a later one that failed
+    const how = placed?.timing;
+    (how === undefined ? search.startBatch(releaseId, name) : search.startBatch(releaseId, name, how)).then(
       () => live.current && setBatch({ key, state: 'started' }),
       (err: unknown) => {
         console.warn('starting the other episodes failed', err);

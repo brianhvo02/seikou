@@ -187,7 +187,9 @@ export class FansubPicks {
     }
     if (running) {
       this.join(id, running, opts);
-      return running.work;
+      const made = await running.work;
+      // the build under way was asked for with another timing: this request's is made once that one is kept
+      return req.timing === undefined || timedAs(made, req.timing) ? made : this.pick(personId, req, opts);
     }
     const abort = new AbortController();
     const paced = { urgent: false, signal: abort.signal };

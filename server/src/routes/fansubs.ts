@@ -339,7 +339,7 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
       if (!cat || !detail) return notFound();
       // a joined-in title's id answers the joined title: its runs, its state and its deleted tracks are the joined title's
       const titleId = detail.title.id;
-      if (action === undefined) return allow('GET') ?? json(200, { ...joinedState(titleId, cat), takesChosen: true }, { 'Cache-Control': 'no-store' });
+      if (action === undefined) return allow('GET') ?? json(200, { ...joinedState(titleId, cat), ...(service.takesChosen(titleId) ? { takesChosen: true as const } : {}) }, { 'Cache-Control': 'no-store' });
       if (action === 'chosen') {
         if (method === 'GET') {
           const run = service.chosenRun(titleId);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import type { FansubChosenRun, FansubPickTiming, ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
-import type { NasClient } from './nas-client';
+import { NasHttpError, type NasClient } from './nas-client';
 import { chooseItems, chooseProblem, chooseRows, chosenLine, moveMs, sentRows, type ChooseRow } from './tosho-choose-model';
 import { releaseDate, releaseLabel, sortTracks, trackLabel } from './tosho-search-model';
 
@@ -24,7 +24,8 @@ interface ToshoChooseProps {
 
 /** How often a run is asked how far it has got. */
 const RUN_POLL_MS = 1500;
-const START_FAILED = "Couldn't start. Another release may still be on its way for this title; try again when it is done.";
+const START_RUNNING = 'Another release is still on its way for this title; try again when it is done.';
+const START_FAILED = "Couldn't start. Check the NAS can be reached and try again.";
 
 /**
  * The owner's Anime Tosho form: search, open a release, say which episode each of its files goes to and which tracks
@@ -65,27 +66,34 @@ export function ToshoChoose({ nas, titleId, query, season, movieSeasonId, onChan
   }, []);
 
   const open = (r: ToshoSearchResult): void => {
+    const mine = ++asked.current;
     setListed('loading');
     setRun(null);
     setStartError(null);
     Promise.all([nas.toshoFiles(r.id), nas.fansubLanguages().catch(() => [] as string[])]).then(
       ([files, languages]) => {
-        if (!live.current) return;
+        if (!live.current || mine !== asked.current) return;
         setListed(files);
         setRows(chooseRows(files.files, season === null ? null : { count, before: season.before }, languages));
       },
-      () => live.current && setListed('failed'),
+      () => live.current && mine === asked.current && setListed('failed'),
     );
   };
 
   // a run is followed until it is done; each time more files have landed the screen is told
   const running = run?.state === 'running';
+  const runId = run?.id;
   useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => {
       nas.chosenRun(titleId).then(
         (now) => {
-          if (!live.current || now === null) return;
+          if (!live.current) return;
+          // the NAS no longer has this run (it restarted, or another was started elsewhere): what isn't added won't be
+          if (now === null || now.id !== runId) {
+            setRun((r) => (r === null ? r : { ...r, state: 'done', items: r.items.map((i) => (i.state === 'attached' ? i : { ...i, state: 'failed' as const })) }));
+            return;
+          }
           setRun(now);
           const added = now.items.filter((i) => i.state === 'attached').length;
           if (added > landed.current) {
@@ -97,7 +105,7 @@ export function ToshoChoose({ nas, titleId, query, season, movieSeasonId, onChan
       );
     }, RUN_POLL_MS);
     return () => clearInterval(timer);
-  }, [running, titleId]);
+  }, [running, runId, titleId]);
 
   const patch = (fileId: number, change: (r: ChooseRow) => ChooseRow): void => setRows((all) => all.map((r) => (r.file.id === fileId ? change(r) : r)));
   const toggle = (fileId: number, track: number): void =>
@@ -118,9 +126,10 @@ export function ToshoChoose({ nas, titleId, query, season, movieSeasonId, onChan
         setRun(started);
         setStarting(false);
       },
-      () => {
+      (err: unknown) => {
         if (!live.current) return;
-        setStartError(START_FAILED);
+        // 409 is the NAS refusing the list: a run still going, or a file, track or episode that is no longer there
+        setStartError(err instanceof NasHttpError && err.status === 409 ? START_RUNNING : START_FAILED);
         setStarting(false);
       },
     );
@@ -165,7 +174,16 @@ export function ToshoChoose({ nas, titleId, query, season, movieSeasonId, onChan
   }
 
   const back = (
-    <button type="button" data-testid="tosho-choose-back" disabled={starting} onClick={() => setListed(null)}>
+    <button
+      type="button"
+      data-testid="tosho-choose-back"
+      disabled={starting}
+      onClick={() => {
+        // a release still being read is let go of
+        asked.current++;
+        setListed(null);
+      }}
+    >
       ‹ Other releases
     </button>
   );

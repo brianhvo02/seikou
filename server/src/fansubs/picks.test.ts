@@ -152,6 +152,16 @@ describe('FansubPicks', () => {
     expect(pick.id).toBe((await makeLinedUp()).id);
   });
 
+  it('a pick asked for with one timing while it is being made with another gets its own timing', async () => {
+    const picks = makePicks();
+    const [lined, own] = await Promise.all([
+      picks.pick('p1', { ...req(), timing: { kind: 'line-up' } }),
+      picks.pick('p2', { ...req(), timing: { kind: 'own', offsetMs: 250 } }),
+    ]);
+    expect(lined.source.alignment.kind).not.toBe('original');
+    expect([own.source.alignment.kind, own.offsetMs]).toEqual(['original', 250]);
+  });
+
   it('a kept pick is made again only when the viewer asks for another timing', async () => {
     const picks = makePicks();
     const own = await picks.pick('p1', { ...req(), timing: { kind: 'own', offsetMs: 0 } });
