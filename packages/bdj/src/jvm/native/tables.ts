@@ -195,6 +195,14 @@ import {
   C_PARAMS_DIRECT_GET_RGB_PREMULTIPLIED,
   C_PARAMS_DIRECT_GET_RGB_SRGB,
   C_PARAMS_DIRECT_GET_RGB_WORDS,
+  C_CALL_SET_PIXELS_BYTES,
+  C_CALL_SET_PIXELS_INTS,
+  C_PARAMS_SET_PIXELS_BACK_BUFFER,
+  C_PARAMS_SET_PIXELS_CLASS,
+  C_PARAMS_SET_PIXELS_DIRECT,
+  C_PARAMS_SET_PIXELS_EXIT_PC,
+  C_PARAMS_SET_PIXELS_WIDTH,
+  C_PARAMS_SET_PIXELS_WORDS,
   C_CALL_DIS_READ_INT,
   C_CALL_DIS_READ_UNSIGNED_SHORT,
   C_PARAMS_DIS_READ_CLASS,
@@ -808,6 +816,12 @@ export interface ParamFinder {
 interface CCall {
   readonly n: number;
   readonly native: boolean;
+  /**
+   * For the twin of a loop hook, not of a call: the pc of the hooked goto. The method is then neither native nor has an
+   * intrinsic, and gets the number only while that hook is its one loop hook (the class library's bytecode is the one
+   * the hook was written for); the C loop asks the twin at the goto.
+   */
+  readonly hook?: number;
   /** The class loader's own classes that must be initialised first (the intrinsic declines until they are). */
   readonly needs?: readonly string[];
   /**
@@ -976,6 +990,23 @@ const directRgbParams = (f: ParamFinder): readonly number[] | undefined =>
     [C_PARAMS_DIRECT_GET_RGB_SRGB, f.field(DIRECT_COLOR_MODEL, 'is_sRGB', 'Z')],
   ]));
 
+/**
+ * The parameters of C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES, for the overload whose copy loops end at
+ * `exitPc`: that pc, BDImageConsumer's class id (the receiver's class exactly) and the width and backBuffer it
+ * inherits, then C_CALL_DIRECT_GET_RGB's own parameters, moved up by C_PARAMS_SET_PIXELS_DIRECT.
+ */
+const setPixelsParams = (exitPc: number) => (f: ParamFinder): readonly number[] | undefined => {
+  const direct = directRgbParams(f);
+  if (direct === undefined) return undefined;
+  return paramWords(C_PARAMS_SET_PIXELS_WORDS, new Map<number, number | undefined>([
+    [C_PARAMS_SET_PIXELS_EXIT_PC, exitPc],
+    [C_PARAMS_SET_PIXELS_CLASS, f.classId(IMAGE_CONSUMER)],
+    [C_PARAMS_SET_PIXELS_WIDTH, f.field(IMAGE_CONSUMER, 'width', 'I')],
+    [C_PARAMS_SET_PIXELS_BACK_BUFFER, f.field(IMAGE_CONSUMER, 'backBuffer', '[I')],
+    ...direct.map((v, k): [number, number] => [C_PARAMS_SET_PIXELS_DIRECT + 1 + k, v]),
+  ]));
+};
+
 const DATA_INPUT = 'java/io/DataInputStream';
 const BYTE_STREAM = 'java/io/ByteArrayInputStream';
 
@@ -1080,6 +1111,9 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['sun/security/provider/SHA.implCompress0([BI)V', { n: C_CALL_SHA_COMPRESS, native: false, params: shaParams }],
   ['java/util/ArrayList.get(I)Ljava/lang/Object;', { n: C_CALL_ARRAY_LIST_GET, native: false, params: arrayListParams }],
   ['java/awt/image/DirectColorModel.getRGB(I)I', { n: C_CALL_DIRECT_GET_RGB, native: false, params: directRgbParams }],
+  // the loop hooks of natives/intrinsics/image.ts (imageLoopHooks), by their gotos and the pcs after their loops
+  ['java/awt/BDImageConsumer.setPixels(IIIILjava/awt/image/ColorModel;[III)V', { n: C_CALL_SET_PIXELS_INTS, native: false, hook: 64, params: setPixelsParams(73) }],
+  ['java/awt/BDImageConsumer.setPixels(IIIILjava/awt/image/ColorModel;[BII)V', { n: C_CALL_SET_PIXELS_BYTES, native: false, hook: 68, params: setPixelsParams(77) }],
   ['java/io/DataInputStream.readInt()I', { n: C_CALL_DIS_READ_INT, native: false, params: dataInputParams }],
   ['java/io/DataInputStream.readUnsignedShort()I', { n: C_CALL_DIS_READ_UNSIGNED_SHORT, native: false, params: dataInputParams }],
   ['java/util/jar/Manifest$FastInputStream.readLine([BII)I', { n: C_CALL_MANIFEST_READ_LINE, native: false, params: readLineParams }],
@@ -1127,7 +1161,9 @@ export function cCallOf(m: JMethod, t?: JvmTables): number {
   const c = C_CALLS.get(m.nativeKey);
   if (c === undefined || m.nativeKey !== `${m.cls.name}.${m.name}${m.desc}`) return 0;
   if (STRESS && (c.n === C_CALL_UNSAFE_PUT_OBJECT || c.n === C_CALL_UNSAFE_CAS_OBJECT)) return 0;
-  if (c.native ? !m.isNative || m.intrinsic !== undefined : m.intrinsic === undefined) return 0;
+  if (c.hook !== undefined) {
+    if (m.isNative || m.intrinsic !== undefined || m.loopHooks?.size !== 1 || !m.loopHooks.has(c.hook)) return 0;
+  } else if (c.native ? !m.isNative || m.intrinsic !== undefined : m.intrinsic === undefined) return 0;
   const waits = (c.needs !== undefined && (t === undefined || !c.needs.every((name) => t.initialisedBoot.has(name)))) ||
     (c.params !== undefined && (t === undefined || !t.cParams.has(c.n)));
   if (waits) {

@@ -23,6 +23,7 @@ import type { JArray, JValue } from '@seikou/bdj/jvm/values';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
+import { cCallCounts } from '@seikou/bdj/jvm/native/kernels';
 import { assembleClass, keepAlive } from '../helpers/jvm-asm';
 import { jvmInMode, type KernelMode } from '../helpers/bdj-modes';
 
@@ -285,11 +286,35 @@ describe('BDImageConsumer.setPixels on the C loop and on the TypeScript interpre
   const cases = setPixelsCases();
   let typescript: Result[];
   let loop: Result[];
+  /** How many times the twins answered done during each case on the loop. */
+  const done: number[] = [];
+  const twinDone = (): number => cCallCounts().get('set_pixels_ints')!.done + cCallCounts().get('set_pixels_bytes')!.done;
 
   beforeAll(async () => {
     typescript = await runAll('typescript', cases);
-    loop = await runAll('loop', cases);
+    let before = twinDone();
+    loop = await runAll('loop', cases, () => {
+      const now = twinDone();
+      done.push(now - before);
+      before = now;
+    });
   }, 600_000);
+
+  it('finishes a DirectColorModel\'s rows in C, both overloads, and nothing else', () => {
+    const took = (bytes: boolean): number => cases.filter((c, i) => c.bytes === bytes && done[i]! > 0).length;
+    expect(took(false)).toBeGreaterThan(10);
+    expect(took(true)).toBeGreaterThan(10);
+    for (const [i, c] of cases.entries()) {
+      // the twin takes only the exact class, sRGB and not premultiplied, over a real int[] or byte[]
+      if (c.model.kind !== 'direct' || c.booleans === true) expect(done[i], c.label).toBe(0);
+      // and never a call that throws: the bytecode runs to the instruction that does
+      if (loop[i]!.outcome !== 'returned') expect(done[i], c.label).toBe(0);
+    }
+    // every plain case of rows through a direct model is the twin's
+    for (const [i, c] of cases.entries()) {
+      if (c.model.kind === 'direct' && c.model.bits !== 16 && /: (rows|a full row)$/.test(c.label) && loop[i]!.outcome === 'returned' && c.w * c.h > 1) expect(done[i], c.label).toBe(1);
+    }
+  });
 
   it('has cases that reach the hook and cases that throw', () => {
     expect(cases.length).toBeGreaterThan(300);
