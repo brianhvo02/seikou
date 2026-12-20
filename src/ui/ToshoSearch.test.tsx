@@ -161,3 +161,70 @@ describe('ToshoSearchView on a title of several episodes', () => {
     expect(screen.getByText('Lined up on this disc as it loads')).toBeTruthy();
   });
 });
+
+describe("ToshoSearchView: how a pick is timed", () => {
+  const timed = { release: vi.fn(async () => ({ release: results[0]!, files, matchedFileId: 7101, timings: true as const })) };
+
+  it('asks before anything is lined up, and lines up when told to', async () => {
+    const search = view(timed);
+    await toTracks();
+    fireEvent.click(screen.getByTestId('tosho-track-7101-0'));
+    await tick();
+    expect(search.pick).not.toHaveBeenCalled();
+    expect(screen.getByTestId('tosho-timing').textContent).toContain('How should it be timed?');
+    fireEvent.click(screen.getByTestId('tosho-timing-line-up'));
+    await tick();
+    expect(search.pick).toHaveBeenCalledWith(7001, 7101, files[0]!.tracks[0], files, 7101, { kind: 'line-up' });
+    expect(screen.queryByTestId('tosho-timing')).toBeNull();
+  });
+
+  it("places it on the release's own timing, moved by what was typed, with a one-step bar", async () => {
+    let finish!: (placed: boolean) => void;
+    const search = view({ ...timed, pick: vi.fn(() => new Promise<boolean>((r) => (finish = r))) });
+    await toTracks();
+    fireEvent.click(screen.getByTestId('tosho-track-7101-1'));
+    fireEvent.change(screen.getByTestId('tosho-timing-offset'), { target: { value: '-1.5' } });
+    fireEvent.click(screen.getByTestId('tosho-timing-own'));
+    await tick();
+    expect(search.pick).toHaveBeenCalledWith(7001, 7101, files[0]!.tracks[1], files, 7101, { kind: 'own', offsetMs: -1500 });
+    expect(screen.getByTestId('tosho-status').textContent).toBe('Downloading');
+    finish(true);
+    await tick();
+  });
+
+  it('takes an empty or unreadable move as none, and holds it to ten minutes', async () => {
+    const search = view(timed);
+    await toTracks();
+    fireEvent.click(screen.getByTestId('tosho-track-7101-0'));
+    fireEvent.change(screen.getByTestId('tosho-timing-offset'), { target: { value: '' } });
+    fireEvent.click(screen.getByTestId('tosho-timing-own'));
+    await tick();
+    expect(search.pick).toHaveBeenLastCalledWith(7001, 7101, files[0]!.tracks[0], files, 7101, { kind: 'own', offsetMs: 0 });
+    fireEvent.click(screen.getByTestId('tosho-track-7101-0'));
+    fireEvent.change(screen.getByTestId('tosho-timing-offset'), { target: { value: '9999' } });
+    fireEvent.click(screen.getByTestId('tosho-timing-own'));
+    await tick();
+    expect(search.pick).toHaveBeenLastCalledWith(7001, 7101, files[0]!.tracks[0], files, 7101, { kind: 'own', offsetMs: 600_000 });
+  });
+
+  it("gets the season's other episodes timed as the pick was", async () => {
+    const search = view({ ...timed, otherEpisodes: vi.fn(async () => 3) });
+    await toTracks();
+    fireEvent.click(screen.getByTestId('tosho-track-7101-0'));
+    fireEvent.change(screen.getByTestId('tosho-timing-offset'), { target: { value: '0.25' } });
+    fireEvent.click(screen.getByTestId('tosho-timing-own'));
+    await tick();
+    fireEvent.click(screen.getByTestId('tosho-batch'));
+    await tick();
+    expect(search.startBatch).toHaveBeenCalledWith(7001, 'Full', { kind: 'own', offsetMs: 250 });
+  });
+
+  it('asks nothing of a NAS that takes no timing: the pick is lined up as it always was', async () => {
+    const search = view({});
+    await toTracks();
+    fireEvent.click(screen.getByTestId('tosho-track-7101-0'));
+    await tick();
+    expect(screen.queryByTestId('tosho-timing')).toBeNull();
+    expect(search.pick).toHaveBeenCalledWith(7001, 7101, files[0]!.tracks[0], files, 7101);
+  });
+});

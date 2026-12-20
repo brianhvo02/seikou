@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { FansubAlignment, FansubPick, FansubPickRequest } from '@seikou/nas/nas-api';
+import type { FansubAlignment, FansubPick, FansubPickRequest, FansubPickTiming } from '@seikou/nas/nas-api';
 import { isCode, replaceAtomically } from '@seikou/titles/atomic-json';
 import type { AudioDecoder } from '@seikou/fansubs/audio-decoder';
 import type { LevelDiscSource } from '../levels/level-discs';
@@ -101,6 +101,12 @@ export function pickId(req: FansubPickRequest): string {
   return createHash('sha256').update(`p.${req.fileId}.${req.track}.${req.discKey}.${req.playlistId}${part}`).digest('hex').slice(0, 16);
 }
 
+/** Whether a kept pick is timed as `timing` asks: on its own timing with that offset, or lined up. */
+function timedAs(kept: FansubPick, timing: FansubPickTiming): boolean {
+  const own = kept.source.alignment.kind === 'original';
+  return timing.kind === 'own' ? own && kept.offsetMs === timing.offsetMs : !own;
+}
+
 const isAss = (t: ToshoTrack): boolean => /^(ASS|SSA)$/i.test(t.format);
 /** `GroupA` from `[GroupA] Starfall Wanderer …`. */
 const groupOf = (title: string): string | null => /^\s*\[([^\]]{1,100})\]/.exec(title)?.[1]?.trim() || null;
@@ -161,14 +167,15 @@ export class FansubPicks {
 
   /**
    * The pick, from what the NAS keeps or fetched and lined up now (a new one counted against `personId`'s hourly limit
-   * unless `opts.count` is false). A call for a pick already being made joins it.
+   * unless `opts.count` is false). A call for a pick already being made joins it. A request with a `timing` the kept
+   * pick doesn't have makes the pick again in its place: the picks are shared, so everyone's next use is timed so.
    */
   async pick(personId: string, req: FansubPickRequest, opts: PickOptions = {}): Promise<FansubPick> {
     this.sweep();
     opts.signal?.throwIfAborted();
     const id = pickId(req);
     const kept = this.store.get(id);
-    if (kept) {
+    if (kept && (req.timing === undefined || timedAs(kept.subtitle, req.timing))) {
       this.store.touch(id);
       return kept.subtitle;
     }
@@ -297,8 +304,9 @@ export class FansubPicks {
     const text = await fetchTrack(cache, tosho, track, paced);
     if (text === '') throw new PickNotFound('empty');
     // The file's tracks share the offset of the one with the most dialogue: a picked signs track lines up by its Full.
+    const own = req.timing?.kind === 'own' ? req.timing : null;
     const siblings: { text: string }[] = [{ text }];
-    for (const t of file.tracks) {
+    for (const t of own ? [] : file.tracks) {
       if (t === track || !isAss(t) || normalizeLanguage(t.language) !== normalizeLanguage(track.language)) continue;
       try {
         siblings.push({ text: await fetchTrack(cache, tosho, t, paced) });
@@ -314,15 +322,15 @@ export class FansubPicks {
       if (!(e instanceof NotFoundOnTosho)) this.log(`fansub pick: font pack of file ${file.id}: ${e instanceof Error ? e.message : String(e)}`);
     }
     paced.signal?.throwIfAborted();
-    this.stages.set(id, 'lining-up');
-    const alignment = await this.alignOn(req, mostDialogue(siblings).text);
+    if (!own) this.stages.set(id, 'lining-up');
+    const alignment: FansubAlignment = own ? { kind: 'original' } : await this.alignOn(req, mostDialogue(siblings).text);
 
     const trackName = track.name || languageName(track.language);
     const group = groupOf(release.title);
     const data = Buffer.from(retime(text, alignment));
     const byName = new Map((fonts ?? []).map((f) => [f.name, f.data]));
     const subtitle: FansubPick = {
-      id, pick: true, name: group ? `${group} · ${trackName}` : trackName, language: languageTag(track.language), offsetMs: 0,
+      id, pick: true, name: group ? `${group} · ${trackName}` : trackName, language: languageTag(track.language), offsetMs: own?.offsetMs ?? 0,
       fileName: `${file.id}-${track.track}.ass`, fileSize: data.length, fonts: [...byName].map(([name, d]) => ({ name, size: d.length })),
       attachment: { kind: 'chapter', discKey: req.discKey, playlistId: req.playlistId, chapter: 0 }, uploadedAt: this.now(),
       // what SeaDex makes of the release isn't asked here: a pick is the viewer's own

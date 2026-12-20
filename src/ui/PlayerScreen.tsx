@@ -31,7 +31,7 @@ import { classifyTap, controlsMayIdle, controlsShown, DOUBLE_TAP_MS, idleAfterTa
 import { PlaylistPicker } from './PlaylistPicker';
 import { RemotePad } from './RemotePad';
 import type { MenuKey } from '@seikou/engine/protocol';
-import type { FansubBatchRequest, FansubPick, FansubPickRequest, LevelId, StoredSubtitle } from '@seikou/nas/nas-api';
+import type { FansubBatchRequest, FansubPick, FansubPickRequest, FansubPickTiming, LevelId, StoredSubtitle } from '@seikou/nas/nas-api';
 import { replacesTextSet, StoredSubtitlePicker, type PickPlacement } from './nas/stored-subtitle-pick';
 import { encodePickStartUs, forPlaylist, STORED_LIST_TIMEOUT_MS, storedSet } from './nas/subtitle-model';
 import { hasSource, loadEncodeSubtitles, type EncodeSubtitleSources } from './nas/encode-subtitles';
@@ -585,10 +585,10 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
                 ...listed,
                 matchedFileId: listed.files.find((f) => f.episode === encodeSource.episode)?.id ?? null,
               })),
-            pick: (releaseId: number, fileId: number, t: ToshoTrack) => {
+            pick: (releaseId: number, fileId: number, t: ToshoTrack, _files: readonly ToshoFile[], _matched: number | null, timing?: FansubPickTiming) => {
               // the search's pick replaces any files still being re-added for a resume
               launchSettings.supersede();
-              const req = { fileId, track: t.track, discKey: encodeSource.discKey, playlistId: encodeSource.playlistId };
+              const req = { fileId, track: t.track, discKey: encodeSource.discKey, playlistId: encodeSource.playlistId, ...(timing ? { timing } : {}) };
               const at: PickPlacement = {
                 playlistId: ENCODE_PLAYLIST_ID,
                 startUs: (p) => encodePickStartUs(p, encodeSource.episodeStartMs),
@@ -607,10 +607,10 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
           query: defaultQuery(about?.title?.name ?? null, about?.discName ?? ''),
           search: (q) => nas.searchTosho(q, about?.title?.id),
           release: (id) => nas.toshoRelease(id, nasDiscKey, currentPlaylistId, episodes?.length),
-          pick: (releaseId: number, fileId: number, t: ToshoTrack, files: readonly ToshoFile[], matchedFileId: number | null) => {
+          pick: (releaseId: number, fileId: number, t: ToshoTrack, files: readonly ToshoFile[], matchedFileId: number | null, timing?: FansubPickTiming) => {
             // the search's pick replaces any files still being re-added for a resume
             launchSettings.supersede();
-            const req = { fileId, track: t.track, discKey: nasDiscKey, playlistId: currentPlaylistId };
+            const req = { fileId, track: t.track, discKey: nasDiscKey, playlistId: currentPlaylistId, ...(timing ? { timing } : {}) };
             // a playlist of several episodes: each episode gets its own file, counted from the file the NAS matched to the
             // first episode, or (where it matched none) from the picked file as the episode playing
             const file = files.find((f) => f.id === fileId);
@@ -633,7 +633,8 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
           // a set's bar follows the episode being fetched now
           pickStage: (fileId: number, track: number) => nas.pickStatus(setStep.current ?? { fileId, track, discKey: nasDiscKey, playlistId: currentPlaylistId }),
           otherEpisodes: (releaseId: number, trackName: string) => nas.batchPreview({ releaseId, trackName, discKey: nasDiscKey, playlistId: currentPlaylistId }),
-          startBatch: (releaseId: number, trackName: string) => startSeasonBatch(nas, { releaseId, trackName, discKey: nasDiscKey, playlistId: currentPlaylistId }),
+          startBatch: (releaseId: number, trackName: string, timing?: FansubPickTiming) =>
+            startSeasonBatch(nas, { releaseId, trackName, discKey: nasDiscKey, playlistId: currentPlaylistId, ...(timing ? { timing } : {}) }),
           active: fansubHere,
         }
       : null;

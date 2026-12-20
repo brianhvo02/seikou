@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import type { FansubPickStatus, ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
+import { MAX_PICK_OFFSET_MS } from '@seikou/nas/nas-api';
+import type { FansubPickStatus, FansubPickTiming, ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
 import { PICK_POLL_MS, PICK_STEPS, pickStep } from './nas/fansub-batch-model';
 import { fileLabel, releaseDate, releaseLabel, sortTracks, trackLabel, type ToshoFile, type ToshoTrack } from './nas/tosho-search-model';
+
+/** The seconds typed to move a track by as whole milliseconds, within the NAS's bound; 0 for nothing readable. */
+function moveMs(typed: string): number {
+  const s = Number(typed);
+  if (typed.trim() === '' || !Number.isFinite(s)) return 0;
+  return Math.max(-MAX_PICK_OFFSET_MS, Math.min(MAX_PICK_OFFSET_MS, Math.round(s * 1000)));
+}
 
 /** What the Subtitles menu's Anime Tosho search needs from the player (a NAS disc's). */
 export interface ToshoSearch {
@@ -14,8 +22,10 @@ export interface ToshoSearch {
    * Lines a track up on the NAS and loads it as the viewer's pick; true once placed (a failure shows its own notice).
    * `files` are the release's, from which a playlist of several episodes takes each other episode's track;
    * `matchedFileId` is the release's file for the playlist's (first) episode as the NAS matched it, else null.
+   * `timing` is the viewer's answer to how the track is timed, where the NAS takes one (`ToshoReleaseFiles.timings`):
+   * with none the NAS lines it up, as it always did.
    */
-  pick(releaseId: number, fileId: number, track: ToshoTrack, files: readonly ToshoFile[], matchedFileId: number | null): Promise<boolean>;
+  pick(releaseId: number, fileId: number, track: ToshoTrack, files: readonly ToshoFile[], matchedFileId: number | null, timing?: FansubPickTiming): Promise<boolean>;
   /** How many episodes the playing playlist holds, when a pick loads a file for each (more than one); absent otherwise. */
   readonly episodes?: number;
   /** How far the NAS has got with the pick of a file's track on the episode playing (`none` from an older NAS). */
@@ -23,7 +33,7 @@ export interface ToshoSearch {
   /** How many other episodes of the season a batch of the release's track (by its listed name) would get; 0 offers none. Absent where no season batch is offered (an encoded episode). */
   otherEpisodes?(releaseId: number, trackName: string): Promise<number>;
   /** Starts the batch of the release's track for the season's other episodes; its row then shows in the menu. Absent with `otherEpisodes`. */
-  startBatch?(releaseId: number, trackName: string): Promise<void>;
+  startBatch?(releaseId: number, trackName: string, timing?: FansubPickTiming): Promise<void>;
   /** The pick in the text set now, checked in its tracks. */
   readonly active: { readonly fileId: number; readonly track: number } | null;
 }
@@ -57,6 +67,12 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
   /** The pick going now (its row's key, file and track), and the step its bar is at (of PICK_STEPS). */
   const [liningUp, setLiningUp] = useState<{ readonly key: string; readonly fileId: number; readonly track: number } | null>(null);
   const [pickAt, setPickAt] = useState(1);
+  /** The track waiting on the viewer's answer to how it is timed (its row's key). */
+  const [asking, setAsking] = useState<{ readonly key: string; readonly track: ToshoTrack } | null>(null);
+  /** The seconds typed to move a track on its own timing by; kept from one question to the next. */
+  const [move, setMove] = useState('0');
+  /** How the pick going now, or the last one placed, was timed: its bar's steps, and the other episodes' timing. */
+  const [timing, setTiming] = useState<FansubPickTiming | undefined>(undefined);
   /** The track picked here and placed, for the other episodes' button. */
   const [placed, setPlaced] = useState<{ readonly fileId: number; readonly track: number } | null>(null);
   /** The other episodes the NAS counts for a track (keyed `release:file:track`), and what came of starting their batch. */
@@ -98,6 +114,8 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
   useEffect(() => run(search.query), []);
 
   useEffect(() => {
+    // a question left unanswered goes with its step
+    setAsking(null);
     if (step.kind !== 'query') {
       backRef.current?.focus();
       return;
@@ -128,13 +146,23 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
     );
   };
 
-  const pick = (listed: ToshoReleaseFiles, file: ToshoFile, t: ToshoTrack): void => {
+  const pick = (listed: ToshoReleaseFiles, file: ToshoFile, t: ToshoTrack, how?: FansubPickTiming): void => {
     // one pick at a time; the rows stay enabled so the focus stays on the one picked
     if (liningUp !== null) return;
     const key = `${file.id}-${t.track}`;
+    // a NAS that takes a timing is told one: the viewer is asked first, and nothing is fetched until they answer
+    if (how === undefined && listed.timings === true) {
+      setAsking({ key, track: t });
+      return;
+    }
+    setAsking(null);
+    setTiming(how);
     setLiningUp({ key, fileId: file.id, track: t.track });
     setPickAt(1);
-    void search.pick(listed.release.id, file.id, t, listed.files, listed.matchedFileId).then(
+    void (how === undefined
+      ? search.pick(listed.release.id, file.id, t, listed.files, listed.matchedFileId)
+      : search.pick(listed.release.id, file.id, t, listed.files, listed.matchedFileId, how)
+    ).then(
       (ok) => {
         if (live.current && ok) setPlaced({ fileId: file.id, track: t.track });
       },
@@ -189,7 +217,7 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
   const getOthers = (releaseId: number, name: string, key: string): void => {
     if (batch?.key === key || !search.startBatch) return;
     setBatch({ key, state: 'starting' });
-    search.startBatch(releaseId, name).then(
+    (timing === undefined ? search.startBatch(releaseId, name) : search.startBatch(releaseId, name, timing)).then(
       () => live.current && setBatch({ key, state: 'started' }),
       (err: unknown) => {
         console.warn('starting the other episodes failed', err);
@@ -230,6 +258,8 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
 
   if (step.kind === 'tracks') {
     const { listed, file } = step;
+    // a track on its own timing is only fetched
+    const steps: readonly string[] = timing?.kind === 'own' ? PICK_STEPS.slice(0, 1) : PICK_STEPS;
     const up = (): void => setStep(step.viaFiles ? { kind: 'files', listed } : { kind: 'query' });
     return (
       <>
@@ -253,15 +283,34 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
         })}
         {liningUp !== null ? (
           <li role="status" className="subtitle-group tosho-pick" data-testid="tosho-status">
-            <progress className="subtitle-progress" aria-label="Subtitle pick" max={PICK_STEPS.length} value={pickAt} aria-valuetext={PICK_STEPS[pickAt - 1]} />
+            <progress className="subtitle-progress" aria-label="Subtitle pick" max={steps.length} value={Math.min(pickAt, steps.length)} aria-valuetext={steps[Math.min(pickAt, steps.length) - 1]} />
             <span className="tosho-steps">
-              {PICK_STEPS.map((name, i) => (
-                <span key={name} aria-current={i + 1 === pickAt ? 'step' : undefined}>
+              {steps.map((name, i) => (
+                <span key={name} aria-current={i + 1 === Math.min(pickAt, steps.length) ? 'step' : undefined}>
                   {name}
                 </span>
               ))}
             </span>
           </li>
+        ) : asking !== null ? (
+          <li role="group" aria-label="How should it be timed?" className="subtitle-group tosho-timing" data-testid="tosho-timing">
+            <span>How should it be timed? {trackLabel(asking.track)}</span>
+            <button type="button" data-testid="tosho-timing-line-up" autoFocus onClick={() => pick(listed, file, asking.track, { kind: 'line-up' })}>
+              Line it up with the disc
+            </button>
+            <button type="button" data-testid="tosho-timing-own" onClick={() => pick(listed, file, asking.track, { kind: 'own', offsetMs: moveMs(move) })}>
+              Use its own timing
+            </button>
+            <label className="tosho-move">
+              moved by
+              <input type="number" inputMode="decimal" step="0.05" data-testid="tosho-timing-offset" value={move} onChange={(e) => setMove(e.target.value)} />
+              seconds
+            </label>
+          </li>
+        ) : listed.timings === true ? (
+          message(search.episodes === undefined || file.episode === null ? 'Pick a track: you choose how it is timed'
+            : listed.matchedFileId !== null ? `Pick a track: every one of the ${search.episodes} episodes on this title gets its own file`
+            : `Pick the track of the episode on screen: the other ${search.episodes - 1} on this title load with it`)
         ) : (
           message(search.episodes === undefined || file.episode === null ? 'Lined up on this disc as it loads'
             : listed.matchedFileId !== null ? `Pick a track: every one of the ${search.episodes} episodes on this title gets its own file`

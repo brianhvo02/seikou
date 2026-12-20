@@ -428,6 +428,22 @@ describe('fansub routes', () => {
     expect(await refused.json()).toEqual({ error: 'nothing-to-get' });
   });
 
+  it("takes a pick's timing, says it does, and refuses a timing that is none", async () => {
+    const guest = await tokenFor('Noor', false);
+    const listed = (await (await call('GET', '/api/fansubs/releases/1', guest)).json()) as ToshoReleaseFiles;
+    expect(listed.timings).toBe(true);
+    const elsewhere = `f.${'8'.repeat(32)}`;
+    const whole = { fileId: 101, track: 1, discKey: elsewhere, playlistId: '00007' };
+    const own = (await (await call('POST', '/api/fansubs/picks', guest, { ...whole, timing: { kind: 'own', offsetMs: 400 } })).json()) as FansubPick;
+    expect(own.source.alignment).toEqual({ kind: 'original' });
+    expect(own.offsetMs).toBe(400);
+    expect((await call('POST', '/api/fansubs/picks', guest, { ...whole, part: { fromMs: 1_440_000, toMs: 2_880_000 }, timing: { kind: 'line-up' } })).status).toBe(200);
+    for (const bad of [{ kind: 'own' }, { kind: 'own', offsetMs: 1.5 }, { kind: 'own', offsetMs: 600_001 }, { kind: 'line-up', offsetMs: 0 }, { kind: 'soon' }, 'own', null]) {
+      expect((await call('POST', '/api/fansubs/picks', guest, { ...whole, timing: bad })).status).toBe(400);
+      expect((await call('POST', '/api/fansubs/batches', guest, { ...batchBody, timing: bad })).status).toBe(400);
+    }
+  });
+
   it('starts a batch, reads it only for its person, refuses a second, and stops it', async () => {
     const guest = await tokenFor('Noor', false);
     const other = await tokenFor('Kai', false);

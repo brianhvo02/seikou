@@ -1062,6 +1062,36 @@ export interface ToshoReleaseFiles {
   }[];
   /** The file for the episode the request's disc and playlist are, else null. */
   readonly matchedFileId: number | null;
+  /** True from a NAS that takes a pick's `timing` (`FansubPickRequest.timing`); an older one doesn't send it. */
+  readonly timings?: true;
+}
+
+/**
+ * How a picked track is timed: lined up with the disc's audio, or left on the release's own timing, moved by
+ * `offsetMs` (whole milliseconds, at most `MAX_PICK_OFFSET_MS` either way).
+ * @internal
+ */
+export type FansubPickTiming = { readonly kind: 'line-up' } | { readonly kind: 'own'; readonly offsetMs: number };
+
+/**
+ * The furthest a pick on its own timing may be moved, in milliseconds: ten minutes.
+ * @internal
+ */
+export const MAX_PICK_OFFSET_MS = 600_000;
+
+/**
+ * `v` as a pick's timing, or null when it is not one.
+ * @internal
+ */
+export function parsePickTiming(v: unknown): FansubPickTiming | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const o = v as { kind?: unknown; offsetMs?: unknown };
+  const keys = Object.keys(o).sort().join();
+  if (o.kind === 'line-up' && keys === 'kind') return { kind: 'line-up' };
+  if (o.kind === 'own' && keys === 'kind,offsetMs' && Number.isInteger(o.offsetMs) && Math.abs(o.offsetMs as number) <= MAX_PICK_OFFSET_MS) {
+    return { kind: 'own', offsetMs: o.offsetMs as number };
+  }
+  return null;
 }
 
 /**
@@ -1078,6 +1108,11 @@ export interface FansubPickRequest {
    * the track is lined up with that stretch alone and timed from its start. Absent for a playlist of one episode.
    */
   readonly part?: { readonly fromMs: number; readonly toMs: number };
+  /**
+   * How the viewer wants the track timed. With it, a pick the NAS keeps timed another way is made again; without it
+   * (Up next, a resume, an older app) the kept pick is used as it is, and a new one is lined up.
+   */
+  readonly timing?: FansubPickTiming;
 }
 
 /** The body of `POST fansubs/batches` (and the query of its preview): a release's track, for every other episode of the season of the one playing. */
@@ -1088,6 +1123,8 @@ export interface FansubBatchRequest {
   readonly trackName: string;
   /** The disc and playlist of the episode playing. */
   readonly discKey: string; readonly playlistId: string;
+  /** How every pick of the batch is timed, as `FansubPickRequest.timing`; lined up without it. */
+  readonly timing?: FansubPickTiming;
 }
 
 /** One episode of a batch: a pick of the batch's track on the disc and playlist Up next would play. */

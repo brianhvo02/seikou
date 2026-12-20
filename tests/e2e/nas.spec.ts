@@ -2988,6 +2988,9 @@ test('a guest searches Anime Tosho from the player', async ({ page, browser, bro
           const full = guest.getByTestId('tosho-track-7101-0');
           await expect(full).toHaveText('English · Full', { timeout: 15_000 });
           await full.click();
+          // the player asks how the track is timed before anything is fetched
+          await expect(guest.getByTestId('tosho-timing')).toContainText('How should it be timed?');
+          await guest.getByTestId('tosho-timing-line-up').click();
           await expect(full).toHaveAttribute('aria-checked', 'true', { timeout: 90_000 });
           await guest.keyboard.press('Escape');
           await expect(guest.getByTestId('tosho-query')).toHaveCount(0);

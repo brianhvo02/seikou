@@ -635,6 +635,10 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .tosho-steps { display: flex; justify-content: space-between; font-weight: 400; }
 .tosho-steps [aria-current='step'] { color: var(--laser-strong); font-weight: 600; }
 .tosho-batch { border-top: 1px solid var(--rim); margin-top: 2px; }
+.tosho-timing { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; border-top: 1px solid var(--rim); margin-top: 2px; }
+.tosho-timing > button { text-align: left; font-weight: 600; }
+.tosho-move { display: flex; align-items: center; gap: 6px; padding: 0 10px; font-weight: 400; }
+.tosho-move > input { width: 6.5em; }
 .subtitle-batch { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; border-top: 1px solid var(--rim); }
 .subtitle-batch-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .audio-menu-list .subtitle-batch-main button { width: auto; flex: none; padding: 4px 10px; background: var(--deep-2); border-color: var(--rim); }
