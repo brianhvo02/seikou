@@ -24,6 +24,7 @@ import type { RemoteDiscSpec } from '@seikou/engine/disc/disc-spec';
 import { discKeyOf } from '@seikou/nas/disc-key';
 import { mainPlaylistId } from './nas/library-model';
 import { LOCAL_DEVICE_NAME, type LaunchSettings, type PlaceSaver } from './place-saver';
+import { localDiscName } from './player-title';
 import { ResumePrompt } from './nas/ResumePrompt';
 import { playlistsOf } from './nas/resume-model';
 import { askOrOpen, localKeyOf, recentResumeLabel, type AskOffer } from './local-resume';
@@ -362,9 +363,11 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
   };
 
   /** A folder's files open, and its place is saved on this device under its fingerprint. */
-  const openLocal = (entries: ReadonlyArray<readonly [string, File]>, discKey: string | null = localKeyOf(entries)): Promise<void> =>
+  const openLocal = (entries: ReadonlyArray<readonly [string, File]>, discKey: string | null = localKeyOf(entries), name: string | null = localDiscName(entries)): Promise<void> =>
     openAskingFirst(discKey, null, (start, launch) => {
       controller.open(entries, start);
+      // the player names it: its folder, or its image
+      playingRoute.startLocal(name);
       if (discKey !== null) {
         places.begin({ discKey, discId: null, remote: false, chosen: start?.playlistId ?? null, mainPlaylistId: null, deviceName: LOCAL_DEVICE_NAME, pairing: null }, launch);
       }
@@ -420,7 +423,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
       throw err;
     }
     const discKey = localKeyOf(entries);
-    run(openLocal(entries, discKey));
+    run(openLocal(entries, discKey, file.name.replace(/\.iso$/i, '')));
     if (!handle) return;
     try {
       await saveRecentDisc(handle, Date.now(), undefined, undefined, discKey);

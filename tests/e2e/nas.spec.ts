@@ -1385,6 +1385,11 @@ test("tapping an episode plays the episode's playlist", async ({ page, browserNa
   // The episode is disc1's 4-second playlist 00001, not the 00000 the disc's picker would offer first.
   await page.waitForFunction(() => document.querySelector('[data-testid="player"]')?.getAttribute('data-state') === 'playing', undefined, { polling: 'raf', timeout: 15_000 });
   await expect(playerState(page)).toHaveAttribute('data-playlist', '00001');
+  // the player names the series and the episode beside Back, while its controls show
+  await page.getByTestId('player').hover();
+  await expect(page.getByTestId('player-title')).toContainText('Starfall Wanderer');
+  await expect(page.getByTestId('player-title')).toContainText('Episode 1');
+  if (process.env.PLAYER_TITLE_SHOT) await page.screenshot({ path: process.env.PLAYER_TITLE_SHOT });
 });
 
 test('"Browse by folder instead" opens the folder browser', async ({ page, browserName }) => {
@@ -1698,6 +1703,9 @@ test('a disc that keeps its episodes in one play-all lists them, and the second 
   // it starts there: the first time the clock is read it is already past the first episode
   expect((await telemetry(page))?.clockUs ?? 0).toBeGreaterThanOrEqual(4_000_000);
   await expect.poll(() => playLinkOf(page).pl).toBe('00000');
+  // the title follows the time through the play-all: this is its second episode
+  await page.getByTestId('player').hover();
+  await expect(page.getByTestId('player-title')).toContainText('Episode 2');
 });
 
 test('a disc listed in two seasons plays its later episode from the second', async ({ page, browserName }) => {

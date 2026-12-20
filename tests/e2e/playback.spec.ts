@@ -22,6 +22,14 @@ test('lists playlists with the main feature first', async ({ page }) => {
   await expect(page.getByTestId('playlist-00001')).toContainText('0:04');
 });
 
+test("the player names the disc's folder beside Back, with the controls", async ({ page }) => {
+  await openDisc(page);
+  await startPlaylist(page, '00000');
+  await page.getByTestId('player').hover();
+  await expect(page.getByTestId('player-title')).toHaveText('disc1');
+  if (process.env.PLAYER_TITLE_SHOT) await page.screenshot({ path: process.env.PLAYER_TITLE_SHOT });
+});
+
 test('plays in sync with night mode on, and the menu shows it on', async ({ page, browserName, isMobile }) => {
   test.skip(browserName !== 'chromium' || isMobile, CHROME_ONLY);
   await page.addInitScript(() => localStorage.setItem('bluray-web:night-mode', 'on'));
