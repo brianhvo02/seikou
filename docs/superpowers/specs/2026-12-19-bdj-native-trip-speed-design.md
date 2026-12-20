@@ -1,6 +1,8 @@
 # BD-J: a cheaper trip out of the C loop for a native call, where there is no JIT
 
-Status: re-scoped (2026-12-19), after sampling showed the timed probes' figures five times too high: see Sampled.
+Status: built and measured (2026-12-19). A native call's trip is about 4% shorter, from one trim; the discs show no
+change. The goal (40 to 50 ms off a menu change) is not reached: the value handed on the loop's next run was built,
+measured as no gain on the discs, and taken out. See Measured.
 
 ## Why
 
@@ -134,3 +136,37 @@ about 0.1 s on the TV.
 
 The benchmark's natives and loop counts; the order of the trims; which further trims the split suggests, under the
 rule above.
+
+## Measured
+
+On the Mac host with JavaScriptCore's JIT off and the C loop, the branch and main run in turn, each with its own build.
+
+**The trip** (`sh tools/bdj-bench/native-host/run.sh 1 trip`, ns a call, medians of five rounds):
+
+| native | before | return checked only for a reference | and the value on the loop's next run (taken out) |
+|---|---|---|---|
+| `i()I` | 778 | 744 | 708 to 740 |
+| `o(Object)Object` | 1,037 | 1,035 | 1,024 to 1,059 |
+| `l()J` | 810 | 782 | 751 to 760 |
+| `v()V` | 772 | 746 | 697 to 711 |
+
+Sharing one context object per thread was not tried: many natives read their context in closures that run after the
+call returns (reflection, `Unsafe`, the core library). The driver's smaller trims (hoisting, a direct marker path,
+fewer reads of the views) each save a few property reads of a 750 ns trip and were not tried either.
+
+**The value on the loop's next run**, as the plan had it (kept on the thread's TypeScript side, checked before each
+run), made the trip 6% longer: a call into C from JavaScript is cheap without a JIT, and the checks cost more than the
+call. Written straight into the record and handed back only when the drive ends, it made the trip 5 to 8% shorter. On
+the discs (`ENGINE=c [KEY=ok] sh tools/bdj-bench/native-host/run.sh disc <alias>`, plane hashes the same in every
+run): `BDJ_DISC_B`'s change after `ok`, Java 689, 717 and 674 ms on main against 699, 716 and 681 ms; `BDJ_DISC_A`'s
+start-up over twelve pairs, median 1,747 ms on main against 1,817 ms, main faster in eight. The saving is about 60 ns
+a native call, some 3 ms a menu change, inside the noise; the start-up leaned slower. It was taken out.
+
+**The sampler's share was wrong too.** JavaScriptCore's sampling profiler put about 25 ms of the change in the call
+that hands the value back, some 550 ns a call; taking the call away saved about 60 ns. The profiler weighs calls from
+JavaScript into the host's functions more than they cost, as the timers inflated every call. A stage is sized from now on
+by taking the work away and timing the disc, or by a benchmark of the work alone, never by a sampled share of a call
+into the host.
+
+`PROFILE=sample` (`samples.mjs`) stays, for where Java's time goes by function; the trip benchmark and the tests of
+what a native sees of its call stay with it.
