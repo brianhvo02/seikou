@@ -4,7 +4,7 @@
  * passed on. Each `SAMPLES <label>` the disc bench says is paired, in order, with the `Dumped sampling profiler samples
  * to <path>` line JavaScriptCore writes for that dump; the dump is summed up as `SAMPLED <label> <json>` and deleted.
  * Only samples whose stack holds the interpreter's step (Java running) count: their milliseconds, and those under
- * driveLoop (the C loop's driver) and under nativeAtMarker (a native's call), by the function called from there. A
+ * driveOn (the C loop's driver) and under nativeAtMarker (a native's call), by the function called from there. A
  * sample costs nothing to the code it lands in, unlike a timer read around each call, which costs about as much as a
  * short native call where there is no JIT.
  */
@@ -13,7 +13,7 @@ import { readFileSync, unlinkSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const DUMPED = 'Dumped sampling profiler samples to ';
-const PARENTS = ['driveLoop', 'nativeAtMarker'];
+const PARENTS = ['driveOn', 'nativeAtMarker'];
 const TOP = 12;
 
 /** The summary of the dump at `path`: the milliseconds of Java and, under each of PARENTS, by callee, the most first. */
