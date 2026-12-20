@@ -22,7 +22,8 @@ Goals:
 
 - For every season the NAS holds in two or more editions, each edition has its own episode list, and an episode of
   one is paired with the episode of the same number in another.
-- The NAS finds where the paired episode's picture lines up with this one's, ahead of time, and says so.
+- The NAS finds where the paired episode's picture lines up with this one's, only when a viewer asks for it in the
+  player (owner's decision, 2026-12-19: nothing is lined up automatically), and says so.
 - The player offers the paired episode's audio and PGS streams that add a language this episode lacks, named by
   their release (`[USBD] English Dub`, `[USBD] Full Subtitles`, `[USBD] Signs & Songs`), and plays them in step.
 - A pick is remembered with the place and carried to the next episode, as a disc's own tracks are.
@@ -46,7 +47,8 @@ Anti-goals (a failure even if it runs):
 
 ## 3. Approaches
 
-**How the two episodes are lined up** (decided by the owner, 2026-12-19): by picture, on the NAS, in the background.
+**How the two episodes are lined up** (decided by the owner, 2026-12-19): by picture, on the NAS, and only when a
+viewer asks in the player. There is no nightly pass and nothing starts when an episode opens.
 
 - A. Match the pictures (chosen). Exact, and already proven by the remux. Costs a decode of both episodes' video.
 - B. Match the sound, with the fansub line-up's decoder. Seconds per pair, but fails where the US mix differs.
@@ -105,9 +107,9 @@ and the fansubs' ffmpeg are (`FFMPEG_PATH`, nice 10), decoding the episode's str
 ISO's piped in, both through `LevelDiscSource.clip`. Both sides of a pair are fingerprinted by the same ffmpeg, so the
 scaler's details cancel; the encoder's cached line-ups are not reused.
 
-- **When.** A job per pair in a queue of its own, under the fansub service's rules: the nightly window, one job at
-  a time, waiting while anyone watches, the GPU encodes or a fansub job runs. Opening an episode whose pair has no line-up yet asks for it
-  urgently, as an urgent fansub line-up is asked for.
+- **When.** Only when asked from the player (4.4): for one episode's pair, or for every pair of the season. Asked
+  jobs run one at a time in a queue of their own, the playing episode's first, without waiting for the night or
+  for the NAS to be idle; a level encoding for someone else is not interrupted, the job runs beside it.
 - **Kept.** `<data>/lineups/<key>.json`, the key a hash of both sides' disc stamps, playlists, stretches and the
   matcher's version, so a changed disc is lined up again. A refusal is kept too, with its code and time.
 - **Fingerprints kept** per side under `<data>/lineups/fingerprints/`, bounded in bytes (oldest dropped), since one
@@ -115,7 +117,6 @@ scaler's details cancel; the encoder's cached line-ups are not reused.
 - **Speed is not known.** Software decode of 1080p on the NAS's processor has not been measured; the plan's first
   task measures it, with and without QSV decoding, and the choice between them is made from that figure.
 
-- **Order.** Pairs of titles someone watched most recently first, then the rest by title.
 - **Thresholds.** The matcher's thresholds become parameters with today's values as defaults. Stage 1 checks them
   on a real season against the offsets the remux found for the same pairs; they change only if that check fails.
 
@@ -170,7 +171,10 @@ playlist drops it unless that playlist has an offer naming the same streams (the
 
 - `GET discs/<id>/other-release?playlist=<id>` answers what the playing playlist can borrow: for each episode on
   it, its stretch, the other side (disc key, playlist, stretch), the release labels, the streams worth offering with
-  their names, and the line-up's state: `ready` with the offset, `pending`, or `refused` with its code.
+  their names, and the line-up's state: `none` (never asked), `pending` (asked, running or queued), `ready` with
+  the offset, or `refused` with its code. Reading it starts nothing.
+- `POST discs/<id>/other-release/line-up {playlist, number, season?}` asks for that episode's pair, and with
+  `season: true` for every pair of its season after it. Any paired person may ask.
 - **Streams offered** are read from the other playlist's own stream table (in its manifest), not from the disc's
   evidence: every audio and PGS stream there in a language this playlist's table lacks. A second audio stream in
   the same language (a commentary) is offered too, numbered (`[USBD] English 2`).
@@ -178,18 +182,20 @@ playlist drops it unless that playlist has an offer naming the same streams (the
   `[<label>] Signs & Songs` for English PGS (the signs stream told as the remux tells it), `[<label>] <Language>`
   otherwise. A label is the edition's country and medium (`USBD`, `JPBD`), from the edition's facts.
 - **Menus.** The Audio menu and the Subtitles menu each gain a group under the disc's own, headed by the release's
-  label. While a line-up is pending the group says so and asks for it urgently; a refusal says why once and offers
-  nothing.
+  label. Until a pair is lined up the group lists its tracks greyed, with one question: "Line these up with the
+  picture?", answered **This episode** or **The whole season** (or left alone). While it runs the group says so,
+  with the playing episode's progress; when it is ready the tracks can be picked, and the one the viewer first
+  tapped is picked for them. A refusal says why once and offers nothing.
 - **Remembered.** A borrowed pick is saved with the place (by language and name, as tracks carried to a next
   episode are) and picked again on resume and by Up next when the next episode has the same offer.
-- **Owners** see, on the edition's screen, how many of a season's pairs are lined up, pending and refused.
+- **Owners** see, on the edition's screen, how many of a season's pairs are lined up, running and refused.
 
 ## 5. Stages
 
 Each stage ends in something that can be checked on the real library.
 
-1. **Pairs and line-ups on the NAS.** 4.1 and 4.2, the `other-release` route answering states and offsets, and
-   the owner's count. Checked by lining a real season up and comparing a few offsets with the remux's.
+1. **Pairs and line-ups on the NAS.** 4.1 and 4.2, the `other-release` routes (the answer and the ask), the
+   question in the player's menus with the tracks still greyed when ready, and the owner's count. Checked by lining a real season up and comparing a few offsets with the remux's.
 2. **Borrowed audio.** The streams route, the second source, the pipeline's borrowed read for audio, the Audio
    menu. Checked by ear and by the A/V sync telemetry.
 3. **Borrowed PG.** The same read carrying PG, the Subtitles menu.
