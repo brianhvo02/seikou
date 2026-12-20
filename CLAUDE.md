@@ -66,6 +66,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | BD-J threads handing work to each other, cheaper where there is no JIT | `2026-12-19-bdj-thread-handoff-speed-design.md` |
 | A native call's trip out of the BD-J C loop, cheaper where there is no JIT; sampling a disc's Java | `2026-12-19-bdj-native-trip-speed-design.md` |
 | BD-J loop hooks the C loop finishes itself (`setPixels`' rows through a `DirectColorModel`) | `2026-12-19-bdj-loop-hooks-in-c-design.md` |
+| Tracks from another release, first stage (the NAS lines two editions' episodes up by picture; nothing is played from the other yet) | `2026-12-19-other-release-tracks-design.md` |
 
 Documentation: `docs/integrating.md` is for people embedding the packages (not a help page). The player documentation (`getting-started.md`, `playing-discs.md`, `nas.md`, `troubleshooting.md`, `self-hosting.md`) is served at `/help` (`src/ui/help/`; `vite/markdown.ts` builds `virtual:help-pages` from `docs/*.md` and rewrites links with `helpHref`; help navigation goes through `NasHistory.pushPath`); `contributing.md` stays on GitHub. Change a page's statements when the behaviour they describe changes. The developer reference is the static site at `/developers/<package>/<export>`.
 
@@ -230,6 +231,7 @@ A Node server with no native dependencies, bundled by `server/build.mjs`, run in
 - Encodes: `server/src/encodes/` indexes `ENCODES_DIR` by Matroska tags and takes resumable uploads from owner devices.
 - Remuxes: `server/src/remuxes/` files owner devices' uploads into `REMUX_DIR` at a checked `<folder>/<file>` (`compose.remux.yaml`); nothing indexes it. Both uploads share `server/src/uploads/resumable.ts`.
 - Fansubs: `server/src/fansubs/` (nightly pass, release line-ups), on top of `@seikou/fansubs`.
+- Other-release line-ups: `server/src/lineups/` pairs the episodes two Blu-ray editions of a season both hold (`releasePairs` in `@seikou/titles`), fingerprints each side's pictures through ffmpeg (`LINEUP_DECODE=software|qsv`) and lines them up with `@seikou/lineup`, an asked pair at once and the rest at night after the fansub pass; answers and fingerprints are kept under `/data/lineups` (`LINEUPS=off`, `LINEUP_FINGERPRINT_BYTES`). `npx tsx scripts/lineup-speed.ts <disc folder> <playlist id> [--decode qsv]` times one side.
 - Subtitle store, places, player settings and per-person BD-J saved data live under `/data`.
 
 ### Encoder (`encoder/`)
