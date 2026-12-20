@@ -807,21 +807,8 @@
  */
 #define BDJ_THREAD_TOKEN 64
 
-/*
- * The offset of a 4-byte field of the thread record: A native's value TypeScript leaves for the loop's next run to hand
- * to its caller, as bdj_native_done would: the value's slots plus one (0 for none). bdj_run applies it on entry, before
- * its first instruction, and clears it either way.
- */
-#define BDJ_THREAD_RESULT 68
-
-/* The offset of a 4-byte field of the thread record: THREAD_RESULT's value: its low word (all of a one-slot value). */
-#define BDJ_THREAD_RESULT_LO 72
-
-/* The offset of a 4-byte field of the thread record: THREAD_RESULT's value: the high word of a long or a double. */
-#define BDJ_THREAD_RESULT_HI 76
-
 /* The bytes of a thread record. */
-#define BDJ_THREAD_RECORD_BYTES 80
+#define BDJ_THREAD_RECORD_BYTES 72
 
 /* Flag: the thread's areas are kept; its record and areas may be read. */
 #define BDJ_THREAD_IS_LIVE 1
@@ -2268,12 +2255,6 @@
  */
 #define BDJ_EXIT_HOOK 12
 
-/*
- * The value THREAD_RESULT held is one bdj_native_done refuses (THREAD_EXIT_A is its answer): the thread's records are
- * no native's marker over a caller with room for it. Nothing ran and nothing changed but THREAD_RESULT, cleared.
- */
-#define BDJ_EXIT_BAD_RESULT 13
-
 /* EXIT_RESOLVE's THREAD_EXIT_A for an exception table entry's catch class (above every opcode). */
 #define BDJ_RESOLVE_CATCH 65536
 
@@ -2494,6 +2475,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xccad187bu
+#define BDJ_LAYOUT_VERSION 0xabb3528bu
 
 #endif
