@@ -39,11 +39,13 @@ import { ENCODE_PLAYLIST_ID } from '@seikou/engine/protocol';
 import { defaultQuery, episodeParts, setTracks, type FansubOrigin, type ToshoFile, type ToshoTrack } from './nas/tosho-search-model';
 import type { ToshoSearch } from './ToshoSearch';
 import type { SubtitleBatch } from './SubtitleMenu';
-import type { EncodeEpisode } from '@seikou/nas/nas-api';
+import type { EncodeEpisode, EncodeShow, TitleDetail } from '@seikou/nas/nas-api';
 import { parseEncodeId } from '@seikou/nas/encode-id';
 import { chapterAction, countdownHeld, type ChapterAction } from './chapter-actions';
 import { ChapterActionButton } from './ChapterActionButton';
 import { findEncodeShow, nextEpisode, untilIndexed } from './nas/encodes-model';
+import { discTitle, encodeTitle } from './player-title';
+import { nameLang } from './name-lang';
 import { launchEncode, resumeFinishedPlaces } from './nas/encode-launch';
 import type { TrackNames } from './place-model';
 
@@ -261,7 +263,7 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
   // An encoded episode: its show's next episode, the person's countdown setting, and the chapter action at this time.
   const encodeId = snapshot.encodeId;
   const discOpens = controller.discOpens;
-  const [nextOf, setNextOf] = useState<{ readonly encodeId: string; readonly next: EncodeEpisode | null; readonly showName: string | null } | null>(null);
+  const [nextOf, setNextOf] = useState<{ readonly encodeId: string; readonly next: EncodeEpisode | null; readonly showName: string | null; readonly show: EncodeShow | null } | null>(null);
   useEffect(() => {
     if (!nas || encodeId === null) return;
     const parsed = parseEncodeId(encodeId);
@@ -271,10 +273,10 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
     // asked again while the NAS is still indexing its encodes
     const asking = untilIndexed(() => findEncodeShow(nas, title));
     asking.result.then(
-      (show) => live && setNextOf({ encodeId, next: show ? nextEpisode(show, encodeId) : null, showName: show?.name ?? null }),
+      (show) => live && setNextOf({ encodeId, next: show ? nextEpisode(show, encodeId) : null, showName: show?.name ?? null, show }),
       (err: unknown) => {
         console.warn('finding the next episode failed', err);
-        if (live) setNextOf({ encodeId, next: null, showName: null });
+        if (live) setNextOf({ encodeId, next: null, showName: null, show: null });
       },
     );
     return () => {
@@ -530,6 +532,25 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
   // A NAS disc's Anime Tosho search, for the playlist playing: its box starts with the catalogue title's name
   // when the disc was opened from it (this person sees titles), else the disc's name.
   const about = playingRoute.about;
+  // The title over the picture, shown with the controls: an encoded episode's show and episode; a disc's series (when it
+  // was opened from one) with the episode its playlist and time are, once the series' episodes are read; else its name.
+  const aboutTitleId = nas && nasDiscKey !== null ? (about?.title?.id ?? null) : null;
+  const [titleDetail, setTitleDetail] = useState<{ readonly id: string; readonly detail: TitleDetail } | null>(null);
+  useEffect(() => {
+    if (!nas || aboutTitleId === null) return;
+    let live = true;
+    nas.title(aboutTitleId).then(
+      (detail) => live && setTitleDetail({ id: aboutTitleId, detail }),
+      (err: unknown) => console.warn("reading the title's episodes failed", err),
+    );
+    return () => {
+      live = false;
+    };
+  }, [nas, aboutTitleId]);
+  const playerTitle =
+    encodeId !== null
+      ? encodeTitle(nextOf?.encodeId === encodeId ? nextOf.show : null, encodeId)
+      : discTitle(about, titleDetail !== null && titleDetail.id === aboutTitleId ? titleDetail.detail : null, { playlistId: snapshot.currentPlaylistId, timeS: snapshot.timeUs / 1e6 });
   const fansubHere = fansubActive && snapshot.subtitles?.text?.files.some((f) => f.name === fansubActive.fileName) ? fansubActive : null;
   // An encoded episode's search lines a pick up on its source disc's playlist (when the NAS has the disc; else the pick
   // keeps its own timing), with the show's name to start the box, and the release's file of this episode's number.
@@ -1138,11 +1159,25 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
       <div className="notices">
         {/* not over a disc menu, whose own buttons may sit in that corner: the title list still closes the disc */}
         {controlsVisible && !showPicker && !menuUp && (
-          <button type="button" className="player-back" data-testid="player-back" aria-label="Back" title="Back" onClick={closeDisc}>
-            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-              <path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
+          <div className="player-top">
+            <button type="button" className="player-back" data-testid="player-back" aria-label="Back" title="Back" onClick={closeDisc}>
+              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                <path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+            {playerTitle && (
+              <div className="player-title" data-testid="player-title">
+                <span className="player-title-name" lang={nameLang(playerTitle.title)}>
+                  {playerTitle.title}
+                </span>
+                {playerTitle.line !== null && (
+                  <span className="player-title-line" lang={nameLang(playerTitle.line)}>
+                    {playerTitle.line}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         )}
         {nas && snapshot.rtcDisc && <RelayBadge nas={nas} />}
         {badge && (

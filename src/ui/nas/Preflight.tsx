@@ -370,7 +370,7 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
     const pushRoute = !onPlayRoute;
     const from = history.route();
     const fromPath = from ? nasRoutePath(from) : null;
-    if (!pushRoute) playingRoute.start(discKey, { discName: disc.name, title: title ?? null });
+    if (!pushRoute) playingRoute.start(discKey, { discName: disc.name, discId: disc.id, title: title ?? null });
     const id = ++launch.current;
     Promise.all([nas.discBase(disc.id), nas.session(), nas.pairing(), audio]).then(
       async ([base, session, pairing]) => {
@@ -395,7 +395,7 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
         if (pushRoute) {
           // The play route, pushed from a title or folder (so Back returns there) once the disc opens: a refusal before
           // (the NAS busy, a failed request) leaves the address bar where the viewer was. A link is already on it.
-          playingRoute.start(discKey, { discName: disc.name, title: title ?? null });
+          playingRoute.start(discKey, { discName: disc.name, discId: disc.id, title: title ?? null });
           onLaunch?.();
           history.push({ kind: 'play', discKey, playlistId: start?.playlistId ?? null, timeS: null, resume: false });
         }
