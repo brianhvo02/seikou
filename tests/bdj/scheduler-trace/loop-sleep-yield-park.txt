@@ -1,0 +1,17 @@
+spawn 0 sleeper
+spawn 1 yielder
+spawn 2 parker
+0 sleeping owner=-
+1 sleeping owner=-
+2 parked owner=-
+1 sleeping owner=-
+1 terminated owner=-
+0 terminated owner=-
+run with clock: deadlock
+unpark thread 2
+2 terminated owner=-
+run: idle
+thread 0: terminated, uncaught -
+thread 1: terminated, uncaught -
+thread 2: terminated, uncaught -
+n=0 done=1 flag=0 caught=1 sum=0

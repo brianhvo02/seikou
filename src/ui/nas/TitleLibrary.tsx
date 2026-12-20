@@ -12,6 +12,7 @@ import type { MusicOwner } from './ArtistPage';
 import { AlphabetRail } from './AlphabetRail';
 import { ContinueRow } from './ContinueRow';
 import { HiddenScreen } from './HiddenScreen';
+import { discCountText, discTotal } from './library-model';
 import { rememberedFolder } from './LibraryScreen';
 import { MusicScreen } from './MusicScreen';
 import { NasHttpError, type NasClient } from './nas-client';
@@ -295,6 +296,8 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   const [titles, setTitles] = useState<TitleSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsorted, setUnsorted] = useState<number | null>(null);
+  /** How many discs the NAS holds, each once, from its top folder's listing; null until it answers, or when it can't. */
+  const [discs, setDiscs] = useState<number | null>(null);
   /** Whether the NAS has a TMDB key (owners' searches skip TMDB without one). */
   const [tmdb, setTmdb] = useState(false);
   /** The matching run's progress, for an owner's empty library. */
@@ -385,6 +388,19 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
       live = false;
     };
   }, [nas, onGateClosed, version]);
+
+  useEffect(() => {
+    let live = true;
+    nas.library('').then(
+      (l) => {
+        if (live) setDiscs(discTotal(l));
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [nas, version]);
 
   useEffect(() => {
     if (!owner) return;
@@ -795,7 +811,14 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     <section className="titles title-library" data-testid="title-library">
       <div className="titles-sticky" ref={stickyHeader} data-testid="titles-sticky">
         <header className="titles-head">
-          <h2>Library</h2>
+          <div className="titles-heading">
+            <h2>Library</h2>
+            {discs !== null && (
+              <span className="title-muted" data-testid="library-disc-count">
+                {discCountText(discs)}
+              </span>
+            )}
+          </div>
           <div className="titles-actions">
             {available && !onMusic && (
               <FilterMarker count={setCount} row={filterRow} topInset={stickyHeight} onShow={showFilterRow} onClear={clearFromMarker} {...(watchFilterRow ? { watch: watchFilterRow } : {})} />

@@ -1,0 +1,8 @@
+spawn 0 timedWait
+0 timed-waiting owner=-
+run: idle
+clock +100 ms
+0 terminated owner=-
+run: idle
+thread 0: terminated, uncaught -
+n=0 done=1 flag=0 caught=0 sum=0

@@ -1,0 +1,13 @@
+spawn 0 waitCatch
+0 waiting owner=-
+run: deadlock
+spawn 1 notifyEvery
+interrupt thread 0
+1 blocked-monitor owner=0
+0 runnable owner=-
+1 terminated owner=-
+0 terminated owner=-
+run: idle
+thread 0: terminated, uncaught -
+thread 1: terminated, uncaught -
+n=0 done=0 flag=1 caught=1 sum=0

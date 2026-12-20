@@ -1,0 +1,25 @@
+spawn 0 waiter
+spawn 1 waiter
+spawn 2 waiter
+spawn 3 notifyOne
+spawn 4 notifyEvery
+0 waiting owner=-
+1 waiting owner=-
+2 waiting owner=-
+3 runnable owner=0
+4 blocked-monitor owner=0
+0 runnable owner=-
+3 terminated owner=-
+4 runnable owner=1
+0 terminated owner=1
+1 runnable owner=2
+4 terminated owner=2
+2 terminated owner=-
+1 terminated owner=-
+run with clock: idle
+thread 0: terminated, uncaught -
+thread 1: terminated, uncaught -
+thread 2: terminated, uncaught -
+thread 3: terminated, uncaught -
+thread 4: terminated, uncaught -
+n=0 done=3 flag=1 caught=0 sum=0

@@ -1,0 +1,8 @@
+spawn 0 waitCatch
+0 waiting owner=-
+run: deadlock
+interrupt thread 0
+0 terminated owner=-
+run: idle
+thread 0: terminated, uncaught -
+n=0 done=0 flag=0 caught=1 sum=0

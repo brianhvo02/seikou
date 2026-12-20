@@ -164,92 +164,29 @@ export function decodeModifiedUtf8(bytes: Uint8Array): string {
   return out + String.fromCharCode(...units);
 }
 
-class Reader {
-  private readonly view: DataView;
-  pos = 0;
-  constructor(readonly bytes: Uint8Array) {
-    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-  }
-  private need(n: number): void {
-    if (this.pos + n > this.bytes.length) throw new ClassFormatError('truncated class file');
-  }
-  u1(): number {
-    this.need(1);
-    return this.bytes[this.pos++]!;
-  }
-  u2(): number {
-    this.need(2);
-    const v = this.view.getUint16(this.pos);
-    this.pos += 2;
-    return v;
-  }
-  u4(): number {
-    this.need(4);
-    const v = this.view.getUint32(this.pos);
-    this.pos += 4;
-    return v;
-  }
-  i4(): number {
-    this.need(4);
-    const v = this.view.getInt32(this.pos);
-    this.pos += 4;
-    return v;
-  }
-  i8(): bigint {
-    this.need(8);
-    const v = this.view.getBigInt64(this.pos);
-    this.pos += 8;
-    return v;
-  }
-  f4(): number {
-    this.need(4);
-    const v = this.view.getFloat32(this.pos);
-    this.pos += 4;
-    return v;
-  }
-  f8(): number {
-    this.need(8);
-    const v = this.view.getFloat64(this.pos);
-    this.pos += 8;
-    return v;
-  }
-  slice(n: number): Uint8Array {
-    this.need(n);
-    const s = this.bytes.subarray(this.pos, this.pos + n);
-    this.pos += n;
-    return s;
-  }
+const NO_LINES = new Uint16Array(0);
+/** The `exceptions` of every member that declares none: one array, frozen, so no result can change another's. */
+const NO_EXCEPTIONS: readonly string[] = Object.freeze([]);
+/** At most this many bytes go to one String.fromCharCode call, well within any engine's argument limit. */
+const ASCII_CHUNK = 1024;
+
+function truncated(): never {
+  throw new ClassFormatError('truncated class file');
 }
 
-const NO_LINES = new Uint16Array(0);
-
 /**
- * Parts of a class file the parsed class keeps (code, annotations). parseClassFile reads them as views of the class
- * file, then copies them all into one buffer, so the class file (and the rest of the jar entry it came from) is not
- * kept alive by them.
+ * The Utf8 constant of `len` bytes at `at`: an all-ASCII one (nearly every name and descriptor) straight from the
+ * bytes, any other through decodeModifiedUtf8.
  */
-class Kept {
-  private readonly parts: { readonly view: Uint8Array; readonly set: (copy: Uint8Array) => void }[] = [];
-  private total = 0;
-
-  keep(view: Uint8Array, set: (copy: Uint8Array) => void): void {
-    if (view.length === 0) return;
-    this.parts.push({ view, set });
-    this.total += view.length;
+function utf8At(b: Uint8Array, at: number, len: number): string {
+  const end = at + len;
+  for (let i = at; i < end; i++) if (b[i]! >= 0x80) return decodeModifiedUtf8(b.subarray(at, end));
+  if (len <= ASCII_CHUNK) return String.fromCharCode.apply(null, b.subarray(at, end) as unknown as number[]);
+  let s = '';
+  for (let i = at; i < end; i += ASCII_CHUNK) {
+    s += String.fromCharCode.apply(null, b.subarray(i, Math.min(end, i + ASCII_CHUNK)) as unknown as number[]);
   }
-
-  /** Copies the kept parts into one new buffer and points their owners at the copies; returns its size. */
-  compact(): number {
-    if (this.total === 0) return 0;
-    const out = new Uint8Array(this.total);
-    let at = 0;
-    for (const { view, set } of this.parts) {
-      out.set(view, at);
-      set(out.subarray(at, at + view.length));
-      at += view.length;
-    }
-    return this.total;
-  }
+  return s;
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -259,47 +196,121 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
  * fields (§4.5), methods (§4.6) and the class attributes it uses (§4.7). It checks structure only (no verification,
  * §4.10). Throws ClassFormatError on a malformed file and UnsupportedClassVersionError on a version over 52. The result
  * keeps no reference to `bytes`.
+ *
+ * Written for engines with no JIT: bytes are read straight from the array with one bounds check per item, and no
+ * function is made per member. The parts the result keeps (code, annotations) are read as views of the class file,
+ * then copied all together into one buffer of their own, so the class file is not kept alive by them.
  */
 export function parseClassFile(bytes: Uint8Array): ClassFile {
-  const r = new Reader(bytes);
-  const kept = new Kept();
-  if (r.u4() !== 0xcafebabe) throw new ClassFormatError('bad magic number');
-  const minor = r.u2();
-  const major = r.u2();
+  const b = bytes;
+  const n = b.length;
+  const view = new DataView(b.buffer, b.byteOffset, n);
+  let p = 0;
+
+  // the header in the order its checks were always made: a short file is truncated only where a read runs out
+  if (n < 4) truncated();
+  if (view.getUint32(0) !== 0xcafebabe) throw new ClassFormatError('bad magic number');
+  if (n < 8) truncated();
+  const minor = (b[4]! << 8) | b[5]!;
+  const major = (b[6]! << 8) | b[7]!;
   if (major < 45) throw new ClassFormatError(`bad class file version ${major}.${minor}`);
   if (major > 52) throw new UnsupportedClassVersionError(`class file version ${major}.${minor} is not supported`);
-
-  const cpCount = r.u2();
+  if (n < 10) truncated();
+  const cpCount = (b[8]! << 8) | b[9]!;
+  p = 10;
   if (cpCount === 0) throw new ClassFormatError('empty constant pool');
-  const cp: CpEntry[] = new Array<CpEntry>(cpCount).fill(null);
+  const cp = new Array<CpEntry>(cpCount);
+  cp[0] = null;
   for (let i = 1; i < cpCount; i++) {
-    const tag = r.u1();
+    if (p >= n) truncated();
+    const tag = b[p++]!;
     switch (tag) {
       case 1: {
-        const len = r.u2();
-        cp[i] = { tag: 'utf8', value: decodeModifiedUtf8(r.slice(len)) };
+        if (p + 2 > n) truncated();
+        const len = (b[p]! << 8) | b[p + 1]!;
+        p += 2;
+        if (p + len > n) truncated();
+        cp[i] = { tag: 'utf8', value: utf8At(b, p, len) };
+        p += len;
         break;
       }
-      case 3: cp[i] = { tag: 'int', value: r.i4() }; break;
-      case 4: cp[i] = { tag: 'float', value: r.f4() }; break;
+      case 3:
+        if (p + 4 > n) truncated();
+        cp[i] = { tag: 'int', value: view.getInt32(p) };
+        p += 4;
+        break;
+      case 4:
+        if (p + 4 > n) truncated();
+        cp[i] = { tag: 'float', value: view.getFloat32(p) };
+        p += 4;
+        break;
       case 5:
       case 6:
         if (i + 1 >= cpCount) throw new ClassFormatError('long/double constant at the end of the pool');
-        cp[i] = tag === 5 ? { tag: 'long', value: r.i8() } : { tag: 'double', value: r.f8() };
-        i++;
+        if (p + 8 > n) truncated();
+        cp[i] = tag === 5 ? { tag: 'long', value: view.getBigInt64(p) } : { tag: 'double', value: view.getFloat64(p) };
+        p += 8;
+        // the slot after a long or double is unusable (§4.4.5)
+        cp[++i] = null;
         break;
-      case 7: cp[i] = { tag: 'class', name: r.u2() }; break;
-      case 8: cp[i] = { tag: 'string', utf8: r.u2() }; break;
-      case 9: cp[i] = { tag: 'fieldref', cls: r.u2(), nat: r.u2() }; break;
-      case 10: cp[i] = { tag: 'methodref', cls: r.u2(), nat: r.u2() }; break;
-      case 11: cp[i] = { tag: 'imethodref', cls: r.u2(), nat: r.u2() }; break;
-      case 12: cp[i] = { tag: 'nat', name: r.u2(), desc: r.u2() }; break;
-      case 15: cp[i] = { tag: 'mhandle', kind: r.u1(), ref: r.u2() }; break;
-      case 16: cp[i] = { tag: 'mtype', desc: r.u2() }; break;
-      case 18: cp[i] = { tag: 'indy', bsm: r.u2(), nat: r.u2() }; break;
-      default: throw new ClassFormatError(`unknown constant pool tag ${tag}`);
+      case 7:
+        if (p + 2 > n) truncated();
+        cp[i] = { tag: 'class', name: (b[p]! << 8) | b[p + 1]! };
+        p += 2;
+        break;
+      case 8:
+        if (p + 2 > n) truncated();
+        cp[i] = { tag: 'string', utf8: (b[p]! << 8) | b[p + 1]! };
+        p += 2;
+        break;
+      case 9:
+      case 10:
+      case 11:
+      case 12:
+      case 18: {
+        if (p + 4 > n) truncated();
+        const x = (b[p]! << 8) | b[p + 1]!;
+        const y = (b[p + 2]! << 8) | b[p + 3]!;
+        p += 4;
+        cp[i] =
+          tag === 9 ? { tag: 'fieldref', cls: x, nat: y }
+          : tag === 10 ? { tag: 'methodref', cls: x, nat: y }
+          : tag === 11 ? { tag: 'imethodref', cls: x, nat: y }
+          : tag === 12 ? { tag: 'nat', name: x, desc: y }
+          : { tag: 'indy', bsm: x, nat: y };
+        break;
+      }
+      case 15: {
+        if (p + 3 > n) truncated();
+        cp[i] = { tag: 'mhandle', kind: b[p]!, ref: (b[p + 1]! << 8) | b[p + 2]! };
+        p += 3;
+        break;
+      }
+      case 16:
+        if (p + 2 > n) truncated();
+        cp[i] = { tag: 'mtype', desc: (b[p]! << 8) | b[p + 1]! };
+        p += 2;
+        break;
+      default:
+        throw new ClassFormatError(`unknown constant pool tag ${tag}`);
     }
   }
+
+  // Helpers for the reads after the constant pool. They are made here, after its loop, and that loop reads inline:
+  // with a function that moves `p` called in or around it, JavaScriptCore's optimising JIT ran the parser at about
+  // half its speed.
+  const u2 = (): number => {
+    if (p + 2 > n) truncated();
+    const v = (b[p]! << 8) | b[p + 1]!;
+    p += 2;
+    return v;
+  };
+  const u4 = (): number => {
+    if (p + 4 > n) truncated();
+    const v = view.getUint32(p);
+    p += 4;
+    return v;
+  };
 
   const utf8 = (i: number): string => {
     const e = cp[i];
@@ -311,74 +322,143 @@ export function parseClassFile(bytes: Uint8Array): ClassFile {
     if (!e || e.tag !== 'class') throw new ClassFormatError(`constant ${i} is not a Class`);
     return utf8(e.name);
   };
-  const optClassName = (i: number): string | null => (i === 0 ? null : className(i));
-  const optUtf8 = (i: number): string | null => (i === 0 ? null : utf8(i));
 
-  const access = r.u2();
-  const name = className(r.u2());
-  const superName = optClassName(r.u2());
-  const interfaces: string[] = [];
-  for (let n = r.u2(); n > 0; n--) interfaces.push(className(r.u2()));
+  // the views the result keeps, and how to point each owner at its copy
+  const keptViews: Uint8Array[] = [];
+  const keptSet: ((copy: Uint8Array) => void)[] = [];
+  let keptTotal = 0;
 
-  const readMembers = (): MemberInfo[] => {
-    const list: MemberInfo[] = [];
-    for (let n = r.u2(); n > 0; n--) {
-      const macc = r.u2();
-      const mname = utf8(r.u2());
-      const desc = utf8(r.u2());
-      let code: CodeAttr | null = null;
+  const access = u2();
+  const name = className(u2());
+  const superIndex = u2();
+  const superName = superIndex === 0 ? null : className(superIndex);
+  const interfaceCount = u2();
+  const interfaces = new Array<string>(interfaceCount);
+  for (let k = 0; k < interfaceCount; k++) interfaces[k] = className(u2());
+
+  const members = (): MemberInfo[] => {
+    const count = u2();
+    const list = new Array<MemberInfo>(count);
+    for (let m = 0; m < count; m++) {
+      const macc = u2();
+      const mname = utf8(u2());
+      const desc = utf8(u2());
+      let code: Mutable<CodeAttr> | null = null;
       let constantValue: number | null = null;
-      let exceptions: string[] = [];
+      let exceptions: readonly string[] = NO_EXCEPTIONS;
       let signature: string | null = null;
       let annotations: Uint8Array | null = null;
       let parameterAnnotations: Uint8Array | null = null;
       let annotationDefault: Uint8Array | null = null;
-      for (let a = r.u2(); a > 0; a--) {
-        const aname = utf8(r.u2());
-        const len = r.u4();
-        const end = r.pos + len;
-        if (end > bytes.length) throw new ClassFormatError('truncated class file');
-        if (aname === 'Code') code = readCode();
-        else if (aname === 'ConstantValue') constantValue = r.u2();
-        else if (aname === 'Exceptions') {
-          exceptions = [];
-          for (let k = r.u2(); k > 0; k--) exceptions.push(className(r.u2()));
-        } else if (aname === 'Signature') signature = utf8(r.u2());
-        else if (aname === 'RuntimeVisibleAnnotations') annotations = r.slice(len);
-        else if (aname === 'RuntimeVisibleParameterAnnotations') parameterAnnotations = r.slice(len);
-        else if (aname === 'AnnotationDefault') annotationDefault = r.slice(len);
-        r.pos = end;
+      for (let a = u2(); a > 0; a--) {
+        const aname = utf8(u2());
+        const len = u4();
+        const end = p + len;
+        if (end > n) truncated();
+        switch (aname) {
+          case 'Code': {
+            const maxStack = u2();
+            const maxLocals = u2();
+            const codeLength = u4();
+            if (p + codeLength > n) truncated();
+            const codeView = b.subarray(p, p + codeLength);
+            p += codeLength;
+            const handlerCount = u2();
+            if (p + handlerCount * 8 > n) truncated();
+            const handlers = new Array<ExceptionHandler>(handlerCount);
+            for (let h = 0; h < handlerCount; h++, p += 8) {
+              handlers[h] = {
+                startPc: (b[p]! << 8) | b[p + 1]!,
+                endPc: (b[p + 2]! << 8) | b[p + 3]!,
+                handlerPc: (b[p + 4]! << 8) | b[p + 5]!,
+                catchType: (b[p + 6]! << 8) | b[p + 7]!,
+              };
+            }
+            // a Code attribute may hold several LineNumberTables (§4.7.12): their pairs join in order
+            let tables: Uint16Array[] | null = null;
+            let pairs = 0;
+            for (let ca = u2(); ca > 0; ca--) {
+              const cname = utf8(u2());
+              const cend = u4() + p;
+              if (cend > n) truncated();
+              if (cname === 'LineNumberTable') {
+                const lineCount = u2();
+                if (p + lineCount * 4 > n) truncated();
+                const table = new Uint16Array(lineCount * 2);
+                for (let k = 0; k < table.length; k++, p += 2) table[k] = (b[p]! << 8) | b[p + 1]!;
+                (tables ??= []).push(table);
+                pairs += lineCount;
+              }
+              p = cend;
+            }
+            let lineNumbers: Uint16Array = NO_LINES;
+            if (tables !== null && pairs > 0) {
+              if (tables.length === 1) lineNumbers = tables[0]!;
+              else {
+                lineNumbers = new Uint16Array(pairs * 2);
+                let at = 0;
+                for (const t of tables) {
+                  lineNumbers.set(t, at);
+                  at += t.length;
+                }
+              }
+            }
+            const attr: Mutable<CodeAttr> = { maxStack, maxLocals, code: codeView, handlers, lineNumbers };
+            if (codeLength > 0) {
+              keptViews.push(codeView);
+              keptSet.push((c) => (attr.code = c));
+              keptTotal += codeLength;
+            }
+            code = attr;
+            break;
+          }
+          case 'ConstantValue':
+            constantValue = u2();
+            break;
+          case 'Exceptions': {
+            const list: string[] = [];
+            for (let k = u2(); k > 0; k--) list.push(className(u2()));
+            exceptions = list;
+            break;
+          }
+          case 'Signature':
+            signature = utf8(u2());
+            break;
+          case 'RuntimeVisibleAnnotations':
+            annotations = b.subarray(p, end);
+            break;
+          case 'RuntimeVisibleParameterAnnotations':
+            parameterAnnotations = b.subarray(p, end);
+            break;
+          case 'AnnotationDefault':
+            annotationDefault = b.subarray(p, end);
+            break;
+        }
+        p = end;
       }
       const member: Mutable<MemberInfo> = { access: macc, name: mname, desc, code, constantValue, exceptions, signature, annotations, parameterAnnotations, annotationDefault };
-      if (annotations) kept.keep(annotations, (c) => (member.annotations = c));
-      if (parameterAnnotations) kept.keep(parameterAnnotations, (c) => (member.parameterAnnotations = c));
-      if (annotationDefault) kept.keep(annotationDefault, (c) => (member.annotationDefault = c));
-      list.push(member);
+      if (annotations !== null && annotations.length > 0) {
+        keptViews.push(annotations);
+        keptSet.push((c) => (member.annotations = c));
+        keptTotal += annotations.length;
+      }
+      if (parameterAnnotations !== null && parameterAnnotations.length > 0) {
+        keptViews.push(parameterAnnotations);
+        keptSet.push((c) => (member.parameterAnnotations = c));
+        keptTotal += parameterAnnotations.length;
+      }
+      if (annotationDefault !== null && annotationDefault.length > 0) {
+        keptViews.push(annotationDefault);
+        keptSet.push((c) => (member.annotationDefault = c));
+        keptTotal += annotationDefault.length;
+      }
+      list[m] = member;
     }
     return list;
   };
 
-  const readCode = (): CodeAttr => {
-    const maxStack = r.u2();
-    const maxLocals = r.u2();
-    const code = r.slice(r.u4());
-    const handlers: ExceptionHandler[] = [];
-    for (let n = r.u2(); n > 0; n--) handlers.push({ startPc: r.u2(), endPc: r.u2(), handlerPc: r.u2(), catchType: r.u2() });
-    const lines: number[] = [];
-    for (let a = r.u2(); a > 0; a--) {
-      const aname = utf8(r.u2());
-      const end = r.u4() + r.pos;
-      if (end > bytes.length) throw new ClassFormatError('truncated class file');
-      if (aname === 'LineNumberTable') for (let n = r.u2(); n > 0; n--) lines.push(r.u2(), r.u2());
-      r.pos = end;
-    }
-    const attr: Mutable<CodeAttr> = { maxStack, maxLocals, code, handlers, lineNumbers: lines.length ? Uint16Array.from(lines) : NO_LINES };
-    kept.keep(code, (c) => (attr.code = c));
-    return attr;
-  };
-
-  const fields = readMembers();
-  const methods = readMembers();
+  const fields = members();
+  const methods = members();
 
   const bootstrapMethods: BootstrapMethod[] = [];
   const innerClasses: { inner: string; outer: string | null; name: string | null; access: number }[] = [];
@@ -386,34 +466,61 @@ export function parseClassFile(bytes: Uint8Array): ClassFile {
   let signature: string | null = null;
   let annotations: Uint8Array | null = null;
   let enclosingMethod: { cls: string; nat: number } | null = null;
-  for (let a = r.u2(); a > 0; a--) {
-    const aname = utf8(r.u2());
-    const len = r.u4();
-    const end = r.pos + len;
-    if (end > bytes.length) throw new ClassFormatError('truncated class file');
-    if (aname === 'SourceFile') sourceFile = utf8(r.u2());
-    else if (aname === 'Signature') signature = utf8(r.u2());
-    else if (aname === 'RuntimeVisibleAnnotations') annotations = r.slice(len);
-    else if (aname === 'EnclosingMethod') enclosingMethod = { cls: className(r.u2()), nat: r.u2() };
-    else if (aname === 'BootstrapMethods') {
-      for (let n = r.u2(); n > 0; n--) {
-        const ref = r.u2();
-        const args: number[] = [];
-        for (let k = r.u2(); k > 0; k--) args.push(r.u2());
-        bootstrapMethods.push({ ref, args });
-      }
-    } else if (aname === 'InnerClasses') {
-      for (let n = r.u2(); n > 0; n--) {
-        const inner = className(r.u2());
-        const outer = optClassName(r.u2());
-        const iname = optUtf8(r.u2());
-        innerClasses.push({ inner, outer, name: iname, access: r.u2() });
-      }
+  for (let a = u2(); a > 0; a--) {
+    const aname = utf8(u2());
+    const len = u4();
+    const end = p + len;
+    if (end > n) truncated();
+    switch (aname) {
+      case 'SourceFile':
+        sourceFile = utf8(u2());
+        break;
+      case 'Signature':
+        signature = utf8(u2());
+        break;
+      case 'RuntimeVisibleAnnotations':
+        annotations = b.subarray(p, end);
+        break;
+      case 'EnclosingMethod':
+        enclosingMethod = { cls: className(u2()), nat: u2() };
+        break;
+      case 'BootstrapMethods':
+        for (let k = u2(); k > 0; k--) {
+          const ref = u2();
+          const args: number[] = [];
+          for (let j = u2(); j > 0; j--) args.push(u2());
+          bootstrapMethods.push({ ref, args });
+        }
+        break;
+      case 'InnerClasses':
+        for (let k = u2(); k > 0; k--) {
+          const inner = className(u2());
+          const outerIndex = u2();
+          const outer = outerIndex === 0 ? null : className(outerIndex);
+          const nameIndex = u2();
+          const iname = nameIndex === 0 ? null : utf8(nameIndex);
+          innerClasses.push({ inner, outer, name: iname, access: u2() });
+        }
+        break;
     }
-    r.pos = end;
+    p = end;
   }
 
-  if (annotations) kept.keep(annotations, (c) => (annotations = c));
-  const retainedBytes = kept.compact();
-  return { major, minor, cp, access, name, superName, interfaces, fields, methods, bootstrapMethods, sourceFile, innerClasses, signature, annotations, enclosingMethod, retainedBytes };
+  const classAnnotations = annotations as Uint8Array | null;
+  if (classAnnotations !== null && classAnnotations.length > 0) {
+    keptViews.push(classAnnotations);
+    keptSet.push((c) => (annotations = c));
+    keptTotal += classAnnotations.length;
+  }
+  if (keptTotal > 0) {
+    const out = new Uint8Array(keptTotal);
+    let at = 0;
+    for (let k = 0; k < keptViews.length; k++) {
+      const v = keptViews[k]!;
+      out.set(v, at);
+      keptSet[k]!(out.subarray(at, at + v.length));
+      at += v.length;
+    }
+  }
+  return { major, minor, cp, access, name, superName, interfaces, fields, methods, bootstrapMethods, sourceFile, innerClasses, signature, annotations, enclosingMethod, retainedBytes: keptTotal };
 }
