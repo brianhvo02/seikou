@@ -142,7 +142,7 @@ Golden files are never edited by hand; CI regenerates each and fails on any diff
 
 ### Packages and public API
 
-Everything not specific to the app is in thirteen npm workspace packages under `packages/`, imported as `@seikou/<name>`: TypeScript sources, no build step, unpublished, each with a README and NOTICE.
+Everything not specific to the app is in fourteen npm workspace packages under `packages/`, imported as `@seikou/<name>`: TypeScript sources, no build step, unpublished, each with a README and NOTICE.
 
 - `bdmv`: disc format parsers (index, MPLS, CLPI, movie object, BDJO, sound, id), the UDF reader (from libudfread), the M2TS demuxer (`demux/`), H.264/HEVC parameter sets and HDR SEI (`codecs/`).
 - `dvd`: IFO parsers, synthetic playlists (`dvdPlaylists`), the MPEG-PS reader with NAV packs, the DVD VM (`vm/`), the subpicture decoder (from FFmpeg). Original code otherwise, never libdvdread/libdvdnav (GPL).
@@ -155,6 +155,7 @@ Everything not specific to the app is in thirteen npm workspace packages under `
 - `titles`: library naming and metadata (name parsing, AniList, TMDB, Discogs, MusicBrainz, TheDiscDB, matching, catalogue, owner choices, season parts, spin-offs, joins, editions, encode catalogue, Up next).
 - `fansubs`: finding, fetching and timing fansub subtitles; takes an injected `AudioDecoder`.
 - `matroska`: Matroska/WebM writing and reading for any host (no `node:`, no `Buffer`).
+- `lineup`: two releases of one episode lined up by their pictures (frame fingerprints, `lineUp`), for any host; the encoder's remux and the NAS server share it.
 - `bdj`: BD-J (JVM, runtime, worker, session, host, store, fonts). Root exports `seikouBdjProvider` and `bdjMissing`; the rest is `@seikou/bdj/<module>`.
 - `bdj-classlib`: the Java class library jars and the OpenJDK-derived intrinsics (`@seikou/bdj-classlib/intrinsics`, imported only by bdj's worker entry). Root exports `CLASS_LIBRARY_URLS`. Separate licence (Constraints).
 

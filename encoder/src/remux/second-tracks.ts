@@ -17,7 +17,7 @@ import { aniListIdOf, type EpisodeInfo } from '../plan/episode-info';
 import { episodeItems, firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, type EpisodePlan, type EpisodeSpec } from '../plan/episodes';
 import type { SecondChoice } from '../subs/record';
 import { fingerprintEpisode } from '../second/fingerprint';
-import { checkLineUpLength, lineUp, type FrameRange, type LineUp } from '../second/lineup';
+import { checkLineUpLength, lineUp, type FrameRange, type LineUp } from '@seikou/lineup';
 import { LineUpCache, lineUpKey } from '../second/lineup-cache';
 import { findSecondSources, type SecondSource } from '../second/pairing';
 import { planSecond } from '../second/second-plan';
