@@ -20,9 +20,15 @@ Measured by the C loop's own exit timers (`change.keys` of the disc bench, timed
 | `setPixels` hook, 3,346 exits | 28 ms (8 µs each) | |
 | Both hooks | 65 ms | 220 ms (6,696 exits, 33 µs each) |
 
-At start-up the same hooks are 126 ms (BDJ_DISC_A) and 307 ms (BDJ_DISC_B) on the television. The kernels' own work
-is inside these figures and stays (earlier measured at some 3 to 6 µs a row on the Mac), so the most this stage can
-remove is about two thirds of them: some 0.15 s of this change on the television and 0.1 to 0.2 s of a start-up.
+At start-up the same hooks are 126 ms (BDJ_DISC_A) and 307 ms (BDJ_DISC_B) on the television.
+
+The kernels' own work is inside these figures and stays. Timed in the host around each kernel call (the C clock,
+the same run of the change on the Mac): `bdj_pixels_direct` 5.7 ms over 3,442 calls (1.7 µs a row) and `bdj_png_row`
+3.4 ms (1.0 µs a row), 9 ms of the hooks' 64 ms. So the trip is about 86% of a hook's time: 22 ms of `setPixels` and
+33 ms of `produceImage` on the Mac, 8% of the change's Java together. If the television keeps that share, both hooks
+are worth up to 0.19 s of this change there and `setPixels` alone about 0.08 s; that share is not measured on the
+television. A disc's Java time varies by 5 to 10% from run to run, so the gain is read from the `HOOK` exits' own
+time, not from the total.
 
 ## 2. Goal, and what is not one
 
