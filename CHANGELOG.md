@@ -8,6 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **Owners can pick the Anime Tosho release for a season themselves:** **＋ Subtitles** on a season or movie screen now has **Search Anime Tosho…**. Open a release, say which episode each file goes to (or skip it), tick the tracks, choose between lining them up with the disc and the release's own timing, and the NAS fetches them in the background for everyone paired. Find fansubs and the nightly pass then leave those episodes alone. Needs a NAS on this version.
 - **Choose how an Anime Tosho subtitle is timed:** after you pick a track in the player's **Search Anime Tosho…**, it asks whether to line it up with the disc or use the release's own timing, moved by the seconds you type. A track on its own timing shows as soon as it is fetched, and **Also get the other episodes** follows the same answer. Needs a NAS on this version; with an older one the track is lined up as before.
 - **The player says what is playing**, at the top beside Back while the controls show: the series with the episode's number and name under it (following the time through a disc that plays its episodes in one go), a film's name, or the disc's own name for a disc opened from a folder, an image or a link.
 - **The NAS library says how many discs it holds**, beside its heading, each disc counted once however many titles list it. The owner's NAS settings give the same total under **Drives**.

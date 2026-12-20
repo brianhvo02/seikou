@@ -257,6 +257,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
             onBusy={setUploading}
             onUploaded={reload}
             seasonsBefore={seasonsBefore}
+            searchName={seriesName}
           />
         </div>
       )}

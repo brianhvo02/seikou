@@ -862,3 +862,96 @@ describe('split series', () => {
     expect(fansubsOf(store, 1).map((s) => s.source!.track)).toEqual([0, 1]);
   });
 });
+
+describe('FansubService: a release the owner chose', () => {
+  const own = { kind: 'own', offsetMs: 400 } as const;
+  const item = (fileId: number, episode: number, tracks: number[] = [0, 1]) => ({ fileId, tracks, seasonId: SEASON, episode });
+
+  it("sends each file's ticked tracks to the episode it was given, on the release's own timing", async () => {
+    const aligner = fakeAligner({ kind: 'offset', offsetMs: -800, confidence: 0.9 });
+    const { svc, store } = setup({ aligner: aligner.align });
+    // the files crossed over on purpose: the owner's word, not the file's name, says where a file goes
+    const { run, done } = await svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(201, 2, [0]), item(202, 1)] });
+    expect(run).toMatchObject({ state: 'running', items: [{ fileId: 201, episode: 2, state: 'waiting' }, { fileId: 202, episode: 1, state: 'waiting' }] });
+    const ended = await done;
+    expect(ended).toMatchObject({ state: 'done', items: [{ state: 'attached' }, { state: 'attached' }] });
+    expect(svc.chosenRun(TITLE)).toEqual(ended);
+    expect(aligner.calls).toEqual([]);
+    expect(fansubsOf(store, 2).map((s) => [(s.source as { toshoFileId: number }).toshoFileId, s.source!.track])).toEqual([[201, 0]]);
+    expect(fansubsOf(store, 1).map((s) => [(s.source as { toshoFileId: number }).toshoFileId, s.source!.track])).toEqual([[202, 0], [202, 1]]);
+    const [first] = fansubsOf(store, 2);
+    expect(first).toMatchObject({ name: 'GroupB · Full', offsetMs: 400, source: { group: 'GroupB', chosen: true, alignment: { kind: 'original' } } });
+    expect(readFileSync(store.filePath(first!.id)!, 'utf8')).toBe(FULL);
+  });
+
+  it('lines the tracks up with the disc when told to', async () => {
+    const aligner = fakeAligner({ kind: 'offset', offsetMs: -800, confidence: 0.9 });
+    const { svc, store } = setup({ aligner: aligner.align });
+    await (await svc.chooseRelease(TITLE, { releaseId: 2, timing: { kind: 'line-up' }, items: [item(201, 1)] })).done;
+    expect(aligner.calls).toHaveLength(1);
+    expect(fansubsOf(store, 1)[0]).toMatchObject({ offsetMs: 0, source: { chosen: true, alignment: { kind: 'offset', offsetMs: -800 } } });
+  });
+
+  it("takes the place of the nightly pass's tracks, and the nightly pass then leaves that episode alone", async () => {
+    const { svc, store } = setup();
+    await svc.runTitle(TITLE);
+    expect(fansubsOf(store, 1)[0]!.source!.group).toBe('GroupA');
+    await (await svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(201, 1, [1])] })).done;
+    expect(fansubsOf(store, 1).map((s) => [s.source!.group, s.source!.track])).toEqual([['GroupB', 1]]);
+    await svc.runTitle(TITLE);
+    expect(fansubsOf(store, 1).map((s) => [s.source!.group, s.source!.track])).toEqual([['GroupB', 1]]);
+    expect(fansubsOf(store, 2)).toHaveLength(2);
+  });
+
+  it('gets a track the owner deleted before: choosing it is asking for it', async () => {
+    const { svc, store } = setup();
+    await svc.runTitle(TITLE);
+    const [full] = fansubsOf(store, 2);
+    svc.deleted(full!);
+    store.delete(full!.id);
+    await (await svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(202, 2)] })).done;
+    expect(fansubsOf(store, 2).map((s) => s.source!.track)).toEqual([0, 1]);
+  });
+
+  it('hands the episode back whole when its chosen tracks are deleted: nothing is remembered as deleted', async () => {
+    const { svc, store } = setup();
+    await (await svc.chooseRelease(TITLE, { releaseId: 1, timing: own, items: [item(101, 1)] })).done;
+    for (const s of fansubsOf(store, 1)) {
+      svc.deleted(s);
+      store.delete(s.id);
+    }
+    await svc.runTitle(TITLE);
+    // the nightly pass's own choice for episode 1 is the same file: both its tracks come back, not chosen
+    expect(fansubsOf(store, 1).map((s) => [(s.source as { toshoFileId: number }).toshoFileId, s.source!.track, (s.source as { chosen?: true }).chosen])).toEqual([[101, 0, undefined], [101, 1, undefined]]);
+  });
+
+  it('never replaces a release upload: that file is refused and the others go on', async () => {
+    const { svc, store } = setup();
+    const upload = await releaseUpload(store, 1, 3, FULL);
+    const ended = await (await svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(201, 1), item(202, 2)] })).done;
+    expect(ended.items).toMatchObject([{ state: 'failed', reason: 'release-upload' }, { state: 'attached' }]);
+    expect(store.get(upload)).not.toBeNull();
+    expect(fansubsOf(store, 1)).toHaveLength(0);
+  });
+
+  it("refuses a file or track the release doesn't have, an episode the title doesn't have, and a second run while one goes", async () => {
+    const { svc } = setup();
+    await expect(svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(101, 1)] })).rejects.toThrow('file');
+    await expect(svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(201, 1, [5])] })).rejects.toThrow('track');
+    await expect(svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(201, 9)] })).rejects.toThrow('episode');
+    await expect(svc.chooseRelease(TITLE, { releaseId: 99, timing: own, items: [item(201, 1)] })).rejects.toThrow('release');
+    expect(svc.chosenRun(TITLE)).toBeNull();
+    const first = await svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(201, 1)] });
+    await expect(svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(202, 2)] })).rejects.toThrow('running');
+    await first.done;
+  });
+
+  it("says a file's tracks could not be fetched, and goes on to the next", async () => {
+    writeFixtures({ '202-0.ass.xz': fullXz, '202-1.ass.xz': signsXz });
+    const { svc, store } = setup();
+    const ended = await (await svc.chooseRelease(TITLE, { releaseId: 2, timing: own, items: [item(201, 1), item(202, 2)] })).done;
+    expect(ended.items).toMatchObject([{ state: 'failed', reason: 'no-tracks' }, { state: 'attached' }]);
+    expect(fansubsOf(store, 2)).toHaveLength(2);
+  });
+});
+

@@ -3,6 +3,7 @@ import type { DiscManifest, StoredSubtitle, SubtitleFor } from '@seikou/nas/nas-
 import { formatTime } from '../format';
 import type { NasClient } from './nas-client';
 import { ReleaseUpload } from './ReleaseUpload';
+import { ToshoChoose } from './ToshoChoose';
 import { LANGUAGES, chapterAttachment, editPatch, episodeAttachment, offsetFrom, playlistChoices, subtitleErrorMessage, uploadSubtitle, validateUpload, type PlaylistChoice, type SubtitleTarget } from './subtitle-model';
 
 /** A disc's manifest, fetched once per screen. */
@@ -55,6 +56,8 @@ interface SubtitleUploadProps {
   readonly onUploaded?: () => void;
   /** The episodes in the seasons ahead of this one, to map a release's running numbers onto it. */
   readonly seasonsBefore?: number;
+  /** The title's name, the first words of the Anime Tosho search. */
+  readonly searchName?: string;
 }
 
 /**
@@ -62,10 +65,25 @@ interface SubtitleUploadProps {
  * season, or a disc, playlist and chapter), a language, a name and a default offset. With `editing`, the same form
  * changes an upload's name, language, offset and attachment.
  */
-export function SubtitleUpload({ nas, target, manifestOf, editing, discIdOfKey = () => null, onDone, onCancel, onBusy, onUploaded, seasonsBefore = 0 }: SubtitleUploadProps): ReactElement {
+export function SubtitleUpload({ nas, target, manifestOf, editing, discIdOfKey = () => null, onDone, onCancel, onBusy, onUploaded, seasonsBefore = 0, searchName = '' }: SubtitleUploadProps): ReactElement {
   const ids = useId();
   const [initial] = useState(() => prefillOf(editing, target, discIdOfKey));
   const [files, setFiles] = useState<File[]>([]);
+  /** The Anime Tosho form in place of the file form, and whether this NAS takes a release chosen there. */
+  const [tosho, setTosho] = useState(false);
+  const [takesChosen, setTakesChosen] = useState(false);
+  useEffect(() => {
+    if (editing) return;
+    let live = true;
+    // an older NAS (or a title it has no fansub state for) offers no such source
+    Promise.resolve().then(() => nas.fansubTitle(target.titleId)).then(
+      (state) => live && setTakesChosen(state.takesChosen === true),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [nas, target.titleId, editing]);
   const [forValue, setForValue] = useState(initial.forValue);
   const [discId, setDiscId] = useState(initial.discId);
   const [playlists, setPlaylists] = useState<{ readonly discId: string; readonly choices: readonly PlaylistChoice[] } | { readonly discId: string; readonly error: string } | null>(null);
@@ -156,6 +174,29 @@ export function SubtitleUpload({ nas, target, manifestOf, editing, discIdOfKey =
   };
 
   const field = (id: string): string => `${ids}-${id}`;
+  if (!editing && tosho) {
+    const season = target.season;
+    return (
+      <div className="subtitle-upload" data-testid="subtitle-upload" aria-label="Get subtitles from Anime Tosho">
+        <ToshoChoose
+          nas={nas}
+          titleId={target.titleId}
+          query={searchName}
+          season={season ? { id: season.id, episodes: season.episodes, before: seasonsBefore } : null}
+          movieSeasonId={`${target.titleId}#discs`}
+          onChanged={() => onUploaded?.()}
+        />
+        <div className="owner-buttons">
+          <button type="button" data-testid="subtitle-upload-files-instead" onClick={() => setTosho(false)}>
+            Upload a file instead
+          </button>
+          <button type="button" onClick={onCancel}>
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (!editing && mkvs.length > 0) {
     const season = target.season;
     // A movie's release goes to its main playlist, as Find fansubs attaches a movie's.
@@ -188,6 +229,11 @@ export function SubtitleUpload({ nas, target, manifestOf, editing, discIdOfKey =
   }
   return (
     <form className="owner-form subtitle-upload" data-testid="subtitle-upload" aria-label={editing ? `Edit ${editing.name}` : 'Upload subtitles'} onSubmit={(e) => void submit(e)}>
+      {!editing && takesChosen && (
+        <button type="button" className="subtitle-upload-tosho" data-testid="subtitle-upload-tosho" disabled={busy} onClick={() => setTosho(true)}>
+          Search Anime Tosho…
+        </button>
+      )}
       {!editing && (
         <label className="owner-field">
           Subtitle file and its fonts, or release MKVs

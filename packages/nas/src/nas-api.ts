@@ -1033,6 +1033,79 @@ export interface FansubTitleState {
   readonly nothingFound: boolean;
   readonly seasons: Readonly<Record<string, FansubSeasonLine>>;
   readonly episodes: Readonly<Record<string, FansubEpisodeMark>>;
+  /** True from a NAS that takes a release the owner chose for the title (`FansubChosenRequest`). */
+  readonly takesChosen?: true;
+}
+
+/**
+ * One file of a release the owner chose, and the episode its ticked tracks go to. A movie's file names the movie's
+ * season id and episode 1.
+ * @internal
+ */
+export interface FansubChosenItem {
+  readonly fileId: number;
+  readonly tracks: readonly number[];
+  readonly seasonId: string;
+  readonly episode: number;
+}
+
+/**
+ * `POST fansubs/titles/<id>/chosen`: an Anime Tosho release's files, each sent to the episode the owner gave it, all
+ * timed one way.
+ * @internal
+ */
+export interface FansubChosenRequest {
+  readonly releaseId: number;
+  readonly timing: FansubPickTiming;
+  readonly items: readonly FansubChosenItem[];
+}
+
+/** Why a chosen file's tracks were not attached. `release-upload`: the episode holds a release upload, which nothing replaces. */
+export type FansubChosenReason = 'release-upload' | 'no-tracks' | 'too-large' | 'service-unavailable' | 'no-disc' | 'failed';
+
+/**
+ * How far a chosen release has got, file by file (`GET fansubs/titles/<id>/chosen`).
+ * @internal
+ */
+export interface FansubChosenRun {
+  readonly id: string;
+  readonly state: 'running' | 'done';
+  readonly items: readonly {
+    readonly fileId: number;
+    readonly seasonId: string;
+    readonly episode: number;
+    readonly state: 'waiting' | 'working' | 'attached' | 'failed';
+    readonly reason?: FansubChosenReason;
+  }[];
+}
+
+/** The most files one chosen release may send. @internal */
+export const MAX_CHOSEN_ITEMS = 200;
+
+/**
+ * A chosen-release request from untrusted JSON, or null when it is none: exact keys, at least one file and one track
+ * a file, no episode given twice.
+ * @internal
+ */
+export function parseChosenRequest(v: unknown): FansubChosenRequest | null {
+  if (typeof v !== 'object' || v === null || Object.keys(v).sort().join() !== 'items,releaseId,timing') return null;
+  const { releaseId, timing: rawTiming, items } = v as Record<string, unknown>;
+  const index = (n: unknown, max: number): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= max;
+  const timing = parsePickTiming(rawTiming);
+  if (!index(releaseId, 0xffff_ffff) || timing === null || !Array.isArray(items) || items.length < 1 || items.length > MAX_CHOSEN_ITEMS) return null;
+  const out: FansubChosenItem[] = [];
+  const seen = new Set<string>();
+  for (const item of items as unknown[]) {
+    if (typeof item !== 'object' || item === null || Object.keys(item).sort().join() !== 'episode,fileId,seasonId,tracks') return null;
+    const { fileId, tracks, seasonId, episode } = item as Record<string, unknown>;
+    if (!index(fileId, 0xffff_ffff) || !index(episode, 100_000) || episode < 1 || typeof seasonId !== 'string' || seasonId === '' || seasonId.length > 200) return null;
+    if (!Array.isArray(tracks) || tracks.length < 1 || tracks.length > 64 || !tracks.every((t) => index(t, 10_000)) || new Set(tracks).size !== tracks.length) return null;
+    const key = `${seasonId}#${episode}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    out.push({ fileId, tracks: tracks as number[], seasonId, episode });
+  }
+  return { releaseId, timing, items: out };
 }
 
 /**
@@ -1184,6 +1257,8 @@ export interface FansubSource {
   readonly alignment: FansubAlignment;
   /** The disc and playlist the timing was worked out against, and where on the playlist the track starts when it was lined up with one part of it (`FansubPickRequest.part`). */
   readonly linedUpOn: { readonly discKey: string; readonly playlistId: string; readonly fromMs?: number };
+  /** True when the owner chose the release and the episode themselves: the nightly pass leaves that episode alone. */
+  readonly chosen?: true;
 }
 
 /** A subtitle track an owner pulled from a release's MKV, and the disc and playlist it was lined up on. */

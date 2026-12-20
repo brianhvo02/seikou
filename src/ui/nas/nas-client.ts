@@ -1,7 +1,7 @@
 import { withFormats } from '@seikou/nas/disc-formats';
 import { writeOfferFilters, type OfferFilters } from '@seikou/nas/offers';
 import { isBuildInfo, type BuildInfo } from '@seikou/nas/build-info';
-import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscListing, DiscListings, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubBatch, FansubBatchRequest, FansubPick, FansubPickRequest, FansubPickStatus, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscListing, DiscListings, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubChosenRequest, FansubChosenRun, FansubBatch, FansubBatchRequest, FansubPick, FansubPickRequest, FansubPickStatus, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { continueItemFromWire, encodeShowFromWire, rereadingsFromWire, titleDetailFromWire } from './wire-compat';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
@@ -1036,6 +1036,24 @@ export class NasClient {
     const query = new URLSearchParams({ q });
     if (titleId !== undefined) query.set('titleId', titleId);
     return (await this.json(`fansubs/search?${query}`)) as ToshoSearchResult[];
+  }
+
+  /** Owners: a release's files and tracks, for sending them to a title's episodes (no file is matched to a disc). */
+  async toshoFiles(id: number): Promise<ToshoReleaseFiles> {
+    return (await this.json(`fansubs/releases/${id}`)) as ToshoReleaseFiles;
+  }
+
+  /** Owners: sends a chosen release's files to the title's episodes; answers the run as it starts (409 `chosen-refused`). */
+  async chooseRelease(titleId: string, body: FansubChosenRequest): Promise<FansubChosenRun> {
+    return (await this.json(`fansubs/titles/${encodeURIComponent(titleId)}/chosen`, jsonBody('POST', body))) as FansubChosenRun;
+  }
+
+  /** Owners: how far the title's latest chosen release has got; null when none ran since the NAS started. */
+  async chosenRun(titleId: string): Promise<FansubChosenRun | null> {
+    const res = await this.authed(`fansubs/titles/${encodeURIComponent(titleId)}/chosen`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw await httpError(res);
+    return (await res.json()) as FansubChosenRun;
   }
 
   /** A release's files and tracks, with the file that is the episode the disc's playlist holds. */

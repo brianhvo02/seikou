@@ -1,15 +1,8 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { MAX_PICK_OFFSET_MS } from '@seikou/nas/nas-api';
 import type { FansubPickStatus, FansubPickTiming, ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
+import { moveMs } from './nas/tosho-choose-model';
 import { PICK_POLL_MS, PICK_STEPS, pickStep } from './nas/fansub-batch-model';
 import { fileLabel, releaseDate, releaseLabel, sortTracks, trackLabel, type ToshoFile, type ToshoTrack } from './nas/tosho-search-model';
-
-/** The seconds typed to move a track by as whole milliseconds, within the NAS's bound; 0 for nothing readable. */
-function moveMs(typed: string): number {
-  const s = Number(typed);
-  if (typed.trim() === '' || !Number.isFinite(s)) return 0;
-  return Math.max(-MAX_PICK_OFFSET_MS, Math.min(MAX_PICK_OFFSET_MS, Math.round(s * 1000)));
-}
 
 /** What the Subtitles menu's Anime Tosho search needs from the player (a NAS disc's). */
 export interface ToshoSearch {

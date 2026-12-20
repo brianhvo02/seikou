@@ -832,6 +832,14 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .release-row { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--rim); }
 .release-name { overflow-wrap: anywhere; }
 .release-track-row { display: flex; align-items: center; gap: 8px; }
+.tosho-choose-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tosho-choose-search > label { flex-basis: 100%; }
+.tosho-choose-search > input { flex: 1 1 14em; min-width: 0; font-size: 1rem; }
+.tosho-choose-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 22em; overflow-y: auto; }
+.tosho-choose-results button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; }
+.tosho-choose-timing { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 10px 12px; border: 1px solid var(--rim); border-radius: var(--r-m); }
+.tosho-choose-timing > legend { padding: 0 6px; font-size: 0.9em; color: var(--mist); }
+.subtitle-upload-tosho { align-self: flex-start; }
 
 /* Season parts: a season heading over its part rows, and an owner's menu beside a season row. */
 .season-groups { display: flex; flex-direction: column; gap: 8px; }
