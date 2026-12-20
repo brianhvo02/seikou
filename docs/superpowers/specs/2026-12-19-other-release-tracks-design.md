@@ -105,8 +105,8 @@ and the fansubs' ffmpeg are (`FFMPEG_PATH`, nice 10), decoding the episode's str
 ISO's piped in, both through `LevelDiscSource.clip`. Both sides of a pair are fingerprinted by the same ffmpeg, so the
 scaler's details cancel; the encoder's cached line-ups are not reused.
 
-- **When.** A job per pair in the fansub service's queue, under its rules: the nightly window, one job at a time,
-  waiting while anyone watches or the GPU encodes. Opening an episode whose pair has no line-up yet asks for it
+- **When.** A job per pair in a queue of its own, under the fansub service's rules: the nightly window, one job at
+  a time, waiting while anyone watches, the GPU encodes or a fansub job runs. Opening an episode whose pair has no line-up yet asks for it
   urgently, as an urgent fansub line-up is asked for.
 - **Kept.** `<data>/lineups/<key>.json`, the key a hash of both sides' disc stamps, playlists, stretches and the
   matcher's version, so a changed disc is lined up again. A refusal is kept too, with its code and time.
