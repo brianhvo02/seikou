@@ -1083,7 +1083,9 @@ describe('admin editions', () => {
     });
     SET_A.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1 }));
     await service.runNow();
-    const server = createServer(appHandlers({ auth, library, bdjStore: store, relay, now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner } }));
+    const server = createServer(appHandlers({ auth, library, bdjStore: store, relay, now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner },
+      otherRelease: { service: { counts: async (titleId: string, seasonId: string) => lineUpCounts[`${titleId} ${seasonId}`] ?? { ready: 0, pending: 0, refused: 0 }, pairsFor: () => [], state: async () => ({ state: 'pending' as const }), ask: () => {} }, discKey: () => null },
+    }));
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     at = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
     stop = () => {
@@ -1093,6 +1095,10 @@ describe('admin editions', () => {
     };
   });
   afterEach(() => stop());
+  let lineUpCounts: Record<string, { ready: number; pending: number; refused: number }> = {};
+  beforeEach(() => {
+    lineUpCounts = {};
+  });
 
   const call = (method: string, path: string, token: string, body?: unknown): Promise<Response> =>
     fetch(`${at}${path}`, {
@@ -1126,6 +1132,19 @@ describe('admin editions', () => {
       [HASH, 'Paper Kite JP', 'JP', 3, true],
       [AUTO, '2 discs', null, 2, false],
     ]);
+  });
+
+  it("a season's line-up counts ride with its editions, left out when it has no pair", async () => {
+    const t = await ownerToken();
+    lineUpCounts['anilist:990 anilist:990#season'] = { ready: 9, pending: 2, refused: 1 };
+    // a season of one edition has nothing to pair
+    expect((await listed(t)).seasons[0]).not.toHaveProperty('lineUps');
+    await fileGrab(t);
+    expect((await listed(t)).seasons[0]).toMatchObject({ lineUps: { ready: 9, pending: 2, refused: 1 } });
+    lineUpCounts = {};
+    expect((await listed(t)).seasons[0]).not.toHaveProperty('lineUps');
+    lineUpCounts['anilist:990 anilist:990#season'] = { ready: 9, pending: 2, refused: 1 };
+    expect((await listed(t)).seasons[0]).toMatchObject({ lineUps: { ready: 9, pending: 2, refused: 1 } });
   });
 
   it('lists a title, 404 for an unknown one', async () => {

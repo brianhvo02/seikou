@@ -370,7 +370,12 @@ export interface EditionSummary {
  * @internal
  */
 export interface TitleEditions {
-  readonly seasons: readonly { readonly seasonId: string; readonly editions: readonly EditionSummary[] }[];
+  readonly seasons: readonly {
+    readonly seasonId: string;
+    readonly editions: readonly EditionSummary[];
+    /** How many of the season's episode pairs across editions are lined up, waiting, and can't be; absent for a season with none, and from a NAS that lines nothing up. */
+    readonly lineUps?: { readonly ready: number; readonly pending: number; readonly refused: number };
+  }[];
 }
 /** `poster` and `banner` are art ids for `GET art/<id>`, never source URLs. */
 export interface TitleDetail {
@@ -1630,4 +1635,74 @@ export interface PlayerSettingsBody {
    * Edition picks to change, by title id: a key picks that edition, null clears the pick. Titles left out keep theirs.
    */
   readonly editions?: Readonly<Record<string, string | null>>;
+}
+
+/**
+ * An episode as one release holds it: a playlist of a disc, or the stretch of a play-all playlist between `startS`
+ * and `endS` (seconds of playlist time).
+ * @internal
+ */
+export interface ReleaseSide {
+  readonly discId: string;
+  /** The playlist's five digits, such as `00001`. */
+  readonly playlistId: string;
+  /** Where the episode starts in a play-all; absent when the playlist is the episode. */
+  readonly startS?: number;
+  /** Where it ends (exclusive); absent with `startS`. */
+  readonly endS?: number;
+}
+
+/**
+ * Episode `number` of a season as two editions hold it: the one playing (`own`) and the one whose tracks it can
+ * borrow (`other`).
+ * @internal
+ */
+export interface ReleasePair {
+  readonly titleId: string;
+  readonly seasonId: string;
+  readonly number: number;
+  readonly own: ReleaseSide;
+  readonly other: ReleaseSide;
+  /** The edition keys of the two sides. */
+  readonly ownEdition: string;
+  readonly otherEdition: string;
+  /** What the other edition's tracks are named by: its country and medium, such as `USBD`. */
+  readonly otherLabel: string;
+}
+
+/**
+ * Whether a pair of episodes is lined up: `ready` with the other side's frame that shows this side's frame 0 (negative
+ * when the other starts later) and the frame rate both run at; `pending` while the NAS has not got to it; `refused`
+ * when it can't be: the rates differ (`frame-rate`), the pictures match nowhere (`no-match`) or part ways at `atMs` of
+ * this side (`differs`), an episode is over three hours (`too-long`), or the decode failed (`failed`, tried again on
+ * a later night).
+ * @internal
+ */
+export type OtherReleaseLineUp =
+  | { readonly state: 'ready'; readonly offsetFrames: number; readonly fpsNum: number; readonly fpsDen: number }
+  | { readonly state: 'pending' }
+  | { readonly state: 'refused'; readonly code: 'frame-rate' | 'no-match' | 'differs' | 'too-long' | 'failed'; readonly atMs?: number };
+
+/**
+ * One episode of a playing playlist and the other release it can borrow tracks from, in the answer of
+ * `GET discs/<id>/other-release?playlist=<id>`.
+ * @internal
+ */
+export interface OtherReleaseEpisode {
+  readonly number: number;
+  /** Where the episode sits in a play-all, in seconds of playlist time; absent when the playlist is the episode. */
+  readonly startS?: number;
+  readonly endS?: number;
+  /** The other release's disc (its link key and id), playlist and stretch, and the label its tracks go by (`USBD`). */
+  readonly other: { readonly discKey: string; readonly discId: string; readonly playlistId: string; readonly startS?: number; readonly endS?: number; readonly label: string };
+  readonly lineUp: OtherReleaseLineUp;
+}
+
+/**
+ * `GET discs/<id>/other-release?playlist=<id>`: the episodes of that playlist that another release of the season also
+ * holds; empty for a playlist with none. A NAS without the route answers 404.
+ * @internal
+ */
+export interface OtherReleaseAnswer {
+  readonly episodes: readonly OtherReleaseEpisode[];
 }

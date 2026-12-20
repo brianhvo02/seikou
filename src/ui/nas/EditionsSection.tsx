@@ -23,6 +23,12 @@ const AUTOMATIC = '…automatic';
 /** A two-letter country code, as the NAS takes a region. */
 const REGION = /^[A-Z]{2}$/;
 
+/** How far a season's line-ups across editions have got, leaving out the counts that are zero. */
+function lineUpsLine(n: { readonly ready: number; readonly pending: number; readonly refused: number }): string {
+  const parts = [n.ready > 0 ? `${n.ready} lined up` : '', n.pending > 0 ? `${n.pending} waiting` : '', n.refused > 0 ? `${n.refused} can’t be lined up` : ''].filter((p) => p !== '');
+  return `Other-release tracks: ${parts.join(', ')}`;
+}
+
 /**
  * An owner's Editions section on a title whose seasons hold two or more editions: each season's editions with their
  * languages, Rename (name and region), Merge into another edition and Make preferred, Automatic to give the preferred
@@ -115,6 +121,11 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
           return (
             <div key={s.seasonId} className="editions-season" data-testid="editions-season">
               {detail.title.kind === 'series' && season && <h4 className="editions-season-name">{seasonLabel(season)}</h4>}
+              {s.lineUps && (
+                <p className="status" data-testid="edition-lineups">
+                  {lineUpsLine(s.lineUps)}
+                </p>
+              )}
               <ul className="library-rows">
                 {s.editions.map((e) => (
                   <li key={e.key} className="edition-row" data-testid="edition-row" data-key={e.key} data-match={matches(s.seasonId, e.key) ? 'true' : undefined}>

@@ -34,6 +34,15 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   (`LINUX_WEBKIT_ENCODES`); they run in WebKit on macOS. Safari plays encodes; the cause in Linux WebKit's AV1 or
   Opus decoding was not found. *Revisit if* encodes are checked on a real iPhone or iPad, or Linux WebKit changes.
 
+## Tracks from another release
+
+- **Nothing is played from the other release yet.** The NAS pairs the episodes two Blu-ray editions of a season both hold and lines them up; the player doesn't ask for the answer, so no dub or subtitle of the other release is offered. Audio, then PGS, then remembering the pick are the later stages of `2026-12-19-other-release-tracks-design.md`.
+- **Only the night's pass lines anything up for now.** A pair is lined up at once when a device asks for it (`GET discs/<id>/other-release`), and no page calls that route until the tracks are offered.
+- **The matcher's thresholds are unchecked on a real season on the NAS.** They are the encoder's, which lined up the owner's remuxes from VapourSynth's frames; the NAS reads frames through ffmpeg. Compare a few lined-up offsets with the encoder's kept line-ups for the same pairs before the tracks are offered.
+- **How long a season takes on the NAS is unmeasured.** `scripts/lineup-speed.ts` times one side with software and with QSV decoding; `LINEUP_DECODE` stays `software` until that is run there.
+- **Blu-ray editions only.** An edition holding a DVD, an HD DVD or a Video CD pairs with nothing.
+- **A pair whose lengths are more than five minutes apart shows as waiting until its turn**, then as one that can't be lined up: a whole playlist's length is read with the disc, not from the catalogue.
+
 ## Encoder and the NAS
 
 - **A helper session's NAS disc is remembered for the app's run.** A session on a NAS disc keeps the mirror it opened

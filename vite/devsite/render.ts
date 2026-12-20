@@ -40,7 +40,7 @@ const PACKAGE_GROUPS: readonly {
   {
     title: 'Running a disc library',
     id: 'library',
-    packages: ['nas', 'titles', 'fansubs'],
+    packages: ['nas', 'titles', 'fansubs', 'lineup'],
   },
 ];
 const PACKAGE_ORDER = PACKAGE_GROUPS.flatMap((g) => g.packages);

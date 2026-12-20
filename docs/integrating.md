@@ -6,7 +6,7 @@ Everything named here is exported by a package under `packages/` in the Seikou r
 
 ## 1. The packages
 
-Seikou's reusable code is thirteen npm workspace packages, imported as `@seikou/<name>`. They ship TypeScript sources with no build step.
+Seikou's reusable code is fourteen npm workspace packages, imported as `@seikou/<name>`. They ship TypeScript sources with no build step.
 
 | Package | What it holds | Use it for |
 | --- | --- | --- |
@@ -23,6 +23,7 @@ Seikou's reusable code is thirteen npm workspace packages, imported as `@seikou/
 | `@seikou/nas` | The wire types shared by Seikou's NAS server, the app and the rendezvous Worker. | Talking to a Seikou server. |
 | `@seikou/titles` | Library naming and metadata: folder names, AniList, TMDB, MusicBrainz, Discogs, TheDiscDB. | A server that files discs under titles. |
 | `@seikou/fansubs` | Finding fansub releases and lining their subtitles up with a disc's audio. | A server or tool that fetches fansubs. |
+| `@seikou/lineup` | Lining two releases of one episode up by their pictures. | A tool that joins tracks from two releases. |
 
 A player needs `@seikou/engine`, which brings `@seikou/bdmv`, `@seikou/dvd`, `@seikou/hddvd`, `@seikou/pg`, `@seikou/ass`, `@seikou/matroska` and `@seikou/nas` as its own dependencies. Parsing alone needs `@seikou/bdmv` (`@seikou/dvd` for a DVD, `@seikou/hddvd` for an HD DVD, and `@seikou/matroska` for MKV). Subtitles alone need `@seikou/pg` or `@seikou/ass`. A server uses `@seikou/nas`, `@seikou/titles` and `@seikou/fansubs`, as Seikou's own `server/` does. BD-J menus need `@seikou/bdj` and `@seikou/bdj-classlib` besides the engine; section 6 shows how.
 

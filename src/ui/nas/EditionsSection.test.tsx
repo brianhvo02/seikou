@@ -45,6 +45,16 @@ it('a title whose seasons hold one edition each shows no editions section and as
   expect(admin.editions).not.toHaveBeenCalled();
 });
 
+it("shows how far a season's other-release line-ups have got, and nothing without any", async () => {
+  const admin = { ...fakeAdmin(), editions: vi.fn(async () => ({ seasons: [{ seasonId: 'anilist:900#season', editions: [JP, US], lineUps: { ready: 9, pending: 2, refused: 1 } }] })) };
+  render(<EditionsSection nas={{ admin }} detail={detail([JP, US])} onChanged={() => {}} />);
+  expect((await screen.findByTestId('edition-lineups')).textContent).toBe('Other-release tracks: 9 lined up, 2 waiting, 1 can’t be lined up');
+  cleanup();
+  render(<EditionsSection nas={{ admin: fakeAdmin() }} detail={detail([JP, US])} onChanged={() => {}} />);
+  await screen.findAllByTestId('edition-row');
+  expect(screen.queryByTestId('edition-lineups')).toBeNull();
+});
+
 it('owners can rename, move and set preferred', async () => {
   const admin = fakeAdmin();
   const onChanged = vi.fn();

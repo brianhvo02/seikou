@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EpisodeSpec } from '../plan/episodes';
-import { LINE_UP_VERSION, type FrameRange, type LineUp } from './lineup';
+import { LINE_UP_VERSION, type FrameRange, type LineUp } from '@seikou/lineup';
 
 /** One side of a pair: the disc, its playlist and the episode's chapters on it. */
 export interface LineUpSide {

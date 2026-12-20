@@ -4,9 +4,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FINGERPRINT_SCALE, normaliseFingerprint, type Fingerprints } from '../../src/second/fingerprint';
+import { FINGERPRINT_SCALE } from '@seikou/lineup/fingerprint';
+import { normaliseFingerprint, type Fingerprints } from '@seikou/lineup';
 import { LineUpCache, lineUpKey } from '../../src/second/lineup-cache';
-import { checkLineUpLength, EXCUSED_EDGE_MS, LINE_UP_VERSION, lineUp, LineUpError, type LineUp } from '../../src/second/lineup';
+import { checkLineUpLength, EXCUSED_EDGE_MS, LINE_UP_VERSION, lineUp, LineUpError, type LineUp } from '@seikou/lineup';
 
 // Synthetic episodes: still scenes of 12 to 72 frames, each a random picture with a little noise from frame to frame,
 // as decoded stills look. Fingerprints are 64 values long here; lineUp takes any length, as long as both agree.

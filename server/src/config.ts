@@ -52,6 +52,18 @@ export interface Config {
   levels: LevelsConfig;
   /** Fansubs from SeaDex and Anime Tosho (spec 2026-10-23-fansubs-design). */
   fansubs: FansubsConfig;
+  /** Line-ups of an episode with another release of it (spec 2026-12-19-other-release-tracks-design). */
+  lineups: LineupsConfig;
+}
+
+/** How the NAS lines paired episodes up. */
+export interface LineupsConfig {
+  /** `LINEUPS`: `off` turns the line-ups off; on by default. */
+  enabled: boolean;
+  /** `LINEUP_DECODE`: `software` (the default) or `qsv` (Intel Quick Sync decodes the pictures). */
+  decode: 'software' | 'qsv';
+  /** `LINEUP_FINGERPRINT_BYTES`: the byte budget of the fingerprints kept, 2 GiB by default. */
+  fingerprintBytes: number;
 }
 
 /** Where the fansub finder reads and how much it may keep (spec 2026-10-23-fansubs-design). */
@@ -121,7 +133,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   for (const { group } of roots) {
     if (group !== undefined && seen.has(group)) throw new Error(`LIBRARY_ROOTS group "${group}" is also a root name`);
   }
-  return { roots, dataDir: env.DATA_DIR ?? '/data', port: parsePort(env.PORT), nightlyScanAt: parseTime(env.NIGHTLY_SCAN_AT), scanPauseMs: parsePause(env.SCAN_PAUSE_MS), publicBase: parseBase(env.PUBLIC_BASE), appUrl: parseAppUrl(env.APP_URL), lookupContact: parseContact(env.LOOKUP_CONTACT), trustedProxy: parseProxy(env.TRUSTED_PROXY), rendezvousUrl: parseRendezvous(env.RENDEZVOUS_URL), tmdbApiKey: env.TMDB_API_KEY?.trim() || null, animeListsUrl: env.ANIME_LISTS_URL === undefined ? DEFAULT_ANIME_LISTS_URL : env.ANIME_LISTS_URL.trim() || null, discogsToken: env.DISCOGS_TOKEN?.trim() || null, titleLibrary: parseTitleLibrary(env.TITLE_LIBRARY), encodesDir: env.ENCODES_DIR?.trim() || null, remuxDir: env.REMUX_DIR?.trim() || null, rtc: parseRtc(env), levels: parseLevels(env), fansubs: parseFansubs(env) };
+  return { roots, dataDir: env.DATA_DIR ?? '/data', port: parsePort(env.PORT), nightlyScanAt: parseTime(env.NIGHTLY_SCAN_AT), scanPauseMs: parsePause(env.SCAN_PAUSE_MS), publicBase: parseBase(env.PUBLIC_BASE), appUrl: parseAppUrl(env.APP_URL), lookupContact: parseContact(env.LOOKUP_CONTACT), trustedProxy: parseProxy(env.TRUSTED_PROXY), rendezvousUrl: parseRendezvous(env.RENDEZVOUS_URL), tmdbApiKey: env.TMDB_API_KEY?.trim() || null, animeListsUrl: env.ANIME_LISTS_URL === undefined ? DEFAULT_ANIME_LISTS_URL : env.ANIME_LISTS_URL.trim() || null, discogsToken: env.DISCOGS_TOKEN?.trim() || null, titleLibrary: parseTitleLibrary(env.TITLE_LIBRARY), encodesDir: env.ENCODES_DIR?.trim() || null, remuxDir: env.REMUX_DIR?.trim() || null, rtc: parseRtc(env), levels: parseLevels(env), fansubs: parseFansubs(env), lineups: parseLineups(env) };
 }
 
 function parseRtc(env: Record<string, string | undefined>): RtcConfig {
@@ -179,6 +191,14 @@ function secureBase(env: Record<string, string | undefined>, name: string, fallb
   const loopback = url !== undefined && url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
   if (!url || (url.protocol !== 'https:' && !loopback)) throw new Error(`${name} "${value}" is not an https URL`);
   return value.replace(/\/+$/, '');
+}
+
+function parseLineups(env: Record<string, string | undefined>): LineupsConfig {
+  const on = env.LINEUPS === undefined || env.LINEUPS === '' ? 'on' : env.LINEUPS;
+  if (on !== 'on' && on !== 'off') throw new Error(`LINEUPS "${on}" is not on or off`);
+  const decode = env.LINEUP_DECODE === undefined || env.LINEUP_DECODE === '' ? 'software' : env.LINEUP_DECODE;
+  if (decode !== 'software' && decode !== 'qsv') throw new Error(`LINEUP_DECODE "${decode}" is not software or qsv`);
+  return { enabled: on === 'on', decode, fingerprintBytes: parseBytes(env, 'LINEUP_FINGERPRINT_BYTES', 2 * 1024 ** 3) };
 }
 
 function parseFansubs(env: Record<string, string | undefined>): FansubsConfig {
