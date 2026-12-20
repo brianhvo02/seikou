@@ -6,7 +6,7 @@
  * builds. Kept in memory only.
  */
 import { randomUUID } from 'node:crypto';
-import type { FansubBatch, FansubBatchItem, FansubBatchRequest, FansubPickRequest } from '@seikou/nas/nas-api';
+import type { FansubBatch, FansubBatchItem, FansubBatchRequest, FansubPickRequest, FansubPickTiming } from '@seikou/nas/nas-api';
 import { Semaphore } from '@seikou/fansubs/semaphore';
 import { NotFoundOnTosho } from '@seikou/fansubs/tosho';
 import type { Tosho, ToshoRelease } from '@seikou/fansubs/tosho';
@@ -84,6 +84,8 @@ interface Item {
 interface Run {
   readonly id: string;
   readonly personId: string;
+  /** How the batch's picks are timed; lined up when the request gave none. */
+  readonly timing?: FansubPickTiming;
   state: FansubBatch['state'];
   readonly items: Item[];
   endedAt: number | null;
@@ -98,7 +100,9 @@ export function batchOrder(season: BatchTargets): BatchTarget[] {
   return [...sorted.filter((t) => t.episode > season.playing), ...sorted.filter((t) => t.episode < season.playing)].slice(0, MAX_BATCH_ITEMS);
 }
 
-const requestOf = (t: BatchTarget): FansubPickRequest => ({ fileId: t.fileId, track: t.track, discKey: t.discKey, playlistId: t.playlistId });
+const requestOf = (t: BatchTarget, timing?: FansubPickTiming): FansubPickRequest => ({
+  fileId: t.fileId, track: t.track, discKey: t.discKey, playlistId: t.playlistId, ...(timing ? { timing } : {}),
+});
 
 /** Resolves with `p`, or rejects with the signal's reason once it aborts. */
 function unlessAborted(p: Promise<void>, signal: AbortSignal): Promise<void> {
@@ -148,7 +152,7 @@ export class FansubBatches {
     this.opts.picks.countPick(personId);
     this.opts.picks.noteRelease(release);
     const run: Run = {
-      id: randomUUID(), personId, state: 'running', items: targets.map((target) => ({ target, state: 'queued' })), endedAt: null,
+      id: randomUUID(), personId, ...(req.timing ? { timing: req.timing } : {}), state: 'running', items: targets.map((target) => ({ target, state: 'queued' })), endedAt: null,
       abort: new AbortController(),
     };
     this.runs.set(run.id, run);
@@ -194,7 +198,7 @@ export class FansubBatches {
         .run(async () => {
           await unlessAborted(picks.whenNoInteractive(), signal);
           item.state = 'running';
-          const pick = await picks.pick(run.personId, requestOf(item.target), { count: false, urgent: false, release, signal });
+          const pick = await picks.pick(run.personId, requestOf(item.target, run.timing), { count: false, urgent: false, release, signal });
           if (item.state !== 'running') return;
           item.state = 'ready';
           item.pickId = pick.id;

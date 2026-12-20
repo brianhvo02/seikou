@@ -2884,6 +2884,34 @@ test('an upload with two subtitle files is refused before anything is sent', asy
   expect(writes).toEqual([]);
 });
 
+test('owner picks an Anime Tosho release for a season, file by file', async ({ page, browserName }) => {
+  await openTitles(page, browserName);
+  await withStarfallSubtitles(async () => {
+    await openStarfallSeason(page);
+    await page.getByTestId('subtitle-add').click();
+    await page.getByTestId('subtitle-upload-tosho').click();
+    await expect(page.getByTestId('tosho-choose-query')).toHaveValue('Starfall Wanderer');
+    const first = page.locator('[data-testid^="tosho-choose-release-"]').first();
+    await expect(first).toContainText('[GroupA] Starfall Wanderer (BD 1080p)', { timeout: 15_000 });
+    await first.click();
+    // the release's one file is named for episode 1: skipped there is nothing to get, given its episode again there is
+    const goesTo = page.getByTestId('tosho-choose-episode-7101');
+    await expect(goesTo).toHaveValue('1', { timeout: 15_000 });
+    await goesTo.selectOption({ label: 'Skip' });
+    await expect(page.getByTestId('tosho-choose-get')).toBeDisabled();
+    await goesTo.selectOption('1');
+    await page.getByTestId('tosho-choose-own').click();
+    await page.getByTestId('tosho-choose-offset').fill('0.5');
+    await page.getByTestId('tosho-choose-get').click();
+    await expect(page.getByTestId('tosho-choose-state-7101')).toHaveText('Added', { timeout: 60_000 });
+    await expect(page.getByTestId('tosho-choose-status')).toHaveText('1 of 1 file added.');
+    const stored = (await (await ownerApi(`subtitles?titleId=${encodeURIComponent(STARFALL)}`)).json()) as { offsetMs: number; attachment: { episode?: number }; source?: { chosen?: boolean; alignment?: { kind: string } } }[];
+    const chosen = stored.filter((s) => s.source?.chosen === true);
+    expect(chosen.length).toBeGreaterThan(0);
+    for (const s of chosen) expect([s.attachment.episode, s.offsetMs, s.source?.alignment?.kind]).toEqual([1, 500, 'original']);
+  });
+});
+
 test('everyone picks a stored subtitle in the player, at its default offset', async ({ page, browserName }) => {
   await openTitles(page, browserName);
   await skipWithoutH264(page, { realtime: false });
@@ -2988,6 +3016,9 @@ test('a guest searches Anime Tosho from the player', async ({ page, browser, bro
           const full = guest.getByTestId('tosho-track-7101-0');
           await expect(full).toHaveText('English · Full', { timeout: 15_000 });
           await full.click();
+          // the player asks how the track is timed before anything is fetched
+          await expect(guest.getByTestId('tosho-timing')).toContainText('How should it be timed?');
+          await guest.getByTestId('tosho-timing-line-up').click();
           await expect(full).toHaveAttribute('aria-checked', 'true', { timeout: 90_000 });
           await guest.keyboard.press('Escape');
           await expect(guest.getByTestId('tosho-query')).toHaveCount(0);

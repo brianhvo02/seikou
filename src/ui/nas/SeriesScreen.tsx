@@ -209,6 +209,7 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
             onCancel={() => setAdding(false)}
             onBusy={setUploading}
             onUploaded={reload}
+            searchName={name}
           />
         </div>
       )}

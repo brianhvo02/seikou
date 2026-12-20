@@ -4,9 +4,11 @@
  * time, from the owner's button or the nightly pass. The same queue lines up the owner's release uploads (tracks pulled
  * from a release's MKV), and a title's run leaves an episode that holds one alone. Original code.
  */
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type {
-  EpisodeRef, FansubAlignment, FansubEpisodeMark, FansubSeasonLine, FansubSource, FansubTitleState, StoredSubtitle, SubtitleAttachment,
+  EpisodeRef, FansubAlignment, FansubChosenReason, FansubChosenRequest, FansubChosenRun, FansubEpisodeMark, FansubPickTiming, FansubSeasonLine, FansubSource,
+  FansubTitleState, StoredSubtitle, SubtitleAttachment,
 } from '@seikou/nas/nas-api';
 import { isFansub, isRelease } from '@seikou/nas/nas-api';
 import type { DiscActivity } from '../disc-activity';
@@ -96,6 +98,20 @@ interface Job {
   start(): void;
 }
 
+/** A chosen release the service won't start: `reason` names what is wrong with the request (`running`: the title's last one still goes). */
+export class ChosenRefused extends Error {
+  override name = 'ChosenRefused';
+  constructor(readonly reason: 'release' | 'file' | 'track' | 'episode' | 'running') {
+    super(`chosen release refused: ${reason}`);
+  }
+}
+
+type ChosenItem = FansubChosenRun['items'][number];
+/** A chosen release's run as it is kept: the wire's run, with items that change as the work goes. */
+interface ChosenRun { readonly id: string; state: FansubChosenRun['state']; items: ChosenItem[] }
+const groupOf = (title: string): string => /^\s*\[([^\]]{1,100})\]/.exec(title)?.[1]?.trim() ?? '';
+const isAss = (format: string): boolean => /^(ASS|SSA)$/i.test(format);
+
 /** The nightly window closed while a title waited: it ends without counting as run. */
 class WindowClosed extends Error {
   override name = 'WindowClosed';
@@ -151,6 +167,8 @@ export class FansubService {
   private active: Job | null = null;
   private readonly queue: Job[] = [];
   private closed = false;
+  /** Each title's latest chosen release, for the life of the process. */
+  private readonly chosen = new Map<string, ChosenRun>();
   private nightly: Promise<void> | null = null;
   private nightlyEndAt = 0;
   /** Titles the current nightly pass has already run (one that stays due isn't run again until the next scan). */
@@ -196,6 +214,91 @@ export class FansubService {
   }
 
   /**
+   * A release the owner chose for a title: each file's ticked tracks go to the episode the owner gave it, in place of
+   * the episode's fansubs, and the nightly pass then leaves that episode alone. Starts at once, ahead of the nightly
+   * pass; `run` is the state as it starts and `done` the state it ends in. Throws `ChosenRefused` for a release, file,
+   * track or episode that isn't there, and while the title's last chosen release still runs.
+   */
+  async chooseRelease(titleId: string, req: FansubChosenRequest): Promise<{ run: FansubChosenRun; done: Promise<FansubChosenRun> }> {
+    if (this.chosen.get(titleId)?.state === 'running') throw new ChosenRefused('running');
+    const release = await this.opts.tosho.byId(req.releaseId, { urgent: true });
+    if (!release) throw new ChosenRefused('release');
+    if (this.chosen.get(titleId)?.state === 'running') throw new ChosenRefused('running');
+    const units = titleUnits(this.opts.titles.catalogue(), titleId);
+    const work = req.items.map((item) => {
+      const file = release.files.find((f) => f.id === item.fileId);
+      if (!file) throw new ChosenRefused('file');
+      const tracks = item.tracks.map((n) => file.tracks.find((t) => t.track === n && isAss(t.format)));
+      if (tracks.some((t) => t === undefined)) throw new ChosenRefused('track');
+      const unit = units.find((u) => u.seasonId === item.seasonId);
+      const ep = unit?.season === null ? (item.episode === 1 ? unit.episodes[0] : undefined) : unit?.episodes.find((e) => e.number === item.episode);
+      if (!unit || !ep) throw new ChosenRefused('episode');
+      return { item, file, tracks: tracks as ToshoTrack[], unit, ep };
+    });
+    const run: ChosenRun = { id: randomUUID(), state: 'running', items: req.items.map(({ fileId, seasonId, episode }) => ({ fileId, seasonId, episode, state: 'waiting' })) };
+    this.chosen.set(titleId, run);
+    const snapshot = (): FansubChosenRun => ({ id: run.id, state: run.state, items: [...run.items] });
+    const seadex: SeaDexRelease = { tracker: '', infoHash: null, isBest: false, dualAudio: false, group: groupOf(release.title), tags: [], files: [] };
+    const candidate: Candidate = { release, seadex, rank: 'other' };
+    const started = snapshot();
+    // the owner is waiting: a run in the nightly pass's wait for an idle NAS is hurried through, as the owner's button hurries it
+    if (this.active && !this.active.urgent) {
+      this.active.urgent = true;
+      this.active.wake?.abort();
+    }
+    const done = this.enqueue(`chosen:${titleId}:${run.id}`, true, null, async (job) => {
+      const set = (i: number, state: ChosenItem['state'], reason?: FansubChosenReason): void => {
+        run.items[i] = { ...run.items[i]!, state, ...(reason ? { reason } : {}) };
+      };
+      try {
+        for (const [i, w] of work.entries()) {
+          job.controller.signal.throwIfAborted();
+          set(i, 'working');
+          try {
+            let ep = w.ep;
+            if (w.unit.season === null) {
+              const playlistId = await this.longestPlaylist(ep.discId);
+              if (playlistId === null) {
+                set(i, 'failed', 'no-disc');
+                continue;
+              }
+              ep = { ...ep, playlistId };
+            }
+            if (this.holdsRelease(titleId, w.unit, ep)) {
+              set(i, 'failed', 'release-upload');
+              continue;
+            }
+            const mark = await this.episode(titleId, w.unit, ep, { candidate, file: w.file, tracks: w.tracks }, [], async () => null, job, req.timing);
+            if (mark.status === 'attached') set(i, 'attached');
+            else set(i, 'failed', mark.reason === 'no-release' ? 'no-disc' : mark.reason === 'no-tracks' || mark.reason === 'too-large' || mark.reason === 'service-unavailable' ? mark.reason : 'failed');
+          } catch (e) {
+            job.controller.signal.throwIfAborted();
+            this.log(`fansubs: chosen file ${w.file.id}: ${e instanceof Error ? e.message : String(e)}`);
+            set(i, 'failed', 'failed');
+          }
+        }
+      } finally {
+        // a run the process closed under leaves its unreached files failed, never waiting for ever
+        for (const [i, it] of run.items.entries()) if (it.state === 'waiting' || it.state === 'working') set(i, 'failed', 'failed');
+        run.state = 'done';
+      }
+      return snapshot();
+    }, undefined, false);
+    return { run: started, done };
+  }
+
+  /** Whether a chosen release can be sent to the title: it has a season or a film the fansub runs know (an AniList one). */
+  takesChosen(titleId: string): boolean {
+    return titleUnits(this.opts.titles.catalogue(), titleId).length > 0;
+  }
+
+  /** How far the title's latest chosen release has got, or null when none ran since the NAS started. */
+  chosenRun(titleId: string): FansubChosenRun | null {
+    const run = this.chosen.get(titleId);
+    return run ? { id: run.id, state: run.state, items: [...run.items] } : null;
+  }
+
+  /**
    * After a library scan: runs the due AniList titles one by one until the window's end (08:00 by default). Only at
    * night: a scan that ends between the window's end and 18:00 starts nothing.
    */
@@ -219,9 +322,12 @@ export class FansubService {
     for (const job of [...this.queue]) job.controller.abort(err);
   }
 
-  /** The delete route deleted a fansub: its track isn't attached again until the owner asks. */
+  /**
+   * The delete route deleted a fansub: its track isn't attached again until the owner asks. A track of a release the
+   * owner chose is not remembered: deleting it gives the episode back to the runs as it was.
+   */
   deleted(subtitle: StoredSubtitle): void {
-    if (!isFansub(subtitle)) return;
+    if (!isFansub(subtitle) || subtitle.source.chosen === true) return;
     const { source, attachment } = subtitle;
     if (attachment.titleId === undefined) {
       this.log(`fansubs: deleted subtitle ${subtitle.id} names no title; its track isn't remembered`);
@@ -639,8 +745,8 @@ export class FansubService {
     const used: Candidate[] = [];
     for (const ep of episodes) {
       await this.waitIdle(job);
-      // the owner's release upload stands for the episode: nothing is fetched, attached, replaced or deleted there
-      if (this.holdsRelease(titleId, unit, ep)) {
+      // the owner's release upload, or a release the owner chose, stands for the episode: nothing is fetched, attached, replaced or deleted there
+      if (this.holdsRelease(titleId, unit, ep) || this.holdsChosen(titleId, unit, ep)) {
         mark(ep.number, { status: 'attached' });
         continue;
       }
@@ -663,6 +769,11 @@ export class FansubService {
   /** Whether an episode (a movie's playlist) holds a release upload, lined up or not, its file landed or still on its way. */
   private holdsRelease(titleId: string, unit: Unit, ep: UnitEpisode): boolean {
     return this.opts.store.releases().some((s) => this.onEpisode(s, titleId, unit, ep));
+  }
+
+  /** Whether an episode (a movie's playlist) holds tracks of a release the owner chose for it. */
+  private holdsChosen(titleId: string, unit: Unit, ep: UnitEpisode): boolean {
+    return this.opts.store.list().some((s) => isFansub(s) && s.source.chosen === true && this.onEpisode(s, titleId, unit, ep));
   }
 
   /**
@@ -723,10 +834,14 @@ export class FansubService {
     return down ? 'down' : 'missing';
   }
 
-  /** Fetches, lines up and attaches one episode's tracks, replacing its earlier fansubs. */
+  /**
+   * Fetches, lines up and attaches one episode's tracks, replacing its earlier fansubs. With `chosen` (the owner chose
+   * the release and the episode) every track of the choice is fetched, a deleted one too, each is timed as `chosen`
+   * says and marked as chosen.
+   */
   private async episode(
     titleId: string, unit: Unit, ep: UnitEpisode, choice: EpisodeChoice, releases: readonly SeaDexRelease[],
-    lookUp: (r: SeaDexRelease) => Promise<LookedUp>, job: Job,
+    lookUp: (r: SeaDexRelease) => Promise<LookedUp>, job: Job, chosen?: FansubPickTiming,
   ): Promise<FansubEpisodeMark> {
     const { store, state, tosho, cache } = this.opts;
     const { signal } = job.controller;
@@ -734,7 +849,7 @@ export class FansubService {
     const discKey = this.opts.discKey(ep.discId);
     if (discKey === null) return { status: 'not-found', reason: 'no-release' };
 
-    const tracks = choice.tracks.filter((t) => !state.isDeleted(choice.file.id, t.track));
+    const tracks = chosen ? choice.tracks : choice.tracks.filter((t) => !state.isDeleted(choice.file.id, t.track));
     const fetched: { track: ToshoTrack; text: string }[] = [];
     let tooLarge = false;
     for (const track of tracks) {
@@ -759,9 +874,10 @@ export class FansubService {
     const { part } = partOf(ep);
     const disc = await this.opts.discs(ep.discId);
     const duration = this.opts.durationMs(ep.discId, ep.playlistId);
-    const alignment = disc && duration !== null
-      ? await this.aligner(disc, ep.playlistId, duration, main.text, this.opts.decoder, signal, { log: this.log, ...partOf(ep) })
-      : UNSURE;
+    const alignment: FansubAlignment = chosen?.kind === 'own' ? { kind: 'original' }
+      : disc && duration !== null
+        ? await this.aligner(disc, ep.playlistId, duration, main.text, this.opts.decoder, signal, { log: this.log, ...partOf(ep) })
+        : UNSURE;
     signal.throwIfAborted();
 
     // an episode is stored under the raw series that holds its season (a spin-off's `seriesId`, the later series of a
@@ -793,11 +909,13 @@ export class FansubService {
         const source: FansubSource = {
           kind: 'fansub', group: choice.candidate.seadex.group, tracker: choice.candidate.seadex.tracker, rank: choice.candidate.rank,
           toshoFileId: choice.file.id, track: track.track, trackName, alignment, linedUpOn: { discKey, playlistId: ep.playlistId, ...(part ? { fromMs: part.fromMs } : {}) },
+          ...(chosen ? { chosen: true as const } : {}),
         };
         made.push(store.createFansub(
           {
             name: was?.name ?? `${choice.candidate.seadex.group} · ${trackName}`, language: was?.language ?? languageTag(track.language),
-            offsetMs: was?.offsetMs ?? 0, attachment, source, ...(fonts === null ? { fontsMissing: true } : {}),
+            // a chosen release states its timing whole: no move is carried over from the tracks it replaces
+            offsetMs: chosen ? (chosen.kind === 'own' ? chosen.offsetMs : 0) : was?.offsetMs ?? 0, attachment, source, ...(fonts === null ? { fontsMissing: true } : {}),
           },
           { name: `${choice.file.id}-${track.track}.ass`, data, original },
           fonts ?? [],
