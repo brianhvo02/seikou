@@ -1,6 +1,6 @@
 # BD-J image rows finished inside the C loop
 
-Status: step 1 built for a `DirectColorModel` and measured (section 6). Not built: the `IndexColorModel` case (no disc measured sends one through `setPixels`) and step 2, the PNG decoder's row loop, which waits for a licence ruling.
+Status: step 1 built for a `DirectColorModel` and measured (section 6). Not built: the `IndexColorModel` case (no disc measured sends one through `setPixels`) and step 2, the PNG decoder's row loop, which was dropped: its loop does not fit a generic row description (section 6).
 
 ## 1. Why
 
@@ -118,3 +118,5 @@ has its own; how the count of rows served is printed by the bench (beside `cCall
 The planes' hashes are equal on both discs. The exits' time fell by what the measurement before the build said the trip was worth (about 28 ms); the Java total fell by less (about 17 ms on disc B, 2.5%) and on disc A the fall is inside the run-to-run noise. Not measured on the TV.
 
 **What the same runs show next.** The hook exits left are, by time: the PNG decoder's row loop (step 2: 37 ms in disc B's change, 35 ms in disc A's start-up), then loops that are not images at all: `DataInputStream.readUTF` (38 ms of disc B's start-up, 23 ms of A's), `ManifestDigester.findSection` (33 ms and 27 ms, 9 ms in the change) and `String.<init>([BIII)` (21 ms and 16 ms). Those three are the class library's own loops over byte arrays and would take twins under this convention with no licence question beyond the one their TypeScript hooks already answer.
+
+**Step 2 was dropped.** The owner allowed a twin written from the PNG specification alone, as a generic row packer. A worker who may read the class library, and who never opens the C module, then checked the decoder's row hook against that description and reported only interface-level facts. It does not fit: the loop's bound is read from an object's field and not from a local; the kind of row is chosen as the loop runs, from a local and from whether an output array is null; the body tests and branches; and its one counter moves by a step held in a local and also gives the output position. A description wide enough to carry all of that would restate the decoder's loop, which is what C must not learn. The gain given up is the 37 ms and 35 ms above. Whether the three byte-array loops fit a generic description has not been checked.
