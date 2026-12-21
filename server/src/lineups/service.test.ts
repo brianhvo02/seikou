@@ -65,7 +65,7 @@ interface Harness {
   pair: (titleId: string, number: number) => ReleasePair;
 }
 
-function setup(over: Partial<Omit<OtherReleaseOptions, 'watched'>> & { fail?: (side: ReleaseSide) => Error | null; lengths?: (side: ReleaseSide) => number; watched?: Record<string, number>; stayBusy?: boolean; planFail?: (side: ReleaseSide) => Error | null; decodeMs?: number } = {}): Harness {
+function setup(over: Partial<Omit<OtherReleaseOptions, 'watched'>> & { fail?: (side: ReleaseSide) => Error | null; lengths?: (side: ReleaseSide) => number; watched?: Record<string, number>; stayBusy?: boolean; stamps?: (side: ReleaseSide) => string; planFail?: (side: ReleaseSide) => Error | null; decodeMs?: number } = {}): Harness {
   const store = new LineUpStore(dir, 1 << 30);
   const decoded: string[] = [];
   const plans: string[] = [];
@@ -78,7 +78,7 @@ function setup(over: Partial<Omit<OtherReleaseOptions, 'watched'>> & { fail?: (s
       plans.push(`${side.discId}/${side.playlistId}`);
       const err = over.planFail?.(side);
       if (err) throw err;
-      return { stamp: `stamp-${side.discId}-${side.playlistId}`, durationS: over.lengths?.(side) ?? 1440 };
+      return { stamp: `stamp-${side.discId}-${side.playlistId}-${over.stamps?.(side) ?? ''}`, durationS: over.lengths?.(side) ?? 1440 };
     },
     fingerprint: async (side, signal) => {
       decoded.push(`${side.discId}/${side.playlistId}`);
@@ -262,15 +262,25 @@ describe('OtherReleaseService', () => {
     expect(states).toEqual(['ready', 'pending', 'pending', 'pending', ...Array.from({ length: 16 }, () => 'ready')]);
   }, 60_000);
 
-  it('reads a pair\'s sides once across catalogue rebuilds, and again after ten minutes', async () => {
+  it('counts a season from the keys it holds for ten minutes, across catalogue rebuilds', async () => {
     const h = setup({ titles: { catalogue: () => catalogue() } });
-    const p = h.pair('t1', 1);
-    await h.svc.state(p);
-    await h.svc.state(p);
+    await h.svc.counts('t1', 's1');
     await h.svc.counts('t1', 's1');
     expect(h.plans.filter((x) => x === 'a-jp/00001')).toHaveLength(1);
     h.clock.t += 11 * 60_000;
-    await h.svc.state(p);
+    await h.svc.counts('t1', 's1');
     expect(h.plans.filter((x) => x === 'a-jp/00001')).toHaveLength(2);
+  });
+
+  it('never answers a playing episode from a held key: a disc replaced a moment ago is pending, not its old offset', async () => {
+    let replaced = false;
+    const h = setup({ stamps: (side) => (replaced && side.discId === 'a-us' ? 'new' : 'old') });
+    const p = h.pair('t1', 1);
+    h.svc.ask(p);
+    await h.svc.idle();
+    expect(await h.svc.state(p)).toMatchObject({ state: 'ready', offsetFrames: 7 });
+    replaced = true;
+    h.clock.t += 1000;
+    expect(await h.svc.state(p)).toEqual({ state: 'pending' });
   });
 });

@@ -96,6 +96,15 @@ describe('releaseLabel', () => {
     expect(releaseLabel({ region: null, label: 'Collector box' }, 'bd')).toBe('COLLECTORBOX');
   });
 
+  it('names an edition whose every disc has an HDR picture a UHD', () => {
+    const hdr = (p: SeasonEdition, dynamicRange: string | null): SeasonEdition => ({ ...p, discs: p.discs.map((d) => ({ ...d, copies: d.copies.map((c) => ({ ...c, dynamicRange })) })) as never });
+    const labels = (us: SeasonEdition): string[] => [...new Set(releasePairs(catalogue([JP, US], { jp: part(episodes('d-jp', us.episodes!.length)), us }), 't1', everyLength).pairs.filter((p) => p.ownEdition === 'jp').map((p) => p.otherLabel))];
+    expect(labels(hdr(part(episodes('d-us', 1)), 'hdr10'))).toEqual(['USUHD']);
+    expect(labels(hdr(part(episodes('d-us', 1)), null))).toEqual(['USBD']);
+    const mixed = hdr(part([...episodes('d-us', 1), { ...episodes('d-us2', 1)[0]!, number: 2 }]), 'hdr10');
+    expect(labels({ ...mixed, discs: [mixed.discs[0]!, { ...mixed.discs[1]!, copies: mixed.discs[1]!.copies.map((c) => ({ ...c, dynamicRange: null })) }] })).toEqual(['USBD']);
+  });
+
   it('pairs nothing with an edition that holds a disc that is not a Blu-ray', () => {
     const found = releasePairs(catalogue([JP, US], { jp: part(episodes('d-jp', 1)), us: part(episodes('d-us', 1), 'dvd') }), 't1', everyLength);
     expect(found).toEqual({ pairs: [], refused: [] });

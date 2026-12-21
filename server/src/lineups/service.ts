@@ -19,7 +19,7 @@ const NIGHT_STARTS_MIN = 18 * 60;
 /** How long a disc's navigation files, once read, serve the pairs that follow, and how many discs' are kept. */
 const DISC_KEPT_MS = 60_000;
 const DISCS_KEPT = 8;
-/** A pair's key is found again after this long: a disc replaced in place gets its new key without a rescan. */
+/** A pair's key serves the night's pass and the counts this long: a disc replaced in place gets its new key without a rescan. */
 const KEY_KEPT_MS = 10 * 60_000;
 /** Asked pairs waiting beyond this many give way, the oldest first: they stay pending for the night. */
 const MAX_ASKED = 16;
@@ -147,11 +147,17 @@ export class OtherReleaseService {
 
   /**
    * Where `pair` stands: the kept answer, `refused` as `no-match` for a pair the catalogue's guards refuse, else
-   * `pending`. A pair whose disc or playlist is gone is `refused` as `failed`. Starts nothing.
+   * `pending`. A pair whose disc or playlist is gone is `refused` as `failed`. Starts nothing. The discs are looked
+   * at each time, since the answer is what a player times a borrowed track by: a disc replaced a moment ago is
+   * `pending`, never ready with the offset of the disc it replaced.
    */
-  async state(pair: ReleasePair): Promise<OtherReleaseLineUp> {
+  state(pair: ReleasePair): Promise<OtherReleaseLineUp> {
+    return this.stateOf(pair, true);
+  }
+
+  private async stateOf(pair: ReleasePair, fresh: boolean): Promise<OtherReleaseLineUp> {
     if (this.guardRefused(pair)) return { state: 'refused', code: 'no-match' };
-    const key = await this.keyOf(pair);
+    const key = await this.keyOf(pair, fresh);
     if (key === null) return { state: 'refused', code: 'failed' };
     return this.opts.store.get(key)?.value ?? { state: 'pending' };
   }
@@ -203,7 +209,7 @@ export class OtherReleaseService {
     const out = { ready: 0, pending: 0, refused: 0 };
     for (const pair of [...(of?.pairs ?? []), ...(of?.refused ?? [])]) {
       if (pair.seasonId !== seasonId) continue;
-      out[(await this.state(pair)).state]++;
+      out[(await this.stateOf(pair, false)).state]++;
     }
     return out;
   }
@@ -250,11 +256,14 @@ export class OtherReleaseService {
     return this.index().index.byTitle.get(pair.titleId)?.refused.some((p) => pairId(p) === id) ?? false;
   }
 
-  /** The pair's key in the store, kept ten minutes; null when a side can't be read now, which is not kept. */
-  private keyOf(pair: ReleasePair): Promise<string | null> {
+  /**
+   * The pair's key in the store, kept ten minutes unless `fresh` asks for the discs to be looked at now; null when a
+   * side can't be read now, which is not kept.
+   */
+  private keyOf(pair: ReleasePair, fresh = false): Promise<string | null> {
     const id = pairId(pair);
     const kept = this.keys.get(id);
-    if (kept && this.now() - kept.at < KEY_KEPT_MS) return kept.key;
+    if (!fresh && kept && this.now() - kept.at < KEY_KEPT_MS) return kept.key;
     if (this.keys.size > 10_000) for (const [k, v] of this.keys) if (this.now() - v.at >= KEY_KEPT_MS) this.keys.delete(k);
     const key: Promise<string | null> = Promise.all([this.opts.sides.plan(pair.own), this.opts.sides.plan(pair.other)]).then(
       ([own, other]) => pairKey(own.stamp, other.stamp),

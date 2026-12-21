@@ -34,6 +34,14 @@ function allBluRay(part: SeasonEdition): boolean {
 }
 
 /**
+ * Whether every disc of the part has an HDR picture, which only a UHD Blu-ray has: how an edition is told to be UHD.
+ * A UHD with an SDR picture is not told, and is named as a Blu-ray.
+ */
+function allHdr(part: SeasonEdition): boolean {
+  return part.discs.length > 0 && part.discs.every((d) => d.copies.length > 0 && d.copies.every((c) => c.dynamicRange != null));
+}
+
+/**
  * Every pair of a title: for each season with two or more editions and each of them as the playing one, the same
  * episode numbers of the one other edition that adds a language (the catalogue's preferred edition first, else the
  * lowest key). An edition whose episodes can't be told, or that holds a disc that is not a Blu-ray, pairs with nothing. `durationS` gives a side's length in
@@ -61,7 +69,7 @@ export function releasePairs(
       const otherPart = parts.get(other.key)!;
       const theirs = new Map(otherPart.episodes!.map((e) => [e.number, e]));
       const sameCount = ownPart.episodes.length === otherPart.episodes!.length;
-      const otherLabel = releaseLabel(other, 'bd');
+      const otherLabel = releaseLabel(other, allHdr(otherPart) ? 'uhd' : 'bd');
       for (const mine of ownPart.episodes) {
         const match = theirs.get(mine.number);
         if (!match) continue;
