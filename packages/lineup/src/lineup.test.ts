@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
 import { FINGERPRINT_SCALE, normaliseFingerprint, type Fingerprints } from './fingerprint';
-import { checkLineUpLength, EXCUSED_EDGE_MS, lineUp, LineUpError, type LineUp } from './lineup';
+import { checkLineUpLength, EXCUSED_EDGE_MS, lineUp, LineUpError, type LineUpResult } from './lineup';
 
 // Synthetic episodes: still scenes of 12 to 72 frames, each a random picture with a little noise from frame to frame,
 // as decoded stills look. Fingerprints are 64 values long here; lineUp takes any length, as long as both agree.
@@ -50,7 +50,7 @@ const NONE = { excused: [], labels: LABELS };
 const first = rawEpisode(1);
 const firstPrints = fingerprints(first);
 
-function allAgree(l: LineUp): void {
+function allAgree(l: LineUpResult): void {
   expect(l.windows.length).toBeGreaterThan(0);
   expect(l.windows.filter((w) => !w.agrees)).toEqual([]);
 }

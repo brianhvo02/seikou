@@ -13,7 +13,7 @@ export {
   LineUpError,
   MAX_LINE_UP_MS,
   type FrameRange,
-  type LineUp,
+  type LineUpResult,
   type LineUpThresholds,
   type LineUpWindow,
 } from './lineup';

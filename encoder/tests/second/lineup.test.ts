@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { FINGERPRINT_SCALE } from '@seikou/lineup/fingerprint';
 import { normaliseFingerprint, type Fingerprints } from '@seikou/lineup';
 import { LineUpCache, lineUpKey } from '../../src/second/lineup-cache';
-import { checkLineUpLength, EXCUSED_EDGE_MS, LINE_UP_VERSION, lineUp, LineUpError, type LineUp } from '@seikou/lineup';
+import { checkLineUpLength, EXCUSED_EDGE_MS, LINE_UP_VERSION, lineUp, LineUpError, type LineUpResult } from '@seikou/lineup';
 
 // Synthetic episodes: still scenes of 12 to 72 frames, each a random picture with a little noise from frame to frame,
 // as decoded stills look. Fingerprints are 64 values long here; lineUp takes any length, as long as both agree.
@@ -56,7 +56,7 @@ const NONE = { excused: [], labels: LABELS };
 const first = rawEpisode(1);
 const firstPrints = fingerprints(first);
 
-function allAgree(l: LineUp): void {
+function allAgree(l: LineUpResult): void {
   expect(l.windows.length).toBeGreaterThan(0);
   expect(l.windows.filter((w) => !w.agrees)).toEqual([]);
 }
@@ -238,7 +238,7 @@ describe('LineUpCache', () => {
       const cache = new LineUpCache(data);
       const key = lineUpKey(a, b, []);
       expect(await cache.get(key)).toBeNull();
-      const l: LineUp = { offsetFrames: -12, windows: [{ fromFrame: 0, toFrame: 1439, agrees: true, closeness: 0.25 }] };
+      const l: LineUpResult = { offsetFrames: -12, windows: [{ fromFrame: 0, toFrame: 1439, agrees: true, closeness: 0.25 }] };
       await cache.put(key, l);
       expect(await cache.get(key)).toEqual(l);
       expect(JSON.parse(await readFile(join(data, 'lineups', `${key}.json`), 'utf8'))).toEqual(l);

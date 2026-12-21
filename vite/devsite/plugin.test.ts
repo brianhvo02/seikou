@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { sourceHash } from '../../tools/devsite/source-hash.mjs';
 import { loadSite } from './model.ts';
-import { exampleFixtures, siteStylesheet, sitePages } from './plugin.ts';
+import { exampleFixtures, MODEL_PATH, siteStylesheet, sitePages } from './plugin.ts';
 
 const fixtures = fileURLToPath(new URL('./__fixtures__/', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -41,6 +41,12 @@ describe('sitePages', () => {
     const parse = demo!.exports.find((e) => e.name === 'parse')!;
     const site = [{ ...demo!, exports: [...demo!.exports, { ...parse, name: 'Parse' }] }];
     expect(() => sitePages(site, '# Guide\n')).toThrow(/differ only in case/);
+  });
+
+  it("makes the pages of the repository's own packages, which the build would refuse otherwise", () => {
+    const site = loadSite(join(repoRoot, MODEL_PATH), repoRoot);
+    const pages = sitePages(site, readFileSync(join(repoRoot, 'docs/integrating.md'), 'utf8'));
+    expect(pages.size).toBeGreaterThan(site.length);
   });
 });
 

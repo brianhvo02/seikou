@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EpisodeSpec } from '../plan/episodes';
-import { LINE_UP_VERSION, type FrameRange, type LineUp } from '@seikou/lineup';
+import { LINE_UP_VERSION, type FrameRange, type LineUpResult } from '@seikou/lineup';
 
 /** One side of a pair: the disc, its playlist and the episode's chapters on it. */
 export interface LineUpSide {
@@ -27,9 +27,9 @@ export function lineUpKey(first: LineUpSide, second: LineUpSide, excused: readon
   return createHash('sha1').update(JSON.stringify([LINE_UP_VERSION, side(first), side(second), ranges])).digest('hex');
 }
 
-function isLineUp(v: unknown): v is LineUp {
+function isLineUp(v: unknown): v is LineUpResult {
   if (typeof v !== 'object' || v === null) return false;
-  const l = v as Partial<LineUp>;
+  const l = v as Partial<LineUpResult>;
   return (
     Number.isInteger(l.offsetFrames) &&
     Array.isArray(l.windows) &&
@@ -37,10 +37,10 @@ function isLineUp(v: unknown): v is LineUp {
       (w: unknown) =>
         typeof w === 'object' &&
         w !== null &&
-        Number.isInteger((w as LineUp['windows'][number]).fromFrame) &&
-        Number.isInteger((w as LineUp['windows'][number]).toFrame) &&
-        typeof (w as LineUp['windows'][number]).agrees === 'boolean' &&
-        typeof (w as LineUp['windows'][number]).closeness === 'number',
+        Number.isInteger((w as LineUpResult['windows'][number]).fromFrame) &&
+        Number.isInteger((w as LineUpResult['windows'][number]).toFrame) &&
+        typeof (w as LineUpResult['windows'][number]).agrees === 'boolean' &&
+        typeof (w as LineUpResult['windows'][number]).closeness === 'number',
     )
   );
 }
@@ -55,7 +55,7 @@ export class LineUpCache {
   }
 
   /** The line-up kept under `key`, or null when there is none or its file can't be read as one. */
-  async get(key: string): Promise<LineUp | null> {
+  async get(key: string): Promise<LineUpResult | null> {
     let text: string;
     try {
       text = await readFile(this.file(key), 'utf8');
@@ -72,7 +72,7 @@ export class LineUpCache {
   }
 
   /** Keeps `l` under `key`, replacing what was there; the file is written whole or not at all. */
-  async put(key: string, l: LineUp): Promise<void> {
+  async put(key: string, l: LineUpResult): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     const tmp = `${this.file(key)}.${process.pid}.tmp`;
     await writeFile(tmp, JSON.stringify(l));

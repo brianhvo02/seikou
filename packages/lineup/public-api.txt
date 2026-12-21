@@ -10,7 +10,7 @@ Fingerprints
 lineUp
 checkLineUpLength
 LineUpError
-LineUp
+LineUpResult
 LineUpWindow
 LineUpThresholds
 FrameRange

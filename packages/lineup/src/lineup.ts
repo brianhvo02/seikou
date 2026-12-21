@@ -97,7 +97,7 @@ export interface LineUpWindow {
 }
 
 /** Where the second episode sits against the first. */
-export interface LineUp {
+export interface LineUpResult {
   /** The second episode's frame index that shows the first episode's frame 0; negative when the second starts later. */
   offsetFrames: number;
   /** The first episode in order, whole, split into windows. */
@@ -304,7 +304,7 @@ export async function lineUp(
   first: Fingerprints,
   second: Fingerprints,
   o: { excused: readonly FrameRange[]; labels: { first: string; second: string }; thresholds?: Partial<LineUpThresholds> },
-): Promise<LineUp> {
+): Promise<LineUpResult> {
   const { labels } = o;
   const t = { ...DEFAULT_LINE_UP_THRESHOLDS, ...o.thresholds };
   if (first.fpsNum * second.fpsDen !== second.fpsNum * first.fpsDen) {
