@@ -6,6 +6,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+## 1.4.0 — 2026-12-24
+
 ### Added
 
 - **The NAS lines up two releases of a season:** when a season has two Blu-ray editions and one has a language the other lacks (a Japanese release and a US one with a dub), the NAS now works out overnight, by comparing the pictures, how each episode of one sits against the same episode of the other. Owners see how far it has got under the season's editions: "Other-release tracks: 9 lined up, 2 waiting". This is the groundwork only: playing the other release's dub and subtitles comes in a later version. `LINEUPS=off` turns it off.
