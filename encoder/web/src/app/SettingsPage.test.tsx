@@ -31,7 +31,7 @@ function fakeApi(profiles: Profile[] = [standard, small], overrides: Partial<App
 describe('SettingsPage', () => {
   it("shows the encoder's version", async () => {
     render(<SettingsPage api={fakeApi()} />);
-    expect((await screen.findByTestId('encoder-version')).textContent).toBe('Seikou encoder 1.0.0 dev · abc1234');
+    expect((await screen.findByTestId('encoder-version')).textContent).toBe('Seikō encoder 1.0.0 dev · abc1234');
   });
 
   it('lists the default first, with Duplicate instead of Edit', async () => {

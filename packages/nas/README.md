@@ -1,6 +1,6 @@
 # @seikou/nas
 
-The wire contract between Seikou's NAS server, the player and the pairing Worker. It is types and small pure functions with no I/O, so the three sides share one definition instead of keeping copies. It needs nothing from its consumer.
+The wire contract between Seikō's NAS server, the player and the pairing Worker. It is types and small pure functions with no I/O, so the three sides share one definition instead of keeping copies. It needs nothing from its consumer.
 
 The reference, with an example for every function, is at [/developers/nas](https://bluray.pages.dev/developers/nas).
 
@@ -34,7 +34,7 @@ import type { DiscManifest } from '@seikou/nas/nas-api';
 
 ## Documentation and references
 
-Links to repository files are relative to the Seikou repository.
+Links to repository files are relative to the Seikō repository.
 
 - Using the packages in your own page or tool: the integration guide, [`docs/integrating.md`](../../docs/integrating.md).
 - The NAS server and its API: [`docs/superpowers/specs/2026-10-17-nas-server-design.md`](../../docs/superpowers/specs/2026-10-17-nas-server-design.md).

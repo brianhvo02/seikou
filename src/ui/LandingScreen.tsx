@@ -608,7 +608,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
           {/* the name is the way home from any NAS screen */}
           <AppLink history={history} to="/" className="app-home" testId="app-home">
             <img className="app-mark" src="/favicon.svg" alt="" width={32} height={32} />
-            Seikou
+            Seikō
           </AppLink>
         </h1>
         <HistoryArrows history={history} />

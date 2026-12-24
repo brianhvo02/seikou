@@ -45,11 +45,11 @@ console.log(script.playResX, script.playResY, script.styles.map((s) => s.name), 
 for (const event of script.events) console.log(event.start, event.duration, event.text); // times in milliseconds
 ```
 
-Drawing the events takes an `AssRenderer` with the `AssRendererDeps` above. Seikou's engine builds them in its worker (`startEngineWorker` in `packages/engine/src/worker-main.ts`), which is the place to start from.
+Drawing the events takes an `AssRenderer` with the `AssRendererDeps` above. Seikō's engine builds them in its worker (`startEngineWorker` in `packages/engine/src/worker-main.ts`), which is the place to start from.
 
 ## Documentation
 
 - Using the packages in your own page or tool: the integration guide, [`docs/integrating.md`](../../docs/integrating.md).
-- The design is in `docs/superpowers/specs/2026-10-15-m4b-ass-renderer-design.md` (in the Seikou repository).
+- The design is in `docs/superpowers/specs/2026-10-15-m4b-ass-renderer-design.md` (in the Seikō repository).
 - `NOTICE` lists each derived file. The port is compared with a patched libass in `tests/ass-trace/` and `tools/ass-trace/` in the repository; a difference there is a porting bug.
 - Upstream: [libass](https://github.com/libass/libass) (ISC licence).

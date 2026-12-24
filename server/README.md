@@ -1,6 +1,6 @@
 # NAS server
 
-The NAS server is a Node program that serves a Blu-ray library to the Seikou player. It scans disc folders and ISO images, reads byte ranges for playback, groups discs into titles, and keeps per-person data such as resume points and BD-J saved data. It can also re-encode a disc at a lower quality on the GPU and file encoded episodes into an Encodes library, and it takes the encoder's finished remuxes into a remux folder. It has no native dependencies: `server/build.mjs` bundles it into one `server/dist/server.mjs` that runs on plain Node.js.
+The NAS server is a Node program that serves a Blu-ray library to the Seikō player. It scans disc folders and ISO images, reads byte ranges for playback, groups discs into titles, and keeps per-person data such as resume points and BD-J saved data. It can also re-encode a disc at a lower quality on the GPU and file encoded episodes into an Encodes library, and it takes the encoder's finished remuxes into a remux folder. It has no native dependencies: `server/build.mjs` bundles it into one `server/dist/server.mjs` that runs on plain Node.js.
 
 The player pairs with the server by code, QR code or link, over HTTPS or over a WebRTC data channel (through the [rendezvous Worker](../rendezvous/README.md)). Disc files are never copied elsewhere, and the library mounts are read-only.
 

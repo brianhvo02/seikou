@@ -290,7 +290,7 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
   const asked = useRef({ entries: new Set<number>(), titles: new Set<number>() });
   // entries picked or renumbered here whose episode titles go into the saved choices once AniList gives them
   const titlesWanted = useRef(new Set<number>());
-  useDocumentTitle(loaded?.disc ? `${loaded.disc.label} · ${playlistId}` : 'Seikou encoder');
+  useDocumentTitle(loaded?.disc ? `${loaded.disc.label} · ${playlistId}` : 'Seikō encoder');
 
   const fail = (e: unknown): void => {
     setScanning(false);

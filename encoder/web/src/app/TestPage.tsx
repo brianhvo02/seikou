@@ -316,7 +316,7 @@ function TestView({ api, job, live }: { readonly api: AppApi; readonly job: Job;
  */
 export function TestPage({ api, jobId }: TestPageProps) {
   const { jobs, progress, problem } = useJobs();
-  useDocumentTitle('Test encode · Seikou encoder');
+  useDocumentTitle('Test encode · Seikō encoder');
   if (jobs === null) {
     return (
       <main className="content wide">

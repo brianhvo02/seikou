@@ -1,12 +1,12 @@
 # Roadmap
 
-What comes next for Seikou, in rough order. It is drawn from [known-issues.md](known-issues.md) (the source of truth for each limitation, with the reasoning behind it), the specs and plans in `docs/superpowers/`, and the status notes from each milestone. Sizes are rough: **S** is a day or less, **M** a few days, **L** a milestone of its own. Items marked *needs a disc*, *needs a device* or *owner's call* can't start until that is to hand.
+What comes next for Seikō, in rough order. It is drawn from [known-issues.md](known-issues.md) (the source of truth for each limitation, with the reasoning behind it), the specs and plans in `docs/superpowers/`, and the status notes from each milestone. Sizes are rough: **S** is a day or less, **M** a few days, **L** a milestone of its own. Items marked *needs a disc*, *needs a device* or *owner's call* can't start until that is to hand.
 
 Everything listed in [CLAUDE.md](../CLAUDE.md) under "What this is" is done: milestones 1 to 5e, cross-browser and mobile, the NAS server and title library, people and WebRTC, quality levels, the music shelf, fansubs, resume and the subtitle store, self-hosting and the docs, the packages and the developer site, the encoder and the Encodes library, HDR video through the video element with HDR labels and subtitles and menus over it at graphics white, disc preferences, deinterlacing, MPEG-2 and VC-1 decoding, and lossless and multichannel audio (TrueHD and DTS-HD decoded whole, 5.1 and 7.1 output; waiting for the owner's check by ear on a surround system), DVD-Video (folders and images, locally and from the NAS, with menus, subpictures and resume; waiting for a check on the owner's real DVDs), Blu-ray multi-angle (waiting for a check on the owner's one multi-angle disc), and a Blu-ray's secondary video and audio (picture-in-picture and its sound; waiting for a check on the owner's discs), and capability registers that say what the player and the screen can do (waiting for a look at an Ultra HD and a 3D disc of the owner's).
 
 ## Next up: behave like a real player
 
-Seikou's Blu-ray navigation was ported from libbluray, which leaves out or simplifies much of what a licensed player does. [real-player-audit.md](real-player-audit.md) lists every place found where the two differ, the change needed, and the public sources that justify it (patents, the Blu-ray Disc Association's white papers, the GEM and MHP specifications, player manuals). Entry numbers below are that page's. Entries it marks as leads wait for a real player to show the behaviour. A change that departs from libbluray on purpose needs a switch the golden comparisons leave off, or a golden regenerated with the reason recorded.
+Seikō's Blu-ray navigation was ported from libbluray, which leaves out or simplifies much of what a licensed player does. [real-player-audit.md](real-player-audit.md) lists every place found where the two differ, the change needed, and the public sources that justify it (patents, the Blu-ray Disc Association's white papers, the GEM and MHP specifications, player manuals). Entry numbers below are that page's. Entries it marks as leads wait for a real player to show the behaviour. A change that departs from libbluray on purpose needs a switch the golden comparisons leave off, or a golden regenerated with the reason recorded.
 
 | Item | Size | Notes |
 | --- | --- | --- |
@@ -77,6 +77,6 @@ Short tasks that unblock or protect what is already deployed.
 
 ## Not planned
 
-- **AACS, BD+ and CSS decryption.** Seikou plays decrypted folders only; this would need legal review first.
+- **AACS, BD+ and CSS decryption.** Seikō plays decrypted folders only; this would need legal review first.
 - **Background audio on iOS.**
 - **FreeType's auto-hinter for ASS.** About 1 px across a short title, in fonts without TrueType hinting only, for a port of FreeType's `autofit` run on outlines the browser never hands over (known issues).

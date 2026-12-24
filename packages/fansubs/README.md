@@ -1,6 +1,6 @@
 # @seikou/fansubs
 
-Finding and timing fansub subtitles for a disc. The package finds a title's best releases, picks one subtitle file per episode, downloads it with its fonts, reads the disc's dialogue audio, and shifts the subtitles until their dialogue lines up with the disc's. It is used by Seikou's NAS server and runs in Node.
+Finding and timing fansub subtitles for a disc. The package finds a title's best releases, picks one subtitle file per episode, downloads it with its fonts, reads the disc's dialogue audio, and shifts the subtitles until their dialogue lines up with the disc's. It is used by Seikō's NAS server and runs in Node.
 
 The reference, with an example for every function, is at [/developers/fansubs](https://bluray.pages.dev/developers/fansubs).
 
@@ -33,7 +33,7 @@ The usual order: `createSeaDex` and `createTosho` find releases, `choosePerEpiso
 
 ## Documentation and references
 
-Links to repository files are relative to the Seikou repository.
+Links to repository files are relative to the Seikō repository.
 
 - Using the packages in your own page or tool: the integration guide, [`docs/integrating.md`](../../docs/integrating.md).
 - Design: [`docs/superpowers/specs/2026-10-23-fansubs-design.md`](../../docs/superpowers/specs/2026-10-23-fansubs-design.md).

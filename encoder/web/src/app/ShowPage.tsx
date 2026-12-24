@@ -182,7 +182,7 @@ export interface ShowPageProps {
 /** A NAS show: its poster and name, its seasons, then its films and other unnumbered groups, each leading to its page. */
 export function ShowPage({ api, titleId }: ShowPageProps) {
   const { show, error } = useShow(api, titleId);
-  useDocumentTitle(show === null ? 'Seikou encoder' : `${show.title.name} · Seikou encoder`);
+  useDocumentTitle(show === null ? 'Seikō encoder' : `${show.title.name} · Seikō encoder`);
   if (show === null) return <Waiting error={error} what="the show" />;
   const seasons = show.seasons.filter((s) => s.number !== null);
   const others = show.seasons.filter((s) => s.number === null);
@@ -394,7 +394,7 @@ export function SeasonPage({ api, titleId, seasonId }: SeasonPageProps) {
   const season = show?.seasons.find((s) => s.id === seasonId) ?? null;
   const queue = useQueued(season);
   const queued = queue.queued ?? NONE;
-  useDocumentTitle(show === null ? 'Seikou encoder' : `${season?.label ?? 'Season'} · ${show.title.name} · Seikou encoder`);
+  useDocumentTitle(show === null ? 'Seikō encoder' : `${season?.label ?? 'Season'} · ${show.title.name} · Seikō encoder`);
   if (show === null) return <Waiting error={error} what="the season" />;
   if (season === null) {
     return (

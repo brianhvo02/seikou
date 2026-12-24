@@ -5,7 +5,7 @@ what would change that decision.
 
 For Blu-ray behaviour, doing as libbluray does settles nothing: the target is a licensed player.
 [real-player-audit.md](real-player-audit.md) (2026-12-03) says what a real player does and gives the sources. Entries
-below that differ from a player name the audit's entry (C1, D2 and so on), say what Seikou does today, and point to
+below that differ from a player name the audit's entry (C1, D2 and so on), say what Seikō does today, and point to
 the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which plans the change. None of those changes is built yet.
 
 ## Performance
@@ -91,7 +91,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   *Revisit if* it happens in practice: key a job's episodes by title and number when it is queued.
 - **A show's details can be up to 10 minutes old.** The NAS's list of shows and which episodes are encoded are asked
   every time, but a show's detail (its seasons, discs and episode lists) is kept for 10 minutes (`<data>/nas-titles.json`
-  also holds the last answers for when the NAS can't be reached). A disc the owner refiled in Seikou's own admin
+  also holds the last answers for when the NAS can't be reached). A disc the owner refiled in Seikō's own admin
   screens, or a title the NAS matched meanwhile, shows in a show's page only after Rescan, which reads every show's
   detail again (`?refresh=1`); a check made here refreshes the titles it changed. *Revisit if* the delay confuses: ask
   the NAS for a catalogue version.
@@ -372,7 +372,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   or Dolby Digital Plus) is added to the primary audio before the output's buffer, which only takes what comes after
   what it holds, so turning it on or off re-reads at the current time as an audio track switch does, where a player
   changes at once. It is added at its own level with the primary unchanged (the streams' mixing gain metadata is not
-  read), follows PSR14 alone (players also have a "secondary audio" setting that must be on; Seikou has none), is
+  read), follows PSR14 alone (players also have a "secondary audio" setting that must be on; Seikō has none), is
   not checked against the primary streams the disc says it may be mixed with, and has not been heard on a real disc
   yet: DTS Express decoding was compared with FFmpeg's on one of the owner's streams, and the fixture's stream is
   Dolby Digital Plus because nothing free encodes DTS Express. Secondary audio on a sub-path of its own is not
@@ -443,13 +443,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 
 - **Menu sounds are verified on synthetic data only.** `disc-menu` carries a `sound.bdmv`; none of the local discs
   has one. *Revisit when* a disc with menu sounds is available.
-- **Menu timing follows a player, with three calls of Seikou's own** (spec
+- **Menu timing follows a player, with three calls of Seikō's own** (spec
   `docs/superpowers/specs/2026-12-03-menu-timing-design.md`; audit [C1](real-player-audit.md#c-menus-interactive-graphics), [C2](real-player-audit.md#c-menus-interactive-graphics), [C6](real-player-audit.md#c-menus-interactive-graphics), [C9](real-player-audit.md#c-menus-interactive-graphics)). A button's commands wait
   for its activated sound for two seconds at most; the composition timeout removes the menu at once, without the
   page's out-effect; and a selection timeout that comes while a pop-up menu is closed, or while a page effect runs, is
   dropped. None of it has been watched on a real disc: the synthetic discs carry no timeouts. *Revisit when* a disc
   that uses them is available, or a menu feels slow after a button press.
-- **The capability registers say what Seikou can do, from one public source for the Ultra HD bits** (spec
+- **The capability registers say what Seikō can do, from one public source for the Ultra HD bits** (spec
   `docs/superpowers/specs/2026-12-03-honest-capabilities-design.md`; audit [A1](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A2](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A4](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A7](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself)).
   The other initial PSRs are libbluray's `bd_psr_init` defaults, including profile 2 with secondary video and audio
   (A3; "Picture-in-picture" under Video); the region (PSR20) and the languages and country (PSR16-19) come from the
@@ -465,7 +465,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   shows a warning or the wrong version, or picks a worse audio track on a stereo output.
 - **Menu keys are not checked against UO masks at libbluray's default restriction level (RELAXED)** inside the
   navigator; the player refuses masked keys and controls one layer up with a notice. A real player prohibits the user
-  operation only, never the equivalent navigation command, and so does Seikou. The `chapterSearch` bit is parsed and
+  operation only, never the equivalent navigation command, and so does Seikō. The `chapterSearch` bit is parsed and
   checked nowhere, because the player has no chapter-by-number control on a disc (audit [B5](real-player-audit.md#b-navigation-and-the-hdmv-program)).
 - **Resolved: the navigation timer, Still Off and the masks (2026-12-03).** Audit [B1, B3, B4, B5 and B8](real-player-audit.md#b-navigation-and-the-hdmv-program)
   ([spec](superpowers/specs/2026-12-03-nav-timer-still-off-masks-design.md)). `SetNVTimer` now counts PSR9 down and
@@ -493,7 +493,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   page lacks or has disabled keeps the selection, and a standard-definition menu or PG subtitle is drawn over the
   video's rectangle with BT.601. The menu rules are off for the libbluray comparisons. An update within
   an epoch (a changed acquisition point, a Normal Case set) keeps the page on screen and, while its button is still
-  enabled, the selection; a page whose version rose gets its default enabled buttons back, a call of Seikou's own.
+  enabled, the selection; a page whose version rose gets its default enabled buttons back, a call of Seikō's own.
   Left open: TextST planes are untouched; no SD Blu-ray has been watched. *Revisit if* a menu jumps back to its
   first page by itself, or an SD disc's menu or subtitles sit in the wrong place or colour.
 - **Fast forward, fast reverse and frame step, first stage (2026-12-04).** Audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program) ([spec](superpowers/specs/2026-12-04-trick-play-design.md)). Fast forward
@@ -544,7 +544,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **An Up next pick of a batch item still queued counts against the hourly limit.** Only an item already started is
   joined without counting; one still queued is picked anew. It happens only while the batch is held behind another
   interactive pick. *Revisit if* viewers reach the limit this way.
-- **TextST text direction: right-to-left and vertical text draw left to right.** libbluray decodes a region's text flow and only logs that it is unsupported; Seikou does the same, since the BD-ROM specification isn't public and no disc here uses one. *Revisit when* a disc does.
+- **TextST text direction: right-to-left and vertical text draw left to right.** libbluray decodes a region's text flow and only logs that it is unsupported; Seikō does the same, since the BD-ROM specification isn't public and no disc here uses one. *Revisit when* a disc does.
 - **A TextST font that fails to load draws nothing for its dialogs.** libbluray still draws the dialog's background boxes; here a clip whose fonts all fail (a missing file, a corrupt font) shows no box, and telemetry's `textst.errors` counts it.
 - **After a seek or a PG stream switch, a subtitle comes back only if it began at most about 5 s before the target.**
   The pipeline reads the PG PID alone from the EP entry 5 s before the target (`PG_SEEK_LEAD_US`, never before the
@@ -957,7 +957,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   ([spec](superpowers/specs/2026-12-03-bdj-playback-keys-design.md)). In an interactive BD-J title whose key
   interest table asks for Play, Pause, Next, Previous or the secondary audio or video toggle, the key goes to the
   title's applications (pressed, then released) and the masks don't apply to it. One departure from a player: when
-  no application receives the key (no listener for it, no focused scene), Seikou performs the operation itself
+  no application receives the key (no listener for it, no focused scene), Seikō performs the operation itself
   under the masks, where a player does nothing. Fast forward and Rewind are sent too (2026-12-04). Left open: Stop, Still Off and the subtitle
   toggle are not sent (the player has no such keys); a menu that holds the focus and ignores Pause leaves Pause
   doing nothing while it is up, as on a player; not watched on a real disc. *Revisit if* Pause, Play or the
@@ -996,7 +996,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   to stand as asked. A start after a stop opens the stopped playlist again where it was, or where a seek made while
   stopped put it; libbluray's Java closes the playlist at a stop and a start then found nothing. Left open: Java's
   own rates are not played with the player's fast forward or slow motion; a release is lost when the key comes up
-  outside the page; what a player shows between a stop and a start was not found (Seikou clears the picture).
+  outside the page; what a player shows between a stop and a start was not found (Seikō clears the picture).
   Checked on the two local BD-J discs: arrows and Enter on their menus answer as before. *Revisit if* a BD-J menu
   stops answering a key, acts twice on one, or a video starts again by itself after a menu stopped it.
 - **Touch over a disc menu, HDMV or BD-J (5d, rulings R12-R15).** A tap on the picture goes to the disc; a tap off
@@ -1413,7 +1413,7 @@ Fill in from `probe.html` on each device.
 
 - **The read-ahead cache fill fetches inlined files through the transport.** `RemoteSource.fillChunk`
   (`packages/engine/src/disc/remote-source.ts`) fetches each chunk through the transport even for a file the manifest
-  inlines. Harmless for Seikou's NAS, which inlines only metadata (`server/src/manifest.ts`); a redundant fetch for a
+  inlines. Harmless for Seikō's NAS, which inlines only metadata (`server/src/manifest.ts`); a redundant fetch for a
   third-party manifest that inlines a clip. *Revisit if* a server inlines clips.
 
 - **A drive mounted late is writable inside the container.** `read_only: true` in the compose file covers only the binds present when the container starts; a late `nofail` mount that appears through `rslave` propagation is not read-only. The server only ever writes `/data`, so nothing is written there, but the guarantee is by code, not by the mount.
@@ -1712,7 +1712,7 @@ Spec `superpowers/specs/2026-12-13-places-on-a-disc-design.md`.
 - **Resolved: a DVD menu of one still picture stayed black with the loading spinner (2026-12-01).** Such a menu is a single I picture ended by a sequence_end_code under minutes of sound. FFmpeg's parser holds a picture until the next one starts, and the deinterlacer holds a frame for the field after it, so neither ever gave it up and the player waited for a first picture for good. The decoder now ends its stream at a sequence_end_code (`WasmPictureDecoder.push`), marks that picture `endsSequence`, and the player flushes the deinterlacer after it.
 - **Resolved: DVD track picks never reached the disc's program, and a resume could undo them (2026-12-01).** A pick in the Audio or Subtitles menu changed only the player's PSR1 and PSR2, so a DVD's own setup menu read stale SPRM 1 and 2, and a resume compared the saved SPRMs with the VM's start values and could put back a track a disc command had set. The navigator now writes the viewer's choice into SPRM 1 and 2 before commands run, before another program chain starts and before a place is read (`syncVmFromStreams`), and a resume takes the saved SPRMs as its baseline, so the place's tracks win.
 - **Resolved: a DVD's label showed only in the folder browser and the pre-flight (2026-12-01).** `DiscRef.format` carries `dvd`, and a title's disc rows show the **DVD** label.
-- **Resolved: HDMV TextST streams and PG on sub-paths were not decoded (2026-11-30).** Both play now (the Subtitles menu lists them), TextST by a port of libbluray's decoder and renderer that matches its pixels and timing in every comparison (the vm-trace TextST goldens, with Seikou's additions off). What goes beyond libbluray, all unverifiable against it and pinned by `tests/textst/golden/additions.json` instead: outlined text, italic, character codes other than UTF-8, continuous dialogs, palette updates, forced dialogs shown with subtitles off, viewer text styles, and PG on a sub-path, which libbluray never shows. Text direction stays open (above).
+- **Resolved: HDMV TextST streams and PG on sub-paths were not decoded (2026-11-30).** Both play now (the Subtitles menu lists them), TextST by a port of libbluray's decoder and renderer that matches its pixels and timing in every comparison (the vm-trace TextST goldens, with Seikō's additions off). What goes beyond libbluray, all unverifiable against it and pinned by `tests/textst/golden/additions.json` instead: outlined text, italic, character codes other than UTF-8, continuous dialogs, palette updates, forced dialogs shown with subtitles off, viewer text styles, and PG on a sub-path, which libbluray never shows. Text direction stays open (above).
 - **Resolved: the read-ahead cache was one per origin, not per tab (2026-11-20).** A second tab could clear the first tab's cache folder, and two tabs on the same disc competed for the same files until one fill gave up. Each disc folder now has a Web Lock, held while a tab has it open: a second tab on the same disc takes a folder of its own (`<disc>.1`, up to eight), and clearing (another disc, a disc not on the NAS, the 24-hour expiry) removes only folders whose lock is free (`read-ahead-cache.ts`).
 - **Resolved: a disc program's own audio choice at a level was ignored (2026-11-20).** A level's playlists list only the stream it carries, as stream 1, so the program's PSR1 was clamped to 1 at every play item. The program now reads the level's playlists with the original's audio streams (`withOriginalAudio`, `disc/level-program.ts`), so PSR1 keeps the disc's numbering; the level's stream plays whatever PSR1 says, and when the program (or a pick) wants a stream the level doesn't carry the engine sends `levelAudioWanted` once and the player reopens the level with that audio, as the stream would change at the original. A level switch sets PSR1 to the stream it carries, and a disc opened at a level starts with PSR1 there, so the program's language default doesn't restart the level at once; only a stream the program sets itself does.
 - **Resolved: a level switch during a BD-J time still restarted the still's timer (2026-11-19).** The restart carries the still's end (`RestartPoint.still`), so the reopened playlist meets the still again with the time it had left; the same holds for a switch of video path or shaders.

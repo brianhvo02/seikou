@@ -1,6 +1,6 @@
 # Documentation
 
-Seikou's documentation, by module. The player pages are also on the site under [/help](https://bluray.pages.dev/help).
+Seikō's documentation, by module. The player pages are also on the site under [/help](https://bluray.pages.dev/help).
 
 ## Player
 
@@ -9,7 +9,7 @@ For people watching discs in the browser.
 - [Getting started](getting-started.md): supported browsers, opening a disc, installing the app, offline use.
 - [Playing discs](playing-discs.md): menus, audio and subtitles, disc preferences, shaders, HDR video, deinterlacing, controls, resume.
 - [Troubleshooting](troubleshooting.md): the notices the player shows and what to do about each.
-- [Credits](credits.md): the work Seikou is built on, and its licences.
+- [Credits](credits.md): the work Seikō is built on, and its licences.
 - Code: [src/README.md](../src/README.md), and the engine packages below.
 
 ## NAS server and pairing
@@ -33,7 +33,7 @@ For turning a disc's episodes into AV1 and Opus MKVs, and sending them to the NA
 The `@seikou/*` packages, each with what it does, its modules, what a consumer provides and its references.
 
 - [Developer reference](https://bluray.pages.dev/developers): every package's public API, with a runnable example for each function.
-- [Integrating Seikou](integrating.md): using the packages in your own page or tool, with a minimal player, hosting, subtitles, BD-J and the licences.
+- [Integrating Seikō](integrating.md): using the packages in your own page or tool, with a minimal player, hosting, subtitles, BD-J and the licences.
 - [@seikou/bdmv](../packages/bdmv/README.md): the Blu-ray format, ISO images and the M2TS demuxer.
 - [@seikou/dvd](../packages/dvd/README.md): the DVD-Video format.
 - [@seikou/hddvd](../packages/hddvd/README.md): the HD DVD format.
@@ -60,6 +60,6 @@ The `@seikou/*` packages, each with what it does, its modules, what a consumer p
 - [Contributing](contributing.md): commands, tests and conventions.
 - [Roadmap](roadmap.md): what comes next.
 - [Known issues](known-issues.md): limits left open on purpose, and resolved ones.
-- [Seikou against a real Blu-ray player](real-player-audit.md): where Seikou follows libbluray and a licensed player differs, the changes needed and their sources.
+- [Seikō against a real Blu-ray player](real-player-audit.md): where Seikō follows libbluray and a licensed player differs, the changes needed and their sources.
 - Design specs: [docs/superpowers/specs/](superpowers/specs) for the player, server and packages.
 - [CLAUDE.md](../CLAUDE.md): the layout and conventions in depth.

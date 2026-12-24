@@ -24,5 +24,5 @@ the 15th frame, with no re-encode. Every picture is field-coded. The stream carr
 - Work: "Stumpy Lake forest in HD" by Microdac, 2008
 - Source: https://archive.org/details/MicrodacStumpyLakeforestinHD
 - Licence: Creative Commons Attribution 2.5 Generic, http://creativecommons.org/licenses/by/2.5/
-- Changes: the video was cut from the original file and shortened to 15 frames (the cut was made by Seikou; the
+- Changes: the video was cut from the original file and shortened to 15 frames (the cut was made by Seikō; the
   sample's own README, in `fixtures/vc1-sample/`, says how its source was cut).

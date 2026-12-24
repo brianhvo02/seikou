@@ -256,7 +256,7 @@ async function openHdDvdDisc(source: ByteSource): Promise<DiscModel> {
     hddvd = await openHdDvd(source);
   } catch (err) {
     if (err instanceof HdDvdStandardContentError) {
-      throw new DiscError('hddvd-standard', 'This HD DVD is a standard content disc, which Seikou does not play yet.', ['ADV_OBJ/VPLST000.XPL']);
+      throw new DiscError('hddvd-standard', 'This HD DVD is a standard content disc, which Seikō does not play yet.', ['ADV_OBJ/VPLST000.XPL']);
     }
     if (err instanceof HdDvdParseError) throw new DiscError('not-bdmv', `This HD DVD's playlist is damaged: ${err.message}`, ['ADV_OBJ']);
     throw err;
@@ -284,7 +284,7 @@ async function openVcdDisc(source: ByteSource): Promise<DiscModel> {
     vcd = await openVcd(source, table);
   } catch (err) {
     if (err instanceof VcdMissingFileError) throw new DiscError('missing-file', `${err.message} Put the image's files in one folder and open it again.`, [err.file]);
-    if (err instanceof VcdParseError) throw new DiscError('not-bdmv', `This disc image is not a Video CD or Super Video CD that Seikou can play: ${err.message}`);
+    if (err instanceof VcdParseError) throw new DiscError('not-bdmv', `This disc image is not a Video CD or Super Video CD that Seikō can play: ${err.message}`);
     throw err;
   }
   const { playlists, summaries } = vcdPlaylists(vcd);

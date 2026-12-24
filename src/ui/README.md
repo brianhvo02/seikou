@@ -1,6 +1,6 @@
 # User interface
 
-This folder is the React side of the Seikou app, on the page's main thread. The player itself runs in the engine worker (`@seikou/engine`); the interface reads its state and sends it commands, and adds what the engine leaves to its host: picking discs, menus, input, saving places, shader sets, the theme and the NAS screens.
+This folder is the React side of the Seikō app, on the page's main thread. The player itself runs in the engine worker (`@seikou/engine`); the interface reads its state and sends it commands, and adds what the engine leaves to its host: picking discs, menus, input, saving places, shader sets, the theme and the NAS screens.
 
 ## Concepts
 

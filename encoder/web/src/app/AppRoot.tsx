@@ -27,7 +27,7 @@ export interface AppRootProps {
 
 /** The page for an address the app has no page for. */
 function NotFound() {
-  useDocumentTitle('Seikou encoder');
+  useDocumentTitle('Seikō encoder');
   return (
     <main className="content wide">
       <h1 className="page-title">Page not found</h1>

@@ -164,7 +164,7 @@ describe('check', () => {
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({
       nasChoice: 'failed',
-      message: "The NAS doesn't know this AniList entry yet, so it was left as it is. File it with “File differently…” in Seikou instead.",
+      message: "The NAS doesn't know this AniList entry yet, so it was left as it is. File it with “File differently…” in Seikō instead.",
     });
     expect(r.body.info.checked).toBeDefined();
     expect(putChoices).toEqual([]);
@@ -274,7 +274,7 @@ describe('check', () => {
     // a NAS from before the route: the kept catalogue holds no season 3, so nothing is written
     olderNas = true;
     const old = await check(key, '1-');
-    expect(old.body).toMatchObject({ nasChoice: 'failed', message: "The NAS doesn't know this AniList entry yet, so it was left as it is. File it with “File differently…” in Seikou instead." });
+    expect(old.body).toMatchObject({ nasChoice: 'failed', message: "The NAS doesn't know this AniList entry yet, so it was left as it is. File it with “File differently…” in Seikō instead." });
     expect(putChoices).toEqual([]);
     olderNas = false;
     const r = await check(key, '1-');
@@ -300,7 +300,7 @@ describe('check', () => {
     const r = await check(key, '1-');
     expect(r.body).toMatchObject({
       nasChoice: 'failed',
-      message: "The NAS can't tell which season of its show this AniList entry is, so it was left as it is. File it with “File differently…” in Seikou instead.",
+      message: "The NAS can't tell which season of its show this AniList entry is, so it was left as it is. File it with “File differently…” in Seikō instead.",
     });
     expect(putChoices).toEqual([]);
     // one its catalogue holds is filed from there

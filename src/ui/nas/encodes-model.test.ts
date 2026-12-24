@@ -35,7 +35,7 @@ describe('the encodes empty states', () => {
   });
 
   it('tells an owner with the folder and nothing in it to encode an episode', () => {
-    expect(encodesEmptyState({ configured: true, count: 0 }, true, 0)).toMatchObject({ kind: 'owner-none', text: 'Encode an episode in Seikou encoder to add it here.' });
+    expect(encodesEmptyState({ configured: true, count: 0 }, true, 0)).toMatchObject({ kind: 'owner-none', text: 'Encode an episode in Seikō encoder to add it here.' });
   });
 
   it('tells everyone else the library is empty, configured or not', () => {

@@ -70,7 +70,7 @@ export function DiscPage({ api, discKey, from }: DiscPageProps) {
   const [scanning, setScanning] = useState(false);
   const [tick, setTick] = useState(0);
   const [error, setError] = useState<{ readonly message: string; readonly unknownDisc: boolean } | null>(null);
-  useDocumentTitle(loaded?.disc?.label ?? 'Seikou encoder');
+  useDocumentTitle(loaded?.disc?.label ?? 'Seikō encoder');
 
   useEffect(() => {
     let live = true;

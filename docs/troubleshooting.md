@@ -16,13 +16,13 @@ You dropped files that are no disc. Drop the disc folder, the `BDMV` or `VIDEO_T
 **"… was picked without all of its track files. Pick it together with …" or "A .bin disc image needs its cue sheet: pick the .cue file together with every .bin file."**
 A Video CD image is several files: a small cue sheet (`.cue`) and one `.bin` per track. Select all of them in the file picker (or open the folder that holds them). An image with no cue sheet can't be opened; the program that made the image can write one.
 
-**"This disc image is not a Video CD or Super Video CD that Seikou can play: …"**
+**"This disc image is not a Video CD or Super Video CD that Seikō can play: …"**
 The cue sheet and its files were read, but they hold another kind of disc (an audio CD, a game, a CD-ROM), or an image whose tracks are not raw `MODE2/2352` sectors. Only Video CDs and Super Video CDs open from a `.cue`.
 
 **"… is not a Blu-ray, DVD or HD DVD image" or "… can't be read as a Blu-ray, DVD or HD DVD image"**
 The `.iso` you picked isn't a Blu-ray, DVD or HD DVD disc (it has no `BDMV`, `VIDEO_TS` or `HVDVD_TS` folder, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
 
-**"This HD DVD is a standard content disc, which Seikou does not play yet."**
+**"This HD DVD is a standard content disc, which Seikō does not play yet."**
 The disc has an `HVDVD_TS` folder and no playlist in `ADV_OBJ`. HD DVDs of this kind, which work like a DVD, are rare and don't play yet. If the disc does have an `ADV_OBJ` folder, pick the folder that holds both.
 
 **"… has a file this player can't read"**
@@ -32,7 +32,7 @@ A file in the image has a long unrecorded stretch the player won't fill in. Extr
 Safari copies the whole folder before the player can read it. A full disc from a USB drive can take an hour or more. The player needs the whole disc folder, so copy it to faster storage first, or use a [NAS](nas.md).
 
 **An Ultra HD or 3D disc shows a warning, or plays a different version than you expect**
-Discs ask the player what it and the screen can do, and Seikou tells them the truth: it is not a 3D player, the screen has HDR only when the browser reports it, and it has no Dolby Vision or HDR10+. Some discs answer with a warning or pick another version. To have Seikou say yes to everything instead, add `?capabilities=all` to the address and open the disc again; it lasts until the page is closed.
+Discs ask the player what it and the screen can do, and Seikō tells them the truth: it is not a 3D player, the screen has HDR only when the browser reports it, and it has no Dolby Vision or HDR10+. Some discs answer with a warning or pick another version. To have Seikō say yes to everything instead, add `?capabilities=all` to the address and open the disc again; it lasts until the page is closed.
 
 **"Permission to read … was not granted."**
 For a disc in Recent discs, the browser asked for permission and it was refused. Choose the folder again.

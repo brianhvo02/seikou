@@ -22,7 +22,7 @@ What a disc writes under `/persistent/` and `/buda/` is kept between viewings (`
 
 The package root exports the names listed in `public-api.txt`; every module can also be imported by path (`@seikou/bdj/<module>`), and what the root leaves out is internal and can change without notice.
 
-`seikouBdjProvider(options)` (`provider.ts`) returns the `BdjProvider` the engine takes as `PlayerDeps.bdj`. Its options are what the host supplies: the class library loader (`loadClassLibrary`, which fetches the jars at `CLASS_LIBRARY_URLS` from `@seikou/bdj-classlib`), what the browser lacks for BD-J (`missing`, from `bdjMissing`), an image decoder for background stills, and optionally how to start the BD-J worker. Everything the provider returns (session, host, plane reader, status block writer, input helpers) runs in the engine worker. Seikou's engine worker entry, `src/engine-worker.ts`, passes it to `startEngineWorker`; the integration guide, [`docs/integrating.md`](../../docs/integrating.md), shows the same for another page.
+`seikouBdjProvider(options)` (`provider.ts`) returns the `BdjProvider` the engine takes as `PlayerDeps.bdj`. Its options are what the host supplies: the class library loader (`loadClassLibrary`, which fetches the jars at `CLASS_LIBRARY_URLS` from `@seikou/bdj-classlib`), what the browser lacks for BD-J (`missing`, from `bdjMissing`), an image decoder for background stills, and optionally how to start the BD-J worker. Everything the provider returns (session, host, plane reader, status block writer, input helpers) runs in the engine worker. Seikō's engine worker entry, `src/engine-worker.ts`, passes it to `startEngineWorker`; the integration guide, [`docs/integrating.md`](../../docs/integrating.md), shows the same for another page.
 
 The BD-J worker's entry is `bdj-worker-entry.ts`, which the provider starts with `new Worker(new URL(...))`. It runs `runBdjWorker` (`bdj-worker.ts`) with the class library's intrinsics (`@seikou/bdj-classlib/intrinsics`) and fetches FreeType (`wasm/freetype/freetype.wasm`) and the fallback font (`@seikou/ass/default-font.ttf`) through Vite `?url` imports the first time a menu draws text. `worker-protocol.ts` defines the messages between the two workers. Without a provider, or when `missing` is not empty, a BD-J disc opens to the playlist picker with the `bdj` notice.
 
@@ -63,7 +63,7 @@ const bdj = seikouBdjProvider({
 
 ## Documentation
 
-These are in the Seikou repository.
+These are in the Seikō repository.
 
 - Specs: [`2026-10-15-m5b-bdj-jvm-core-design.md`](../../docs/superpowers/specs/2026-10-15-m5b-bdj-jvm-core-design.md) (the JVM), [`2026-10-16-m5c-bdj-playback-design.md`](../../docs/superpowers/specs/2026-10-16-m5c-bdj-playback-design.md) (playback), [`2026-10-17-m5d-bdj-menus-design.md`](../../docs/superpowers/specs/2026-10-17-m5d-bdj-menus-design.md) (menus, fonts, input) and [`2026-10-18-m5e-bdj-library-coverage-design.md`](../../docs/superpowers/specs/2026-10-18-m5e-bdj-library-coverage-design.md) (library coverage and saved data).
 - `NOTICE` lists the files derived from libbluray and the DoppioJVM, fdlibm and FreeType attributions; the class library's licences are in `@seikou/bdj-classlib`'s `NOTICE`.

@@ -353,9 +353,9 @@ async function otherTitles(dataDir: string, key: string, playlistId: string): Pr
 type NasChoiceAnswer = { nasChoice: 'saved' | 'unchanged' | 'mixed' } | { nasChoice: 'failed'; message: string };
 
 /** The failure for an AniList entry the NAS's catalogue doesn't hold, so whether it is a series' season can't be told. */
-const UNKNOWN_ANILIST = "The NAS doesn't know this AniList entry yet, so it was left as it is. File it with “File differently…” in Seikou instead.";
+const UNKNOWN_ANILIST = "The NAS doesn't know this AniList entry yet, so it was left as it is. File it with “File differently…” in Seikō instead.";
 /** The failure for an AniList entry the NAS can't number (409 `no-season`) and its catalogue doesn't hold either. */
-const NO_SEASON = "The NAS can't tell which season of its show this AniList entry is, so it was left as it is. File it with “File differently…” in Seikou instead.";
+const NO_SEASON = "The NAS can't tell which season of its show this AniList entry is, so it was left as it is. File it with “File differently…” in Seikō instead.";
 
 /**
  * Where the NAS files a disc under AniList entry `anilistId`, from its `admin/anilist-place` (through the lookup line,

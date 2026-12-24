@@ -36,9 +36,9 @@ export type NasStatus =
       readonly encodes: NasEncodesState;
     };
 
-/** The name the encoder pairs as, which Seikou's admin screen lists: `Seikou encoder on <host name>`. */
+/** The name the encoder pairs as, which Seikou's admin screen lists: `Seikō encoder on <host name>`. */
 export function encoderDeviceName(host = hostname()): string {
-  return `Seikou encoder on ${host}`.slice(0, MAX_DEVICE_NAME);
+  return `Seikō encoder on ${host}`.slice(0, MAX_DEVICE_NAME);
 }
 
 /** The status of `client`, asking the NAS now (`me` and `encodes/status`, 5 s at most). */

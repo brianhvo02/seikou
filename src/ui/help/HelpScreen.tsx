@@ -17,7 +17,7 @@ interface HelpScreenProps {
   readonly hash: string;
 }
 
-const APP_TITLE = 'Seikou';
+const APP_TITLE = 'Seikō';
 
 /** The player documentation (`docs/*.md`, converted at build time) under `/help`. */
 export function HelpScreen({ history, theme, slug, hash }: HelpScreenProps): ReactElement {
@@ -111,7 +111,7 @@ export function HelpScreen({ history, theme, slug, hash }: HelpScreenProps): Rea
             <section className="help-about" data-testid="help-about" aria-labelledby="help-about-head">
               <h2 id="help-about-head">About</h2>
               <p>
-                Seikou {SITE_VERSION}.{' '}
+                Seikō {SITE_VERSION}.{' '}
                 <AppLink history={history} to={helpPath('changelog')}>
                   What&rsquo;s changed
                 </AppLink>

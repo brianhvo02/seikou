@@ -311,7 +311,7 @@ describe('export page', () => {
 
   it('follows the head contract: title, theme boot script first, stylesheets', () => {
     expect(html.startsWith('<!doctype html>\n<html lang="en">')).toBe(true);
-    expect(doc.title).toBe('readThing · @seikou/bdmv · Seikou developers');
+    expect(doc.title).toBe('readThing · @seikou/bdmv · Seikō developers');
     expect(doc.head.querySelector('script')!.textContent).toBe(THEME_BOOT_SCRIPT);
     expect(doc.head.querySelector('meta[name="description"]')!.getAttribute('content')).toBe('Reads a Thing from <script>alert(1)</script> bytes.');
     expect([...doc.head.querySelectorAll('link[rel="stylesheet"]')].map((l) => l.getAttribute('href'))).toEqual(['/developers/site.css']);
@@ -442,7 +442,7 @@ describe('review fixes', () => {
 describe('package, index, guide and 404', () => {
   it('a package page shows its README without the title, headings prefixed, then its exports by kind', () => {
     const doc = parse(renderPackage(tricky, site));
-    expect(doc.title).toBe('@seikou/bdmv · Seikou developers');
+    expect(doc.title).toBe('@seikou/bdmv · Seikō developers');
     expect(doc.querySelector('h1')!.textContent).toBe('@seikou/bdmv');
     expect(doc.querySelector('.prose h1')).toBeNull();
     expect(doc.getElementById('doc-example')).not.toBeNull();
@@ -460,7 +460,7 @@ describe('package, index, guide and 404', () => {
 
   it('the index lists the packages in their groups, with no navigation column', () => {
     const doc = parse(renderIndex(site));
-    expect(doc.title).toBe('Seikou developers');
+    expect(doc.title).toBe('Seikō developers');
     expect([...doc.querySelectorAll('.pkg-row')].map((a) => [a.getAttribute('href'), a.querySelector('.pkg-summary')!.textContent])).toEqual([
       ['/developers/bdmv', 'The made-up disc format.'],
       ['/developers/engine', 'The made-up engine, from the guide.'],
@@ -476,7 +476,7 @@ describe('package, index, guide and 404', () => {
     const example = /<!-- example:minimal-player -->\n```ts\n([\s\S]*?)```\n<!-- \/example -->/.exec(markdown)![1]!;
     const html = renderGuide(markdown, site);
     const doc = parse(html);
-    expect(doc.title).toBe('Integrating the player · Seikou developers');
+    expect(doc.title).toBe('Integrating the player · Seikō developers');
     expect([...doc.querySelectorAll('.prose pre code')].map((c) => c.textContent)).toContain(example.replace(/\n$/, ''));
     expect(html).not.toContain('example:minimal-player');
     expect(doc.querySelector('.dev-nav a[href="/developers/integrating"]')!.getAttribute('aria-current')).toBe('page');
@@ -485,7 +485,7 @@ describe('package, index, guide and 404', () => {
 
   it('the 404 links absolutely and has no navigation column', () => {
     const doc = parse(render404());
-    expect(doc.title).toBe('Not found · Seikou developers');
+    expect(doc.title).toBe('Not found · Seikō developers');
     expect(doc.querySelector('.not-found .guide-link')!.getAttribute('href')).toBe('/developers');
     expect(doc.querySelector('.dev-nav, .dev-bar-packages')).toBeNull();
     expect([...doc.querySelectorAll('a[href]')].every((a) => /^(\/|#|https:)/.test(a.getAttribute('href')!))).toBe(true);

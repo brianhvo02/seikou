@@ -6,7 +6,7 @@ The reference is at [/developers/bdj-classlib](https://bluray.pages.dev/develope
 
 ## Licences
 
-This package is not under Seikou's LGPL. Its `license` field is `GPL-2.0-only WITH Classpath-exception-2.0 AND LGPL-2.1-or-later AND Apache-2.0 AND ICU AND SAX-PD`:
+This package is not under Seikō's LGPL. Its `license` field is `GPL-2.0-only WITH Classpath-exception-2.0 AND LGPL-2.1-or-later AND Apache-2.0 AND ICU AND SAX-PD`:
 
 - `rt-bdj.jar` and `intrinsics/`: GPLv2 with the Classpath Exception (`LICENSE`, `ASSEMBLY_EXCEPTION`), with the Apache Xerces classes under Apache-2.0 (`THIRD_PARTY_APACHE`), the SAX classes' public-domain notice (`SAX_NOTICE`) and ICU's notice for the normalizer classes (`THIRD_PARTY_ICU`).
 - `libbluray-j2se.jar` and `libbluray-awt-j2se.jar`: LGPL-2.1-or-later (`LICENSES/LGPL-2.1.txt`).
@@ -20,7 +20,7 @@ The jars, `classes.txt` and the licence files are committed and rebuilt only wit
 
 ## Documentation
 
-These are in the Seikou repository.
+These are in the Seikō repository.
 
 - Using BD-J in your own page: the integration guide, [`docs/integrating.md`](../../docs/integrating.md).
 - The JVM that loads these jars: `@seikou/bdj`.

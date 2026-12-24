@@ -38,7 +38,7 @@ export function AppShell({ route, progress, children }: AppShellProps) {
     <div className="shell">
       <header className="app-bar">
         <Link to={{ kind: 'library' }} className="app-name">
-          Seikou <span className="app-name-sub">encoder</span>
+          Seikō <span className="app-name-sub">encoder</span>
         </Link>
         <nav aria-label="Sections">
           {link('library', { kind: 'library' }, 'Library')}

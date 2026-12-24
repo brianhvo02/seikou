@@ -1,6 +1,6 @@
 # Changelog
 
-What changes in Seikou from one version to the next. The newest version is on top.
+What changes in Seikō from one version to the next. The newest version is on top.
 
 There are two channels. **Stable** is <https://bluray.pages.dev> and the server image `ghcr.io/brianhvo02/bluray-server:latest`; it changes only when a version is released. **Beta** is <https://beta.bluray.pages.dev> and the image tag `beta`; it gets every change first, listed under **Unreleased** until the next version. The beta site is a separate site to your browser, so it is paired with your NAS on its own, and keeps its own settings. To run your own server on either channel, see [Run your own server](docs/self-hosting.md).
 
@@ -18,6 +18,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Changed
 
+- **The name is written Seikō:** the page title, the installed app's name, the logo, the help pages, the developer site and the encoder now spell it with the long o. An encoder paired from now on is listed as "Seikō encoder on …"; ones already paired keep their names.
 - **The library says a filter is on after you scroll.** Once the filters have scrolled away, a small marker at the top of the library says how many are set; choose it to go back to them, or its **×** to clear them.
 - **A smaller server image, and much smaller updates.** The self-hosted server image is about 530 MB unpacked (from about 765 MB) and a first download about 200 MB (from about 275 MB). An update that changes only the server now downloads about 1 MB instead of about 190 MB, because ffmpeg's layer stays the same from one version to the next until it is refreshed for Debian's security updates (the update to this version still downloads the whole image once).
 - **The DVD label on a title follows its main discs:** a title whose seasons are Blu-rays no longer shows **DVD** because a bonus disc is one. Each disc still shows its own label. Needs the NAS updated.
@@ -41,7 +42,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **Audio tracks kept in a separate file on the disc** can be chosen and played; they were listed as unplayable.
 - **Movies in the library's list:** the NAS library's front page lists series and movies together from A to Z (movies were only on their own shelf).
 - **Fold Continue watching and Recently added:** click either heading in the library to fold that row away or bring it back; the device remembers.
-- **The name goes home:** the Seikou name at the top left returns to the first screen from any NAS screen.
+- **The name goes home:** the Seikō name at the top left returns to the first screen from any NAS screen.
 - **NAS settings in groups:** People, Library, Titles to check, Away from home and Subtitles, with a list of them to jump between; adding a device and Rescan each have their own panel.
 - **Arrow keys and TV remotes on every page:** outside the player, the arrow keys (a remote's D-pad) move between buttons, links and cards, OK or Enter presses one, and the remote's Back key goes back. A small ‹ › pair beside the name at the top steps back and forward through the pages you visited.
 - **Subtitles for every episode of a long title:** on a NAS disc whose title plays several episodes in one go, one Anime Tosho pick now loads a track for each episode, each lined up with its own episode and placed at its start; stored subtitles attached to the title's chapters load together the same way. The set comes back on a resume. The Anime Tosho part needs the NAS server on this version.
@@ -101,19 +102,19 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 - **Title screens with a banner:** a long name no longer runs under the banner, and the poster sits on the banner's edge in front of it rather than behind it.
 - **Subtitles from single-file releases:** searching Anime Tosho during playback, and the NAS's nightly fansub pass, again find the subtitle tracks of a release that holds one episode file; Anime Tosho now lists those tracks with the release rather than with its file, so such releases said "No subtitle tracks in this release".
-- **Java menus (BD-J), picture and sound:** a menu that shows the film in a small window now gets it there, at the size and place it asks for, where Seikou used to play it full screen under the menu. Sounds a menu loads itself are heard, JPEG pictures a menu loads are shown, and a menu that asks to be told when the film reaches a time is told.
+- **Java menus (BD-J), picture and sound:** a menu that shows the film in a small window now gets it there, at the size and place it asks for, where Seikō used to play it full screen under the menu. Sounds a menu loads itself are heard, JPEG pictures a menu loads are shown, and a menu that asks to be told when the film reaches a time is told.
 - **Java menus (BD-J):** a key now reaches the disc as a press when it goes down and a release when it comes up, as a remote's does; a video a menu stopped starts again where it was when the menu asks; and the disc is told the speed it is really played at.
-- **Disc images whose clips are marked as real-time files:** some Blu-ray images mark every file in their stream folder this way, and Seikou read them as not being files at all, so the disc opened with nothing to play. They are read as ordinary files now.
-- **Resume and menus on Blu-rays that play everything through a variable:** many discs never name a playlist outright in their program; they load a variable with its number and play that. Seikou could not tell which title such a film belonged to, so a film opened from the library, or resumed from a place saved that way, played with no program behind it and the pop-up menu did nothing. It now reads the number the program loads, so these films play under their title with the pop-up menu working.
-- **Top Menu after a resume or a start from the library:** on some discs the menu depends on set-up the disc does when it first starts, and without it the menu ended at once: the film stopped and nothing came up. Worse, the place saved at that moment made every later Resume do the same. Seikou now starts the disc from its beginning when that happens, so you get its menu (after the disc's opening logos), and a place saved in the broken state resumes under the right title again.
+- **Disc images whose clips are marked as real-time files:** some Blu-ray images mark every file in their stream folder this way, and Seikō read them as not being files at all, so the disc opened with nothing to play. They are read as ordinary files now.
+- **Resume and menus on Blu-rays that play everything through a variable:** many discs never name a playlist outright in their program; they load a variable with its number and play that. Seikō could not tell which title such a film belonged to, so a film opened from the library, or resumed from a place saved that way, played with no program behind it and the pop-up menu did nothing. It now reads the number the program loads, so these films play under their title with the pop-up menu working.
+- **Top Menu after a resume or a start from the library:** on some discs the menu depends on set-up the disc does when it first starts, and without it the menu ended at once: the film stopped and nothing came up. Worse, the place saved at that moment made every later Resume do the same. Seikō now starts the disc from its beginning when that happens, so you get its menu (after the disc's opening logos), and a place saved in the broken state resumes under the right title again.
 - **Blu-ray menus:** when a disc updates a menu that is on screen, the menu stays on its page and on the button you had selected; it used to start over at its first page.
 
 ## 1.1.0 — 2026-12-04
 
 ### Added
 
-- **HD DVD:** a folder or disc image with `HVDVD_TS` now opens, from your own drive and from the NAS. Seikou lists the disc's titles under the names the disc gives them and plays the one you pick, with its chapters, audio tracks and subtitles (also under the disc's names), seeking and resume. The disc's own menus are not run yet, and the NAS serves HD DVDs at Original quality only; update the NAS as well as the site to see HD DVDs in its library. Decrypted discs only, as with Blu-rays and DVDs.
-- **Video CD and Super Video CD:** a disc image (a `.cue` file with its `.bin` files) now opens: pick the files together with **Open disc image** (the button that was **Open .iso**), drop them on the page, or open the folder that holds them. Seikou lists the disc's tracks and plays the one you pick, then the next, with chapters where the disc marks them, a second soundtrack where there is one, seeking and resume. The NAS lists these images too, with a **Video CD** or **Super VCD** label, and serves them at Original quality; it needs the NAS server and the site both updated. A disc's own menus (playback control) are not run yet, and a Super Video CD's chapters and subtitles are not read yet.
+- **HD DVD:** a folder or disc image with `HVDVD_TS` now opens, from your own drive and from the NAS. Seikō lists the disc's titles under the names the disc gives them and plays the one you pick, with its chapters, audio tracks and subtitles (also under the disc's names), seeking and resume. The disc's own menus are not run yet, and the NAS serves HD DVDs at Original quality only; update the NAS as well as the site to see HD DVDs in its library. Decrypted discs only, as with Blu-rays and DVDs.
+- **Video CD and Super Video CD:** a disc image (a `.cue` file with its `.bin` files) now opens: pick the files together with **Open disc image** (the button that was **Open .iso**), drop them on the page, or open the folder that holds them. Seikō lists the disc's tracks and plays the one you pick, then the next, with chapters where the disc marks them, a second soundtrack where there is one, seeking and resume. The NAS lists these images too, with a **Video CD** or **Super VCD** label, and serves them at Original quality; it needs the NAS server and the site both updated. A disc's own menus (playback control) are not run yet, and a Super Video CD's chapters and subtitles are not read yet.
 - **MPEG audio on DVDs:** a DVD's MP2 sound track now plays; before, it was greyed out in the Audio menu.
 - **Show subtitles**, a new disc preference: **Auto** shows a disc's subtitles when they are in your subtitle language and the sound is in another; **As the disc sets** leaves it to the disc. It is in **Disc preferences** with the languages.
 - **Night mode:** louder speech and quieter effects for watching at low volume, on every kind of audio track. Turn it on under **Video output → Night mode** (under **Settings** for an episode from the Encodes library); it applies while playing and is kept for the device.
@@ -130,8 +131,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **Disc menus while paused:** a Blu-ray's menu buttons don't respond while you have paused, as on a player; the player says so. Press Play first. Top Menu still works.
 - **Skipping into a protected part:** where a disc marks a part of a playlist as not to be jumped into, a seek or chapter skip from elsewhere now lands at that part's start, as on a player.
 - **Titles a disc closes to you** no longer appear in the player's title list: some discs mark titles (a warning screen, a piece of a menu) that only the disc itself may start, and a Blu-ray player doesn't offer them either.
-- **Starting audio and subtitles:** a disc now starts on tracks chosen as a Blu-ray player chooses them. With an audio language set in **Disc preferences**, a surround track in that language wins on a surround system; a track Seikou can't play is never the starting one; and a disc with several parts keeps your subtitles on or off from one part to the next.
-- **What discs are told about the player:** a disc can ask the player what it and the screen can do, and choose what to play from the answer. Seikou used to answer yes to everything. It now says what is true: no 3D, HDR10 only on a screen that shows HDR, never Dolby Vision or HDR10+, and stereo sound on a stereo output. A few Ultra HD or 3D discs may show a warning or a different version where they used to start; adding `?capabilities=all` to the address answers as before.
+- **Starting audio and subtitles:** a disc now starts on tracks chosen as a Blu-ray player chooses them. With an audio language set in **Disc preferences**, a surround track in that language wins on a surround system; a track Seikō can't play is never the starting one; and a disc with several parts keeps your subtitles on or off from one part to the next.
+- **What discs are told about the player:** a disc can ask the player what it and the screen can do, and choose what to play from the answer. Seikō used to answer yes to everything. It now says what is true: no 3D, HDR10 only on a screen that shows HDR, never Dolby Vision or HDR10+, and stereo sound on a stereo output. A few Ultra HD or 3D discs may show a warning or a different version where they used to start; adding `?capabilities=all` to the address answers as before.
 - **Disc menus behind an episode:** an episode opened from the library, a play link or a resume now has the Blu-ray's own menus behind it (on discs with classic HDMV menus). Top Menu and the pop-up menu work and know the audio and subtitles in use, and the menu's own resume returns to the episode. The episode still ends with Up next; once you choose something in the disc's menu, the disc decides what follows.
 
 ### Fixed
@@ -150,14 +151,14 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **HDR video without HDR:** when HDR video plays on the player's canvas (a video shader set is on, Video output is Always the canvas, or the browser's video player failed), the player now converts it to normal brightness and colour itself. Before, it looked dim, or washed out with shaders on. Chrome and Safari now show the same picture.
 - **Black picture in Safari on a Mac:** HDR video on an HDR screen showed a black picture in Safari 26 on a Mac, with only subtitles and menus visible, or nothing at all. The picture and the menus show again; subtitles and menus there are drawn at the page's normal white for now.
 - **White lines beside HDR video:** in Chrome, thin white lines could flash at the left and right edges of HDR video when the picture didn't fill the window's width. They are gone.
-- **Subtitle and menu colours on Ultra HD discs:** an Ultra HD disc with HDR video stores the colours of its subtitles and menus in the HDR format too. Seikou read them as ordinary colours, so white subtitles came out grey and colours were a little off. They are now read as the disc means them, both over HDR video and when the picture is shown without HDR.
+- **Subtitle and menu colours on Ultra HD discs:** an Ultra HD disc with HDR video stores the colours of its subtitles and menus in the HDR format too. Seikō read them as ordinary colours, so white subtitles came out grey and colours were a little off. They are now read as the disc means them, both over HDR video and when the picture is shown without HDR.
 - **Damaged disc files:** a Blu-ray whose index, menu program, playlist or clip information file is damaged or missing now opens from the spare copies the disc keeps in its `BACKUP` folder. The NAS's library scan (a disc's HDR badge, playlists and languages) and the encoder read those copies too.
 - **20-bit LPCM sound:** a Blu-ray whose uncompressed (LPCM) track is 20-bit now plays it. Before, it played without sound, with a notice.
 - **Dolby Digital sound:** the quietest detail of Dolby Digital and Dolby Digital Plus tracks (AC-3 and E-AC-3) is now decoded exactly. Before, a faint hiss was added under very quiet passages and silence; it is now about 17 dB lower.
 
 ## 1.0.0 — 2026-12-02
 
-The first numbered version. Everything Seikou does at 1.0.0, by area:
+The first numbered version. Everything Seikō does at 1.0.0, by area:
 
 ### Added
 
@@ -167,10 +168,10 @@ The first numbered version. Everything Seikou does at 1.0.0, by area:
 - **Menus:** Blu-ray HDMV and BD-J (Java) menus, and DVD menus, with keys, mouse, touch and an on-screen remote.
 - **Subtitles:** the disc's own (including forced and text subtitles), your SRT and ASS files with their fonts, subtitle sets for a whole season, and fansubs found for you.
 - **Disc preferences:** the audio, subtitle and menu languages, country and region discs start with.
-- **Your NAS:** pair devices to a Seikou server and play its discs from anywhere, through a direct WebRTC route when the network allows; people and invites, each with their own places and disc saves.
+- **Your NAS:** pair devices to a Seikō server and play its discs from anywhere, through a direct WebRTC route when the network allows; people and invites, each with their own places and disc saves.
 - **The library:** discs filed by title with art and episode names, season parts, spin-offs, editions and volumes, music, and Continue watching and Up next.
 - **Quality levels:** smaller re-encodes made on the NAS's GPU for slow connections and phones.
-- **Encodes:** AV1 episodes from the Seikou encoder, uploaded to the NAS and played like discs.
+- **Encodes:** AV1 episodes from the Seikō encoder, uploaded to the NAS and played like discs.
 - **Run your own server:** a published Docker image and compose files (see [Run your own server](docs/self-hosting.md)).
 - Version numbers. Help shows which version of the site you are on, and NAS settings shows the site's and the NAS's.
 - This changelog, under Help.

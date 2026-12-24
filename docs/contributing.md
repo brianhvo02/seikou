@@ -2,7 +2,7 @@
 
 `CLAUDE.md` at the repository root is the full developer reference: the architecture, every command, the constraints (licensing, supported browsers, test fixtures) and the specs under `docs/superpowers/specs/`. Read it first. This page keeps the everyday commands and notes.
 
-Seikou's own code is licensed LGPL-3.0-or-later (see the top-level `LICENSE` and `COPYING`). Files ported from libbluray, libudfread, FFmpeg and libass keep LGPL-2.1-or-later (the libass ports `AND ISC`), as their headers say; that text is `LICENSES/LGPL-2.1.txt`. Some directories have their own licences: see the License section of the README. `npm run licence-check` checks the headers against the NOTICE files and every `package.json`.
+Seikō's own code is licensed LGPL-3.0-or-later (see the top-level `LICENSE` and `COPYING`). Files ported from libbluray, libudfread, FFmpeg and libass keep LGPL-2.1-or-later (the libass ports `AND ISC`), as their headers say; that text is `LICENSES/LGPL-2.1.txt`. Some directories have their own licences: see the License section of the README. `npm run licence-check` checks the headers against the NOTICE files and every `package.json`.
 
 ## Where code lives
 
@@ -41,7 +41,7 @@ To try the Linux setup locally in Docker, install Chrome from `dl.google.com/lin
 
 ## Releases and channels
 
-- A change people will notice adds its line under `## Unreleased` in `CHANGELOG.md`, in the same commit, in the right group (**Added**, **Changed**, **Fixed**, **Removed**, **For self-hosters**), written for people who use Seikou. Refactors, tests and CI get none.
+- A change people will notice adds its line under `## Unreleased` in `CHANGELOG.md`, in the same commit, in the right group (**Added**, **Changed**, **Fixed**, **Removed**, **For self-hosters**), written for people who use Seikō. Refactors, tests and CI get none.
 - Every push to `main` that passes CI reaches the beta channel: `https://beta.bluray.pages.dev` and the server image's `beta` tag.
 - The server image's ffmpeg layer comes from CI's layer cache (`ghcr.io/brianhvo02/bluray-server:buildcache`), so it keeps its digest from one publish to the next and self-hosters' updates download only the server. It takes Debian's security updates with each release: `npm run release` sets `PACKAGES_REFRESHED` in `server/Dockerfile` to the release's day, so a release's image downloads ffmpeg again and the beta images after it reuse that layer. For an update that cannot wait, bump the date by hand, with a **For self-hosters** changelog line saying the update downloads ffmpeg again.
 - The owner releases when Unreleased is big enough: `npm run release -- <x.y.z>` on a clean `main` that CI passed. It shows the notes and asks, moves them into the version's section, sets every `package.json` version, commits `release: <x.y.z>`, pushes, waits for that commit's CI run, then tags `v<x.y.z>`. The tag runs `.github/workflows/release.yml`, which deploys `bluray.pages.dev`, the stable image tags and the rendezvous Worker, and creates the GitHub Release. `--dry-run` shows what it would do. Avoid pushing to `main` while it waits: a push cancels the release commit's CI run. If that run fails or is cancelled, the release isn't lost: pull, push a fix if it needs one, and run `npm run release -- <x.y.z> --finish`, which re-runs a failed run's jobs, waits for the branch's tip to pass CI and tags it (the tip still holds the release's notes and version). On a patch, `--finish` also completes a way back to `main` that failed after tagging.

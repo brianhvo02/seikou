@@ -1,6 +1,6 @@
 # libass trace harness
 
-This harness runs real libass on an ASS script and records what it lays out and draws, so Seikou's native ASS renderer (`packages/ass/src/`, milestone 4b) can be compared with libass frame by frame. The renderer is a port of libass, and a difference between the two is a porting bug. The reference is libass 0.17.5 (`4a05d81`), patched by `trace.patch` to print its layout, built in Docker with FreeType, HarfBuzz and FriBidi from Ubuntu 24.04 (pinned by digest), without fontconfig or libunibreak.
+This harness runs real libass on an ASS script and records what it lays out and draws, so Seikō's native ASS renderer (`packages/ass/src/`, milestone 4b) can be compared with libass frame by frame. The renderer is a port of libass, and a difference between the two is a porting bug. The reference is libass 0.17.5 (`4a05d81`), patched by `trace.patch` to print its layout, built in Docker with FreeType, HarfBuzz and FriBidi from Ubuntu 24.04 (pinned by digest), without fontconfig or libunibreak.
 
 ## What's inside
 

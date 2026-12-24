@@ -1,6 +1,6 @@
 # Player app
 
-This folder is the Seikou web app: a React front end for the player, the NAS screens and the help pages, plus the BD-J runtime that the engine uses for Java discs. Most of the player itself (the engine, the parsers, subtitles) lives in the workspace packages under [`packages/`](../packages), and the app wires them to a user interface.
+This folder is the Seikō web app: a React front end for the player, the NAS screens and the help pages, plus the BD-J runtime that the engine uses for Java discs. Most of the player itself (the engine, the parsers, subtitles) lives in the workspace packages under [`packages/`](../packages), and the app wires them to a user interface.
 
 ## Concepts
 
