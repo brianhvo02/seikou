@@ -505,6 +505,15 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .player-canvas.over-button { cursor: pointer; }
 .notices { position: absolute; z-index: 20; top: 12px; left: 12px; right: 12px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
 .notices > * { pointer-events: auto; }
+/* the player's top row, shown with the controls: Back, then what is playing (the series or disc, the episode under it).
+   Only Back takes the pointer: the title lets clicks through to the picture. */
+.notices > .player-top { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; pointer-events: none; }
+/* a veil down from the picture's top edge, as the control bar has from its bottom, so the title reads over a bright picture */
+.player-top::before { content: ''; position: absolute; z-index: -1; top: -40px; left: -40px; right: -40px; height: 150px; background: linear-gradient(rgba(4, 8, 24, 0.82), rgba(4, 8, 24, 0)); pointer-events: none; }
+.player-top > .player-back { pointer-events: auto; flex: none; }
+.player-title { display: flex; flex-direction: column; gap: 1px; min-width: 0; color: #edf1ff; text-shadow: 0 1px 2px rgba(4, 8, 24, 0.95), 0 0 12px rgba(4, 8, 24, 0.7); }
+.player-title-name { font-size: 1.05rem; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player-title-line { font-size: 0.9rem; line-height: 1.3; color: #c9d1ee; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* the player's Back: shown with the controls, above the badges, a full touch target */
 .player-back { align-self: flex-start; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; color: #edf1ff; background: rgba(4, 8, 24, 0.7); border: 1px solid rgba(237, 241, 255, 0.14); border-radius: 999px; }
 .player-back:hover:not(:disabled) { background: rgba(4, 8, 24, 0.9); border-color: rgba(237, 241, 255, 0.4); }
@@ -626,6 +635,10 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .tosho-steps { display: flex; justify-content: space-between; font-weight: 400; }
 .tosho-steps [aria-current='step'] { color: var(--laser-strong); font-weight: 600; }
 .tosho-batch { border-top: 1px solid var(--rim); margin-top: 2px; }
+.tosho-timing { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; border-top: 1px solid var(--rim); margin-top: 2px; }
+.tosho-timing > button { text-align: left; font-weight: 600; }
+.tosho-move { display: flex; align-items: center; gap: 6px; padding: 0 10px; font-weight: 400; }
+.tosho-move > input { width: 6.5em; }
 .subtitle-batch { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; border-top: 1px solid var(--rim); }
 .subtitle-batch-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .audio-menu-list .subtitle-batch-main button { width: auto; flex: none; padding: 4px 10px; background: var(--deep-2); border-color: var(--rim); }
@@ -819,6 +832,14 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .release-row { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--rim); }
 .release-name { overflow-wrap: anywhere; }
 .release-track-row { display: flex; align-items: center; gap: 8px; }
+.tosho-choose-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tosho-choose-search > label { flex-basis: 100%; }
+.tosho-choose-search > input { flex: 1 1 14em; min-width: 0; font-size: 1rem; }
+.tosho-choose-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 22em; overflow-y: auto; }
+.tosho-choose-results button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; }
+.tosho-choose-timing { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 10px 12px; border: 1px solid var(--rim); border-radius: var(--r-m); }
+.tosho-choose-timing > legend { padding: 0 6px; font-size: 0.9em; color: var(--mist); }
+.subtitle-upload-tosho { align-self: flex-start; }
 
 /* Season parts: a season heading over its part rows, and an owner's menu beside a season row. */
 .season-groups { display: flex; flex-direction: column; gap: 8px; }
@@ -902,3 +923,12 @@ code { font-family: var(--mono); font-size: 0.9em; }
 /* the pinned header's own controls are always in view: focusing one must not scroll the list (which would bring the
    filter row back and take away the filter marker that was just focused) */
 .title-library .titles-sticky :is(a, button, input, select) { scroll-margin: 0; }
+
+/* An album's caption: its title and the track playing, over the visualizer. It stays when the controls fade. With the bar shown it stands on the bar's top edge
+   (--bar-height is the bar's own height, kept by AlbumCaption); with the bar hidden it stands at the bottom edge. A long title takes two lines, a track one. */
+.album-caption { position: absolute; z-index: 5; left: max(20px, env(safe-area-inset-left)); max-width: min(42rem, calc(100% - 2 * max(20px, env(safe-area-inset-left)) - 4rem)); bottom: calc(max(24px, env(safe-area-inset-bottom) + 12px)); display: flex; flex-direction: column; gap: 2px; pointer-events: none; transition: bottom 0.2s; font-family: 'Instrument Sans', system-ui, sans-serif; text-shadow: 0 1px 3px rgba(4, 8, 24, 0.9), 0 0 18px rgba(4, 8, 24, 0.7); }
+.player:not(.idle) .album-caption { bottom: calc(var(--bar-height, 96px) + 4px); }
+.album-caption p { margin: 0; width: fit-content; max-width: 100%; pointer-events: auto; user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; }
+.album-title { color: var(--ice); font-size: clamp(0.95rem, 2.1vw, 1.3rem); font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.album-track { color: var(--mist); font-size: clamp(0.8rem, 1.5vw, 0.95rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .album-caption { transition: none; } }

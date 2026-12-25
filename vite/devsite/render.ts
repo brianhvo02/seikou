@@ -13,7 +13,7 @@ import { THEME_BOOT_SCRIPT } from './theme-boot.ts';
 
 const GITHUB = 'https://github.com/brianhvo02/seikou';
 const GITHUB_BLOB = `${GITHUB}/blob/main/`;
-const SITE_NAME = 'Seikou developers';
+const SITE_NAME = 'Seikō developers';
 const GUIDE_TITLE = 'Integrating the player';
 const GUIDE_PATH = '/developers/integrating';
 /** Signatures longer than this are set one parameter (or field, or union member) a line. */
@@ -30,7 +30,7 @@ const PACKAGE_GROUPS: readonly {
   {
     title: 'Reading and playing media',
     id: 'media',
-    packages: ['bdmv', 'dvd', 'hddvd', 'vcd', 'pg', 'ass', 'engine', 'matroska'],
+    packages: ['bdmv', 'dvd', 'hddvd', 'vcd', 'sacd', 'pg', 'ass', 'engine', 'matroska'],
   },
   {
     title: 'Running BD-J menus',
@@ -40,7 +40,7 @@ const PACKAGE_GROUPS: readonly {
   {
     title: 'Running a disc library',
     id: 'library',
-    packages: ['nas', 'titles', 'fansubs'],
+    packages: ['nas', 'titles', 'fansubs', 'lineup'],
   },
 ];
 const PACKAGE_ORDER = PACKAGE_GROUPS.flatMap((g) => g.packages);
@@ -561,7 +561,7 @@ ${styles}
 <body class="dev">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="dev-bar">
-    <a class="dev-home" href="/developers"><img src="/favicon.svg" alt="" width="28" height="28"><span class="dev-home-name">Seikou</span><span class="dev-home-sub">developers</span></a>
+    <a class="dev-home" href="/developers"><img src="/favicon.svg" alt="" width="28" height="28"><span class="dev-home-name">Seikō</span><span class="dev-home-sub">developers</span></a>
     <form class="search" role="search" action="/developers" onsubmit="return false">
       <label class="visually-hidden" for="search-input">Search exports</label>
       <input class="search-input" id="search-input" type="search" placeholder="Search exports" autocomplete="off" aria-controls="search-results" aria-expanded="false">
@@ -931,14 +931,14 @@ export function renderIndex(site: readonly DevPackage[], assets: PageAssets = DE
         .join('\n')}\n      </ul></section>`,
     );
   }
-  const main = `      <h1 class="index-title">Build on Seikou’s Blu-ray code</h1>
+  const main = `      <h1 class="index-title">Build on Seikō’s Blu-ray code</h1>
       <p class="lede">Ten TypeScript packages that read a disc’s files, demux its streams, draw its subtitles, run its BD-J menus and play it in a browser. Every function here has an example the tests run.</p>
 ${hero ? exampleFigure(hero, site, { pkg: 'bdmv', name: 'parseMpls' }, ' hero-example') : ''}
       <a class="guide-link" href="${GUIDE_PATH}"><span class="guide-link-name">Put the player in a page</span><span class="guide-link-text">The integration guide: the engine worker, the controller and a disc from files or a server.</span></a>
 ${groups.join('\n')}`;
   return page({
     title: SITE_NAME,
-    description: 'The reference for Seikou’s TypeScript packages: every export with its signature and an example.',
+    description: 'The reference for Seikō’s TypeScript packages: every export with its signature and an example.',
     main,
     nav: null,
     assets,

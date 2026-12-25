@@ -1,7 +1,7 @@
-# Seikou against a real Blu-ray player
+# Seikō against a real Blu-ray player
 
 An audit made on 2026-12-03 of the Blu-ray modules (`packages/bdmv`, `packages/pg`, `packages/bdj`, and the engine's
-`nav/`, `hdmv/`, `graphics/` and `playback/`), asking one question of each: does Seikou do what a licensed BD-ROM
+`nav/`, `hdmv/`, `graphics/` and `playback/`), asking one question of each: does Seikō do what a licensed BD-ROM
 player does, or what libbluray does? libbluray was the starting point of the port and leaves many things out; where it
 and a real player differ, the player is the target. This page lists the changes that follow, each with the sources that
 justify it. Nothing here is built yet; the [roadmap](roadmap.md) has it as the next item.
@@ -15,7 +15,7 @@ verdict on the real-player side:
 - **libbluray only**: the only evidence is libbluray's own source or comments (which often cite the specification's
   section numbers).
 - **Secondary**: an authoring-tool manual, a tutorial site or a forum post says so.
-- **Self-evident**: it needs no specification (arithmetic, or Seikou claiming an ability it lacks).
+- **Self-evident**: it needs no specification (arithmetic, or Seikō claiming an ability it lacks).
 - **Lead**: nothing public was found. Not to be built on this page's word; a real player has to show it first.
 
 Limits of the evidence, which apply to the whole page:
@@ -29,7 +29,7 @@ Limits of the evidence, which apply to the whole page:
 - Code references are to the tree as it stood on 2026-12-03 (`f67e290f` plus the uncommitted multi-angle work); line
   numbers will drift.
 
-A change that makes Seikou differ from libbluray on purpose also changes a rule this repository has followed: that any
+A change that makes Seikō differ from libbluray on purpose also changes a rule this repository has followed: that any
 divergence from the libbluray goldens (`tests/vm-trace/`, `tests/bdj/`) is a porting bug. Each such change needs a
 switch that the golden comparisons leave off, as the TextST `additions` and the navigator's `keepAngle` already do, or
 a golden regenerated with the reason recorded. C3 is the first that needs it.
@@ -110,7 +110,7 @@ Code abbreviations: GC `packages/engine/src/graphics/graphics-controller.ts`, NA
 PL `packages/engine/src/player.ts`, REG `packages/engine/src/hdmv/registers.ts`, VM `packages/engine/src/hdmv/vm.ts`,
 J/ libbluray's `src/libbluray/bdj/java`.
 
-## A. What Seikou tells the disc about itself
+## A. What Seikō tells the disc about itself
 
 **A1. A 3D disc is told the player and the display are 3D.** *Confirmed. Built 2026-12-03 (`disc/capabilities.ts`; unit tests, no real disc).*
 - Code: `packages/engine/src/disc/disc-profile.ts:22` calls `psrInit3D` for a version 02xx index with the
@@ -120,7 +120,7 @@ J/ libbluray's `src/libbluray/bdj/java`.
   (P-511); PSR24 "indicates the 3D capability of the playback device" (P-460); a version 2.4 player has PSR21 to 28
   reserved (IGE). Oppo's 3D Output "Off" is "Always output 2D video format, even when 3D video exists on the disc"
   (OPPO p.51).
-- Change: don't apply `psrInit3D` while Seikou has no stereoscopic output; PSR21 to 24 stay 0 and PSR31 stays at the
+- Change: don't apply `psrInit3D` while Seikō has no stereoscopic output; PSR21 to 24 stay 0 and PSR31 stays at the
   2D profile.
 
 **A2. A UHD disc gets every UHD and HDR bit set, whatever the screen.** *libbluray only for the layout; secondary for the effect. Built 2026-12-03 with Kodi's bit meanings (spec `superpowers/specs/2026-12-03-honest-capabilities-design.md`); PSR26's Ultra HD bit is always set.*
@@ -130,11 +130,11 @@ J/ libbluray's `src/libbluray/bdj/java`.
   studio BD-J frameworks "test bit 0 and 0x0e separately" and "branch to their 'UHD not available' or 4K warning
   paths" (KODI pannal#65); libbluray commit `92425ef3` records a disc that "checks for UHD display capabilty and
   selects first playlist based on the check result". No public source gives the bit definitions.
-- Change: set PSR25 from what Seikou decodes and PSR26 from the display state the player already receives
+- Change: set PSR25 from what Seikō decodes and PSR26 from the display state the player already receives
   (`setDisplayHdr`), using bit meanings taken from libbluray and Kodi and labelled as such; never claim Dolby Vision
   or HDR10+.
 
-**A3. Seikou claimed secondary video and profile 2, and played none.** *Confirmed. Built 2026-12-03 (unit and browser tests; no real disc yet).*
+**A3. Seikō claimed secondary video and profile 2, and played none.** *Confirmed. Built 2026-12-03 (unit and browser tests; no real disc yet).*
 - Code: REG:140-142 (`PSR29 = 0x01 | 0x02`, PSR31 profile 2); `packages/engine/src/playback/pipeline.ts:357-361` reads
   the primary streams only; PSR14 has no reader; J/ `PiPControlImpl` is unimplemented.
 - Real player: profile 1.1 "required support for Picture-in-Picture (PiP)" (ORA); PSR31 profile values (IGE, P-264).
@@ -144,7 +144,7 @@ J/ libbluray's `src/libbluray/bdj/java`.
   `superpowers/specs/2026-12-03-secondary-video-design.md`): PSR14 is read every tick for the window and the mix.
   Left open: asynchronous windows (sub-path type 6), PiP subtitles, `PiPControl`'s position and size calls, and the
   "secondary audio" setting of C10 (known issues, "Picture-in-picture" under Video).
-- Decided 2026-12-03: Seikou keeps reporting profile 2 and secondary video.
+- Decided 2026-12-03: Seikō keeps reporting profile 2 and secondary video.
 
 **A4. PSR15 claims surround for every codec on every device.** *Confirmed that it matters. Built 2026-12-03 (`disc/capabilities.ts`; unit tests, no real disc).*
 - Code: REG:136, never rewritten.
@@ -258,7 +258,7 @@ is left).*
 
 **B12. Navigation follows presentation.** *Secondary.* A Kodi developer on libbluray's event timing: "disc navigation
 advances with the demux position, not presentation... the VM reaches end-of-playlist early and jumps" (KODI pannal#65).
-Seikou reports marks at presentation time already; check play item changes and the playlist end the same way.
+Seikō reports marks at presentation time already; check play item changes and the playlist end the same way.
 
 ## C. Menus (Interactive Graphics)
 
@@ -309,7 +309,7 @@ point is ignored, and an update keeps the page and a valid selection.*
 - Change: ignore an acquisition point already held; update only changed pages.
 
 **C6. The activated state is not shown before the commands run.** *Confirmed. Built 2026-12-03; the wait for a sound
-ends after two seconds, Seikou's own limit.*
+ends after two seconds, Seikō's own limit.*
 - Code: GC:737-741 hands the commands over at once.
 - Real player: "the navigation command is executed after display of the animations comes to an end"; with a sound,
   "after reproduction of the sound data comes to an end"; a single image "is displayed for a period of time of one
@@ -343,13 +343,13 @@ Built 2026-12-03 for menus and PG.*
 - Real player: sounds "are mixed with the underlying audio" (WP11). They are heard only when secondary-audio mixing
   is on: "Off (default) – ...you cannot hear the secondary audio or menu sounds" (OPPO p.56); "including the button
   click sound" (PANA p.31).
-- Nothing to change now. Secondary audio is built (A3) and follows PSR14 alone; whether Seikou gets the players'
+- Nothing to change now. Secondary audio is built (A3) and follows PSR14 alone; whether Seikō gets the players'
   setting, which would also gate these sounds, is the owner's call.
 
 **C11. Smaller points.**
 - `selected_complete_flag`: the selected animation plays to its end before the state changes; an object reference of
   0xFFFF means no image (S-993). *Confirmed.* Check both in GC.
-- The user timeout removes pages with the out-effect shown in P-580's flowchart; Seikou closes at once (GC:993-994).
+- The user timeout removes pages with the out-effect shown in P-580's flowchart; Seikō closes at once (GC:993-994).
   *Confirmed for the timeout; a lead for the pop-up key.*
 - Effect windows are parsed and not used for clipping (GC:573-590). *Lead* (windows are defined, P-580; no clipping
   wording found).
@@ -402,7 +402,7 @@ reading, not a quote.*
 - Built: both procedures at a playlist's start and at each play item, and the **Show subtitles** preference (Auto,
   or as the disc sets). One departure: with no audio language set, surround does not rank streams. *Lead:* the same
   patent runs "Procedure when change is requested" for a button's command, ignoring a stream number the playing item
-  lacks; Seikou writes a program's request as libbluray does. Check on a player what `SetStream` does for a stream
+  lacks; Seikō writes a program's request as libbluray does. Check on a player what `SetStream` does for a stream
   the playing (menu) playlist lacks.
 
 **D5. Sub-path streams ignore the SubPlayItem.** *Confirmed. Built 2026-12-11 for PG on a sub-path: every clip entry is
@@ -431,7 +431,7 @@ libbluray's lookup.*
 
 **D7. Palette entry 0xFF.** *libbluray only. Built 2026-12-03 in the PG decoder's palettes; not forced for IG or
 TextST.* "Entry 0xff is always transparent" (LB `overlay.h`; its maintainer on
-LBD 2015-June/002105). Nothing in Seikou enforces it.
+LBD 2015-June/002105). Nothing in Seikō enforces it.
 
 **D8. Leads.**
 - TextST `forced_on_flag` per region with display off (`nav/textst-control.ts:327-330` filters whole dialogs). The
@@ -483,7 +483,7 @@ stream was to hand, so the alignment rests on tsMuxeR's.*
 - Code: `packages/engine/wasm/audio/shim.c:52-54` leaves FFmpeg's defaults.
 - Real player: DRC "Auto (default) – Plays at the dynamic range specified by the disc" (OPPO p.62); "Auto" is
   effective only for Dolby TrueHD (PANA p.31).
-- Change: a DRC setting whose default follows the stream. Night mode (2026-12-03) is Seikou's own compressor on the
+- Change: a DRC setting whose default follows the stream. Night mode (2026-12-03) is Seikō's own compressor on the
   mixed sound and reads none of this data, so this entry stands.
 
 **E7. `BDMV/META` is not read.** Cosmetic: the disc's own name and thumbnails.
@@ -609,10 +609,10 @@ found in any public source.
 Claims from the first pass that the sources did not support:
 
 - A disc with no First Playback: no source says a player goes to the Top Menu; libbluray cites section 5.2.3.3 for
-  doing nothing, as Seikou does.
-- `SetButtonPage`'s effect flag is `out_effect_off_flag` (S-993), so in-effects still play, as Seikou does.
+  doing nothing, as Seikō does.
+- `SetButtonPage`'s effect flag is `out_effect_off_flag` (S-993), so in-effects still play, as Seikō does.
 - Storage directories for an organisation id: "no extra leading zeros (as would be produced by Integer.toHexString)"
-  (MHP 14.5), as Seikou does.
+  (MHP 14.5), as Seikō does.
 - GIF as a mandatory BD-J image format (optional, GEM table 7).
 
 ## Found right, or closer to a player than libbluray
@@ -628,7 +628,7 @@ Claims from the first pass that the sources did not support:
 - TextST palette-update dialogs using their palette for that dialog only (L-398).
 - Disc-bound xlets across BD-J titles; marks reported at presentation time; background stills drawn.
 - Resume: hardware often has none on BD-J discs ("On BD-Video discs including BD-J, the resume play function does
-  not work", PANA p.19); Seikou's goes beyond a player.
+  not work", PANA p.19); Seikō's goes beyond a player.
 
 ## Checking against a real player
 
@@ -641,5 +641,5 @@ The leads above, and the confirmed items' exact timings, need a hardware player 
   Bonus View and BD-Live; the Panasonic DP-UB820 covers the same discs and is driven by IR or HDMI-CEC.
 - None of the three manuals documents playing a disc folder with menus from USB, and consoles need a burned disc, so
   test discs go on BD-RE. Whether a player's HDMI output can be captured (HDCP) has to be tried per player.
-- Seikou's synthetic discs (`fixtures/synthetic/`) are unencrypted and already cover menus, stills and angles; a test
+- Seikō's synthetic discs (`fixtures/synthetic/`) are unencrypted and already cover menus, stills and angles; a test
   disc for this audit would add one case per lead.

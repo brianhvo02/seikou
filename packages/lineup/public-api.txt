@@ -1,0 +1,20 @@
+# @seikou/lineup public API: the fingerprint of a frame, the line-up of two episodes' fingerprints, and the
+# types and limits their signatures reach.
+# fingerprint
+FINGERPRINT_WIDTH
+FINGERPRINT_HEIGHT
+FINGERPRINT_SIZE
+normaliseFingerprint
+Fingerprints
+# lineup
+lineUp
+checkLineUpLength
+LineUpError
+LineUpResult
+LineUpWindow
+LineUpThresholds
+FrameRange
+DEFAULT_LINE_UP_THRESHOLDS
+EXCUSED_EDGE_MS
+MAX_LINE_UP_MS
+LINE_UP_VERSION

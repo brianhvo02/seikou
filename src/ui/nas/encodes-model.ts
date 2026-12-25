@@ -36,7 +36,7 @@ export function encodesEmptyState(status: EncodesStatus | null, owner: boolean, 
   if (showCount > 0) return null;
   if (!owner) return { kind: 'guest', title: 'The library is currently empty.', text: 'Encoded episodes appear here once the owner adds them.' };
   if (status?.configured !== true) return { kind: 'unconfigured', title: NO_ENCODES_YET, text: 'Set ENCODES_MOUNT on the NAS to hold encodes', help: ENCODES_HELP };
-  return { kind: 'owner-none', title: NO_ENCODES_YET, text: 'Encode an episode in Seikou encoder to add it here.' };
+  return { kind: 'owner-none', title: NO_ENCODES_YET, text: 'Encode an episode in Seikō encoder to add it here.' };
 }
 
 /** What an owner is told about the encodes folder: missing, empty while episodes are still listed, or the scan's error. */

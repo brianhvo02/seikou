@@ -166,13 +166,14 @@ type TitleChoice = Extract<OwnerChoice, { kind: 'title' }>;
 
 /**
  * The music release group of a disc, or null when it isn't music: its music match's release folder, else, for a disc
- * the owner marked as Music, the release folder the matcher would find, else the disc folder itself.
+ * the owner marked as Music, the release folder the matcher would find (`evidence` is every disc's, as the matcher
+ * had it), else the disc folder itself.
  * @internal
  */
-export function musicGroupOf(e: DiscEvidence, match: DiscMatch | undefined, choice: OwnerChoice | undefined): string | null {
+export function musicGroupOf(e: DiscEvidence, match: DiscMatch | undefined, choice: OwnerChoice | undefined, evidence: readonly DiscEvidence[] = []): string | null {
   if (choice && choice.kind !== 'music') return null;
   if (match?.status === 'music') return match.group;
-  if (choice) return musicRelease(e) ?? e.segments.join('/');
+  if (choice) return musicRelease(e, evidence) ?? e.segments.join('/');
   return null;
 }
 
@@ -746,8 +747,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         continue;
       }
       if (choice.kind === 'music') {
-        const group = musicGroupOf(e, match, choice)!;
-        music(e, group, match?.status === 'music' ? match.name : lastSegment(group), choice.name);
+        const group = musicGroupOf(e, match, choice, input.evidence)!;
+        music(e, group, match?.status === 'music' ? match.name : lastSegment(group).replace(/\.iso$/i, ''), choice.name);
         continue;
       }
       extras = choice.kind === 'extras';

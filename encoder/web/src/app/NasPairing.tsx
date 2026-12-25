@@ -136,7 +136,7 @@ export function NasPairing({ api }: NasPairingProps) {
     body = (
       <>
         <p className="muted nas-lead">
-          Pair the encoder with Seikou's NAS to read discs from it and upload finished episodes. Make an owner pairing code in Seikou's admin
+          Pair the encoder with Seikō's NAS to read discs from it and upload finished episodes. Make an owner pairing code in Seikō's admin
           screen, then type it here with the NAS's address.
         </p>
         <PairForm
@@ -166,7 +166,7 @@ export function NasPairing({ api }: NasPairingProps) {
         <div className="profile-actions nas-actions">
           {confirming ? (
             <>
-              <span className="muted">Unpair this encoder? Seikou's admin screen still lists it until an owner removes it.</span>
+              <span className="muted">Unpair this encoder? Seikō's admin screen still lists it until an owner removes it.</span>
               <button type="button" className="quiet danger" disabled={busy} onClick={() => void unpair()}>
                 Yes, unpair
               </button>

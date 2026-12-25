@@ -17,7 +17,7 @@ import { aniListIdOf, type EpisodeInfo } from '../plan/episode-info';
 import { episodeItems, firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, type EpisodePlan, type EpisodeSpec } from '../plan/episodes';
 import type { SecondChoice } from '../subs/record';
 import { fingerprintEpisode } from '../second/fingerprint';
-import { checkLineUpLength, lineUp, type FrameRange, type LineUp } from '../second/lineup';
+import { checkLineUpLength, lineUp, type FrameRange, type LineUpResult } from '@seikou/lineup';
 import { LineUpCache, lineUpKey } from '../second/lineup-cache';
 import { findSecondSources, type SecondSource } from '../second/pairing';
 import { planSecond } from '../second/second-plan';
@@ -321,7 +321,7 @@ export async function prepareSecondTracks(o: {
   const cache = new LineUpCache(o.dataDir);
   const excused = excusedRanges(first);
   const key = lineUpKey(o.firstSide, { discKey: second.discKey, playlistId: second.playlistId, spec: spec! }, excused);
-  let line: LineUp | null = await cache.get(key);
+  let line: LineUpResult | null = await cache.get(key);
   if (line === null) {
     checkLineUpLength(first);
     checkLineUpLength(whole!);

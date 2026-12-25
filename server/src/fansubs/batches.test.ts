@@ -100,6 +100,17 @@ describe('FansubBatches', () => {
     expect(done.items.map((i) => [i.status, i.pickId])).toEqual([4, 5, 6, 1, 2].map((e) => ['ready', `pick-${e}`]));
   });
 
+  it("hands the batch's timing to every pick, and none when it has none", async () => {
+    const timed = make();
+    await timed.batches.start('p1', { ...REQ, timing: { kind: 'own', offsetMs: 120 } });
+    await vi.waitFor(() => expect(timed.picks.calls.length).toBeGreaterThan(0));
+    expect(timed.picks.calls[0]!.req.timing).toEqual({ kind: 'own', offsetMs: 120 });
+    const plain = make();
+    await plain.batches.start('p1', REQ);
+    await vi.waitFor(() => expect(plain.picks.calls.length).toBeGreaterThan(0));
+    expect('timing' in plain.picks.calls[0]!.req).toBe(false);
+  });
+
   it('preview counts the episodes a batch would get and nothing against the limit', async () => {
     const { picks, byId, batches } = make();
     await expect(batches.preview('p1', REQ)).resolves.toBe(5);

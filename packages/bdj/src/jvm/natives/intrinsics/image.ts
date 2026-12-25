@@ -3,7 +3,9 @@
  * ColorModel.getRGB call per pixel: the hook does the remaining pixels of the copy loop as the bytecode would, and the
  * method's bytecode goes on from the loop's exit (dirty area, status and observers). On the C module (jvm.module) a
  * colour model the pixel kernels take (color-model.ts pixelKernel) has its rows converted there
- * (packages/bdj/native/pixels.c, through native/kernels.ts).
+ * (packages/bdj/native/pixels.c, through native/kernels.ts). On the C loop, rows through a DirectColorModel never reach
+ * these hooks: the loop finishes them itself at the hooked goto (packages/bdj/native/consumer.c, given its gotos and
+ * exit pcs by native/tables.ts, which must name the same ones as imageLoopHooks below).
  *
  * Derived from libbluray, src/libbluray/bdj/java/java/awt/BDImageConsumer.java.
  * Copyright (C) 2012  libbluray

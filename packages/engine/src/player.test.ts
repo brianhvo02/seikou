@@ -7,6 +7,9 @@ import { clearSegments, subtitleSegments } from '../../../tests/helpers/pg-build
 import { fakeNas, type FakeNas } from '../../../tests/helpers/fake-nas';
 import type { RemoteDiscSpec } from './disc/disc-spec';
 import { fixtureDiscFiles } from '../../../tests/helpers/fixture-disc';
+import { MvcWorkerDecoder } from './decode/mvc-worker-decoder';
+import { loadMvcWasm, type MvcWasm } from './decode/wasm-mvc';
+import { WasmVideoCodec as WasmVideoCodecIds } from './decode/wasm-video';
 import { loadNodeAudioWasm } from '../../../tests/helpers/audio-wasm';
 import { loadFreeType } from './fonts/freetype';
 import { MemoryDirectory } from '../../../tests/helpers/memory-fs';
@@ -33,7 +36,8 @@ import type { BdjPlaybackListener } from './bdj-types';
 import { Player, type PlayerDeps } from './player';
 import type { AudioWriter } from './audio/audio-writer';
 import type { PcmChunk } from './decode/lpcm';
-import { NO_PICTURE_MESSAGE, VCD_MENU_MESSAGE, type EngineEvent, type PlaybackState, type ShaderSetData, type Telemetry } from './protocol';
+import { NO_PICTURE_MESSAGE, VCD_MENU_MESSAGE, type EngineEvent, type PlaybackState, type ShaderSetData, type StartPoint, type Telemetry, type VisualizerMode } from './protocol';
+import type { VisualFrame } from './visualizer/analysis';
 import { ShaderStage } from './shaders/stage';
 import type { DrawnPicture } from './render/compositor';
 import type { FrameMetrics, PictureOp } from './deinterlace/cadence';
@@ -113,6 +117,8 @@ interface Harness {
   order: string[];
   /** The shader stages handed to setShaderStage, one entry per call. */
   shaderStages: Array<ShaderStage | null>;
+  /** The 3D modes handed to setStereoMode, one entry per call. */
+  stereoModes: string[];
   /** The disc's files, to open it again. */
   entries: ReturnType<typeof discEntries>;
   /** While `on`, the left channel as the output played it. */
@@ -132,6 +138,14 @@ interface Harness {
   playStepped(ms: number, opts: { tickMs: number; audioStepMs: number }): Promise<void>;
   /** With `recordText`: each drawText call's time, and the timestamp of the picture on screen then (null for none). */
   textDraws: Array<{ atUs: number; pictureUs: number | null }>;
+  /** Each drawVisualizer call, with the frames the fake worklet had played then. */
+  visualizerDraws: Array<{ mode: VisualizerMode; frame: VisualFrame | null; timeS: number; step: number; playedFrames: number }>;
+  /** clearVisualizer calls. */
+  visualizerClears: { count: number };
+  /** releaseVisualizer calls. */
+  visualizerReleases: { count: number };
+  /** The fake wall clock (PlayerDeps.nowMs), in milliseconds. */
+  clock: { ms: number };
 }
 
 const noWasmFactory = createAudioDecoderFactory(() => Promise.reject(new Error('no wasm in unit tests')));
@@ -164,7 +178,7 @@ function fakeAudioFactory(log: FakeAudioLog = { decoded: [], resets: 0, failNext
   };
 }
 
-async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; secondClipExtra?: Partial<SyntheticClipSpec>; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; navigation?: PlayerDeps['navigation']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType'] } = {},
+async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; secondClipExtra?: Partial<SyntheticClipSpec>; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; navigation?: PlayerDeps['navigation']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType']; ringChannels?: 2 | 6 } = {},
   memory?: 'constrained',
 ): Promise<Harness> {
   decoders.length = 0;
@@ -191,9 +205,14 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
   const frames: Array<() => void> = [];
   const order: string[] = [];
   const shaderStages: Array<ShaderStage | null> = [];
+  const stereoModes: string[] = [];
   let stage: ShaderStage | null = null;
   const clock = { ms: 1000 };
   const textDraws: Harness['textDraws'] = [];
+  const visualizerDraws: Harness['visualizerDraws'] = [];
+  const visualizerClears = { count: 0 };
+  const visualizerReleases = { count: 0 };
+  let ringViewsForDraws: RingViews | null = null;
   const shownUs = (): number | null => (player as unknown as { presenter: { current: { timestamp: number } | null } }).presenter.current?.timestamp ?? null;
   const player: Player = new Player({
     emit: (e) => events.push(e),
@@ -250,16 +269,23 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
         pgDraws.push(plane);
         plane.takeDirty();
       },
+      setStereoMode: (m) => void stereoModes.push(m),
       setShaderStage: (s) => {
         shaderStages.push(s);
         stage = s;
       },
       ...(opts.recordText ? { drawText: (_text: unknown, atUs: number) => void textDraws.push({ atUs, pictureUs: shownUs() }) } : {}),
+      drawVisualizer: (mode, frame, timeS, step) => {
+        visualizerDraws.push({ mode, frame, timeS, step, playedFrames: ringViewsForDraws ? Number(ringViewsForDraws.counters[1]) : -1 });
+      },
+      clearVisualizer: () => void visualizerClears.count++,
+      releaseVisualizer: () => void visualizerReleases.count++,
     }),
   });
   const heard: Harness['heard'] = { on: false, left: [] };
-  const ring = createRing(48_000, 2);
+  const ring = createRing(48_000, 2, opts.ringChannels ?? 2);
   const views: RingViews = ringViews(ring);
+  ringViewsForDraws = views;
   if (memory) await player.handle({ type: 'setMemoryProfile', profile: memory });
   await player.handle({ type: 'attachAudio', ring });
   await player.handle({ type: 'attachCanvas', canvas: {} as OffscreenCanvas });
@@ -280,6 +306,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
     frames,
     order,
     shaderStages,
+    stereoModes,
     entries,
     ringPlaying: () => Atomics.load(views.control, Control.Playing) === 1,
     audibleFrames,
@@ -316,6 +343,10 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
       }
     },
     textDraws,
+    visualizerDraws,
+    visualizerClears,
+    visualizerReleases,
+    clock,
   };
 }
 
@@ -7073,5 +7104,718 @@ describe('Player night mode', () => {
     await h.player.handle({ type: 'setNightMode', on: true });
     writerOf(h.player).enqueue({ ...quiet(), ptsUs: 1000, frames: 4800, samples: new Float32Array(9600).fill(0.01) });
     expect(ringViews(second).data[(48 + 4799) * 2]).toBeCloseTo(0.01 * 10 ** (8 / 20), 5); // eased in by then
+  });
+});
+
+describe('Player with a 3D Blu-ray', () => {
+  beforeEach(() => {
+    vi.stubGlobal('VideoFrame', PictureFrame);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** The access units of the synthetic two-view stream (fixtures/synthetic/mvc-es), 96 a view. */
+  const threeD = (() => {
+    const units = (file: string, delimiter: number): Uint8Array[] => {
+      const bytes = new Uint8Array(readFileSync(new URL(`../../../fixtures/synthetic/mvc-es/${file}`, import.meta.url)));
+      const starts: number[] = [];
+      for (let i = 0; i + 4 < bytes.length; i++) if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1 && (bytes[i + 4]! & 31) === delimiter) starts.push(i);
+      return starts.map((at, k) => bytes.subarray(at, starts[k + 1] ?? bytes.length));
+    };
+    return { base: units('base.264', 9), dependent: units('dependent.264', 24) };
+  })();
+
+  let mvcModule: Promise<MvcWasm> | null = null;
+  /** A decoder worker's openDecoder with the committed mvc.wasm, recording what was opened. */
+  function mvcDecoders() {
+    const opened: Array<{ url: string; codec: number; baseViewIsRight: boolean }> = [];
+    const openDecoder: VideoWorkerCoreDeps['openDecoder'] = async (url, codec, _timeoutMs, baseViewIsRight) => {
+      opened.push({ url, codec, baseViewIsRight: baseViewIsRight === true });
+      mvcModule ??= loadMvcWasm(readFileSync(new URL('../wasm/mvc/mvc.wasm', import.meta.url)));
+      return new MvcWorkerDecoder(await mvcModule, { baseViewIsRight: baseViewIsRight === true });
+    };
+    return { opened, openDecoder };
+  }
+  async function open3d(opts: { mvc?: boolean; dropDependent?: boolean } = {}) {
+    const decoders = mvcDecoders();
+    const wasm = fakeVideoWasm(decoders.openDecoder);
+    const h = await harness(undefined, {
+      noOpen: true,
+      videoWasm: (nowMs) => ({ ...wasm.deps(nowMs), ...(opts.mvc === false ? {} : { mvcWasmUrl: 'mvc.wasm' }) }),
+    });
+    const files = fixtureDiscFiles('disc-3d');
+    if (opts.dropDependent) files.delete('BDMV/STREAM/00002.m2ts');
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
+    return { h, wasm, opened: decoders.opened };
+  }
+  const notices = (h: Harness, code: string) => h.events.filter((e) => e.type === 'notice' && e.code === code);
+  const stereoOf = (h: Harness) => lastTelemetry(h)?.stereo ?? null;
+
+  it('plays a 3D playlist through the MVC decoder when a 3D output is chosen and the device decodes it in time', async () => {
+    const { h, wasm, opened } = await open3d();
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(1500);
+    expect(opened).toEqual([{ url: 'mvc.wasm', codec: WasmVideoCodecIds.MVC, baseViewIsRight: false }]);
+    expect(wasm.created()).toBe(1);
+    expect(h.drawn.length).toBeGreaterThan(10);
+    expect(stereoOf(h)).toMatchObject({ mode: 'side-by-side', playing: true, off: null });
+    expect(stereoOf(h)!.pairs).toBeGreaterThan(10);
+    expect(notices(h, 'stereo-failed')).toEqual([]);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it('plays it in 2D, with no 3D decoder, while 3D is off', async () => {
+    const { h, wasm } = await open3d();
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(wasm.created()).toBe(0);
+    expect(stereoOf(h)).toMatchObject({ mode: 'off', playing: false, off: 'setting' });
+  }, 30_000);
+
+  it('plays it in 2D and says so once where the device is too slow', async () => {
+    const { h, wasm } = await open3d();
+    await h.player.handle({ type: 'setStereoOutput', mode: 'anaglyph', decodable: false });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(wasm.created()).toBe(0);
+    expect(notices(h, 'stereo-slow')).toHaveLength(1);
+    expect(stereoOf(h)).toMatchObject({ mode: 'anaglyph', playing: false, off: 'slow' });
+  }, 30_000);
+
+  it('plays a 2D playlist as ever with a 3D output chosen', async () => {
+    const { h, wasm } = await open3d();
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00001' });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(wasm.created()).toBe(0);
+    expect(stereoOf(h)).toMatchObject({ playing: false, off: 'not-3d' });
+    expect(notices(h, 'stereo-slow')).toEqual([]);
+  }, 30_000);
+
+  it('goes on with the base view and says so once when the dependent clip is missing', async () => {
+    const { h } = await open3d({ dropDependent: true });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(1500);
+    expect(notices(h, 'stereo-failed')).toHaveLength(1);
+    expect(h.drawn.length).toBeGreaterThan(10);
+    expect(stereoOf(h)).toMatchObject({ playing: false, off: 'failed' });
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it('turning 3D on while the playlist plays opens it again in 3D once; a change of 3D mode opens nothing', async () => {
+    const { h, wasm, opened } = await open3d();
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(1000);
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(wasm.created()).toBe(1);
+    expect(stereoOf(h)).toMatchObject({ mode: 'side-by-side', playing: true });
+    expect(clockUs(h)).toBeGreaterThan(900_000); // it went on where it was
+    await h.player.handle({ type: 'setStereoOutput', mode: 'anaglyph', decodable: true });
+    await h.play(1200);
+    expect(wasm.created()).toBe(1);
+    expect(opened).toHaveLength(1);
+    expect(stereoOf(h)).toMatchObject({ mode: 'anaglyph', playing: true });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'off', decodable: true });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(stereoOf(h)).toMatchObject({ mode: 'off', playing: false, off: 'setting' });
+    expect(wasm.live()).toBe(0);
+  }, 30_000);
+
+  it('goes back to 2D, saying so once, when the 3D decoder falls behind for good', async () => {
+    const decoders = mvcDecoders();
+    const wasm = fakeVideoWasm(decoders.openDecoder, { picture: 90, skipped: 90 }); // a picture takes over two frames to decode
+    const h = await harness(undefined, { noOpen: true, videoWasm: (nowMs) => ({ ...wasm.deps(nowMs), mvcWasmUrl: 'mvc.wasm' }) });
+    const files = new Map<string, Uint8Array<ArrayBuffer>>();
+    const long = buildSyntheticDisc({
+      clips: [
+        { clipId: '00001', videoAus: Array.from({ length: 10 }, () => threeD.base).flat(), keyIndices: Array.from({ length: 40 }, (_, i) => i * 24), startPts: CLIP_START_PTS, audio: CodingType.LPCM },
+        { clipId: '00002', videoAus: Array.from({ length: 10 }, () => threeD.dependent).flat(), keyIndices: Array.from({ length: 40 }, (_, i) => i * 24), startPts: CLIP_START_PTS, videoPid: 0x1012, videoCodingType: CodingType.MVC },
+      ],
+      playlists: [{ id: '00000', clipIds: ['00001'], dependentClipIds: ['00002'] }],
+    });
+    for (const [k, v] of long) files.set(k, v);
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.playStepped(16_000, { tickMs: 1000 / 60, audioStepMs: 1024 / 48 });
+    expect(notices(h, 'stereo-slow')).toHaveLength(1);
+    expect(stereoOf(h)).toMatchObject({ mode: 'side-by-side', playing: false, off: 'slow' });
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+    expect(lastState(h)).toBe('playing');
+  }, 60_000);
+
+  it("places the subtitle at the depth the disc gives its stream's offset sequence, picture by picture", async () => {
+    // offset metadata as a disc's dependent view carries it at each group of pictures: sequence 1 at 6 pixels in
+    // front for the first second, then 2 behind; sequence 0 at the screen
+    const ofmd = (value: number): Uint8Array => {
+      const user = [0x17, 0xee, 0x8c, 0x60, 0xf8, 0x4d, 0x11, 0xd9, 0x8c, 0xd6, 0x08, 0x00, 0x20, 0x0c, 0x9a, 0x66, 0x4f, 0x46, 0x4d, 0x44, 0x81, 0x00, 0x80, 0x1f, 0xff, 0xf0, 0x82, 24, 0x80, 0x00, ...Array<number>(24).fill(0x80), ...Array<number>(24).fill(value)];
+      return Uint8Array.from([0, 0, 0, 1, 6, 37, user.length + 3, 0x40, 5, user.length, ...user, 0x80]);
+    };
+    const withOffsets = threeD.dependent.map((au, i) => (i % 24 === 0 ? Uint8Array.from([...au.subarray(0, 6), ...ofmd(i < 24 ? 6 : 0x82), ...au.subarray(6)]) : au));
+    const subs = subtitleSegments({ x: 10 }).map((payload) => ({ pts: CLIP_START_PTS + 9_000, payload }));
+    const decoders = mvcDecoders();
+    const wasm = fakeVideoWasm(decoders.openDecoder);
+    const h = await harness(undefined, { noOpen: true, videoWasm: (nowMs) => ({ ...wasm.deps(nowMs), mvcWasmUrl: 'mvc.wasm' }) });
+    const files = buildSyntheticDisc({
+      clips: [
+        { clipId: '00001', videoAus: threeD.base, keyIndices: [0, 24, 48, 72], startPts: CLIP_START_PTS, audio: CodingType.LPCM, pgStreams: [{ pid: 0x1200, lang: 'eng', units: subs }, { pid: 0x1201, lang: 'jpn', units: subs }] },
+        { clipId: '00002', videoAus: withOffsets, keyIndices: [0, 24, 48, 72], startPts: CLIP_START_PTS, videoPid: 0x1012, videoCodingType: CodingType.MVC },
+      ],
+      playlists: [{ id: '00000', clipIds: ['00001'], dependentClipIds: ['00002'], pgOffsetSequences: [0, 1] }],
+    });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    const depth = (us: number): number => (h.player as unknown as { pgDepth(us: number): number }).pgDepth(us);
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
+    await h.play(1500);
+    expect(stereoOf(h)?.playing).toBe(true);
+    expect(depth(500_000)).toBe(6);
+    expect(depth(1_200_000)).toBe(-2);
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } });
+    await h.play(100);
+    expect(depth(500_000)).toBe(0); // the first stream's sequence sits at the screen
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'off' } });
+    await h.play(100);
+    expect(depth(500_000)).toBe(0);
+  }, 30_000);
+
+  it('splits the picture for a 3D disc only: a 2D disc is drawn whole with a split mode chosen', async () => {
+    const flat = await harness(CodingType.LPCM);
+    await flat.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await flat.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(flat);
+    await flat.play(200);
+    expect(flat.stereoModes.at(-1)).toBe('off');
+    const { h } = await open3d();
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00001' }); // the 3D disc's 2D playlist: drawn in both halves
+    await untilPlaying(h);
+    await h.play(200);
+    expect(h.stereoModes.at(-1)).toBe('side-by-side');
+  }, 30_000);
+
+  it('goes back to 2D once, and says so, when the 3D decoder fails, without blanking other playlists', async () => {
+    const tried: string[] = [];
+    const wasm = fakeVideoWasm(async (url) => {
+      tried.push(url);
+      throw new Error('the module could not be fetched');
+    });
+    const h = await harness(undefined, { noOpen: true, videoWasm: (nowMs) => ({ ...wasm.deps(nowMs), mvcWasmUrl: 'mvc.wasm' }) });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-3d')) } });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await h.play(3000);
+    expect(tried).toEqual(['mvc.wasm']); // one try, no loop
+    expect(notices(h, 'stereo-failed')).toHaveLength(1);
+    expect(notices(h, 'stereo-slow')).toEqual([]);
+    expect(h.drawn.length).toBeGreaterThan(10);
+    expect(lastState(h)).toBe('playing');
+    expect(stereoOf(h)).toMatchObject({ playing: false, off: 'failed' });
+    expect(h.events.some((e) => e.type === 'videoDecoderTrouble')).toBe(false);
+    // the MPEG-2 and VC-1 decoder is not counted as failed on this disc
+    expect((h.player as unknown as { videoWasmFailed: boolean }).videoWasmFailed).toBe(false);
+  }, 30_000);
+
+  it('answers the 3D speed probe with 0 when the clip could not be decoded, and null when it would not measure', async () => {
+    const wasm = fakeVideoWasm(async () => {
+      throw new Error('the module could not be fetched');
+    });
+    const h = await harness(undefined, { noOpen: true, videoWasm: (nowMs) => ({ ...wasm.deps(nowMs), mvcWasmUrl: 'mvc.wasm', stereoBench: { h264Url: 'clip', fetchBytes: async () => threeD.base[0]! } }) });
+    await h.player.handle({ type: 'probeStereoDecoder' });
+    await vi.waitFor(() => expect(h.events.some((e) => e.type === 'stereoDecoderSpeed')).toBe(true));
+    expect(h.events.find((e) => e.type === 'stereoDecoderSpeed')).toEqual({ type: 'stereoDecoderSpeed', speed: { fps: 0, moduleUrl: 'mvc.wasm' } });
+    const none = await harness(undefined, { noOpen: true });
+    await none.player.handle({ type: 'probeStereoDecoder' });
+    expect(none.events.find((e) => e.type === 'stereoDecoderSpeed')).toEqual({ type: 'stereoDecoderSpeed', speed: null });
+  }, 30_000);
+
+  it('plays in 2D where no 3D decoder module was given', async () => {
+    const { h, wasm } = await open3d({ mvc: false });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    expect(wasm.created()).toBe(0);
+    expect(stereoOf(h)).toMatchObject({ playing: false, off: 'slow' });
+  }, 30_000);
+});
+
+describe('Player on an SACD', () => {
+  const SECTOR = 2048;
+  const END_US = Math.round((245 * 1e6) / 75);
+  const TRACK_3_US = Math.round((185 * 1e6) / 75);
+  const times = (h: Harness): number[] => h.events.flatMap((e) => (e.type === 'time' ? [e.timeUs] : []));
+  const lastTime = (h: Harness): number => times(h).at(-1) ?? -1;
+  const tracksEvents = (h: Harness) => h.events.flatMap((e) => (e.type === 'tracks' ? [e] : []));
+  const realAudio = createAudioDecoderFactory(loadNodeAudioWasm);
+  /** The fixture's files, with `edit` applied to the image first. */
+  function album(edit?: (image: Uint8Array) => void): Array<[string, File]> {
+    const files = fixtureDiscFiles('disc-sacd');
+    if (edit) {
+      const image = files.get('disc-sacd.iso')!.slice();
+      edit(image);
+      files.set('disc-sacd.iso', image);
+    }
+    return discEntries(files);
+  }
+  /** The 5.1 area's third track made 30 frames long (its table and the table's copy): that area ends at 215 frames. */
+  const shorterSurround = (image: Uint8Array): void => {
+    for (const table of [1778, 5392]) image.set([0, 0, 30], table * SECTOR + 2 * SECTOR + 1028 + 4 * 2);
+  };
+  async function openAlbum(opts: Parameters<typeof harness>[1] = {}, memory?: 'constrained', entries = album(), start?: StartPoint): Promise<Harness> {
+    const h = await harness(undefined, { createAudioDecoder: realAudio, ...opts, noOpen: true }, memory);
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries }, ...(start ? { start } : {}) });
+    return h;
+  }
+  async function playAlbum(opts: Parameters<typeof harness>[1] = {}, memory?: 'constrained', entries = album()): Promise<Harness> {
+    const h = await openAlbum(opts, memory, entries);
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'A01' });
+    await untilPlaying(h);
+    return h;
+  }
+
+  it('opens the album with its title and plays it to its end on the audio clock, with no picture and no notice of one', async () => {
+    const h = await openAlbum();
+    expect(h.events).toContainEqual(expect.objectContaining({ type: 'titles', albumTitle: 'Starfall Wanderer', playlists: [expect.objectContaining({ id: 'A01', name: 'Starfall Wanderer' })] }));
+    h.order.length = 0;
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'A01' });
+    expect(h.events).toContainEqual({
+      type: 'chapters',
+      playlistId: 'A01',
+      durationUs: END_US,
+      audioOnly: true,
+      chapters: [
+        { index: 0, startUs: 0, name: 'Lantern Road I' },
+        { index: 1, startUs: 1_200_000, name: 'Lantern Road II' },
+        { index: 2, startUs: TRACK_3_US, name: 'Lantern Road III' },
+      ],
+    });
+    expect(tracksEvents(h).at(-1)).toEqual({
+      type: 'tracks',
+      selectedAudio: 1,
+      audio: [
+        expect.objectContaining({ index: 1, codec: 'DSD', name: 'Stereo', playable: true }),
+        expect.objectContaining({ index: 2, codec: 'DSD (DST)', name: '5.1 surround', playable: true }),
+      ],
+    });
+    // the canvas shows the background, not what a disc before left on it
+    expect(h.order).toContain('video:null');
+    await untilPlaying(h);
+    // the clock is the ring's: a second of frames played is a second of album time
+    const clockUs = (): number => (h.player as unknown as { clock: { nowUs(): number } }).clock.nowUs();
+    const startedAt = clockUs();
+    await h.play(1000);
+    expect(lastTelemetry(h)?.clockMode).toBe('audio');
+    expect(h.underruns()).toBe(0);
+    expect(Math.abs(clockUs() - startedAt - 1_000_000)).toBeLessThan(50_000);
+    expect(h.audibleFrames.length).toBeGreaterThan(0);
+    await vi.waitFor(
+      async () => {
+        await h.play(100);
+        expect(lastState(h)).toBe('ended');
+      },
+      { timeout: 10_000 },
+    );
+    expect(clockUs()).toBeGreaterThan(END_US - 100_000);
+    // it ends once: nothing plays again after it
+    await h.play(500);
+    const opened = h.events.findIndex((e) => e.type === 'chapters');
+    const after = h.events.slice(opened).flatMap((e) => (e.type === 'state' ? [e.state] : []));
+    expect(after.filter((st) => st === 'ended')).toHaveLength(1);
+    expect(after.slice(after.indexOf('ended'))).toEqual(['ended']);
+    expect(h.events.filter((e) => e.type === 'error' || (e.type === 'unsupported' && e.kind === 'video') || e.type === 'notice')).toEqual([]);
+    expect(h.drawn).toEqual([]);
+  });
+
+  it("skips to the next track's start", async () => {
+    const h = await playAlbum();
+    await h.player.handle({ type: 'nextChapter' });
+    expect(times(h)).toContain(1_200_000);
+    await h.play(200);
+    expect(lastTime(h)).toBeGreaterThanOrEqual(1_200_000);
+    expect(lastTime(h)).toBeLessThan(1_600_000);
+  });
+
+  it.each([
+    ['inside track 2', 2_000_000],
+    ["at track 2's start", 1_200_000],
+    ['in the last tenth of a second', END_US - 100_000],
+  ])('seeks %s, and pauses there', async (_name, atUs) => {
+    const h = await playAlbum();
+    await h.player.handle({ type: 'seek', timeUs: atUs });
+    await untilPlaying(h);
+    expect(times(h)).toContain(atUs);
+    await h.player.handle({ type: 'pause' });
+    const paused = lastTime(h);
+    await h.play(300);
+    expect(lastState(h)).toBe('paused');
+    expect(lastTime(h)).toBe(paused);
+    expect(paused).toBeGreaterThanOrEqual(atUs);
+  });
+
+  it('resumes at a place with the area it was playing', async () => {
+    const h = await openAlbum({}, undefined, album(), { playlistId: 'A01', timeUs: 2_000_000, hdmv: null, playback: { psr1: 2, psr2: 0, psr3: 1 } });
+    await untilPlaying(h);
+    expect(times(h)[0]).toBe(2_000_000);
+    expect(tracksEvents(h).at(-1)?.selectedAudio).toBe(2);
+    await h.play(300);
+    await h.player.handle({ type: 'readPlace' });
+    const place = h.events.filter((e) => e.type === 'placeState').at(-1);
+    expect(place).toMatchObject({ mode: 'none', title: null, gprs: null });
+    if (place?.type !== 'placeState') throw new Error('no place');
+    expect(place.psrs[1]).toBe(2);
+  });
+
+  it('switches area at the same time', async () => {
+    const h = await playAlbum();
+    await h.player.handle({ type: 'seek', timeUs: 2_000_000 });
+    await untilPlaying(h);
+    await h.play(200);
+    const before = lastTime(h);
+    await h.player.handle({ type: 'selectAudio', index: 2 });
+    expect(tracksEvents(h).at(-1)?.selectedAudio).toBe(2);
+    await untilPlaying(h);
+    expect(lastTime(h)).toBeGreaterThanOrEqual(before - 50_000);
+    expect(lastTime(h)).toBeLessThan(before + 300_000);
+    expect(lastTelemetry(h)?.clockMode).toBe('audio');
+  });
+
+  it("goes to the other area's last track when that area ends before the time it is switched at", async () => {
+    const h = await playAlbum({}, undefined, album(shorterSurround));
+    await h.player.handle({ type: 'seek', timeUs: 3_000_000 });
+    await untilPlaying(h);
+    await h.player.handle({ type: 'selectAudio', index: 2 });
+    expect(times(h).at(-1)).toBe(TRACK_3_US);
+    await untilPlaying(h);
+    expect(lastTime(h)).toBeLessThan(3_000_000);
+  });
+
+  /** The 5.1 area's second track starting 5 frames later (0:01:36): the areas still line up. */
+  const nearlyAligned = (image: Uint8Array): void => {
+    for (const table of [1778, 5392]) image.set([0, 1, 36], table * SECTOR + 2 * SECTOR + 8 + 4 * 1);
+  };
+  const chaptersEvents = (h: Harness) => h.events.flatMap((e) => (e.type === 'chapters' ? [e] : []));
+
+  it("marks the chapters at the playing area's own track starts, and moves them when the area changes", async () => {
+    const TRACK_2_SURROUND_US = Math.round((95 * 1e6) / 75);
+    const h = await playAlbum({ ringChannels: 2 }, undefined, album(nearlyAligned));
+    expect(chaptersEvents(h).at(-1)?.chapters.map((c) => c.startUs)).toEqual([0, 1_200_000, TRACK_3_US]);
+    await h.player.handle({ type: 'selectAudio', index: 2 });
+    await untilPlaying(h);
+    expect(chaptersEvents(h).at(-1)).toMatchObject({
+      playlistId: 'A01',
+      durationUs: END_US,
+      audioOnly: true,
+      chapters: [
+        { index: 0, startUs: 0, name: 'Lantern Road I' },
+        { index: 1, startUs: TRACK_2_SURROUND_US, name: 'Lantern Road II' },
+        { index: 2, startUs: TRACK_3_US, name: 'Lantern Road III' },
+      ],
+    });
+    // the next track is where the 5.1 area's own track starts
+    await h.player.handle({ type: 'seek', timeUs: 0 });
+    await untilPlaying(h);
+    await h.player.handle({ type: 'nextChapter' });
+    expect(times(h)).toContain(TRACK_2_SURROUND_US);
+    await h.player.handle({ type: 'selectAudio', index: 1 });
+    await untilPlaying(h);
+    expect(chaptersEvents(h).at(-1)?.chapters.map((c) => c.startUs)).toEqual([0, 1_200_000, TRACK_3_US]);
+  });
+
+  it("gives an area's own end as the album's length while it plays", async () => {
+    const h = await playAlbum({ ringChannels: 2 }, undefined, album(shorterSurround));
+    expect(chaptersEvents(h).at(-1)?.durationUs).toBe(END_US);
+    await h.player.handle({ type: 'selectAudio', index: 2 });
+    await untilPlaying(h);
+    expect(chaptersEvents(h).at(-1)?.durationUs).toBe(Math.round((215 * 1e6) / 75));
+  });
+
+  it('starts the stereo area on a stereo output and the 5.1 area on a 5.1 output', async () => {
+    const stereo = await playAlbum({ ringChannels: 2 });
+    expect(tracksEvents(stereo).at(-1)?.selectedAudio).toBe(1);
+    const surround = await playAlbum({ ringChannels: 6 });
+    expect(tracksEvents(surround).at(-1)?.selectedAudio).toBe(2);
+    await surround.play(300);
+    expect(surround.audibleFrames.length).toBeGreaterThan(0);
+  });
+
+  it('offers only the stereo area of a DST album on the constrained profile', async () => {
+    const h = await playAlbum({ ringChannels: 6 }, 'constrained');
+    expect(tracksEvents(h).at(-1)).toEqual({ type: 'tracks', selectedAudio: 1, audio: [expect.objectContaining({ index: 1, name: 'Stereo' })] });
+    await h.player.handle({ type: 'selectAudio', index: 2 });
+    expect(tracksEvents(h).at(-1)?.selectedAudio).toBe(1);
+  });
+
+  /** The stereo area taken out of the master table and its copies: the image has only its 5.1 DST area. */
+  const surroundOnly = (image: Uint8Array): void => {
+    for (const master of [510, 520, 530]) image.fill(0, master * SECTOR + 64, master * SECTOR + 72);
+  };
+  /** The 5.1 area's second track moved 80 frames later (0:02:36): the areas no longer line up, so each is a playlist. */
+  const unaligned = (image: Uint8Array): void => {
+    for (const table of [1778, 5392]) image.set([0, 2, 36], table * SECTOR + 2 * SECTOR + 8 + 4 * 1);
+  };
+
+  it('offers and plays the 5.1 DST area of an album that has no other on the constrained profile', async () => {
+    const h = await playAlbum({ ringChannels: 2 }, 'constrained', album(surroundOnly));
+    expect(tracksEvents(h).at(-1)).toEqual({ type: 'tracks', selectedAudio: 1, audio: [expect.objectContaining({ index: 1, codec: 'DSD (DST)', name: '5.1 surround', playable: true })] });
+    await h.play(300);
+    expect(h.audibleFrames.length).toBeGreaterThan(0);
+  });
+
+  it('offers each area in its own playlist when the areas do not line up, on the constrained profile too', async () => {
+    const h = await openAlbum({ ringChannels: 6 }, 'constrained', album(unaligned));
+    expect(h.events).toContainEqual(expect.objectContaining({ type: 'titles', playlists: [expect.objectContaining({ id: 'A01', name: 'Stereo' }), expect.objectContaining({ id: 'A02', name: '5.1 surround' })] }));
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'A01' });
+    await untilPlaying(h);
+    expect(tracksEvents(h).at(-1)).toEqual({ type: 'tracks', selectedAudio: 1, audio: [expect.objectContaining({ index: 1, codec: 'DSD', name: 'Stereo' })] });
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'A02' });
+    await untilPlaying(h);
+    expect(tracksEvents(h).at(-1)).toEqual({ type: 'tracks', selectedAudio: 1, audio: [expect.objectContaining({ index: 1, codec: 'DSD (DST)', name: '5.1 surround' })] });
+    expect(lastTelemetry(h)?.clockMode).toBe('audio');
+  });
+
+  it('refuses fast forward, fast reverse, slow motion and frame step', async () => {
+    const h = await playAlbum();
+    await h.player.handle({ type: 'scan', direction: 'forward' });
+    await h.player.handle({ type: 'scan', direction: 'backward' });
+    await h.player.handle({ type: 'slow' });
+    expect(lastState(h)).toBe('playing');
+    await h.player.handle({ type: 'pause' });
+    const paused = lastTime(h);
+    await h.player.handle({ type: 'frameStep' });
+    await h.play(100);
+    expect(h.events.filter((e) => e.type === 'scan')).toEqual([]);
+    expect(lastTime(h)).toBe(paused);
+  });
+  describe('the visualizer', () => {
+    const A4 = Math.round(((69 - 36) / 60) * 95);
+    const A6 = Math.round(((93 - 36) / 60) * 95);
+    const held = (h: Harness): number => (h.player as unknown as { visualizer: { analysis: { held: number } } | null }).visualizer?.analysis.held ?? 0;
+
+    it('draws Beam at every presented frame with a new result, the one for the ring frame the audio clock is at', async () => {
+      const h = await playAlbum();
+      await h.play(600);
+      const before = h.visualizerDraws.length;
+      // one tick each, with the sound moving on between them (a result every 800 frames, a tick every 640)
+      for (let i = 0; i < 10; i++) await h.play(STEP_MS);
+      const stamps = h.visualizerDraws.slice(before).map((d) => d.frame!.stamp);
+      expect(stamps.length).toBeGreaterThanOrEqual(7);
+      expect(new Set(stamps).size).toBe(stamps.length);
+      const playing = h.visualizerDraws.filter((d) => d.frame !== null && d.timeS > 0.2);
+      expect(playing.length).toBeGreaterThan(10);
+      for (const d of playing) {
+        expect(d.mode).toBe('beam');
+        // the output's latency is 0 here: the clock's ring frame is the frames played; the result drawn is the latest
+        // stamped at or before it, and results come every 800 frames
+        expect(d.frame!.stamp).toBeLessThanOrEqual(d.playedFrames);
+        expect(d.playedFrames - d.frame!.stamp).toBeLessThan(800);
+      }
+      expect(playing.at(-1)!.frame!.peak).toBe(A4);
+      expect(lastTelemetry(h)?.visualizer).toMatchObject({ mode: 'beam', step: 0, peakBand: A4 });
+      expect(lastTelemetry(h)!.visualizer!.level).toBeGreaterThan(0.5);
+    });
+
+    it('shows the second track two octaves higher, and no peak in the silence at the end', async () => {
+      const h = await playAlbum();
+      await h.player.handle({ type: 'seek', timeUs: 1_500_000 });
+      await untilPlaying(h);
+      await h.play(600);
+      expect(lastTelemetry(h)?.visualizer?.peakBand).toBe(A6);
+      await h.player.handle({ type: 'seek', timeUs: END_US - 700_000 });
+      await untilPlaying(h);
+      await h.play(600);
+      expect(lastTelemetry(h)?.visualizer?.peakBand).toBe(-1);
+    });
+
+    it('leaves the last picture while paused, drawing again only when asked to repaint, and clears the analysis and Score on a seek', async () => {
+      const h = await playAlbum();
+      await h.player.handle({ type: 'setVisualizer', mode: 'score' });
+      await h.play(400);
+      await h.player.handle({ type: 'pause' });
+      await h.play(50);
+      const paused = h.visualizerDraws.at(-1)!;
+      const count = h.visualizerDraws.length;
+      await h.play(300);
+      expect(h.visualizerDraws).toHaveLength(count);
+      await h.player.handle({ type: 'resize', width: 800, height: 450 });
+      expect(h.visualizerDraws).toHaveLength(count + 1);
+      expect(h.visualizerDraws.at(-1)).toEqual(paused);
+      await h.play(100);
+      expect(h.visualizerDraws).toHaveLength(count + 1);
+      expect(paused.frame?.peak).toBe(A4);
+      expect(held(h)).toBeGreaterThan(0);
+      const clears = h.visualizerClears.count;
+      await h.player.handle({ type: 'seek', timeUs: 2_000_000 });
+      expect(h.visualizerClears.count).toBeGreaterThan(clears);
+      const seekAt = h.visualizerDraws.length;
+      await h.player.handle({ type: 'play' });
+      await untilPlaying(h);
+      await h.play(300);
+      // nothing of the first track is drawn at the second's place
+      const after = h.visualizerDraws.slice(seekAt);
+      expect(after.every((d) => d.frame?.peak !== A4)).toBe(true);
+      expect(after.at(-1)!.frame?.peak).toBe(A6);
+      expect(after.every((d) => d.mode === 'score' && d.timeS >= 2)).toBe(true);
+    });
+
+    it('applies setVisualizer at once and reports it; off draws the background alone, and a switch back draws at once', async () => {
+      const h = await playAlbum();
+      await h.play(200);
+      await h.player.handle({ type: 'pause' });
+      await h.player.handle({ type: 'setVisualizer', mode: 'score' });
+      expect(h.visualizerDraws.at(-1)?.mode).toBe('score');
+      const offAt = h.visualizerDraws.length;
+      await h.player.handle({ type: 'setVisualizer', mode: 'off' });
+      expect(h.visualizerDraws.at(-1)).toMatchObject({ mode: 'off', frame: null });
+      await h.player.handle({ type: 'play' });
+      await h.play(600);
+      // the background, drawn once: nothing changes on it
+      expect(h.visualizerDraws.slice(offAt)).toEqual([expect.objectContaining({ mode: 'off', frame: null })]);
+      expect(lastTelemetry(h)?.visualizer).toEqual({ mode: 'off', step: 0, level: 0, peakBand: -1 });
+      await h.player.handle({ type: 'setVisualizer', mode: 'beam' });
+      expect(h.visualizerDraws.at(-1)).toMatchObject({ mode: 'beam', frame: { peak: A4 } });
+      expect(held(h)).toBeGreaterThan(0);
+    });
+
+    const step = (h: Harness): number => (h.player as unknown as { visualizer: { pacer: { step: number } } }).visualizer.pacer.step;
+    /** A tick 40 ms after the one before: a presented picture late at 60 Hz. */
+    const lateTick = (h: Harness): void => {
+      h.clock.ms += 40;
+      h.player.tick();
+    };
+
+    it('steps down after three late presented pictures in a row and back up after a second on time', async () => {
+      const h = await playAlbum();
+      await h.play(100);
+      lateTick(h);
+      lateTick(h);
+      expect(step(h)).toBe(0);
+      lateTick(h);
+      expect(step(h)).toBe(1);
+      expect(h.visualizerDraws.at(-1)!.step).toBe(1);
+      await h.play(500);
+      expect(step(h)).toBe(1);
+      await h.play(600);
+      expect(step(h)).toBe(0);
+      expect(h.visualizerDraws.at(-1)!.step).toBe(0);
+      await h.play(600);
+      expect(lastTelemetry(h)?.visualizer?.step).toBe(0);
+    });
+
+    it('does not count the time across a pause or a hidden page, nor a repaint, as a presented picture', async () => {
+      const h = await playAlbum();
+      await h.play(100);
+      await h.player.handle({ type: 'pause' });
+      h.clock.ms += 1000;
+      h.player.tick();
+      h.clock.ms += 1000;
+      await h.player.handle({ type: 'play' });
+      await untilPlaying(h);
+      await h.player.handle({ type: 'visibility', hidden: true });
+      h.clock.ms += 1000;
+      h.player.tick();
+      h.clock.ms += 1000;
+      await h.player.handle({ type: 'visibility', hidden: false });
+      h.player.tick();
+      await h.play(50);
+      expect(step(h)).toBe(0);
+      // a repaint between two late ticks neither presents a picture nor breaks the run
+      lateTick(h);
+      lateTick(h);
+      h.clock.ms += 5;
+      await h.player.handle({ type: 'resize', width: 640, height: 360 });
+      h.clock.ms += 35;
+      h.player.tick();
+      expect(step(h)).toBe(1);
+    });
+
+    const frameMs = (h: Harness): number => (h.player as unknown as { visualizer: { pacer: { frameMs: number } } }).visualizer.pacer.frameMs;
+
+    it("takes the display's interval from the pictures it presents, so a steady 30 Hz display stays at full quality, and forgets it at a seek", async () => {
+      const h = await playAlbum();
+      // from a seek on, the display ticks at 30 Hz
+      await h.player.handle({ type: 'seek', timeUs: 0 });
+      await h.playStepped(2000, { tickMs: 1000 / 30, audioStepMs: 1024 / 48 });
+      expect(lastState(h)).toBe('playing');
+      expect(step(h)).toBe(0);
+      expect(frameMs(h)).toBeCloseTo(1000 / 30, 3);
+      await h.player.handle({ type: 'seek', timeUs: 2_000_000 });
+      await untilPlaying(h);
+      // what follows is judged afresh, here against the harness's 60 Hz ticks
+      expect(frameMs(h)).toBeLessThan(20);
+    });
+
+    it('starts a step down on the constrained profile', async () => {
+      const h = await playAlbum({}, 'constrained');
+      expect(h.visualizerDraws.at(-1)!.step).toBe(1);
+    });
+  });
+});
+
+describe('the visualizer outside an album', () => {
+  const hasTap = (h: Harness): boolean => (h.player as unknown as { audioWriter: { hasTap: boolean } }).audioWriter.hasTap;
+
+  it('is never drawn and never fed for a Blu-ray playlist, and telemetry says null', async () => {
+    const h = await harness(CodingType.LPCM);
+    await h.player.handle({ type: 'setVisualizer', mode: 'score' });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(h.visualizerDraws).toEqual([]);
+    expect((h.player as unknown as { visualizer: unknown }).visualizer).toBeNull();
+    expect(hasTap(h)).toBe(false);
+    expect(lastTelemetry(h)?.visualizer).toBeNull();
+  });
+
+  it('drops a visualizer left behind when a playlist starts, even by a path that skipped the teardown', async () => {
+    const h = await harness(CodingType.LPCM);
+    const left = { pacer: { resetInterval: () => {} } };
+    (h.player as unknown as { visualizer: unknown }).visualizer = left;
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    expect((h.player as unknown as { visualizer: unknown }).visualizer).toBeNull();
+    expect(h.visualizerReleases.count).toBe(1);
+    expect(hasTap(h)).toBe(false);
+  });
+
+  it("lets the album's canvases and tap go when another disc opens, and draws again for the next album", async () => {
+    const realAudio = createAudioDecoderFactory(loadNodeAudioWasm);
+    const h = await harness(CodingType.LPCM, { createAudioDecoder: realAudio, noOpen: true });
+    const album = discEntries(fixtureDiscFiles('disc-sacd'));
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: album } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'A01' });
+    await untilPlaying(h);
+    await h.play(200);
+    expect(hasTap(h)).toBe(true);
+    expect(h.visualizerReleases.count).toBe(0);
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries } });
+    expect(h.visualizerReleases.count).toBe(1);
+    expect(hasTap(h)).toBe(false);
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    const drawn = h.visualizerDraws.length;
+    await h.play(200);
+    expect(h.visualizerDraws).toHaveLength(drawn);
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: album } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'A01' });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(hasTap(h)).toBe(true);
+    expect(h.visualizerDraws.length).toBeGreaterThan(drawn + 5);
+    expect(h.visualizerDraws.at(-1)!.frame?.peak).toBe(52);
   });
 });

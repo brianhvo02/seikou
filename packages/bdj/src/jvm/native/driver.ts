@@ -1692,7 +1692,8 @@ function nativeAtMarker(jvm: Jvm, t: JThread, id: number, depth: number, marker:
     if (!(e instanceof JavaThrowable)) throw e;
     r = new ThrowResult(e.obj);
   }
-  r = checkedReturn(jvm, m, r);
+  // only a reference can be of the wrong class (wrongReturn passes every other kind)
+  if (info.ret === KIND_REF) r = checkedReturn(jvm, m, r);
   if (n.live && U32[(at + THREAD_DEPTH) >>> 2] === depth) {
     if (typeof r !== 'object' || r === null) {
       if (STRESS) checkResult(m, r);

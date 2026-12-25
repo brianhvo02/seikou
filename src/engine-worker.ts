@@ -5,6 +5,8 @@ import videoWasmUrl from '@seikou/engine/video.wasm?url';
 import freetypeWasmUrl from '@seikou/engine/freetype.wasm?url';
 import mpeg2BenchUrl from '@seikou/engine/bench/mpeg2-1080i.m2v?url';
 import vc1BenchUrl from '@seikou/engine/bench/vc1-1080i.vc1?url';
+import mvcWasmUrl from '@seikou/engine/mvc.wasm?url';
+import stereoBenchUrl from '@seikou/engine/bench/h264-1080p.264?url';
 import defaultFontUrl from '@seikou/ass/default-font.ttf?url';
 import { ASSET_FETCH_TIMEOUT_MS, engineWorkerTestFlags, startEngineWorker } from '@seikou/engine/worker-main';
 import { CLASS_LIBRARY_URLS } from '@seikou/bdj-classlib';
@@ -27,6 +29,8 @@ startEngineWorker({
   videoWasmUrl,
   freetypeWasmUrl,
   videoBenchUrls: { mpeg2: mpeg2BenchUrl, vc1: vc1BenchUrl },
+  mvcWasmUrl,
+  stereoBenchUrl,
   bdj: seikouBdjProvider({
     /** What this browser lacks to run BD-J, seen from this worker (the one that starts the BD-J worker). */
     missing: bdjMissing(

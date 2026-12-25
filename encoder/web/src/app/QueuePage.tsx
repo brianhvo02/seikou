@@ -364,7 +364,7 @@ function JobView({ api, job }: { readonly api: AppApi; readonly job: Job }) {
  */
 export function QueuePage({ api, jobId }: QueuePageProps) {
   const { jobs, progress, problem } = useJobs();
-  useDocumentTitle(jobId === undefined ? 'Queue · Seikou encoder' : 'Encode · Seikou encoder');
+  useDocumentTitle(jobId === undefined ? 'Queue · Seikō encoder' : 'Encode · Seikō encoder');
   const job = jobId === undefined ? undefined : jobs?.find((j) => j.id === jobId);
 
   if (jobs === null) {

@@ -5,7 +5,7 @@ what would change that decision.
 
 For Blu-ray behaviour, doing as libbluray does settles nothing: the target is a licensed player.
 [real-player-audit.md](real-player-audit.md) (2026-12-03) says what a real player does and gives the sources. Entries
-below that differ from a player name the audit's entry (C1, D2 and so on), say what Seikou does today, and point to
+below that differ from a player name the audit's entry (C1, D2 and so on), say what Seikō does today, and point to
 the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which plans the change. None of those changes is built yet.
 
 ## Performance
@@ -33,6 +33,15 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   and then buffers at 0:00 without showing a frame, so `tests/e2e/encodes.spec.ts` skips its playback tests there
   (`LINUX_WEBKIT_ENCODES`); they run in WebKit on macOS. Safari plays encodes; the cause in Linux WebKit's AV1 or
   Opus decoding was not found. *Revisit if* encodes are checked on a real iPhone or iPad, or Linux WebKit changes.
+
+## Tracks from another release
+
+- **Nothing is played from the other release yet.** The NAS pairs the episodes two Blu-ray editions of a season both hold and lines them up; the player doesn't ask for the answer, so no dub or subtitle of the other release is offered. Audio, then PGS, then remembering the pick are the later stages of `2026-12-19-other-release-tracks-design.md`.
+- **Only the night's pass lines anything up for now.** A pair is lined up at once when a device asks for it (`GET discs/<id>/other-release`), and no page calls that route until the tracks are offered.
+- **The matcher's thresholds are unchecked on a real season on the NAS.** They are the encoder's, which lined up the owner's remuxes from VapourSynth's frames; the NAS reads frames through ffmpeg. Compare a few lined-up offsets with the encoder's kept line-ups for the same pairs before the tracks are offered.
+- **How long a season takes on the NAS is unmeasured.** `scripts/lineup-speed.ts` times one side with software and with QSV decoding; `LINEUP_DECODE` stays `software` until that is run there.
+- **Blu-ray editions only.** An edition holding a DVD, an HD DVD or a Video CD pairs with nothing.
+- **A pair whose lengths are more than five minutes apart shows as waiting until its turn**, then as one that can't be lined up: a whole playlist's length is read with the disc, not from the catalogue.
 
 ## Encoder and the NAS
 
@@ -82,7 +91,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   *Revisit if* it happens in practice: key a job's episodes by title and number when it is queued.
 - **A show's details can be up to 10 minutes old.** The NAS's list of shows and which episodes are encoded are asked
   every time, but a show's detail (its seasons, discs and episode lists) is kept for 10 minutes (`<data>/nas-titles.json`
-  also holds the last answers for when the NAS can't be reached). A disc the owner refiled in Seikou's own admin
+  also holds the last answers for when the NAS can't be reached). A disc the owner refiled in Seikō's own admin
   screens, or a title the NAS matched meanwhile, shows in a show's page only after Rescan, which reads every show's
   detail again (`?refresh=1`); a check made here refreshes the titles it changed. *Revisit if* the delay confuses: ask
   the NAS for a catalogue version.
@@ -120,6 +129,27 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 
 ## Video
 
+- **3D Blu-ray, first stage (2026-12-04)** (spec `docs/superpowers/specs/2026-12-04-bluray-3d-design.md`). A 3D
+  playlist (one whose extension data names a dependent view) plays with both views decoded by edge264 in WebAssembly
+  (`mvc.wasm`, one thread), paired by decode time and shown side by side, top and bottom or as a red and cyan
+  anaglyph; with 3D off, or where the device is too slow or the second view can't be read, it plays in 2D. Left
+  open, on purpose: a disc's subtitles (PG) sit at the depth the disc gives them in the two split modes (its offset
+  sequences, read from the dependent view's stream and `STN_table_SS` as measured on one disc; which way the
+  direction bit points is taken from the usual reading, in front of the screen when clear, and was not checked on a
+  3D display; a group's offsets are counted from its first unit's time, a picture or two late where a group opens
+  with B pictures), while menus, text subtitles and the anaglyph picture stay at screen depth; the disc's 3D menus and 3D subtitle streams (`STN_table_SS`'s other entries) are not read; interlaced 3D is
+  refused by the decoder; a multi-angle item inside a 3D playlist plays in 2D; a quality level is 2D (it re-encodes
+  the base view); shaders, deinterlacing, the HDR conversion, the element path and Picture in Picture don't take a
+  pair; BD-J's stereoscopic classes stay stubs; PSR24 is set as libbluray sets it (all ones), since its bits are not
+  public; the speed gate decodes a plain H.264 clip and assumes a pair costs 1.34 times a picture (measured on one
+  disc); each picture takes the earliest unit time not yet given out, so a picture the decoder drops shifts the
+  times after it until the next seek. Checked on the synthetic disc and, outside the repo, on one real disc's
+  playlists and a 17-second sample; not watched on a 3D display, and not on a phone. Over a NAS the two clips are
+  read side by side: the read-ahead follows the last two files read and keeps what lies ahead of either. Measured on
+  the owner's NAS (2026-12-04, BD3D_DISC_A, two minutes read at four times real time): 662 MB, the film plus its
+  read-ahead, where the single-cursor reader fetched 2,084 MB; the same film in 2D, 530 MB where it fetched 664 MB. After the second view fails, a seek still reads it, and its units are dropped. The split modes apply to
+  a 3D disc on the canvas only (a 2D disc, and video in the page's element, are drawn whole). *Revisit if* a 3D film shows
+  the eyes swapped, subtitles that are uncomfortable in depth, or stutter on a device the gate let through.
 - **Interlaced H.264 (1080i) is decoded in software.** Chrome's hardware decoders fail on streams with
   `frame_mbs_only_flag` 0 ("Decoding error"; HDMV_DISC_A's 1080i logo is MBAFF), so those streams are configured with
   `prefer-software`. The decoded fields are then deinterlaced (see Deinterlacing below). *Revisit if* software decoding
@@ -363,7 +393,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   or Dolby Digital Plus) is added to the primary audio before the output's buffer, which only takes what comes after
   what it holds, so turning it on or off re-reads at the current time as an audio track switch does, where a player
   changes at once. It is added at its own level with the primary unchanged (the streams' mixing gain metadata is not
-  read), follows PSR14 alone (players also have a "secondary audio" setting that must be on; Seikou has none), is
+  read), follows PSR14 alone (players also have a "secondary audio" setting that must be on; Seikō has none), is
   not checked against the primary streams the disc says it may be mixed with, and has not been heard on a real disc
   yet: DTS Express decoding was compared with FFmpeg's on one of the owner's streams, and the fixture's stream is
   Dolby Digital Plus because nothing free encodes DTS Express. Secondary audio on a sub-path of its own is not
@@ -434,17 +464,18 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 
 - **Menu sounds are verified on synthetic data only.** `disc-menu` carries a `sound.bdmv`; none of the local discs
   has one. *Revisit when* a disc with menu sounds is available.
-- **Menu timing follows a player, with three calls of Seikou's own** (spec
+- **Menu timing follows a player, with three calls of Seikō's own** (spec
   `docs/superpowers/specs/2026-12-03-menu-timing-design.md`; audit [C1](real-player-audit.md#c-menus-interactive-graphics), [C2](real-player-audit.md#c-menus-interactive-graphics), [C6](real-player-audit.md#c-menus-interactive-graphics), [C9](real-player-audit.md#c-menus-interactive-graphics)). A button's commands wait
   for its activated sound for two seconds at most; the composition timeout removes the menu at once, without the
   page's out-effect; and a selection timeout that comes while a pop-up menu is closed, or while a page effect runs, is
   dropped. None of it has been watched on a real disc: the synthetic discs carry no timeouts. *Revisit when* a disc
   that uses them is available, or a menu feels slow after a button press.
-- **The capability registers say what Seikou can do, from one public source for the Ultra HD bits** (spec
+- **The capability registers say what Seikō can do, from one public source for the Ultra HD bits** (spec
   `docs/superpowers/specs/2026-12-03-honest-capabilities-design.md`; audit [A1](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A2](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A4](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A7](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself)).
   The other initial PSRs are libbluray's `bd_psr_init` defaults, including profile 2 with secondary video and audio
   (A3; "Picture-in-picture" under Video); the region (PSR20) and the languages and country (PSR16-19) come from the
-  person's disc preferences (below). A 3D disc is told nothing more, so it sees a 2D player; an Ultra HD disc is told
+  person's disc preferences (below). A 3D disc sees a 2D player unless a 3D output is chosen and the device decodes
+  both views in time ("3D Blu-ray, first stage" under Video); an Ultra HD disc is told
   the player plays Ultra HD and the display takes it (always, since the picture is scaled to the window), HDR10 only
   while the display reports HDR, and never Dolby Vision, HLG or HDR10+; PSR15 says stereo only on a stereo output and
   leaves out TrueHD and the DTS-HD extension where only cores are decoded. The Ultra HD bit meanings are Kodi's, found
@@ -456,7 +487,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   shows a warning or the wrong version, or picks a worse audio track on a stereo output.
 - **Menu keys are not checked against UO masks at libbluray's default restriction level (RELAXED)** inside the
   navigator; the player refuses masked keys and controls one layer up with a notice. A real player prohibits the user
-  operation only, never the equivalent navigation command, and so does Seikou. The `chapterSearch` bit is parsed and
+  operation only, never the equivalent navigation command, and so does Seikō. The `chapterSearch` bit is parsed and
   checked nowhere, because the player has no chapter-by-number control on a disc (audit [B5](real-player-audit.md#b-navigation-and-the-hdmv-program)).
 - **Resolved: the navigation timer, Still Off and the masks (2026-12-03).** Audit [B1, B3, B4, B5 and B8](real-player-audit.md#b-navigation-and-the-hdmv-program)
   ([spec](superpowers/specs/2026-12-03-nav-timer-still-off-masks-design.md)). `SetNVTimer` now counts PSR9 down and
@@ -484,7 +515,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   page lacks or has disabled keeps the selection, and a standard-definition menu or PG subtitle is drawn over the
   video's rectangle with BT.601. The menu rules are off for the libbluray comparisons. An update within
   an epoch (a changed acquisition point, a Normal Case set) keeps the page on screen and, while its button is still
-  enabled, the selection; a page whose version rose gets its default enabled buttons back, a call of Seikou's own.
+  enabled, the selection; a page whose version rose gets its default enabled buttons back, a call of Seikō's own.
   Left open: TextST planes are untouched; no SD Blu-ray has been watched. *Revisit if* a menu jumps back to its
   first page by itself, or an SD disc's menu or subtitles sit in the wrong place or colour.
 - **Fast forward, fast reverse and frame step, first stage (2026-12-04).** Audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program) ([spec](superpowers/specs/2026-12-04-trick-play-design.md)). Fast forward
@@ -496,11 +527,11 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   a BD-J title that asked for the Fast forward or Rewind key gets the key instead. Slow motion (second stage, the same day) plays at a half down to a sixteenth of the speed with
   no sound: the session is re-read without its audio and the clock runs on the wall clock at the rate; Play goes
   back to normal speed with the sound, by another re-read. A step back is a seek one frame period before the
-  picture on screen. Left open: slow motion is refused, with a notice, where the video plays in the page's video
-  element (HDR discs: the element keeps its own time); a step back assumes even frame periods, so on pulldown
+  picture on screen. Where the video plays in the page's video element (HDR discs),
+  slow motion plays the element at the rate the clock block carries (since 2026-12-04, unit tests only; its slowest,
+  a sixteenth, is the least `playbackRate` Chrome takes). Left open: a step back assumes even frame periods, so on pulldown
   material it can repeat a picture or skip one; after a step forward the time shown is that of the picture
-  stepped from plus a millisecond, so it can read a frame earlier than the paused time did; smooth 2x with sound is not built; a BD-J title is not told the rate (`BDJ_EVENT_RATE`
-  says paused during a scan); how many pictures a second show depends on the source (a slow NAS route shows fewer);
+  stepped from plus a millisecond, so it can read a frame earlier than the paused time did; smooth 2x with sound is not built; a BD-J title is told the rate of the viewer's scan or slow motion (`BDJ_EVENT_RATE`, since 2026-12-04); how many pictures a second show depends on the source (a slow NAS route shows fewer);
   checked on the synthetic disc in three browsers, not on a DVD, an HDR disc (the element path), an encode or over
   the NAS, and not on a real disc. *Revisit if* a scan stalls or shows no picture on one of those, or a disc's
   program misbehaves after one.
@@ -535,7 +566,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **An Up next pick of a batch item still queued counts against the hourly limit.** Only an item already started is
   joined without counting; one still queued is picked anew. It happens only while the batch is held behind another
   interactive pick. *Revisit if* viewers reach the limit this way.
-- **TextST text direction: right-to-left and vertical text draw left to right.** libbluray decodes a region's text flow and only logs that it is unsupported; Seikou does the same, since the BD-ROM specification isn't public and no disc here uses one. *Revisit when* a disc does.
+- **TextST text direction: right-to-left and vertical text draw left to right.** libbluray decodes a region's text flow and only logs that it is unsupported; Seikō does the same, since the BD-ROM specification isn't public and no disc here uses one. *Revisit when* a disc does.
 - **A TextST font that fails to load draws nothing for its dialogs.** libbluray still draws the dialog's background boxes; here a clip whose fonts all fail (a missing file, a corrupt font) shows no box, and telemetry's `textst.errors` counts it.
 - **After a seek or a PG stream switch, a subtitle comes back only if it began at most about 5 s before the target.**
   The pipeline reads the PG PID alone from the EP entry 5 s before the target (`PG_SEEK_LEAD_US`, never before the
@@ -948,7 +979,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   ([spec](superpowers/specs/2026-12-03-bdj-playback-keys-design.md)). In an interactive BD-J title whose key
   interest table asks for Play, Pause, Next, Previous or the secondary audio or video toggle, the key goes to the
   title's applications (pressed, then released) and the masks don't apply to it. One departure from a player: when
-  no application receives the key (no listener for it, no focused scene), Seikou performs the operation itself
+  no application receives the key (no listener for it, no focused scene), Seikō performs the operation itself
   under the masks, where a player does nothing. Fast forward and Rewind are sent too (2026-12-04). Left open: Stop, Still Off and the subtitle
   toggle are not sent (the player has no such keys); a menu that holds the focus and ignores Pause leaves Pause
   doing nothing while it is up, as on a player; not watched on a real disc. *Revisit if* Pause, Play or the
@@ -982,12 +1013,12 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   it goes down and its release when it comes up, with no typed event (libbluray sends pressed, typed and released at
   once, and the libbluray comparisons still do); a tap on the on-screen remote is a press and a release together; a
   mouse click is unchanged. The four colour keys are sent: R, G, Y and B on the keyboard under a BD-J title (G is
-  then green, not the angle key) and four buttons on the on-screen remote. A rate Java sets that the player does
-  not play is announced back as the one it plays (normal speed for 0.5 and up, a held picture below), where it used
-  to stand as asked. A start after a stop opens the stopped playlist again where it was, or where a seek made while
-  stopped put it; libbluray's Java closes the playlist at a stop and a start then found nothing. Left open: Java's
-  own rates are not played with the player's fast forward or slow motion; a release is lost when the key comes up
-  outside the page; what a player shows between a stop and a start was not found (Seikou clears the picture).
+  then green, not the angle key) and four buttons on the on-screen remote. A rate Java sets is played with the player's fast forward and reverse (the nearest of 2 to 32 times) or slow
+  motion (the nearest of a half to a sixteenth; normal speed on the element path), and when that is not the rate
+  asked, the one played is announced back. A start after a stop opens the stopped playlist again where it was, or where a seek made while
+  stopped put it; libbluray's Java closes the playlist at a stop and a start then found nothing. Left open: Java's own fast rates show pictures in turn with no sound, as the
+  viewer's do, and none was tried on a real disc; a release is lost when the key comes up
+  outside the page; what a player shows between a stop and a start was not found (Seikō clears the picture).
   Checked on the two local BD-J discs: arrows and Enter on their menus answer as before. *Revisit if* a BD-J menu
   stops answering a key, acts twice on one, or a video starts again by itself after a menu stopped it.
 - **Touch over a disc menu, HDMV or BD-J (5d, rulings R12-R15).** A tap on the picture goes to the disc; a tap off
@@ -1404,7 +1435,7 @@ Fill in from `probe.html` on each device.
 
 - **The read-ahead cache fill fetches inlined files through the transport.** `RemoteSource.fillChunk`
   (`packages/engine/src/disc/remote-source.ts`) fetches each chunk through the transport even for a file the manifest
-  inlines. Harmless for Seikou's NAS, which inlines only metadata (`server/src/manifest.ts`); a redundant fetch for a
+  inlines. Harmless for Seikō's NAS, which inlines only metadata (`server/src/manifest.ts`); a redundant fetch for a
   third-party manifest that inlines a clip. *Revisit if* a server inlines clips.
 
 - **A drive mounted late is writable inside the container.** `read_only: true` in the compose file covers only the binds present when the container starts; a late `nofail` mount that appears through `rslave` propagation is not read-only. The server only ever writes `/data`, so nothing is written there, but the guarantee is by code, not by the mount.
@@ -1626,6 +1657,91 @@ Fill in from `probe.html` on each device.
   end (two were measured for the format notes, tables and the first sectors only, and are no longer on the server),
   a Video CD 2.0, any Super Video CD, and none has been watched in a browser by the owner.
 
+## Super Audio CD (first stage)
+
+- **The 5.1 channel order and the low-frequency channel's level are untried.** Nothing measured declares the order of
+  the six channels; it is built to the publicly described one (front left, front right, centre, low frequency,
+  surround left, surround right), and whether the low-frequency channel needs a gain is not known. Both wait for the
+  owner to listen to `SACD_IMAGE_A`'s 5.1 area. *Revisit when* that listen is done.
+- **Phones start in stereo.** The constrained memory profile starts an album in stereo and, when the disc's 5.1
+  area is DST and the disc also has a stereo area, offers only Stereo in the Audio menu. An album whose only area is a
+  DST 5.1 one plays it. How fast a phone decodes DST 5.1 is unmeasured (the Mac measured 7.7 times real time in a
+  probe). *Revisit when* the owner's iPhone has run it.
+- **FFmpeg 9.0.2's `dst` decoder decodes a DST frame stored not coded to wrong sound.** Seikou sends such frames to
+  the plain DSD decoder itself. A click of a fraction of a millisecond may remain where a stream switches from a
+  not-coded frame to a coded one, and at a coded stream's start and after a seek, because FFmpeg's DST decoder keeps
+  filter history that nothing outside it can clear. On the owner's DST disc all 600 frames sampled (300 per area) were
+  coded. *Revisit if* FFmpeg's tag moves to a release that fixes it.
+- **DST decompression has no committed fixture.** No free DST encoder exists, so the synthetic disc's 5.1 area uses
+  not-coded frames; coded DST is checked only by `tests/local/sacd.test.ts` against the owner's image.
+- **What the real images showed** (`tests/local/sacd.test.ts`, 2026-12-04, three images read from the NAS): all three
+  passed the whole test once (12 of 12). On `SACD_IMAGE_A` both areas open and line up, every track start lies
+  inside the sound in each area, 300 of 300 frames decoded in each area with none failed (every one of them DST-coded),
+  and 10 of 10 seeks were exact in each area. On `SACD_IMAGE_B1` and `SACD_IMAGE_B2` (one stereo area each, plain
+  DSD) every track start lies inside the sound, 300 of 300 frames decoded with none failed, and 10 of 10 seeks were
+  exact. **Not checked:** how any of it
+  sounds (below), a 5.0 or other channel count, the plain DSD 5.1 packing.
+- **What `packages/sacd/FORMAT.md` lists as not established stays unread.** The album title's place in the text
+  sectors rests on two of the three images. Only character set code 1 is decoded; text in another set shows as
+  "Track n".
+- **Pauses between tracks play as part of the album.** A real disc has a few seconds between some tracks that belong
+  to no track. A chapter is at each track's start, so a pause sounds at the end of the track before it. The album
+  starts at the first track, skipping the disc's lead-in.
+- **Picture in Picture and the video's own fullscreen are unavailable for an album**: they present the `<video>`
+  element, and an album has none. Fast forward, rewind, slow motion and frame step are hidden for an album.
+- **The visualizer has limits.** The lowest two octaves of its C2 to C7 range share analysis bins at the 8192-point
+  window, so a bass note lights neighbouring bands as well as its own. The analysis keeps running while the visualizer
+  is Off (about 8 ms for each second of sound), so switching it on shows the music at once. Beam's shadow blur is
+  unmeasured on phone GPUs (Score drawing its canvas onto itself on an `OffscreenCanvas` scrolls its history in
+  Chromium, Firefox and WebKit, as `tests/e2e/sacd.spec.ts` shows).
+- **The visualizer's step-down judges lateness against the display's own interval** (`VisualizerPacer` in
+  `packages/engine/src/visualizer/visualizer.ts`): the lower quartile of the last 30 intervals between presented
+  pictures, kept between a 120 Hz and a 24 Hz display's, and forgotten at a seek, an area switch or a mode change
+  (60 Hz until new intervals come; a pause, a wait or a hidden page only leave out the interval across them). A steady 30 Hz display (an iPhone in Low Power Mode) stays at full
+  quality. A display that changes rate while playing (Low Power Mode turned on mid-album) is judged against the old
+  rate until about three quarters of the last 30 intervals are at the new one, so it steps down to the lowest step
+  within a few pictures and comes back up over about two seconds. The same absorbs lateness that lasts: a device
+  that becomes slow and stays slow steps down, then is read as a slower display and climbs back to full quality
+  while still slow; and a device that is late at every picture from the start, or from any seek, area switch or
+  mode change (where the estimate is forgotten), is not told from a slower display and never steps down.
+  *Revisit if* a phone is seen to sit stepped down on a steady display.
+- **On the NAS:** an image with the SACD signature whose tables can't be read is listed and fails on opening
+  (`disc-changed`). A client that does not announce the format (`formats=…,sacd`) still sees the image's folder,
+  empty. Two or more images lying loose in a folder whose name does not read as a release become separate releases
+  named by their file names; a release folder holding
+  `Disc 1` and `Disc 2` folders, or a folder that reads as a release, keeps its images together, and so does a folder
+  whose loose images are all named only for their place in a set (`CD1.iso`, `Disc 2.iso`, by the rule the folder
+  walk uses); one title-like name among them splits the folder as before. That rule also takes `Volume 1.iso` and
+  `Volume 2.iso` for a set, so two separate volume releases lying loose in such a folder become one release. Quality levels and buffer-first are off
+  for these discs; they play at Original. A read-speed probe of an image reads its first area's sound, not the
+  lead-in, and an image gone or unreadable answers `disc-changed`.
+- **The music filing rules moved to version 9** (`MATCH_RULES_VERSION` in `packages/titles/src/match.ts`). At the first scan after the NAS is updated every
+  disc is matched again. A music title's id is a hash of its group (the release folder), so a release whose grouping
+  changes (images in `Disc N` or `CD N` folders now join the folder above; loose Super Audio CD images split; an
+  image's name loses `.iso`) gets a new id, and an old link or bookmark to it stops resolving. Owner choices are keyed
+  by disc and are kept; where two discs with different owner-given release names merge into one release, the first
+  disc's name is used. *Revisit if* stale music links matter: the old group could be mapped to the new.
+- **Two areas that line up keep their own track starts.** Areas are one album when their track starts agree within
+  75 frames (one second). The playlist's marks are the first area's; while the other area plays, the chapters are
+  that area's own track starts and the length its own end (`albumChapters` in `player.ts`, `sacdChapters`), so a
+  chapter change comes with the sound's track start. The playlist is as long as the longer area, so neither is cut
+  short; the shorter ends with its own reads.
+- **What the player checks at open, and what it lets degrade.** An area whose track starts are out of order or at or
+  past its end, or whose channel count is not 1 to 6, makes the image unreadable; an area with no tracks is left out
+  with a warning (the image is unreadable when it has no other). An access list that runs outside its table is
+  dropped (a DST seek then estimates and refines), and a track text that runs outside it gives that track "Track n". A
+  DST frame being put together that passes `channels × 4704 + 1` bytes (a frame stored not coded, the largest there
+  is) fails the read, so a damaged image never makes the reader hold an area. Errors from `@seikou/sacd` carry a code
+  (`cut-short` or `unreadable`); the engine shows one of three messages by code and never the package's own words.
+- **A picked folder of images is not a disc.** A folder holding one `.iso` that is no Super Audio CD is told to open
+  the image with **Open disc image**; a folder holding two or more `.iso` files and no disc folder is told to pick one
+  that way (`MULTIPLE_IMAGES` in `paths.ts`). Both keep their codes (`not-bdmv`, `multiple-discs`).
+- **The album caption finds the control bar whichever mounts first**: a callback ref watches its parent for the bar
+  and the bar's size, so the caption stands above it when its text arrives after the album opens or the bar comes
+  later.
+- **How it sounds has not been judged by ear.** The conversion from DSD (a decimation from 352.8 kHz to 88.2 kHz,
+  then the engine's resampler) was measured, not listened to; the first listen to real music is the owner's.
+
 ## Packages
 
 - **The packages in `packages/` are source-only and unpublished.** Each ships its TypeScript sources, not built
@@ -1703,7 +1819,7 @@ Spec `superpowers/specs/2026-12-13-places-on-a-disc-design.md`.
 - **Resolved: a DVD menu of one still picture stayed black with the loading spinner (2026-12-01).** Such a menu is a single I picture ended by a sequence_end_code under minutes of sound. FFmpeg's parser holds a picture until the next one starts, and the deinterlacer holds a frame for the field after it, so neither ever gave it up and the player waited for a first picture for good. The decoder now ends its stream at a sequence_end_code (`WasmPictureDecoder.push`), marks that picture `endsSequence`, and the player flushes the deinterlacer after it.
 - **Resolved: DVD track picks never reached the disc's program, and a resume could undo them (2026-12-01).** A pick in the Audio or Subtitles menu changed only the player's PSR1 and PSR2, so a DVD's own setup menu read stale SPRM 1 and 2, and a resume compared the saved SPRMs with the VM's start values and could put back a track a disc command had set. The navigator now writes the viewer's choice into SPRM 1 and 2 before commands run, before another program chain starts and before a place is read (`syncVmFromStreams`), and a resume takes the saved SPRMs as its baseline, so the place's tracks win.
 - **Resolved: a DVD's label showed only in the folder browser and the pre-flight (2026-12-01).** `DiscRef.format` carries `dvd`, and a title's disc rows show the **DVD** label.
-- **Resolved: HDMV TextST streams and PG on sub-paths were not decoded (2026-11-30).** Both play now (the Subtitles menu lists them), TextST by a port of libbluray's decoder and renderer that matches its pixels and timing in every comparison (the vm-trace TextST goldens, with Seikou's additions off). What goes beyond libbluray, all unverifiable against it and pinned by `tests/textst/golden/additions.json` instead: outlined text, italic, character codes other than UTF-8, continuous dialogs, palette updates, forced dialogs shown with subtitles off, viewer text styles, and PG on a sub-path, which libbluray never shows. Text direction stays open (above).
+- **Resolved: HDMV TextST streams and PG on sub-paths were not decoded (2026-11-30).** Both play now (the Subtitles menu lists them), TextST by a port of libbluray's decoder and renderer that matches its pixels and timing in every comparison (the vm-trace TextST goldens, with Seikō's additions off). What goes beyond libbluray, all unverifiable against it and pinned by `tests/textst/golden/additions.json` instead: outlined text, italic, character codes other than UTF-8, continuous dialogs, palette updates, forced dialogs shown with subtitles off, viewer text styles, and PG on a sub-path, which libbluray never shows. Text direction stays open (above).
 - **Resolved: the read-ahead cache was one per origin, not per tab (2026-11-20).** A second tab could clear the first tab's cache folder, and two tabs on the same disc competed for the same files until one fill gave up. Each disc folder now has a Web Lock, held while a tab has it open: a second tab on the same disc takes a folder of its own (`<disc>.1`, up to eight), and clearing (another disc, a disc not on the NAS, the 24-hour expiry) removes only folders whose lock is free (`read-ahead-cache.ts`).
 - **Resolved: a disc program's own audio choice at a level was ignored (2026-11-20).** A level's playlists list only the stream it carries, as stream 1, so the program's PSR1 was clamped to 1 at every play item. The program now reads the level's playlists with the original's audio streams (`withOriginalAudio`, `disc/level-program.ts`), so PSR1 keeps the disc's numbering; the level's stream plays whatever PSR1 says, and when the program (or a pick) wants a stream the level doesn't carry the engine sends `levelAudioWanted` once and the player reopens the level with that audio, as the stream would change at the original. A level switch sets PSR1 to the stream it carries, and a disc opened at a level starts with PSR1 there, so the program's language default doesn't restart the level at once; only a stream the program sets itself does.
 - **Resolved: a level switch during a BD-J time still restarted the still's timer (2026-11-19).** The restart carries the still's end (`RestartPoint.still`), so the reopened playlist meets the still again with the time it had left; the same holds for a switch of video path or shaders.

@@ -80,7 +80,7 @@ The EBML element writers (`concat`, `uint`, `sint`, `float64`, `ascii`, `utf8`, 
 
 ## Documentation and references
 
-Links to repository files are relative to the Seikou repository.
+Links to repository files are relative to the Seikō repository.
 
 - Using the packages in your own page or tool: the integration guide, [`docs/integrating.md`](../../docs/integrating.md).
 - Where the package is used: the encoder, [`encoder/docs/superpowers/specs/2026-11-06-encoding-tools-design.md`](../../encoder/docs/superpowers/specs/2026-11-06-encoding-tools-design.md), and the player's engine, [`docs/superpowers/specs/2026-11-08-encodes-library-design.md`](../../docs/superpowers/specs/2026-11-08-encodes-library-design.md).

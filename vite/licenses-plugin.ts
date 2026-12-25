@@ -45,6 +45,7 @@ export const SITE_VENDORED: readonly VendoredWork[] = [
   { name: 'libass (port in @seikou/ass)', version: '0.17.5', license: 'ISC', files: ['packages/ass/NOTICE'] },
   { name: 'libbluray (BD-J ports in @seikou/bdj)', version: '', license: 'LGPL-2.1-or-later', files: ['packages/bdj/NOTICE'] },
   { name: 'DejaVu Sans (default subtitle font)', version: '2.37', license: 'Bitstream Vera / DejaVu', files: ['packages/ass/src/LICENSE-DejaVu.txt'] },
+  { name: 'edge264 (mvc.wasm, 3D Blu-ray video)', version: 'c2b1eb8', license: 'BSD-3-Clause', files: ['packages/engine/wasm/mvc/NOTICE'] },
   { name: 'FreeType (freetype.wasm)', version: '2.13.2', license: 'FreeType License', files: ['packages/engine/wasm/freetype/NOTICE', 'packages/engine/wasm/freetype/FTL.TXT'] },
   {
     name: 'OpenJDK 8 class library, libbluray BD-J jars, Apache Xerces, SAX, ICU4J (@seikou/bdj-classlib)',

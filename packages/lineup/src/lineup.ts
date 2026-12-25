@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /**
- * Lines a second disc's episode up with the first's by their pictures: the frame offset between them, found from
+ * Lines a second release's episode up with the first's by their pictures: the frame offset between them, found from
  * their scene-change signals and checked window by window through the episode.
  */
 import { FINGERPRINT_SCALE, type Fingerprints } from './fingerprint';
 
 /**
- * The line-up's version, part of every cache key (`lineUpKey`): raise it whenever the fingerprints, the search or a
+ * The line-up's version, part of every cache key a caller keeps: raise it whenever the fingerprints, the search or a
  * threshold changes, so a line-up made the old way is never reused.
  */
 export const LINE_UP_VERSION = 2;
@@ -21,25 +21,39 @@ const WINDOW_MS = 60_000;
 const COARSE_BEFORE_MS = 30_000;
 /** The coarse search looks this far for a second episode that starts earlier (logos and intros before it). */
 const COARSE_AFTER_MS = 300_000;
-/**
- * Under this peak correlation of the scene-change signals, the pictures don't match. Unrelated episodes peak near
- * 0.1; an episode with one piece cut out peaks at the larger piece's share, never under about 0.5, and must reach the
- * window check to be refused as differing.
- */
-const MIN_PEAK_CORRELATION = 0.3;
 /** Each window searches this far either side of the coarse offset. */
 const WINDOW_SEARCH_MS = 2_000;
-/** A window agrees only when its own peak is within this many frames of the coarse offset... */
-const WINDOW_LAG_TOLERANCE = 1;
-/** ...and at least this high: a window that holds a cut correlates about as much as the share of it before the cut. */
-const MIN_WINDOW_CORRELATION = 0.7;
-/**
- * A window whose first-episode signal never reaches this (a mean change of this many standard deviations between two
- * frames) has no scene change to line up and agrees: a still held for a minute says nothing about the offset.
- */
-const SCENE_EVIDENCE = 0.3;
 
-/** Why a second episode could not be lined up with the first. */
+/** The matcher's thresholds. */
+export interface LineUpThresholds {
+  /**
+   * Under this peak correlation of the scene-change signals, the pictures don't match. Unrelated episodes peak near
+   * 0.1; an episode with one piece cut out peaks at the larger piece's share, never under about 0.5, and must reach
+   * the window check to be refused as differing.
+   */
+  minPeakCorrelation: number;
+  /** A window agrees only when its own peak is at least this high: a window that holds a cut correlates about as much as the share of it before the cut. */
+  minWindowCorrelation: number;
+  /** ...and within this many frames of the coarse offset. */
+  windowLagTolerance: number;
+  /**
+   * A window whose first-episode signal never reaches this (a mean change of this many standard deviations between
+   * two frames) has no scene change to line up and agrees: a still held for a minute says nothing about the offset.
+   */
+  sceneEvidence: number;
+}
+
+/** The thresholds `lineUp` uses unless told otherwise. */
+export const DEFAULT_LINE_UP_THRESHOLDS: LineUpThresholds = {
+  minPeakCorrelation: 0.3,
+  minWindowCorrelation: 0.7,
+  windowLagTolerance: 1,
+  sceneEvidence: 0.3,
+};
+
+/** Why a second episode could not be lined up with the first. *
+ * @example ../examples/line-up-error.ts
+ */
 export class LineUpError extends Error {
   /**
    * `frame-rate`: the episodes run at different rates. `no-match`: the second's picture matches the first's nowhere
@@ -59,6 +73,8 @@ export class LineUpError extends Error {
 /**
  * Throws `LineUpError` (`too-long`) when an episode of `frameCount` frames at `video`'s rate runs over
  * `MAX_LINE_UP_MS`; called before anything is decoded, since its fingerprints would take more memory than the app should hold.
+ *
+ * @example ../examples/check-line-up-length.ts
  */
 export function checkLineUpLength(plan: { frameCount: number; video: { fpsNum: number; fpsDen: number } }): void {
   const maxFrames = Math.floor((MAX_LINE_UP_MS * plan.video.fpsNum) / (plan.video.fpsDen * 1000));
@@ -81,7 +97,7 @@ export interface LineUpWindow {
 }
 
 /** Where the second episode sits against the first. */
-export interface LineUp {
+export interface LineUpResult {
   /** The second episode's frame index that shows the first episode's frame 0; negative when the second starts later. */
   offsetFrames: number;
   /** The first episode in order, whole, split into windows. */
@@ -97,6 +113,8 @@ export interface FrameRange {
 /**
  * The scene-change signal: per frame, the mean absolute difference of its fingerprint from the previous frame's, in
  * standard deviations (0 for frame 0).
+ *
+ * @internal
  */
 export function sceneSignal(f: Fingerprints): Float64Array {
   const out = new Float64Array(f.frames.length);
@@ -176,6 +194,8 @@ async function bestLag(
  * The coarse offset of `second` against `first` (the second's frame that shows the first's frame 0) and the peak's
  * correlation: the lag between 30 s before and 5 minutes after that maximises the normalised cross-correlation of
  * their scene-change signals over at least half the shorter episode.
+ *
+ * @internal
  */
 export async function coarseOffset(first: Fingerprints, second: Fingerprints): Promise<{ offsetFrames: number; correlation: number }> {
   const a = sceneSignal(first);
@@ -274,15 +294,19 @@ function partingFrame(windows: readonly LineUpWindow[], refusable: readonly bool
  * at least 0.7, or when the window holds no scene change. The first and last `EXCUSED_EDGE_MS` and the `excused`
  * ranges (the opening and ending chapters' frames, in the first episode) may disagree. Throws `LineUpError`:
  * `frame-rate` when the rates differ, `no-match` when the peak correlation is under 0.3, and `differs`, when any other window disagrees, with
- * the edge where the pictures part (`partingFrame`) as `atMs`. `labels` name the discs in messages. The searches
+ * the edge where the pictures part (`partingFrame`) as `atMs`. `labels` name the discs in messages; `thresholds`
+ * replace any of `DEFAULT_LINE_UP_THRESHOLDS`. The searches
  * give the event loop a turn now and then, so a server running this goes on answering.
+ *
+ * @example ../examples/line-up.ts
  */
 export async function lineUp(
   first: Fingerprints,
   second: Fingerprints,
-  o: { excused: readonly FrameRange[]; labels: { first: string; second: string } },
-): Promise<LineUp> {
+  o: { excused: readonly FrameRange[]; labels: { first: string; second: string }; thresholds?: Partial<LineUpThresholds> },
+): Promise<LineUpResult> {
   const { labels } = o;
+  const t = { ...DEFAULT_LINE_UP_THRESHOLDS, ...o.thresholds };
   if (first.fpsNum * second.fpsDen !== second.fpsNum * first.fpsDen) {
     const rate = (f: Fingerprints): string => (f.fpsNum / f.fpsDen).toFixed(3);
     throw new LineUpError(
@@ -296,7 +320,7 @@ export async function lineUp(
   const bs = prefixSums(b);
   const n = a.length;
   const coarse = await coarseLag(a, as, b, bs, first);
-  if (!(coarse.correlation >= MIN_PEAK_CORRELATION)) {
+  if (!(coarse.correlation >= t.minPeakCorrelation)) {
     throw new LineUpError('no-match', `The ${labels.second} episode's picture doesn't match the ${labels.first} one's.`);
   }
   const offset = coarse.lag;
@@ -314,9 +338,9 @@ export async function lineUp(
       let evidence = 0;
       for (let i = from; i < to; i++) evidence = Math.max(evidence, a[i]!);
       let agrees = true;
-      if (evidence >= SCENE_EVIDENCE) {
+      if (evidence >= t.sceneEvidence) {
         const own = await bestLag(a, as, b, bs, { from, to, minLag: offset - search, maxLag: offset + search, minOverlap: Math.ceil((to - from) / 2) });
-        agrees = Math.abs(own.lag - offset) <= WINDOW_LAG_TOLERANCE && own.correlation >= MIN_WINDOW_CORRELATION;
+        agrees = Math.abs(own.lag - offset) <= t.windowLagTolerance && own.correlation >= t.minWindowCorrelation;
       }
       const window = { fromFrame: from, toFrame: to, agrees, closeness: closenessOf(first, second, from, to, offset) };
       windows.push(window);

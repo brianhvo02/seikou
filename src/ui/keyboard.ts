@@ -27,6 +27,8 @@ export interface KeyContext {
   readonly menuActive: boolean;
   /** A BD-J title runs: R, G, Y and B are the remote's colour keys. */
   readonly bdj?: boolean;
+  /** The playlist is audio-only (an album): the trick-play keys (fast forward, rewind, frame step and back, slow motion) map to nothing. */
+  readonly audioOnly?: boolean;
 }
 
 const COLOUR_KEYS: Readonly<Record<string, MenuKey>> = { r: 'red', g: 'green', y: 'yellow', b: 'blue' };
@@ -43,6 +45,7 @@ export function keyToAction(key: string, ctx: KeyContext = { menuActive: false }
     const colour = COLOUR_KEYS[key.toLowerCase()];
     if (colour) return { type: 'menuKey', key: colour };
   }
+  if (ctx.audioOnly && ['>', '<', '.', ',', '/'].includes(key)) return null;
   switch (key) {
     case ' ':
       return { type: 'togglePlay' };

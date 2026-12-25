@@ -1,6 +1,6 @@
 # Browser reproduction pages
 
-Small standalone pages that show a browser behaviour Seikou has to work around, each with its measurements, so the
+Small standalone pages that show a browser behaviour Seikō has to work around, each with its measurements, so the
 behaviour can be shown to the browser's developers without the player. Serve this folder
 (`python3 -m http.server 4301 --bind 127.0.0.1`) and open a page's folder.
 

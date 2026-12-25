@@ -153,7 +153,7 @@ function titleMpls(title: HdDvdTitle): Mpls {
     const time = playItems[chapter.item]!.inTime + usToTicks45(chapter.startUs) - usToTicks45(clip.beginUs);
     marks.push({ type: 1, playItemRef: chapter.item, time, entryEsPid: 0xffff, duration: 0 });
   }
-  return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems, subPaths: [], marks, pipMetadata: [] };
+  return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems, subPaths: [], marks, pipMetadata: [], extSubPaths: [], dependentVideo: [], baseViewIsRight: false };
 }
 
 /** The title's chapters that fall inside one of its clips, with the clip's index. */

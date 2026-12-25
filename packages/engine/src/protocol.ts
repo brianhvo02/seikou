@@ -45,6 +45,47 @@ export type ElementPreferenceReason = 'no-playlist' | 'canvas' | 'codec' | 'enco
 
 /** The deinterlacing setting: `auto` deinterlaces interlaced video on the canvas path, `off` draws its frames woven. */
 export type DeinterlaceMode = 'auto' | 'off';
+/**
+ * How a 3D Blu-ray's two views are shown: `off` plays the disc in 2D; `side-by-side` and `top-bottom` put the two
+ * views in the two halves of the picture, as a 3D television or projector takes them; `anaglyph` overlays them in red
+ * and cyan, for coloured glasses.
+ */
+export type StereoMode = 'off' | 'side-by-side' | 'top-bottom' | 'anaglyph';
+
+/** Telemetry's 3D field. */
+export interface StereoTelemetry {
+  /** The output chosen. */
+  readonly mode: StereoMode;
+  /** Both views of the playing playlist are being decoded. */
+  readonly playing: boolean;
+  /** Pairs sent to the decoder since the playlist opened. */
+  readonly pairs: number;
+  /** The decoder's mean time per pair in milliseconds; null before any, and while not playing in 3D. */
+  readonly decodeMs: number | null;
+  /**
+   * Why the playing playlist is not in 3D, null when it is: the setting is off, the playlist has no second view, the
+   * device does not decode a pair in time (or has no decoder for it), or the second view could not be read or decoded.
+   */
+  readonly off: 'setting' | 'not-3d' | 'slow' | 'failed' | null;
+}
+
+/**
+ * What fills the screen while an album with no picture (a Super Audio CD) plays: `beam`, a line of light that pitch
+ * bands lift filaments out of; `score`, pitch against the last twelve seconds; `off`, the background alone.
+ */
+export type VisualizerMode = 'beam' | 'score' | 'off';
+
+/**
+ * The visualizer of the playing album: its `mode`, its `step` down under load (0 full; 1 half the filaments and half
+ * Score's history across; 2 also half the drawing resolution), and of the picture drawn last the overall `level` (0 to
+ * 1) and `peakBand`, the strongest of its 96 pitch bands from C2 (0) to C7 (95), or -1 in silence.
+ */
+export interface VisualizerTelemetry {
+  readonly mode: VisualizerMode;
+  readonly step: number;
+  readonly level: number;
+  readonly peakBand: number;
+}
 
 /**
  * What deinterlacing is doing for the playing interlaced playlist: the `setting`, `stats` while the deinterlacer runs
@@ -157,10 +198,13 @@ export interface ElementQueryTelemetry {
  * - `element-failed`: the page's video element failed, so the disc's video plays on the canvas from then on.
  * - `dvd-menu`: a DVD's menus can't run, so its titles are picked from the list.
  * - `hddvd-menu`: an HD DVD's menus are not run (HDDVD_MENU_MESSAGE); sent once when the disc opens.
- * - `slow-unavailable`: slow motion was asked for where the video plays in the page's video element (SLOW_UNAVAILABLE_MESSAGE).
  * - `vcd-menu`: a Video CD's playback control menus are not run (VCD_MENU_MESSAGE); sent once when the disc opens.
+ * - `stereo-failed`: the second view of a 3D playlist could not be read or decoded, so it plays in 2D.
+ * - `stereo-slow`: a 3D output is chosen but this device does not decode both views in time, so the playlist plays in 2D.
+ * - `stereo-restart`: 3D was turned on while a 3D disc plays a 2D playlist it chose when it started: the disc must be
+ *   started again to show its 3D one.
  */
-export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'bdj-verify' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu' | 'hddvd-menu' | 'vcd-menu' | 'slow-unavailable';
+export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'bdj-verify' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu' | 'hddvd-menu' | 'vcd-menu' | 'stereo-failed' | 'stereo-slow' | 'stereo-restart';
 /** RemoteFailure: a NAS disc changed, the NAS cannot be reached, or this device is no longer paired. */
 export type ErrorCode = DiscErrorCode | RemoteFailure | 'corrupt-disc' | 'decoder-failed' | 'no-video' | 'internal';
 
@@ -282,6 +326,8 @@ export interface Telemetry {
   readonly elementQuery: ElementQueryTelemetry | null;
   /** Deinterlacing of the playing playlist; null for progressive video (and when none plays). */
   readonly deinterlace: DeinterlaceTelemetry | null;
+  /** 3D output: the mode chosen and whether the playing playlist is decoded in 3D; null when none plays. */
+  readonly stereo: StereoTelemetry | null;
   /**
    * The decoder of the playing playlist's picture on the canvas path: WebCodecs (H.264, HEVC, AV1) or FFmpeg's in
    * video.wasm (MPEG-1, MPEG-2, VC-1), its mean decode time per unit in ms over the last 30 (null before any, and always
@@ -294,6 +340,8 @@ export interface Telemetry {
    * null while it hasn't.
    */
   readonly videoDecoderFailure: string | null;
+  /** The visualizer drawn from the sound of a playing album (a Super Audio CD); null when no such album plays. */
+  readonly visualizer: VisualizerTelemetry | null;
 }
 
 /** What BD-J holds in memory, so the budgets of the constrained memory profile can be checked on a device; sizes in bytes. */
@@ -578,6 +626,12 @@ export type EngineCommand =
   /** Turns deinterlacing of interlaced video on (`auto`) or off; applies at once, reopening an interlaced playlist at the same time. */
   | { readonly type: 'setDeinterlace'; readonly mode: DeinterlaceMode }
   /**
+   * The device's 3D output. `decodable` says the page found the device decodes a 3D pair in time (its speed probe);
+   * without it a 3D playlist plays in 2D whatever the mode. A change between 3D modes applies at once; turning 3D on
+   * or off reopens a playing 3D playlist at the same time, and the open disc's capability registers follow.
+   */
+  | { readonly type: 'setStereoOutput'; readonly mode: StereoMode; readonly decodable: boolean }
+  /**
    * Test-only (E2E, `?telemetry=1`; ignored otherwise): the first video picture drawn at or after playlist time `atUs`
    * (microseconds) is read back at its own size, before any scaling or overlay, and answered by videoCapture. A later
    * captureVideo replaces one still waiting.
@@ -590,6 +644,12 @@ export type EngineCommand =
    * (answered null, and not measured, while the page is hidden or a disc loads or plays).
    */
   | { readonly type: 'probeVideoDecoder' }
+  /**
+   * Measures how fast this device decodes a 3D Blu-ray's video (the H.264 clip shipped with the engine, through the 3D
+   * decoder with no clock), answered by stereoDecoderSpeed. As probeVideoDecoder: run only when asked, answered at once,
+   * and answered null without measuring while the page is hidden or a disc loads or plays.
+   */
+  | { readonly type: 'probeStereoDecoder' }
   /**
    * The player settings (PSR16-20) every disc's registers start with from the next open: the person's disc
    * preferences, resolved by the page. A setting left out keeps libbluray's default.
@@ -672,6 +732,8 @@ export type EngineCommand =
   | { readonly type: 'setSecondaryAudio'; readonly on: boolean }
   /** Night mode on or off: louder speech and quieter effects for low volume, on all audio from the next sound written. A device setting; no disc forbids it. */
   | { readonly type: 'setNightMode'; readonly on: boolean }
+  /** What fills the screen while an album with no picture plays, applied at once; `beam` until the page sends this. A device setting. */
+  | { readonly type: 'setVisualizer'; readonly mode: VisualizerMode }
   /** An AudioTrack's index: a disc's STN stream, or an encoded episode's audio track; playback goes on at the same time. */
   | { readonly type: 'selectAudio'; readonly index: number }
   /**
@@ -706,15 +768,15 @@ export type EngineCommand =
    * Fast forward or fast reverse: pictures of the playlist are shown in turn at twice the speed, with no sound, until
    * Play, Pause, a seek or the playlist's end or start. Sent again in the same direction it doubles the speed, up to
    * 32 times; in the other direction it starts over at twice the speed that way. Refused where the disc masks
-   * forward or backward play, during a still and while nothing plays.
+   * forward or backward play, during a still, while nothing plays and for a playlist with no picture (`audioOnly`).
    */
   | { readonly type: 'scan'; readonly direction: 'forward' | 'backward' }
-  /** While paused, shows the next picture, or with `back` the one before. Refused where the disc masks forward (or backward) play and during a still. */
+  /** While paused, shows the next picture, or with `back` the one before. Refused where the disc masks forward (or backward) play, during a still and for a playlist with no picture (`audioOnly`). */
   | { readonly type: 'frameStep'; readonly back?: boolean }
   /**
    * Slow motion: plays at half speed with no sound; sent again it halves the speed, down to a sixteenth. Play returns
-   * to normal speed and Pause pauses. Refused where the disc masks forward play, during a still, and (with the
-   * `slow-unavailable` notice) where the video plays in the page's video element.
+   * to normal speed and Pause pauses. Refused where the disc masks forward play, during a still and for a playlist with no picture (`audioOnly`). Where the video
+   * plays in the page's video element, the element plays at the rate (the clock block carries it).
    */
   | { readonly type: 'slow' }
   /** Goes to the latest chapter that started more than 3 seconds ago, or to the start of the playlist when there is none. Under an HDMV program it is refused where the disc masks it; otherwise never. */
@@ -754,8 +816,10 @@ export type EngineEvent =
    * The disc is open: its playlists (with which can play), the problems found while reading it (`warnings`, text for the
    * user) and whether it uses BD-J. `bdjSupported`: this engine runs BD-J titles; when the disc uses BD-J and it does
    * not, `bdjMissing` names what is lacking (the BD-J provider or a browser feature) and a `bdj` notice follows.
+   * `albumTitle`: a Super Audio CD's album title as its image gives it (null when it gives none); absent for every other
+   * disc.
    */
-  | { readonly type: 'titles'; readonly playlists: readonly PlaylistSummary[]; readonly usesBdj: boolean; readonly bdjSupported: boolean; readonly bdjMissing?: readonly string[]; readonly warnings: readonly string[] }
+  | { readonly type: 'titles'; readonly playlists: readonly PlaylistSummary[]; readonly usesBdj: boolean; readonly bdjSupported: boolean; readonly bdjMissing?: readonly string[]; readonly warnings: readonly string[]; readonly albumTitle?: string | null }
   /** A BD-J title started (the disc's Java code drives playback and draws its menus) or BD-J stopped. */
   | { readonly type: 'bdjActive'; readonly active: boolean }
   /** A play item's still began to hold the picture, or stopped holding it. While it holds, Play releases it (Still Off). */
@@ -794,9 +858,11 @@ export type EngineEvent =
   /**
    * A playlist (or an encode, under the id 'mkv') started: its length in microseconds and its chapters. `episodeStarts`
    * are a disc playlist's episode starts in microseconds (the starts of its play items of five minutes or more, every
-   * item's when none is that long), which say where each episode's subtitles go.
+   * item's when none is that long), which say where each episode's subtitles go. `audioOnly`: true for a playlist that has sound and no picture at all (a
+   * Super Audio CD's album, whose chapters are its tracks), absent otherwise. Fast forward, fast reverse, slow motion
+   * and frame step are refused for such a playlist, so the page hides them.
    */
-  | { readonly type: 'chapters'; readonly playlistId: string; readonly durationUs: number; readonly chapters: readonly Chapter[]; readonly episodeStarts?: readonly number[] }
+  | { readonly type: 'chapters'; readonly playlistId: string; readonly durationUs: number; readonly chapters: readonly Chapter[]; readonly episodeStarts?: readonly number[]; readonly audioOnly?: true }
   /** The playing playlist's audio tracks, and the `AudioTrack.index` playing now (null when none plays); sent when a playlist starts and when the choice changes. */
   | { readonly type: 'tracks'; readonly audio: readonly AudioTrack[]; readonly selectedAudio: number | null }
   /**
@@ -963,7 +1029,14 @@ export type EngineEvent =
    * module at `moduleUrl`; null when the engine has no WASM video decoder, the measurement failed or timed out, or it was
    * not run because the page is hidden or a disc is loading or playing.
    */
-  | { readonly type: 'videoDecoderSpeed'; readonly speed: VideoDecoderSpeed | null };
+  | { readonly type: 'videoDecoderSpeed'; readonly speed: VideoDecoderSpeed | null }
+  /**
+   * The answer to probeStereoDecoder: pictures decoded per second of the 1080p H.264 clip by the 3D decoder (a pair
+   * costs about a third more than one of these), with the module's URL; 0 when the clip could not be decoded (the
+   * module did not load, the decoder failed, or the deadline passed). Null when it was not measured: no 3D decoder,
+   * a hidden page, a disc loading or playing.
+   */
+  | { readonly type: 'stereoDecoderSpeed'; readonly speed: { readonly fps: number; readonly moduleUrl: string } | null };
 
 /** The whole decode speed probe gives up after this long (20 s) and is answered null; a controller waits a little longer for the answer. */
 export const VIDEO_PROBE_DEADLINE_MS = 20_000;

@@ -1,6 +1,6 @@
 # devices: Safari automation on iPhone, iPad and the iOS Simulator
 
-These are scripts that drive real browsers and devices, so Seikou can be checked where it matters: Safari on a real iPhone or iPad (over USB), an iOS Simulator, Safari on this Mac, and installed Chrome and Firefox. They open the player or the device probe, wait for a condition, read telemetry, tap, take screenshots and collect console logs. They exist because the player's hardest requirements (audio start on a tap, memory limits, BD-J menus on touch) cannot be tested in a desktop browser alone.
+These are scripts that drive real browsers and devices, so Seikō can be checked where it matters: Safari on a real iPhone or iPad (over USB), an iOS Simulator, Safari on this Mac, and installed Chrome and Firefox. They open the player or the device probe, wait for a condition, read telemetry, tap, take screenshots and collect console logs. They exist because the player's hardest requirements (audio start on a tap, memory limits, BD-J menus on touch) cannot be tested in a desktop browser alone.
 
 ## What's inside
 

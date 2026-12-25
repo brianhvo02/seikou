@@ -251,6 +251,71 @@ if (host.args[1] === 'handoff') {
   }
   host.exit(wrong ? 1 : 0);
 }
+/**
+ * `trip` as the second argument times a native's call from the interpreter and back: four trivial natives of a library
+ * class (one answering an int, one its reference argument, one a long, one nothing), each called N times by a loop
+ * that sums what it answers, less the same loop with the call replaced by the value the native would answer. What is
+ * left is the call's trip: on the C loop, leaving the loop for TypeScript, the native's bookkeeping, and coming back.
+ */
+if (host.args[1] === 'trip') {
+  const jvm = newJvm();
+  await jvm.boot();
+  type Code = NonNullable<AsmMethod['code']>;
+  const T = 'bench/Trip';
+  const call = (name: string, desc: string) => ({ c: ['method', T, name, desc] }) as const;
+  const self = { c: ['class', T] } as const;
+  jvm.natives.register({
+    [`${T}.i()I`]: () => 1,
+    [`${T}.o(Ljava/lang/Object;)Ljava/lang/Object;`]: (_ctx: unknown, o: JValue) => o,
+    [`${T}.l()J`]: () => 1n,
+    [`${T}.v()V`]: () => undefined,
+  } as never);
+  const s16 = (v: number): [number, number] => [(v >> 8) & 0xff, v & 0xff];
+  /** for (i = 0; i < n; i++) <body>; return sum   (locals: 0 = n, 1 = i, 2 = sum; `bytes` is the body's length) */
+  const loop = (body: Code, bytes: number): Code => [
+    0x03, 0x3c, 0x03, 0x3d, // 0: i = 0; sum = 0
+    0x1b, 0x1a, 0xa2, ...s16(9 + bytes), // 4: if (i >= n) goto end
+    ...body, // 9
+    0x84, 1, 1, 0xa7, ...s16(-(8 + bytes)), // i++; goto 4
+    0x1c, 0xac, // end: return sum
+  ];
+  // each native's loop body and its twin without the call, with their lengths in bytes (a constant's index is two)
+  const cases: { name: string; call: [Code, number]; twin: [Code, number] }[] = [
+    { name: 'i()I', call: [[0x1c, 0xb8, call('i', '()I'), 0x60, 0x3d], 6], twin: [[0x1c, 0x04, 0x60, 0x3d], 4] },
+    { name: 'o(Object)Object', call: [[0x13, self, 0xb8, call('o', '(Ljava/lang/Object;)Ljava/lang/Object;'), 0x57, 0x84, 2, 1], 10], twin: [[0x13, self, 0x57, 0x84, 2, 1], 7] },
+    { name: 'l()J', call: [[0x1c, 0xb8, call('l', '()J'), 0x88, 0x60, 0x3d], 7], twin: [[0x1c, 0x0a, 0x88, 0x60, 0x3d], 5] },
+    { name: 'v()V', call: [[0xb8, call('v', '()V'), 0x84, 2, 1], 6], twin: [[0x84, 2, 1], 3] },
+  ];
+  const methods: AsmMethod[] = [
+    { name: 'i', desc: '()I', access: 0x0109 },
+    { name: 'o', desc: '(Ljava/lang/Object;)Ljava/lang/Object;', access: 0x0109 },
+    { name: 'l', desc: '()J', access: 0x0109 },
+    { name: 'v', desc: '()V', access: 0x0109 },
+  ] as AsmMethod[];
+  cases.forEach((c, k) => {
+    methods.push({ name: `call${k}`, desc: '(I)I', access: 0x0009, maxLocals: 3, maxStack: 4, code: loop(...c.call) } as AsmMethod);
+    methods.push({ name: `twin${k}`, desc: '(I)I', access: 0x0009, maxLocals: 3, maxStack: 4, code: loop(...c.twin) } as AsmMethod);
+  });
+  jvm.loader.defineLibraryClass(T, assembleClass(T, methods));
+  const N = 20000;
+  const time = async (name: string): Promise<number> => {
+    const t0 = performance.now();
+    const sum = (await jvm.callStatic(T, name, '(I)I', [N])) as number;
+    const ms = performance.now() - t0;
+    if (sum !== N) { wrong++; host.log(`WRONG SUM in ${name}: ${sum}, not ${N}`); }
+    return ms;
+  };
+  for (let k = 0; k < cases.length; k++) {
+    const per: number[] = [];
+    for (let r = 0; r < 6; r++) {
+      const withCall = await time(`call${k}`);
+      const without = await time(`twin${k}`);
+      if (r > 0) per.push(((withCall - without) * 1e6) / N);
+    }
+    host.log(`trip ${cases[k]!.name}: ${median(per).toFixed(0)} ns a call (median of ${per.length}), on ${engine}`);
+  }
+  host.exit(wrong ? 1 : 0);
+}
 /** `each` as the second argument times and counts each repeatable program apart: what a Java instruction and a call cost. */
 if (host.args[1] === 'each') {
   const jvm = newJvm();
@@ -272,7 +337,7 @@ if (host.args[1] === 'each') {
 }
 const cold: number[] = [];
 const warm: number[] = [];
-for (let r = 0; r < (counting || host.args[1] === 'each' || host.args[1] === 'micro' || host.args[1] === 'handoff' ? 0 : rounds); r++) {
+for (let r = 0; r < (counting || host.args[1] === 'each' || host.args[1] === 'micro' || host.args[1] === 'handoff' || host.args[1] === 'trip' ? 0 : rounds); r++) {
   const c0 = performance.now();
   const jvm = newJvm();
   await jvm.boot();
@@ -288,13 +353,13 @@ for (let r = 0; r < (counting || host.args[1] === 'each' || host.args[1] === 'mi
   const h = heapStats();
   host.log(`heap: ${h.collections} collections taking ${h.collectMs.toFixed(0)} ms, ${(h.allocatedBytes / 1e6).toFixed(0)} MB allocated, ${(h.usedBytes / 1e6).toFixed(1)} MB in use, a block of ${(h.blockBytes / 1e6).toFixed(0)} MB`);
 }
-if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro' && host.args[1] !== 'handoff') host.log(`${engine}: cold ${median(cold).toFixed(0)} ms (${cold.map((x) => x.toFixed(0)).join(' ')}); warm ${median(warm).toFixed(0)} ms (${warm.map((x) => x.toFixed(0)).join(' ')}); medians of ${rounds}; ${wrong ? `${wrong} WRONG` : 'all outputs right'}`);
+if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro' && host.args[1] !== 'handoff' && host.args[1] !== 'trip') host.log(`${engine}: cold ${median(cold).toFixed(0)} ms (${cold.map((x) => x.toFixed(0)).join(' ')}); warm ${median(warm).toFixed(0)} ms (${warm.map((x) => x.toFixed(0)).join(' ')}); medians of ${rounds}; ${wrong ? `${wrong} WRONG` : 'all outputs right'}`);
 /**
  * With the C loop, one more round whose warm part is counted: the calls of the C loop, the instructions it ran and its
  * exits by kind. In the native host, host.c also times the C loop and the time from each exit to the next call of the
  * loop (the JavaScript work the exit caused, both crossings included), by the kind of exit.
  */
-if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro' && host.args[1] !== 'handoff' && native() !== undefined) {
+if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro' && host.args[1] !== 'handoff' && host.args[1] !== 'trip' && native() !== undefined) {
   const jvm = newJvm();
   await jvm.boot();
   for (const p of PROGRAMS) await runMain(jvm, p);

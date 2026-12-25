@@ -6,7 +6,7 @@ import type { UoOp } from '../hdmv/uo-mask';
 import type { Chapter } from '../nav/timeline';
 import type { MemoryProfileName } from '../memory-profile';
 import type { AudioChannelsChoice } from '../audio/channel-map';
-import type { AudioTrack, BufferRequest, ElementPreference, EncodeSpec, EngineCommand, EngineEvent, ErrorCode, MenuKey, PlaceState, PlaybackState, ShaderSetData, ShaderState, StartPoint, SubtitleChoice, Telemetry, VideoDecoderSpeed, VideoPath, DeinterlaceMode } from '../protocol';
+import type { StereoMode, AudioTrack, BufferRequest, ElementPreference, EncodeSpec, EngineCommand, EngineEvent, ErrorCode, MenuKey, PlaceState, PlaybackState, ShaderSetData, ShaderState, StartPoint, SubtitleChoice, Telemetry, VideoDecoderSpeed, VideoPath, DeinterlaceMode, VisualizerMode } from '../protocol';
 import { VIDEO_PROBE_DEADLINE_MS } from '../protocol';
 import { elementCheck } from './element-caps';
 import { type ElementAnswer, ElementVideoOutput, type MediaSourceLike, vttCueText } from './element-output';
@@ -73,6 +73,13 @@ export interface PlayerSnapshot {
   readonly menuTapMisses: number;
   /** Problems the engine found while opening the disc that did not stop it (for example an unreadable playlist). */
   readonly warnings: readonly string[];
+  /** A Super Audio CD's album title (the `titles` event's); null for any other disc, or an album with none. */
+  readonly albumTitle: string | null;
+  /**
+   * The playlist playing has sound and no picture at all (a Super Audio CD's album): fast forward, fast reverse, slow
+   * motion and frame step are refused for it, and its chapters are tracks.
+   */
+  readonly audioOnly: boolean;
   /** The playlist playing now (its id is the MPLS file name without extension, such as `00001`); `mkv` for an encoded episode; null for none. */
   readonly currentPlaylistId: string | null;
   /** Length of the current playlist in microseconds; 0 when none plays. */
@@ -209,6 +216,8 @@ export const INITIAL_SNAPSHOT: PlayerSnapshot = {
   audioDecoding: null,
   menuTapMisses: 0,
   warnings: [],
+  albumTitle: null,
+  audioOnly: false,
   currentPlaylistId: null,
   durationUs: 0,
   timeUs: 0,
@@ -256,10 +265,12 @@ function withNotice(s: PlayerSnapshot, notice: Notice): PlayerSnapshot {
 export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
   switch (e.type) {
     case 'titles':
-      return { ...s, playlists: e.playlists, usesBdj: e.usesBdj, bdjSupported: e.bdjSupported, bdjMissing: e.bdjMissing ?? [], bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, warnings: e.warnings, error: null, currentPlaylistId: null, chapters: [], durationUs: 0, timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false, indexTitles: null, subtitles: null, encodingPrompt: null };
+      return { ...s, playlists: e.playlists, usesBdj: e.usesBdj, bdjSupported: e.bdjSupported, bdjMissing: e.bdjMissing ?? [], bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, warnings: e.warnings, albumTitle: e.albumTitle ?? null, audioOnly: false, error: null, currentPlaylistId: null, chapters: [], durationUs: 0, timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false, indexTitles: null, subtitles: null, encodingPrompt: null };
     case 'chapters':
       // Notices are not cleared here: the engine emits a playlist's own notices before this event.
-      return { ...s, currentPlaylistId: e.playlistId, durationUs: e.durationUs, chapters: e.chapters, episodeStarts: e.episodeStarts ?? [], timeUs: 0, error: null };
+      // An album sends its chapters again when its other area takes over (that area's own track starts and length):
+      // the place is the same, so the time stays; any other chapters event opens a playlist, at 0.
+      return { ...s, currentPlaylistId: e.playlistId, durationUs: e.durationUs, chapters: e.chapters, episodeStarts: e.episodeStarts ?? [], audioOnly: e.audioOnly === true, timeUs: e.audioOnly === true && s.audioOnly && e.playlistId === s.currentPlaylistId ? s.timeUs : 0, error: null };
     case 'tracks':
       return { ...s, audioTracks: e.audio, selectedAudio: e.selectedAudio };
     case 'angles':
@@ -324,7 +335,7 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
     case 'indexTitles':
       return { ...s, indexTitles: { titles: e.titles, hasTopMenu: e.hasTopMenu } };
     case 'playlistCleared':
-      return { ...s, currentPlaylistId: null, durationUs: 0, chapters: [], episodeStarts: [], timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false };
+      return { ...s, currentPlaylistId: null, durationUs: 0, chapters: [], episodeStarts: [], audioOnly: false, timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false };
     case 'bufferProgress':
       return { ...s, buffer: { bytes: e.bytes, targetBytes: e.targetBytes, mbps: e.mbps, ...(e.stopped ? { stopped: e.stopped } : {}) } };
     case 'readAheadCache':
@@ -344,6 +355,8 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
       return { ...s, levelAudioWanted: { stream: e.stream, seq: (s.levelAudioWanted?.seq ?? 0) + 1 } };
     case 'videoDecoderSpeed':
       return s; // answers probeVideoDecoder (the controller resolves it)
+    case 'stereoDecoderSpeed':
+      return s; // answers probeStereoDecoder (the controller resolves it)
     case 'videoCapture':
       return s; // answers captureVideo (test-only; createController hands it to the page)
     case 'videoInit':
@@ -402,6 +415,12 @@ function releaseServing(entry: { release: (() => void) | null; timer: ReturnType
   const release = entry.release;
   entry.release = null;
   release?.();
+}
+
+/** The answer of the 3D decoder speed probe: pictures a second of the engine's 1080p H.264 clip, and the decoder module's URL. */
+export interface StereoDecoderSpeed {
+  readonly fps: number;
+  readonly moduleUrl: string;
 }
 
 /** The part of `Worker` the controller uses, so tests can substitute a fake. The controller owns `onmessage` and the error handlers. */
@@ -524,6 +543,8 @@ export class PlayerController {
   private preferWaiters: Array<(answer: ElementPreference) => void> = [];
   /** The decode speed probe asked this page load, with the resolver of its answer. */
   private speedProbe: { readonly promise: Promise<VideoDecoderSpeed | null>; resolve(speed: VideoDecoderSpeed | null): void } | null = null;
+  /** The 3D decoder speed probe in flight, or its kept answer. */
+  private stereoProbe: { readonly promise: Promise<StereoDecoderSpeed | null>; resolve(speed: StereoDecoderSpeed | null): void } | null = null;
 
   constructor(
     private readonly worker: WorkerLike,
@@ -564,6 +585,7 @@ export class PlayerController {
       else if (e.type === 'fetchPortClosed') this.fetchPortClosed();
       else if (e.type === 'placeState') this.placeState(e);
       else if (e.type === 'videoDecoderSpeed') this.speedProbe?.resolve(e.speed);
+      else if (e.type === 'stereoDecoderSpeed') this.stereoProbe?.resolve(e.speed);
       else if (e.type === 'elementPreference') {
         const { type: _type, ...answer } = e;
         this.preferWaiters.shift()?.(answer);
@@ -623,6 +645,7 @@ export class PlayerController {
     this.placeWaiters = [];
     for (const w of waiters) w.reject(this.engineFailed);
     this.speedProbe?.resolve(null);
+    this.stereoProbe?.resolve(null);
     for (const w of this.preferWaiters.splice(0)) w({ outcome: 'unavailable', reason: 'no-playlist' });
     const s = reduceEvent(this.snapshot, { type: 'error', code: 'internal', message, paths: [] });
     this.update({ ...s, engineState: 'error' }); // the engine can't report its own state any more
@@ -823,6 +846,45 @@ export class PlayerController {
   }
 
   /**
+   * How a 3D Blu-ray is shown: `off` (in 2D), `side-by-side` or `top-bottom` for a 3D television or projector, or
+   * `anaglyph` for red and cyan glasses. `decodable` says the device decodes both views in time (the page's speed
+   * probe); without it a 3D film plays in 2D whatever the mode. A change between 3D modes applies at once; turning 3D
+   * on or off reopens a playing 3D playlist at the same time.
+   * @example ../../examples/player-controller.browser.ts#setStereoOutput
+   */
+  setStereoOutput(mode: StereoMode, decodable: boolean): void {
+    this.post({ type: 'setStereoOutput', mode, decodable });
+  }
+
+  /**
+   * How fast this device decodes a 3D Blu-ray's video through the engine's 3D decoder: pictures per second of the
+   * 1080p H.264 clip shipped with the engine (sends `probeStereoDecoder`), with the decoder module's URL. A 3D pair
+   * costs about a third more than one of these pictures, and a film needs 24 pairs a second. A successful answer is
+   * kept; `fps` is 0 when the clip could not be decoded (not kept). Resolves null (never rejects) when the engine has no 3D decoder, will not measure now (the page is hidden or
+   * a disc loads or plays), the measurement failed, or no answer came in time; a null is not kept.
+   * @example ../../examples/player-controller.browser.ts#probeStereoDecoder
+   */
+  probeStereoDecoder(): Promise<StereoDecoderSpeed | null> {
+    if (this.stereoProbe) return this.stereoProbe.promise;
+    if (this.engineFailed || this.disposed) return Promise.resolve(null);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let resolve!: (speed: StereoDecoderSpeed | null) => void;
+    const promise = new Promise<StereoDecoderSpeed | null>((r) => (resolve = r));
+    const probe = {
+      promise,
+      resolve: (speed: StereoDecoderSpeed | null): void => {
+        clearTimeout(timer);
+        if (this.stereoProbe === probe && speed === null) this.stereoProbe = null; // a null isn't kept
+        resolve(speed);
+      },
+    };
+    this.stereoProbe = probe;
+    timer = setTimeout(() => probe.resolve(null), VIDEO_PROBE_DEADLINE_MS + 5_000);
+    this.post({ type: 'probeStereoDecoder' });
+    return promise;
+  }
+
+  /**
    * How many channels the audio output may use: stereo, or 5.1 or 7.1 where the device offers them (`auto`). It is
    * taken when the output starts (the first play after the page loads), so a change later applies after a reload.
    * @example ../../examples/player-controller.browser.ts#setAudioChannels
@@ -838,6 +900,15 @@ export class PlayerController {
    */
   setNightMode(on: boolean): void {
     this.post({ type: 'setNightMode', on });
+  }
+
+  /**
+   * How an album's sound is drawn while an audio-only playlist plays: Beam, Score, or Off (the caption on the night
+   * background). It applies at once and holds for every album opened later.
+   * @example ../../examples/player-controller.browser.ts#setVisualizer
+   */
+  setVisualizer(mode: VisualizerMode): void {
+    this.post({ type: 'setVisualizer', mode });
   }
 
   /** The channels the audio output plays (2, 6 or 8), or null before it started. */
@@ -955,6 +1026,7 @@ export class PlayerController {
   dispose(): void {
     this.disposed = true;
     this.speedProbe?.resolve(null);
+    this.stereoProbe?.resolve(null);
     for (const w of this.preferWaiters.splice(0)) w({ outcome: 'unavailable', reason: 'no-playlist' });
     this.displayHdrOff?.();
     this.displayHdrOff = null;

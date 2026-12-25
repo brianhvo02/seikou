@@ -59,6 +59,8 @@ export interface SyntheticClipSpec {
   /** 90 kHz ticks per frame (default: 24 fps, FRAME_TICKS_90K). */
   frameTicks?: number;
   /** PES stream_id of the primary video (default 0xE0) and, for Blu-ray VC-1 (0xFD with 0x55), its stream_id_extension. */
+  /** The video's PID; 0x1011 by default (a 3D disc's dependent view is on 0x1012). */
+  videoPid?: number;
   videoStreamId?: number;
   videoStreamIdExtension?: number;
   /** Secondary video streams (AVC, one access unit per frame like the primary): multiplexed on their own PIDs and listed in the CLPI and every play item's STN. */
@@ -133,6 +135,10 @@ export interface SyntheticPlaylistSpec {
    * item's end) and metadata placing the window at `x`, `y` (`scale` default 1, `lumaKey` the key's upper limit).
    */
   pip?: Record<number, { x: number; y: number; scale?: number; lumaKey?: number; fromSeconds?: number; seconds?: number }>;
+  /** Makes the playlist 3D: the dependent view's clip of each play item (its video PID is read from the clip). */
+  dependentClipIds?: string[];
+  /** With `dependentClipIds`: the offset sequence of each PG stream of the play items (STN_table_SS). */
+  pgOffsetSequences?: number[];
   /** Play item index → the enhancement-layer clip (from `enhancementClips`) of a type 10 sub-path covering the item. */
   enhancementLayer?: Record<number, string>;
 }
@@ -218,10 +224,11 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
   const clips = new Map<string, { video: StreamSpec; secondaryVideo: StreamSpec[]; secondaryAudio: StreamSpec[]; inTime: number; outTime: number; audio: StreamSpec[]; ig: StreamSpec[]; pg: StreamSpec[] }>();
 
   for (const clip of spec.clips) {
+    const videoPid = clip.videoPid ?? VIDEO_PID;
     const frameTicks = clip.frameTicks ?? FRAME_TICKS_90K;
     const endPts = (clip.pts ? Math.max(...clip.pts) : clip.startPts + (clip.videoAus.length - 1) * frameTicks) + frameTicks;
     const units: Array<MuxUnit & { videoIndex?: number }> = clip.videoAus.map((payload, i) => ({
-      pid: VIDEO_PID,
+      pid: videoPid,
       streamId: clip.videoStreamId ?? 0xe0,
       streamIdExtension: clip.videoStreamIdExtension,
       pts: clip.pts?.[i] ?? clip.startPts + i * frameTicks,
@@ -244,7 +251,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
     const pgStreams = clip.pgStreams ?? [];
     for (const stream of pgStreams) for (const u of stream.units) units.push({ pid: stream.pid, streamId: 0xbd, pts: u.pts, payload: u.payload });
     const lag = clip.audioMuxLag90k ?? 0;
-    const isAudio = (u: MuxUnit): boolean => u.pid !== VIDEO_PID && !(clip.enhancementLayer && u.pid === EL_PID);
+    const isAudio = (u: MuxUnit): boolean => u.pid !== videoPid && !(clip.enhancementLayer && u.pid === EL_PID);
     const muxKey = (u: MuxUnit): number => (u.dts ?? u.pts) + (isAudio(u) ? lag : 0);
     units.sort((a, b) => muxKey(a) - muxKey(b) || (isAudio(a) === isAudio(b) ? a.pid - b.pid : isAudio(a) ? -1 : 1));
     const audioSpecs = audioStreams.map((s) => ({ pid: s.pid, codingType: s.codingType, format: s.format, lang: s.lang }));
@@ -252,7 +259,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
     const videoCodingType = clip.videoCodingType ?? CodingType.AVC;
     const secondaryVideo = (clip.secondaryVideo ?? []).map(({ pid }) => ({ pid, codingType: CodingType.AVC, format: clip.videoFormat, rate: clip.videoRate }));
     const streams: Array<{ pid: number; codingType: number; format?: number; rate?: number; dynamicRange?: number; colorSpace?: number }> = [
-      { pid: VIDEO_PID, codingType: videoCodingType, format: clip.videoFormat, rate: clip.videoRate, dynamicRange: clip.videoDynamicRange, colorSpace: clip.videoColorSpace },
+      { pid: videoPid, codingType: videoCodingType, format: clip.videoFormat, rate: clip.videoRate, dynamicRange: clip.videoDynamicRange, colorSpace: clip.videoColorSpace },
       ...(clip.enhancementLayer ? [{ pid: EL_PID, codingType: CodingType.HEVC, format: clip.videoFormat, rate: clip.videoRate, dynamicRange: DYNAMIC_RANGE_DOLBY_VISION, colorSpace: clip.videoColorSpace }] : []),
       ...secondaryVideo,
       ...audioSpecs.map(({ pid, codingType }) => ({ pid, codingType })),
@@ -269,9 +276,9 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
     files.set(`BDMV/STREAM/${clip.clipId}.m2ts`, bytes);
     files.set(
       `BDMV/CLIPINF/${clip.clipId}.clpi`,
-      buildClpi({ numSourcePackets: bytes.length / 192, streams, presentationStart: clip.startPts / 2, presentationEnd: endPts / 2, epMaps: [{ pid: VIDEO_PID, entries }] }),
+      buildClpi({ numSourcePackets: bytes.length / 192, streams, presentationStart: clip.startPts / 2, presentationEnd: endPts / 2, epMaps: [{ pid: videoPid, entries }] }),
     );
-    clips.set(clip.clipId, { video: { pid: VIDEO_PID, codingType: videoCodingType, format: clip.videoFormat, rate: clip.videoRate }, secondaryVideo, secondaryAudio, inTime: clip.startPts / 2, outTime: endPts / 2, audio: audioSpecs, ig: igStreams.map((g) => ({ pid: g.pid, codingType: CodingType.IG })), pg: pgStreams.map((g) => ({ pid: g.pid, codingType: CodingType.PG, lang: g.lang })) });
+    clips.set(clip.clipId, { video: { pid: videoPid, codingType: videoCodingType, format: clip.videoFormat, rate: clip.videoRate }, secondaryVideo, secondaryAudio, inTime: clip.startPts / 2, outTime: endPts / 2, audio: audioSpecs, ig: igStreams.map((g) => ({ pid: g.pid, codingType: CodingType.IG })), pg: pgStreams.map((g) => ({ pid: g.pid, codingType: CodingType.PG, lang: g.lang })) });
   }
 
   const subIg = spec.subPathIg;
@@ -356,7 +363,10 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
       subPaths.push({ type: 10, items: [{ clipId, inTime: item.inTime, outTime: item.outTime, syncPlayItemId: Number(index), syncPts: item.inTime }] });
     }
     const pipMetadata = pip.map((p) => ({ clipRef: p.index, lumaKey: p.w.lumaKey, positions: [{ time: pipStart(p), x: p.w.x, y: p.w.y, scale: p.w.scale }] }));
-    files.set(`BDMV/PLAYLIST/${playlist.id}.mpls`, buildMpls({ playItems, marks, uoMask: playlist.uoMask, subPaths: subPaths.length > 0 ? subPaths : undefined, pipMetadata: pipMetadata.length > 0 ? pipMetadata : undefined }));
+    const dependent = playlist.dependentClipIds?.map((id) => clips.get(id));
+    if (dependent?.some((c) => !c)) throw new Error(`unknown dependent clip in ${playlist.id}`);
+    const stereo = playlist.dependentClipIds && dependent ? { dependentClipIds: playlist.dependentClipIds, pid: dependent[0]!.video.pid, format: dependent[0]!.video.format, rate: dependent[0]!.video.rate, ...(playlist.pgOffsetSequences ? { offsetSequences: 32, pgOffsetSequences: playlist.pgOffsetSequences } : {}) } : undefined;
+    files.set(`BDMV/PLAYLIST/${playlist.id}.mpls`, buildMpls({ playItems, marks, uoMask: playlist.uoMask, subPaths: subPaths.length > 0 ? subPaths : undefined, pipMetadata: pipMetadata.length > 0 ? pipMetadata : undefined, stereo }));
   }
   return files;
 }

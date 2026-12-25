@@ -5,8 +5,11 @@ import { createController } from '@seikou/engine/controller/create-controller';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
 import { PlatformSession } from '@seikou/engine/controller/platform-session';
 import { deinterlaceSetting, initialVideoPath } from './video-output';
+import { applyStereoOutput, stereoSetting } from './stereo-output';
+import { stereoPlayability } from './stereo-speed';
 import { audioChannelsSetting } from './audio-channels';
 import { nightModeSetting } from './night-mode';
+import { visualizerSetting } from './visualizer';
 import { parseHelpPath } from './help/help-pages';
 import { HelpLoadBoundary } from './help/HelpLoadBoundary';
 import { LandingScreen } from './LandingScreen';
@@ -47,7 +50,7 @@ function createAppController(): PlayerController {
   // workers started from workers, no video decoder configuration supported, no MPEG-2 and VC-1 decoder, the BD-J plane's hash
   // and BD-J's memory in telemetry.
   // `?telemetry=1` also makes the controller copy telemetry to `window.__blurayTelemetry`, which the E2E tests read.
-  const flags = ['bdjfail', 'nonestedworkers', 'nodecoder', 'novideowasm', 'telemetry'].filter((f) => params.has(f));
+  const flags = ['bdjfail', 'nonestedworkers', 'nodecoder', 'novideowasm', 'nomvc', 'telemetry'].filter((f) => params.has(f));
   // Not test-only: ?capabilities=all tells discs the player and display can do everything (3D, every HDR format,
   // surround), as before the registers said what Seikou can do; for a disc that refuses to play on the real answers.
   if (params.get('capabilities') === 'all') flags.push('allcaps');
@@ -70,9 +73,12 @@ function createAppController(): PlayerController {
   // the app has a video element: HDR streams take it (auto), or ?videopath= picks; set before the first open
   controller.setVideoPath(initialVideoPath());
   controller.setDeinterlace(deinterlaceSetting().get());
+  // a 3D mode saved on this device: sent once the device's 3D decode speed is known (measured now if it never was)
+  void applyStereoOutput(controller, stereoSetting().get(), () => stereoPlayability(controller), () => stereoSetting().get());
   // before the first gesture starts the audio output: its channel count is fixed for the page's life
   controller.setAudioChannels(audioChannelsSetting().outputChoice());
   controller.setNightMode(nightModeSetting().get());
+  controller.setVisualizer(visualizerSetting().get());
   // The controller lives as long as the page: it is let go when the page is unloaded for good (not kept in the
   // back-forward cache), so a pre-flight still waiting on its decode speed probe gets its answer (none).
   window.addEventListener('pagehide', (e) => {

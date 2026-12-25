@@ -2,7 +2,7 @@
 
 The Blu-ray player engine for browsers. It opens a disc from local files or a NAS over HTTP (`openDisc`), runs HDMV navigation and IG menus, demuxes and decodes the video and audio, and composites video, PG, ASS and text subtitles on an `OffscreenCanvas`. All of this runs in a worker that `createEngineWorker(name)` starts.
 
-On the page, `createController({ worker, profile })` returns a `PlayerController`, an external store over the worker's messages that also plays the audio through an AudioWorklet. The engine also plays the AV1 and Opus episodes the Seikou encoder makes, from Matroska files.
+On the page, `createController({ worker, profile })` returns a `PlayerController`, an external store over the worker's messages that also plays the audio through an AudioWorklet. The engine also plays the AV1 and Opus episodes the Seikō encoder makes, from Matroska files.
 
 The reference, with an example for every function, is at [/developers/engine](https://bluray.pages.dev/developers/engine).
 
@@ -34,7 +34,7 @@ All of it lives in `src/`. The package root exports the names listed in `public-
 - Vite. The package imports its AudioWorklet, `audio.wasm` and the default font with Vite's `?url` and `?worker&url` suffixes. A TypeScript consumer needs Vite's client types (`"types": ["vite/client"]` in its tsconfig), or tsc reports those imports as unknown modules.
 - Cross-origin isolation: the audio ring is a `SharedArrayBuffer`, so the page must be served with COOP and COEP headers.
 - A canvas and a worker: pass `createController` a worker factory and a profile, and attach an `HTMLCanvasElement`; the worker draws on its transferred `OffscreenCanvas`.
-- BD-J, optionally: a host with a BD-J runtime writes its own worker entry that calls `startEngineWorker` from `@seikou/engine/worker-main` with a `BdjProvider` (from `@seikou/engine/bdj-provider`); both are internal modules, outside the root's API. `@seikou/bdj` builds one with `seikouBdjProvider`, as Seikou's app does. Without a provider, BD-J discs open to the playlist picker.
+- BD-J, optionally: a host with a BD-J runtime writes its own worker entry that calls `startEngineWorker` from `@seikou/engine/worker-main` with a `BdjProvider` (from `@seikou/engine/bdj-provider`); both are internal modules, outside the root's API. `@seikou/bdj` builds one with `seikouBdjProvider`, as Seikō's app does. Without a provider, BD-J discs open to the playlist picker.
 
 ## Usage
 
@@ -49,7 +49,7 @@ controller.open(entries); // [path, File] pairs of a BDMV folder (walkEntries, a
 
 ## Documentation
 
-These are in the Seikou repository.
+These are in the Seikō repository.
 
 - Using the packages in your own page or tool: the integration guide, [`docs/integrating.md`](../../docs/integrating.md).
 - Design: `docs/superpowers/specs/2026-10-12-bluray-web-player-design.md`, and the package split in `docs/superpowers/specs/2026-11-07-packages-design.md`.

@@ -11,7 +11,8 @@ import { streamLanguage } from '@seikou/dvd/language';
 import { hddvdTitleId } from '@seikou/hddvd/model';
 import { clipIdOf } from '@seikou/hddvd/open-hddvd';
 import { parsePlaylist, type HdDvdTitle } from '@seikou/hddvd/playlist';
-import { dvdContentHash, hddvdContentHash, streamsOf, vcdContentHash } from '@seikou/nas/disc-key';
+import { dvdContentHash, hddvdContentHash, sacdContentHash, streamsOf, vcdContentHash } from '@seikou/nas/disc-key';
+import { sacdPlaylists, type SacdDisc } from '@seikou/sacd/model';
 import { vcdPlaylists } from '@seikou/vcd/model';
 import type { VcdDisc } from '@seikou/vcd/open-vcd';
 import type { DiscEntry } from '@seikou/nas/nas-api';
@@ -353,6 +354,33 @@ export function vcdEvidenceOf(entry: DiscEntry, disc: Pick<VcdDisc, 'kind' | 'tr
     dynamicRange: null,
     languages: { audio: [], subtitles: [] },
     format: disc.kind,
+  };
+}
+
+/**
+ * The evidence of the Super Audio CD image `entry`, opened as `disc`, whose manifest lists the image as `image` (its
+ * upper-cased name and size): its album as playlists (`A01` on) with their lengths and tracks, the master table's
+ * catalogue number with the path's, and the image's fingerprint. The disc's own text (album and track titles) stays out
+ * of it, so it never reaches a lookup; an album names no language.
+ */
+export function sacdEvidenceOf(entry: DiscEntry, disc: Pick<SacdDisc, 'areas' | 'aligned' | 'master'>, image: { path: string; size: number }): DiscEvidence {
+  const segments = entry.path.split('/').slice(1);
+  return {
+    discId: entry.id,
+    path: entry.path,
+    fingerprint: sacdContentHash([image]),
+    discTitles: [],
+    segments,
+    catalogueNumbers: [...new Set([...segments, disc.master.catalogueNumber ?? ''].flatMap(catalogueNumbers))],
+    playlists: sacdPlaylists({ areas: disc.areas, aligned: disc.aligned, albumTitle: null }).summaries.map((s) => ({
+      id: s.id,
+      durationS: Math.round(s.durationUs / 1000) / 1000,
+      chapters: s.chapterCount,
+      clips: [...s.clipIds],
+    })),
+    dynamicRange: null,
+    languages: { audio: [], subtitles: [] },
+    format: 'sacd',
   };
 }
 

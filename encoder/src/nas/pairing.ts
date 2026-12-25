@@ -124,7 +124,7 @@ export async function pairWithNas(dataDir: string, input: PairingInput, deviceNa
   }
   const answer = (await res.json()) as { deviceId: string; personId: string; personName?: string; owner: boolean };
   if (!answer.owner) {
-    throw new NasError('not-owner', null, `That code is for a person who is not an owner of ${host}. The encoder needs an owner code: make one in Seikou's admin screen as an owner.`);
+    throw new NasError('not-owner', null, `That code is for a person who is not an owner of ${host}. The encoder needs an owner code: make one in Seikō's admin screen as an owner.`);
   }
   const privateKeyJwk = await webcrypto.subtle.exportKey('jwk', key.privateKey);
   const pairing: NasPairingFile = {

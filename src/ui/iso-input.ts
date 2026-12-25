@@ -2,6 +2,7 @@
 import { UdfError, UdfImage } from '@seikou/bdmv/udf';
 import type { UdfFile } from '@seikou/bdmv/udf';
 import { parseCue, VcdParseError } from '@seikou/vcd';
+import { isSacdImage } from '@seikou/sacd';
 import type { DiscEntries } from './disc-input';
 
 /** The largest run of unrecorded bytes (read as zeros) a disc file may have; a real disc's files have none this size. */
@@ -72,26 +73,28 @@ export async function isoDiscKind(find: (path: string) => Promise<unknown>, path
 /**
  * The files of a Blu-ray, DVD or HD DVD image as `[path, file]` pairs, the paths under a folder named after the image
  * (`Name/BDMV/…`, `Name/VIDEO_TS/…` or `Name/HVDVD_TS/…`), so they open as a picked folder does. Each file is a Blob made of slices of the
- * image, so nothing is copied or read beyond the UDF descriptors and directories. Throws IsoError when the image isn't
- * UDF, has none of `BDMV/INDEX.BDMV`, `VIDEO_TS/VIDEO_TS.IFO` and `HVDVD_TS`, or has a file that runs past its end; a read error of
+ * image, so nothing is copied or read beyond the UDF descriptors and directories. A Super Audio CD image (found by its
+ * signature, before any UDF reading) is the one file, `Name/<the image's name>`: the engine reads it as it is. Throws IsoError when the image isn't
+ * UDF or a Super Audio CD, has none of `BDMV/INDEX.BDMV`, `VIDEO_TS/VIDEO_TS.IFO` and `HVDVD_TS`, or has a file that runs past its end; a read error of
  * the image propagates as it is.
  */
 export async function entriesFromIso(image: Blob & { readonly name: string }): Promise<DiscEntries> {
   const read = async (offset: number, length: number): Promise<Uint8Array> =>
     new Uint8Array(await image.slice(offset, Math.min(image.size, offset + length)).arrayBuffer());
+  const folder = image.name.replace(/\.iso$/i, '') || 'Disc';
+  if (await isSacdImage(read, image.size)) return [[`${folder}/${image.name}`, new File([image], image.name)]];
   let files: UdfFile[];
   try {
     const udf = await UdfImage.open(read);
     files = await udf.files();
     const listed = files;
     if (!(await isoDiscKind((path) => udf.find(path), async () => listed.map((f) => f.path)))) {
-      throw new IsoError(`"${image.name}" is not a Blu-ray, DVD or HD DVD image: it has no BDMV, VIDEO_TS or HVDVD_TS folder.`);
+      throw new IsoError(`"${image.name}" is not a Blu-ray, DVD, HD DVD or Super Audio CD image: it has no BDMV, VIDEO_TS or HVDVD_TS folder.`);
     }
   } catch (err) {
-    if (err instanceof UdfError) throw new IsoError(`"${image.name}" can't be read as a Blu-ray, DVD or HD DVD image (${err.message}).`);
+    if (err instanceof UdfError) throw new IsoError(`"${image.name}" can't be read as a Blu-ray, DVD, HD DVD or Super Audio CD image (${err.message}).`);
     throw err;
   }
-  const folder = image.name.replace(/\.iso$/i, '') || 'Disc';
   return files.map((f) => [`${folder}/${f.path}`, fileOf(image, f)]);
 }
 

@@ -30,7 +30,7 @@ test("the landing screen's Help link opens the index, and the index opens a page
   await expect(index.getByRole('heading', { level: 1 })).toHaveText('Help');
   await expect(index.getByRole('listitem')).toHaveCount(7);
   // a local build is a dev build; CI's beta and stable builds name their own channel
-  await expect(page.getByTestId('help-about')).toContainText(/Seikou \d+\.\d+\.\d+/);
+  await expect(page.getByTestId('help-about')).toContainText(/Seikō \d+\.\d+\.\d+/);
   await index.getByRole('link', { name: 'Playing discs' }).click();
   await expect(page).toHaveURL(/\/help\/playing-discs$/);
   await expect(page.getByTestId('help-page').getByRole('heading', { level: 1 })).toHaveText('Playing discs');

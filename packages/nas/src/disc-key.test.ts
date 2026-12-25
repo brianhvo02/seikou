@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { contentHash } from './content-hash';
-import { discKeyOf, dvdContentHash, hddvdContentHash, parseDiscKey, streamsOf, vcdContentHash } from './disc-key';
+import { discKeyOf, dvdContentHash, hddvdContentHash, parseDiscKey, sacdContentHash, streamsOf, vcdContentHash } from './disc-key';
 
 const ID = '0123456789abcdef';
 
@@ -113,6 +113,24 @@ describe('a Video CD\u2019s key', () => {
     expect(vcdContentHash([{ path: 'FIRMWARE.BIN', size: 5 }])).toBeNull();
     expect(vcdContentHash([{ path: 'NOTES.TXT', size: 5 }])).toBeNull();
     // a Blu-ray folder with a stray image beside it keeps the Blu-ray's key
+    const bluray = [{ path: 'BDMV/STREAM/00000.M2TS', size: 1000 }];
+    expect(discKeyOf('0123456789abcdef', [...bluray, ...image])).toBe(discKeyOf('0123456789abcdef', bluray));
+  });
+
+  it('keys a Super Audio CD image by its name and size, under a marker of its own', () => {
+    const image = [{ path: 'LANTERN ROAD I.ISO', size: 4_700_000_000 }];
+    const hash = sacdContentHash(image);
+    expect(hash).toMatch(/^[0-9A-F]{32}$/);
+    expect(discKeyOf('0123456789abcdef', image)).toBe(`f.${hash}`);
+    expect(sacdContentHash([{ path: 'lantern road i.iso', size: 4_700_000_000 }])).toBe(hash);
+    expect(sacdContentHash([{ path: 'LANTERN ROAD I.ISO', size: 4_700_000_001 }])).not.toBe(hash);
+    expect(sacdContentHash([{ path: 'LANTERN ROAD II.ISO', size: 4_700_000_000 }])).not.toBe(hash);
+    // no other format's key of the same bytes equals it
+    expect(sacdContentHash([{ path: 'DISC.ISO', size: 700_000 }])).not.toBe(vcdContentHash([{ path: 'DISC.BIN', size: 700_000 }, { path: 'DISC.CUE', size: 1 }]));
+    // a folder of files, a nested image or none is no image
+    expect(sacdContentHash([{ path: 'EXTRAS/DISC.ISO', size: 5 }, { path: 'NOTES.TXT', size: 5 }])).toBeNull();
+    expect(sacdContentHash([{ path: 'A.ISO', size: 5 }, { path: 'B.ISO', size: 5 }])).toBeNull();
+    // a Blu-ray folder with a stray image keeps the Blu-ray's key
     const bluray = [{ path: 'BDMV/STREAM/00000.M2TS', size: 1000 }];
     expect(discKeyOf('0123456789abcdef', [...bluray, ...image])).toBe(discKeyOf('0123456789abcdef', bluray));
   });

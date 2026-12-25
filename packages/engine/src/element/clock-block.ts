@@ -2,10 +2,11 @@
 
 /*
  * The block the engine (in its worker) publishes its clock through to the page, which drives the video element from it.
- * Layout: an Int32 sequence counter at byte 0 (odd while a write is under way), then three Float64 values from byte 8:
- * the clock in playlist microseconds, 1 or 0 for running, and the epoch milliseconds the clock was read at.
+ * Layout: an Int32 sequence counter at byte 0 (odd while a write is under way), then four Float64 values from byte 8:
+ * the clock in playlist microseconds, 1 or 0 for running, the epoch milliseconds the clock was read at, and the rate it
+ * runs at (1 is normal speed; slow motion is a fraction).
  */
-const BYTES = 32;
+const BYTES = 40;
 const RETRIES = 4;
 /** How far back ClockLine looks for the readings it draws its line through. */
 const LINE_WINDOW_MS = 500;
@@ -37,6 +38,8 @@ export interface ClockReading {
   readonly clockUs: number;
   readonly running: boolean;
   readonly atEpochMs: number;
+  /** Playlist time per wall time while running: 1 at normal speed, a fraction in slow motion. */
+  readonly rate: number;
 }
 
 /**
@@ -50,16 +53,17 @@ export class ClockBlockWriter {
   /** Wraps `sab`, made by createClockBlock. */
   constructor(sab: SharedArrayBuffer) {
     this.seq = new Int32Array(sab, 0, 1);
-    this.values = new Float64Array(sab, 8, 3);
+    this.values = new Float64Array(sab, 8, 4);
   }
 
-  /** Publishes the clock (playlist microseconds), whether it is running, and the epoch milliseconds it was read at. */
-  write(clockUs: number, running: boolean, atEpochMs: number): void {
+  /** Publishes the clock (playlist microseconds), whether it is running, the epoch milliseconds it was read at and its rate. */
+  write(clockUs: number, running: boolean, atEpochMs: number, rate = 1): void {
     const start = Atomics.load(this.seq, 0);
     Atomics.store(this.seq, 0, start + 1);
     this.values[0] = clockUs;
     this.values[1] = running ? 1 : 0;
     this.values[2] = atEpochMs;
+    this.values[3] = rate;
     Atomics.store(this.seq, 0, start + 2);
   }
 }
@@ -75,7 +79,7 @@ export class ClockBlockReader {
   /** Wraps `sab`, made by createClockBlock. */
   constructor(sab: SharedArrayBuffer) {
     this.seq = new Int32Array(sab, 0, 1);
-    this.values = new Float64Array(sab, 8, 3);
+    this.values = new Float64Array(sab, 8, 4);
   }
 
   /** The last reading, retried up to 4 times when a write tears it; null if none was ever written or no clean read came. */
@@ -87,16 +91,17 @@ export class ClockBlockReader {
       const clockUs = this.values[0]!;
       const running = this.values[1] === 1;
       const atEpochMs = this.values[2]!;
-      if (Atomics.load(this.seq, 0) === before) return { clockUs, running, atEpochMs };
+      const rate = this.values[3]!;
+      if (Atomics.load(this.seq, 0) === before) return { clockUs, running, atEpochMs, rate: rate > 0 ? rate : 1 };
     }
     return null;
   }
 
-  /** The clock at `epochMs`: the last reading extrapolated while running, as it was while not; null without a reading. */
+  /** The clock at `epochMs`: the last reading extrapolated at its rate while running, as it was while not; null without a reading. */
   clockAt(epochMs: number): number | null {
     const r = this.read();
     if (!r) return null;
-    return r.running ? r.clockUs + (epochMs - r.atEpochMs) * 1000 : r.clockUs;
+    return r.running ? r.clockUs + (epochMs - r.atEpochMs) * 1000 * r.rate : r.clockUs;
   }
 }
 

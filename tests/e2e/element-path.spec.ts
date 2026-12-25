@@ -193,6 +193,30 @@ test('pauses and resumes in sync', async ({ page }) => {
   expectInSync(after);
 });
 
+test('slow motion plays the element at the rate, beside the clock, and Space returns to normal speed', async ({ page }) => {
+  await openDisc(page);
+  await startPlaylist(page);
+  await expect.poll(async () => (await telemetry(page))?.clockUs ?? 0, { timeout: 5000 }).toBeGreaterThan(500_000);
+  await page.keyboard.press('/');
+  await expect(page.getByTestId('scan-rate')).toContainText('×1/2');
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'playing', { timeout: 10_000 });
+  await page.waitForTimeout(1000); // past the re-read
+  const from = (await telemetry(page))!.clockUs;
+  await page.waitForTimeout(2000);
+  const to = (await telemetry(page))!.clockUs;
+  expect(to - from).toBeGreaterThan(600_000);
+  expect(to - from).toBeLessThan(1_500_000);
+  const video = await elementState(page);
+  console.log(`slow: ${JSON.stringify(video)}`);
+  expect(video.playbackRate as number).toBeGreaterThan(0.45);
+  expect(video.playbackRate as number).toBeLessThan(0.55);
+  // the picture keeps with the clock at half speed
+  expect(Math.abs((video.currentTime as number) - ELEMENT_TIME_OFFSET_S - to / 1e6)).toBeLessThan(0.3);
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('scan-rate')).toHaveCount(0);
+  await expect.poll(async () => (await elementState(page)).playbackRate as number, { timeout: 5000 }).toBeGreaterThan(0.9);
+});
+
 test('paused seek shows the target frame', async ({ page }) => {
   await openDisc(page);
   await startPlaylist(page);

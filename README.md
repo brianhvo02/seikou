@@ -1,6 +1,6 @@
-<p align="center"><img src="public/logo.svg" alt="Seikou" width="200"></p>
+<p align="center"><img src="public/logo.svg" alt="Seikō" width="200"></p>
 
-# Seikou
+# Seikō
 
 [![CI](https://github.com/brianhvo02/seikou/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/brianhvo02/seikou/actions/workflows/ci.yml)
 [![WASM](https://github.com/brianhvo02/seikou/actions/workflows/wasm.yml/badge.svg?branch=main)](https://github.com/brianhvo02/seikou/actions/workflows/wasm.yml)
@@ -11,7 +11,7 @@
 [![License: LGPL-3.0-or-later](https://img.shields.io/badge/license-LGPL--3.0--or--later-blue)](LICENSE)
 [![Try it](https://img.shields.io/badge/try%20it-bluray.pages.dev-brightgreen)](https://bluray.pages.dev)
 
-Seikou (青光, "blue light": a pun on Blu-ray) is a Blu-ray player that runs in your browser. It plays decrypted disc folders with their menus (HDMV and BD-J), subtitles and audio tracks, on desktop and on phones. Nothing is uploaded: the disc is read on your device, and an optional server on your own NAS can stream a whole library to it.
+Seikō (青光, "blue light": a pun on Blu-ray) is a Blu-ray player that runs in your browser. It plays decrypted disc folders with their menus (HDMV and BD-J), subtitles and audio tracks, on desktop and on phones. Nothing is uploaded: the disc is read on your device, and an optional server on your own NAS can stream a whole library to it.
 
 The repository also holds an encoder, `seikou-encode`, which cuts a disc's playlist into episodes and encodes each one to AV1 and Opus in an MKV, with chapters, the disc's subtitles and lined-up fansub subtitles. It can send the episodes to the NAS, where the player's Encodes library plays them.
 
@@ -32,6 +32,7 @@ Supported browsers: Safari 26 (macOS, iOS, iPadOS), Chrome and Firefox on deskto
 | [`@seikou/engine`](packages/engine) | The player engine: navigation, HDMV menus, decoding with WebCodecs and, for MPEG-2 and VC-1, FFmpeg in WASM, deinterlacing, HDR through the page's video element, audio, subtitles and shaders, in a worker. | [README](packages/engine/README.md) |
 | [`@seikou/dvd`](packages/dvd) | Reads the DVD-Video format: the IFO files' titles, chapters, program chains, menus and stream attributes, the VOB files' program streams, the DVD virtual machine and subpictures. | [README](packages/dvd/README.md) |
 | [`@seikou/hddvd`](packages/hddvd) | Reads the HD DVD format (advanced content): the XML playlist's titles, clips, streams, chapters and tracks, the time maps, the EVO program stream and the subtitle pictures. Written from measurements of discs; the subtitle decoder derives from FFmpeg. |
+| [`@seikou/sacd`](packages/sacd) | Reads Super Audio CD images: the master and area tables, the tracks and their titles, the sound sectors put back into frames, and the album as a playlist. Original code, written from measurements of disc images. | [README](packages/sacd/README.md) |
 | [`@seikou/vcd`](packages/vcd) | Reads Video CD and Super Video CD images: the cue sheet, the raw sectors of its files, the file system and tables of the first track, and each track's MPEG stream. Original code, written from measurements of discs. | [README](packages/vcd/README.md) |
 | [`@seikou/pg`](packages/pg) | Blu-ray PG (bitmap) subtitles: decoding and drawing. | [README](packages/pg/README.md) |
 | [`@seikou/ass`](packages/ass) | An ASS/SSA subtitle renderer ported from libass. | [README](packages/ass/README.md) |
@@ -68,7 +69,7 @@ Commands and tests are in [docs/contributing.md](docs/contributing.md). [CLAUDE.
 
 ## Built on
 
-Seikou stands on a lot of other work. Each entry links to the project and, where one applies, names its licence.
+Seikō stands on a lot of other work. Each entry links to the project and, where one applies, names its licence.
 
 ### Ported from
 
@@ -164,6 +165,6 @@ LGPL-3.0-or-later for everything that doesn't carry its own licence (see [LICENS
 - `server/data/discdb-index.json`: MIT (TheDiscDB data).
 - `fixtures/vc1-sample/interlaced.vc1`, `packages/engine/wasm/video/bench/vc1-1080i.vc1` and `fixtures/synthetic/disc-vc1/` (cut from it): CC BY 2.5 (Microdac, 2008).
 - `public/tmdb-logo.svg`: TMDB's logo, used for attribution only.
-- `public/logo.svg` and `public/favicon.svg`: the lettering is outlines of [Noto Serif CJK JP](https://github.com/notofonts/noto-cjk) Black (青光) and Noto Sans CJK JP Bold (Seikou), SIL Open Font License 1.1.
+- `public/logo.svg` and `public/favicon.svg`: the lettering is outlines of [Noto Serif CJK JP](https://github.com/notofonts/noto-cjk) Black (青光) and Noto Sans CJK JP Bold (Seikō), SIL Open Font License 1.1.
 
 The server image also contains ffmpeg (GPL-2.0-or-later); see [server/deploy/IMAGE-NOTICE](server/deploy/IMAGE-NOTICE).

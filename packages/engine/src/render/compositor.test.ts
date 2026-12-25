@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OverlayPlane } from '@seikou/pg';
+import { stereoFrames } from '../decode/video-decoder';
 import type { ShaderStage } from '../shaders/stage';
 import { Compositor, fitRect, type DrawnPicture } from './compositor';
 import { pqPlaneColours } from './graphics-colour';
 import { pqInverseEotf } from './tone-map';
+import { BANDS, type VisualFrame } from '../visualizer/analysis';
+import { RecordingContext } from '../visualizer/recording-context';
 
 describe('fitRect', () => {
   it('letterboxes wide video into a square', () => {
@@ -856,5 +859,225 @@ describe('Compositor: PG and IG palettes over HDR video', () => {
     c.compositor.drawVideo(null);
     c.compositor.drawPg(plane());
     expect(c.puts.at(-1)!.data).toEqual(bt709);
+  });
+});
+
+describe('Compositor with a 3D pair', () => {
+  function fake(anaglyph?: { process(frame: VideoFrame): OffscreenCanvas | null }) {
+    const calls: Array<[string, ...unknown[]]> = [];
+    const mainCtx = new Proxy({}, { get: (_t, prop: string) => (...args: unknown[]) => calls.push([prop, ...args]) });
+    const main = { width: 1000, height: 1000, getContext: () => mainCtx } as unknown as OffscreenCanvas;
+    const compositor = new Compositor(main, () => ({ getContext: () => new Proxy({}, { get: () => () => undefined }) }) as unknown as OffscreenCanvas, anaglyph ? { anaglyph: { ...anaglyph, dispose: () => undefined } } : {});
+    const drawn = () => calls.filter(([n]) => n === 'drawImage' || n === 'setTransform');
+    return { calls, compositor, drawn };
+  }
+  /** A pair of two 1920x1080 views side by side. */
+  const pair = (): VideoFrame => {
+    const frame = { displayWidth: 3840, displayHeight: 1080, codedWidth: 3840, codedHeight: 1080 } as unknown as VideoFrame;
+    stereoFrames.add(frame);
+    return frame;
+  };
+  const flat = { displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080 } as unknown as VideoFrame;
+  const RECT = [0, 218, 1000, 563] as const; // one 16:9 view fitted into the square canvas
+  const RESET = ['setTransform', 1, 0, 0, 1, 0, 0];
+
+  it('draws the left view alone while 3D is off: the whole pair at twice the width, clipped to one view', () => {
+    // no source rectangle: WebKit ignores one on a VideoFrame and would draw both views
+    const { compositor, drawn, calls } = fake();
+    const frame = pair();
+    compositor.drawVideo(frame);
+    expect(drawn()).toEqual([['drawImage', frame, 0, 218, 2000, 563]]);
+    const names = calls.map(([n]) => n);
+    const at = names.lastIndexOf('drawImage');
+    expect(names.slice(at - 4, at + 2)).toEqual(['save', 'beginPath', 'rect', 'clip', 'drawImage', 'restore']);
+    expect(calls[at - 2]).toEqual(['rect', ...RECT]);
+  });
+
+  it('draws the two views in the left and right halves, each the whole picture squeezed', () => {
+    const { compositor, drawn } = fake();
+    const frame = pair();
+    compositor.setStereoMode('side-by-side');
+    compositor.drawVideo(frame);
+    expect(drawn()).toEqual([
+      ['setTransform', 0.5, 0, 0, 1, 0, 0],
+      ['drawImage', frame, 0, 218, 2000, 563],
+      ['setTransform', 0.5, 0, 0, 1, 500, 0],
+      ['drawImage', frame, -1000, 218, 2000, 563],
+      RESET,
+    ]);
+  });
+
+  it('draws the two views in the top and bottom halves', () => {
+    const { compositor, drawn } = fake();
+    const frame = pair();
+    compositor.setStereoMode('top-bottom');
+    compositor.drawVideo(frame);
+    expect(drawn()).toEqual([
+      ['setTransform', 1, 0, 0, 0.5, 0, 0],
+      ['drawImage', frame, 0, 218, 2000, 563],
+      ['setTransform', 1, 0, 0, 0.5, 0, 500],
+      ['drawImage', frame, -1000, 218, 2000, 563],
+      RESET,
+    ]);
+  });
+
+  it('draws the anaglyph picture of the pair, and the left view where it cannot be made', () => {
+    const mixed = { anaglyph: true } as unknown as OffscreenCanvas;
+    const asked: VideoFrame[] = [];
+    const yes = fake({ process: (f) => (asked.push(f), mixed) });
+    const frame = pair();
+    yes.compositor.setStereoMode('anaglyph');
+    yes.compositor.drawVideo(frame);
+    expect(asked).toEqual([frame]);
+    expect(yes.drawn()).toEqual([['drawImage', mixed, ...RECT]]);
+    for (const no of [fake({ process: () => null }), fake()]) {
+      no.compositor.setStereoMode('anaglyph');
+      no.compositor.drawVideo(frame);
+      expect(no.drawn()).toEqual([['drawImage', frame, 0, 218, 2000, 563]]);
+    }
+  });
+
+  it('draws a picture that is not a pair in both halves, so a 2D playlist shows flat on a 3D display', () => {
+    const { compositor, drawn } = fake();
+    compositor.setStereoMode('side-by-side');
+    compositor.drawVideo(flat);
+    expect(drawn()).toEqual([['setTransform', 0.5, 0, 0, 1, 0, 0], ['drawImage', flat, ...RECT], ['setTransform', 0.5, 0, 0, 1, 500, 0], ['drawImage', flat, ...RECT], RESET]);
+  });
+
+  it('draws a picture that is not a pair as ever in the other modes', () => {
+    for (const mode of ['off', 'anaglyph'] as const) {
+      const { compositor, drawn } = fake({ process: () => ({}) as OffscreenCanvas });
+      compositor.setStereoMode(mode);
+      compositor.drawVideo(flat);
+      expect(drawn()).toEqual([['drawImage', flat, ...RECT]]);
+    }
+  });
+
+  it('gives a pair to neither the shader stage nor the tone mapper, and lays text out over one view', () => {
+    const { compositor } = fake();
+    let shaded = 0;
+    compositor.setShaderStage({ process: () => (shaded++, null) } as unknown as ShaderStage);
+    compositor.drawVideo(pair());
+    expect(shaded).toBe(0);
+    const text: unknown[][] = [];
+    compositor.drawText({ render: (...args: unknown[]) => { text.push(args); return 0; }, changed: () => false, visible: () => false }, 0, { offsetUs: 0, scale: 1 });
+    expect(text[0]![2]).toEqual({ x: 0, y: 218, width: 1000, height: 563 });
+    expect((text[0]![3] as { storage: unknown }).storage).toEqual({ width: 1920, height: 1080 });
+  });
+
+  it('moves the subtitle plane apart in the two eyes by its depth offset: in front of the screen, right in the left eye and left in the right', () => {
+    vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} });
+    try {
+      const { compositor, drawn } = fake();
+      compositor.setStereoMode('side-by-side');
+      compositor.drawVideo(pair());
+      compositor.setPgOffset(8); // pixels of the 1920-wide plane, drawn 1000 wide here
+      const before = drawn().length;
+      compositor.drawPg(new OverlayPlane(1920, 1080));
+      const draws = drawn().slice(before).filter(([n]) => n === 'drawImage');
+      expect(draws.map((d) => d[2] as number)[0]).toBeCloseTo((8 * 1000) / 1920, 3);
+      expect(draws.map((d) => d[2] as number)[1]).toBeCloseTo((-8 * 1000) / 1920, 3);
+      // with one picture for both eyes there is nothing to move apart
+      compositor.setStereoMode('anaglyph');
+      const again = drawn().length;
+      compositor.drawPg(new OverlayPlane(1920, 1080));
+      expect(drawn().slice(again).filter(([n]) => n === 'drawImage').map((d) => d[2])).toEqual([0]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('draws subtitles once for each eye in the split modes', () => {
+    vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} });
+    try {
+      const { compositor, drawn } = fake();
+      compositor.setStereoMode('top-bottom');
+      compositor.drawVideo(pair());
+      const before = drawn().length;
+      const plane = new OverlayPlane(1920, 1080);
+      compositor.drawPg(plane);
+      const after = drawn().slice(before);
+      expect(after.map(([n]) => n)).toEqual(['setTransform', 'drawImage', 'setTransform', 'drawImage', 'setTransform']);
+      expect(after[1]!.slice(2)).toEqual([...RECT]);
+      expect(after[3]!.slice(2)).toEqual([...RECT]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('Compositor.drawVisualizer', () => {
+  function fake(width: number, height: number) {
+    const main = new RecordingContext({ width, height });
+    const made: Array<{ canvas: { width: number; height: number }; ctx: RecordingContext }> = [];
+    const canvas = { width, height, getContext: () => main } as unknown as OffscreenCanvas;
+    const compositor = new Compositor(canvas, (w, h) => {
+      const c = { width: w, height: h, getContext: () => ctx };
+      const ctx = new RecordingContext(c);
+      made.push({ canvas: c, ctx });
+      return c as unknown as OffscreenCanvas;
+    });
+    return { main, made, compositor };
+  }
+  const tone = (band: number): VisualFrame => {
+    const bands = new Float32Array(BANDS);
+    bands[band] = 0.8;
+    return { stamp: 0, bands, level: 0.5, peak: band };
+  };
+
+  it('draws Beam over the whole canvas', () => {
+    const { main, compositor } = fake(1280, 720);
+    compositor.drawVisualizer('beam', tone(52), 1, 0);
+    expect(main.ops[0]).toMatchObject({ op: 'fillRect', args: [0, 0, 1280, 720], fillStyle: '#070e26' });
+    expect(main.ops.filter((o) => o.op === 'stroke').length).toBeGreaterThan(1);
+  });
+
+  it('draws only the background when off', () => {
+    const { main, made, compositor } = fake(1280, 720);
+    compositor.drawVisualizer('off', tone(52), 1, 0);
+    expect(main.ops).toEqual([expect.objectContaining({ op: 'fillRect', args: [0, 0, 1280, 720], fillStyle: '#070e26' })]);
+    expect(made).toEqual([]);
+  });
+
+  it("keeps Score's history on a canvas of its own, which clearVisualizer empties", () => {
+    const { main, made, compositor } = fake(1280, 720);
+    compositor.drawVisualizer('score', tone(52), 1, 0);
+    compositor.drawVisualizer('score', tone(52), 1.5, 0);
+    expect(made).toHaveLength(1);
+    expect(made[0]!.ctx.ops.some((o) => o.op === 'fillRect')).toBe(true);
+    expect(main.ops.some((o) => o.op === 'drawImage' && o.args[0] === made[0]!.canvas)).toBe(true);
+    compositor.clearVisualizer();
+    expect(made[0]!.ctx.ops.at(-1)?.op).toBe('clearRect');
+    main.ops.length = 0;
+    compositor.drawVisualizer('score', tone(52), 30, 0);
+    expect(main.ops.some((o) => o.op === 'drawImage')).toBe(false);
+  });
+
+  it('lets its visualizer canvases go on releaseVisualizer, and makes them again for the next album', () => {
+    const { main, made, compositor } = fake(1280, 720);
+    compositor.drawVisualizer('score', tone(52), 1, 2);
+    compositor.drawVisualizer('score', tone(52), 1.2, 2);
+    expect(made).toHaveLength(2);
+    compositor.releaseVisualizer();
+    for (const m of made) expect(m.canvas).toMatchObject({ width: 0, height: 0 });
+    compositor.drawVisualizer('score', tone(52), 1, 2);
+    compositor.drawVisualizer('score', tone(52), 1.2, 2);
+    expect(made).toHaveLength(4);
+    expect(made.slice(2).map((m) => [m.canvas.width, m.canvas.height]).sort()).toEqual([[275, 360], [640, 360]]);
+    expect(main.ops.at(-1)).toMatchObject({ op: 'drawImage', args: [made[2]!.canvas, 0, 0, 640, 360, 0, 0, 1280, 720] });
+  });
+
+  it('draws at half the resolution two steps down, stretched over the canvas', () => {
+    const { main, made, compositor } = fake(1280, 720);
+    compositor.drawVisualizer('beam', tone(52), 1, 2);
+    expect(made).toHaveLength(1);
+    expect(made[0]!.canvas).toMatchObject({ width: 640, height: 360 });
+    expect(made[0]!.ctx.ops[0]).toMatchObject({ op: 'fillRect', args: [0, 0, 640, 360] });
+    expect(main.ops.map((o) => o.op)).toEqual(['drawImage']);
+    expect(main.ops[0]!.args).toEqual([made[0]!.canvas, 0, 0, 640, 360, 0, 0, 1280, 720]);
+    // back at full resolution the canvas is drawn on directly
+    main.ops.length = 0;
+    compositor.drawVisualizer('beam', tone(52), 1, 1);
+    expect(main.ops[0]).toMatchObject({ op: 'fillRect', args: [0, 0, 1280, 720] });
   });
 });

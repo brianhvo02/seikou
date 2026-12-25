@@ -84,7 +84,7 @@ describe('the NAS routes', () => {
   });
 
   it('names the device after this machine', async () => {
-    expect(encoderDeviceName('studio-mac')).toBe('Seikou encoder on studio-mac');
+    expect(encoderDeviceName('studio-mac')).toBe('Seikō encoder on studio-mac');
     expect(encoderDeviceName('x'.repeat(200))).toHaveLength(100);
   });
 

@@ -4,6 +4,7 @@ import { CodingType } from '@seikou/bdmv/stream-types';
 import { ASSET_FETCH_TIMEOUT_MS } from '../asset-fetch';
 import type { WorkerLike } from '../bdj-types';
 import { VIDEO_PROBE_DEADLINE_MS, type VideoDecoderSpeed } from '../protocol';
+import type { StreamConfig } from './decoder';
 import type { FromVideoWorker, ToVideoWorker } from './video-worker-protocol';
 import { WasmVideoDecoder } from './wasm-video-decoder';
 
@@ -17,9 +18,17 @@ export interface VideoBench {
   fetchBytes?(url: string): Promise<Uint8Array>;
 }
 
+/** The clip the 3D decoder's speed is measured on. */
+export interface StereoBench {
+  /** The H.264 clip (`wasm/mvc/bench/h264-1080p.264`): 1080p at a 3D Blu-ray's base view bit rate, an elementary stream with access unit delimiters. */
+  readonly h264Url: string;
+  /** Reads the clip (default: fetch, within the asset fetch limit). */
+  fetchBytes?(url: string): Promise<Uint8Array>;
+}
+
 /** What probeVideoDecoder runs on: the decoder worker, the module's URL, the clips and a monotonic clock. */
 export interface VideoProbeDeps {
-  readonly videoWasm: { createWorker(): WorkerLike<ToVideoWorker, FromVideoWorker>; readonly wasmUrl: string; readonly bench?: VideoBench };
+  readonly videoWasm: { createWorker(): WorkerLike<ToVideoWorker, FromVideoWorker>; readonly wasmUrl: string; readonly bench?: VideoBench; readonly mvcWasmUrl?: string; readonly stereoBench?: StereoBench };
   /** A monotonic clock in milliseconds (the Player's nowMs). */
   nowMs(): number;
   /** Starts a timer and returns its cancel, for the decoder's watchdog (default setTimeout). */
@@ -74,12 +83,13 @@ const defaultSetTimer = (ms: number, fn: () => void): (() => void) => {
  * decoder's code during it), so only steady-state decoding is measured. A pass is a rate of the clip's units (one a
  * picture) over the time from the first unit sent to the flush's answer. Throws when it can't decode.
  */
-async function clipFps(deps: VideoProbeDeps, active: Set<WasmVideoDecoder>, cancelled: () => boolean, codingType: number, code: number, clip: Uint8Array): Promise<number> {
+async function clipFps(deps: VideoProbeDeps, active: Set<WasmVideoDecoder>, cancelled: () => boolean, config: StreamConfig, code: number, clip: Uint8Array): Promise<number> {
   // past the deadline (the clip arrived late): no worker is started
   if (cancelled()) throw new Error('the probe was cancelled');
   const decoder = new WasmVideoDecoder({
     createWorker: () => deps.videoWasm.createWorker(),
     wasmUrl: deps.videoWasm.wasmUrl,
+    ...(deps.videoWasm.mvcWasmUrl !== undefined ? { mvcWasmUrl: deps.videoWasm.mvcWasmUrl } : {}),
     // the pictures are counted and dropped: a stand-in frame, so no VideoFrame is made
     makeFrame: () => ({ close: () => undefined }) as unknown as VideoFrame,
     ...(deps.setTimer ? { setTimer: deps.setTimer } : {}),
@@ -98,7 +108,7 @@ async function clipFps(deps: VideoProbeDeps, active: Set<WasmVideoDecoder>, canc
     failure = err;
   };
   try {
-    await decoder.configure({ codingType, interlaced: true });
+    await decoder.configure(config);
     if (cancelled()) throw new Error('the probe was cancelled');
     const units = splitPictures(clip, code);
     let best = 0;
@@ -134,8 +144,8 @@ export async function probeVideoDecoderSpeed(deps: VideoProbeDeps): Promise<Vide
   const active = new Set<WasmVideoDecoder>();
   let over = false;
   const work = (async (): Promise<VideoDecoderSpeed | null> => {
-    const mpeg2Fps = await clipFps(deps, active, () => over, CodingType.MPEG2_VIDEO, MPEG2_PICTURE, await read(bench.mpeg2Url));
-    const vc1Fps = await clipFps(deps, active, () => over, CodingType.VC1, VC1_FRAME, await read(bench.vc1Url));
+    const mpeg2Fps = await clipFps(deps, active, () => over, { codingType: CodingType.MPEG2_VIDEO, interlaced: true }, MPEG2_PICTURE, await read(bench.mpeg2Url));
+    const vc1Fps = await clipFps(deps, active, () => over, { codingType: CodingType.VC1, interlaced: true }, VC1_FRAME, await read(bench.vc1Url));
     return { mpeg2Fps, vc1Fps, moduleUrl: deps.videoWasm.wasmUrl, clips: `${bench.mpeg2Url}|${bench.vc1Url}` };
   })().catch(() => null);
   let cancelTimer = (): void => undefined;
@@ -149,4 +159,33 @@ export async function probeVideoDecoderSpeed(deps: VideoProbeDeps): Promise<Vide
     for (const decoder of [...active]) decoder.close();
   }
   return speed;
+}
+
+/** The start code byte of an H.264 access unit delimiter (NAL type 9), which begins every picture of the 3D clip. */
+const H264_DELIMITER = 0x09;
+
+/**
+ * How fast the 3D decoder (mvc.wasm) runs here: pictures per second of the H.264 clip, decoded through one
+ * WasmVideoDecoder as an untimed warm-up and then two timed passes, the better of which counts. The clip is a base view
+ * alone; a pair costs about a third more. Null without the module or the clip, when the clip can't be read or decoded,
+ * or when the whole takes over PROBE_DEADLINE_MS (the decoder's worker is stopped then); never rejects.
+ */
+export async function probeStereoDecoderSpeed(deps: VideoProbeDeps): Promise<number | null> {
+  const bench = deps.videoWasm.stereoBench;
+  if (!bench || deps.videoWasm.mvcWasmUrl === undefined) return null;
+  const read = bench.fetchBytes ?? fetchClip;
+  const active = new Set<WasmVideoDecoder>();
+  let over = false;
+  const work = (async (): Promise<number | null> => clipFps(deps, active, () => over, { codingType: CodingType.AVC, stereo: { baseViewIsRight: false } }, H264_DELIMITER, await read(bench.h264Url)))().catch(() => null);
+  let cancelTimer = (): void => undefined;
+  const deadline = new Promise<null>((resolve) => {
+    cancelTimer = (deps.setTimer ?? defaultSetTimer)(PROBE_DEADLINE_MS, () => resolve(null));
+  });
+  const fps = await Promise.race([work, deadline]);
+  cancelTimer();
+  if (fps === null) {
+    over = true;
+    for (const decoder of [...active]) decoder.close();
+  }
+  return fps;
 }

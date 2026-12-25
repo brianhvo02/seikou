@@ -14,7 +14,8 @@
  * opcode's word, then one word per operand byte, so a two-byte operand is two words, high byte first. A goto that the
  * class library's loop hooks replace (opcode word 0xcb: a TypeScript fast path for a whole known loop, which may
  * decline and then takes the goto) keeps the goto's operand; the loop exits at it (EXIT_HOOK) for TypeScript to run
- * the hook over the frame's locals and set the pc it answers, as the TypeScript interpreter does.
+ * the hook over the frame's locals and set the pc it answers, as the TypeScript interpreter does. A hook with a twin in C
+ * (its method's METHOD_C_CALL, c_hook) is asked there first, and the loop goes on at the pc it answers when it is done.
  *
  * Values. A slot is 8 bytes (threads.h): an int, a float, a reference or a return address in its low 4 bytes with the
  * high 4 bytes written 0; a long or a double in all 8 bytes of its first slot, the second unused. Java's two-slot
@@ -843,6 +844,36 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
       uint32_t p = c_params(cm, which, BDJ_C_PARAMS_RECTANGLE_INTERSECTION_WORDS, first, top);
       if (p == 0) return BDJ_C_LEAVE;
       return bdj_call_rectangle_intersection(args, p, first, top, work);
+    }
+    default:
+      return BDJ_C_LEAVE;
+  }
+}
+
+/*
+ * The loop hook's twin whose number is `which`, of the method whose live record is `m`, at its hooked goto: the frame's
+ * locals in place from the block address `locals`, the method's code `code_length` words. Answers as c_call does, but
+ * for the frame: C_DONE with the locals the hook sets written and the pc the frame goes on at (below `code_length`) in
+ * *to, the elements touched in *work; C_LEAVE, with nothing changed, for TypeScript's hook; C_BYTECODE, with nothing
+ * changed, for the goto to be taken, given only where TypeScript's hook declines.
+ */
+static int c_hook(uint32_t which, uint32_t m, uint32_t locals, uint32_t code_length, uint32_t first, uint32_t top, uint32_t *work, uint32_t *to) {
+  switch (which) {
+    case BDJ_C_CALL_SET_PIXELS_INTS:
+    case BDJ_C_CALL_SET_PIXELS_BYTES: {
+      uint32_t p = c_params(m, which, BDJ_C_PARAMS_SET_PIXELS_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_hook_set_pixels(locals, bdj_u32(m + BDJ_METHOD_MAX_LOCALS), p, which == BDJ_C_CALL_SET_PIXELS_BYTES ? BDJ_PIXELS_BYTES : 0u, code_length, first, top, work, to);
+    }
+    case BDJ_C_CALL_BYTE_RUN: {
+      uint32_t p = c_params(m, which, BDJ_C_PARAMS_BYTE_RUN_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_hook_byte_run(locals, bdj_u32(m + BDJ_METHOD_MAX_LOCALS), p, code_length, work, to);
+    }
+    case BDJ_C_CALL_BYTES_WIDEN: {
+      uint32_t p = c_params(m, which, BDJ_C_PARAMS_BYTES_WIDEN_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_hook_bytes_widen(locals, bdj_u32(m + BDJ_METHOD_MAX_LOCALS), p, code_length, work, to);
     }
     default:
       return BDJ_C_LEAVE;
@@ -1877,8 +1908,31 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         sp++;
         pc += (uint32_t)S4(pc + 1);
         break;
-      case 203: /* goto with a loop hook: TypeScript runs the hook (see the file's head) */
+      case 203: { /* goto with a loop hook (see the file's head) */
+        /*
+         * A hook with a C twin (the method's METHOD_C_CALL, which no call of a method with bytecode and no intrinsic
+         * reads): the twin runs over the frame's locals and is counted as a C call is. Done, the frame goes on at the
+         * pc it answers, the budget taken down by an eighth of its work; its bytecode to run, the goto is taken;
+         * otherwise, and for a hook with no twin, TypeScript runs the hook.
+         */
+        uint32_t which = bdj_u32(m + BDJ_METHOD_C_CALL);
+        if (which != 0 && which < BDJ_C_CALL_COUNT) {
+          uint32_t work = 0, to = 0;
+          int answer = c_hook(which, m, vals_off + lb * BDJ_SLOT_BYTES, code_length, first, top, &work, &to);
+          c_call_counts[which][(uint32_t)answer < 3 ? (uint32_t)answer : BDJ_C_LEAVE]++;
+          if (answer == BDJ_C_DONE) {
+            uint32_t extra = work >> 3;
+            budget = (uint32_t)budget > extra ? budget - (int32_t)extra : 0;
+            pc = to;
+            break;
+          }
+          if (answer == BDJ_C_BYTECODE) {
+            pc += (uint32_t)S2(pc + 1);
+            break;
+          }
+        }
         EXIT(BDJ_EXIT_HOOK, 0, 0);
+      }
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_INT:
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_FLOAT:
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_REF: {

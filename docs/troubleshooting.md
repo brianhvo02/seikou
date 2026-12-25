@@ -11,18 +11,33 @@ The browser lacks a feature the player needs (WebCodecs, AudioWorklet, Offscreen
 You picked a folder without all of the disc. Choose the whole disc folder, including `BDMV/STREAM` and `BDMV/CLIPINF`.
 
 **"Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or a disc image: one .iso, or a .cue with its .bin files."**
-You dropped files that are no disc. Drop the disc folder, the `BDMV` or `VIDEO_TS` folder, a single `.iso` image, or a Video CD image's `.cue` and `.bin` files together.
+You dropped files that are no disc. Drop the disc folder, the `BDMV` or `VIDEO_TS` folder, a single `.iso` image (a Super Audio CD is one), or a Video CD image's `.cue` and `.bin` files together.
 
 **"… was picked without all of its track files. Pick it together with …" or "A .bin disc image needs its cue sheet: pick the .cue file together with every .bin file."**
 A Video CD image is several files: a small cue sheet (`.cue`) and one `.bin` per track. Select all of them in the file picker (or open the folder that holds them). An image with no cue sheet can't be opened; the program that made the image can write one.
 
-**"This disc image is not a Video CD or Super Video CD that Seikou can play: …"**
+**"This disc image is not a Video CD or Super Video CD that Seikō can play: …"**
 The cue sheet and its files were read, but they hold another kind of disc (an audio CD, a game, a CD-ROM), or an image whose tracks are not raw `MODE2/2352` sectors. Only Video CDs and Super Video CDs open from a `.cue`.
 
-**"… is not a Blu-ray, DVD or HD DVD image" or "… can't be read as a Blu-ray, DVD or HD DVD image"**
-The `.iso` you picked isn't a Blu-ray, DVD or HD DVD disc (it has no `BDMV`, `VIDEO_TS` or `HVDVD_TS` folder, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
+**"… is not a Blu-ray, DVD, HD DVD or Super Audio CD image" or "… can't be read as a Blu-ray, DVD, HD DVD or Super Audio CD image"**
+The `.iso` you picked isn't one of those discs (it has no `BDMV`, `VIDEO_TS` or `HVDVD_TS` folder and isn't a Super Audio CD, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
 
-**"This HD DVD is a standard content disc, which Seikou does not play yet."**
+**"The selected folder holds a disc image that is not a Super Audio CD. Open the image itself with Open disc image."**
+The folder you picked holds one `.iso` that is another kind of disc (a Blu-ray, a DVD or an HD DVD image). Those open through **Open disc image**, which reads the files inside the image: pick the `.iso` there, or drop it on the page.
+
+**"The selected folder holds more than one disc image. Pick one image with Open disc image."**
+The folder you picked holds two or more `.iso` files and no disc folder. Each image is a disc of its own: pick one of them with **Open disc image**, or drop one on the page.
+
+**"This Super Audio CD image is cut short."**
+The image is smaller than the disc it describes, usually because the copy stopped early or is still going. Copy it again, or wait for the copy to finish.
+
+**"This Super Audio CD image can't be read. It may still be encrypted."**
+The image has the signature of a Super Audio CD, but its tables or its sound don't read. The usual cause is an image that was never decrypted: the player doesn't remove copy protection. Make the image with a program that decrypts it. If it was decrypted, the image is damaged (or has a layout the player doesn't know); copy it again.
+
+**"This Super Audio CD uses a sampling rate Seikou doesn't play."**
+The disc's sound is stored at a rate other than the 2.8224 MHz of every Super Audio CD the player has been checked against. There is nothing to change in the player's settings.
+
+**"This HD DVD is a standard content disc, which Seikō does not play yet."**
 The disc has an `HVDVD_TS` folder and no playlist in `ADV_OBJ`. HD DVDs of this kind, which work like a DVD, are rare and don't play yet. If the disc does have an `ADV_OBJ` folder, pick the folder that holds both.
 
 **"… has a file this player can't read"**
@@ -32,7 +47,7 @@ A file in the image has a long unrecorded stretch the player won't fill in. Extr
 Safari copies the whole folder before the player can read it. A full disc from a USB drive can take an hour or more. The player needs the whole disc folder, so copy it to faster storage first, or use a [NAS](nas.md).
 
 **An Ultra HD or 3D disc shows a warning, or plays a different version than you expect**
-Discs ask the player what it and the screen can do, and Seikou tells them the truth: it is not a 3D player, the screen has HDR only when the browser reports it, and it has no Dolby Vision or HDR10+. Some discs answer with a warning or pick another version. To have Seikou say yes to everything instead, add `?capabilities=all` to the address and open the disc again; it lasts until the page is closed.
+Discs ask the player what it and the screen can do, and Seikō tells them the truth: it is not a 3D player, the screen has HDR only when the browser reports it, and it has no Dolby Vision or HDR10+. Some discs answer with a warning or pick another version. To have Seikō say yes to everything instead, add `?capabilities=all` to the address and open the disc again; it lasts until the page is closed.
 
 **"Permission to read … was not granted."**
 For a disc in Recent discs, the browser asked for permission and it was refused. Choose the folder again.
@@ -77,6 +92,14 @@ Over HDR video on a display that shows HDR, the player draws subtitles and disc 
 
 **"HDR video couldn't play in this browser, so it shows without HDR"**
 The browser's video player failed on this disc's HDR video, so the disc plays on the player's canvas, without HDR, until you open another disc. Update the browser, or try another one.
+
+### A 3D Blu-ray plays in 2D
+
+- **Video output → 3D** is **Off** until you choose a mode ([3D Blu-rays](playing-discs.md#3d-blu-rays)).
+- The disc chose its 2D film when it started: start it again with the 3D output chosen.
+- "This device can't decode both views of a 3D film in time": the player decodes both views itself, and this device is too slow for it. A computer usually manages; many phones don't.
+- "The second view of this 3D film can't be read or decoded here": the copy has no second view to read. A quality level below **Original** carries one view only, and so does a copy made without the disc's second clip of each pair (a rip that kept only the `SSIF` folder's files, with no matching `.m2ts`).
+- Side by side or Top and bottom looks like two squashed pictures: that is how those modes look on a screen that isn't a 3D display in the same mode. Use **Anaglyph** with red and cyan glasses, or a 3D television or projector.
 
 ## Disc menus
 

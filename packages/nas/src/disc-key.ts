@@ -93,13 +93,29 @@ export function vcdContentHash(files: readonly { path: string; size: number }[])
   return streams.length === 0 ? null : namedSizesHash(VCD_MARK, streams);
 }
 
+/** Marks a Super Audio CD fingerprint's bytes. */
+const SACD_MARK = 'Super Audio CD\0';
+const SACD_IMAGE = /^([^/]+\.ISO)$/;
+
+/**
+ * A Super Audio CD image's content fingerprint, made as a DVD's is from its own marker: the one `.iso` file at the
+ * root, by its upper-cased name and size (the image is not read, so its name stands for what the files of a disc
+ * would). Null unless there is exactly one such file; throws a RangeError as `dvdContentHash` does. A Blu-ray, DVD,
+ * HD DVD or Video CD fingerprint comes first in `discKeyOf`, so a stray image beside one of those changes nothing.
+ * @internal
+ */
+export function sacdContentHash(files: readonly { path: string; size: number }[]): string | null {
+  const images = matching(files, SACD_IMAGE);
+  return images.length === 1 ? namedSizesHash(SACD_MARK, images) : null;
+}
+
 /**
  * The key a disc's link carries: `f.<content fingerprint>` (a Blu-ray's streams, else a DVD's `dvdContentHash`, else an
- * HD DVD's `hddvdContentHash`, else a Video CD's `vcdContentHash`), or `d.<disc id>` when it has nothing to hash.
+ * HD DVD's `hddvdContentHash`, else a Video CD's `vcdContentHash`, else a Super Audio CD image's `sacdContentHash`), or `d.<disc id>` when it has nothing to hash.
  * @example ../examples/disc-key-of.ts
  */
 export function discKeyOf(discId: string, files: readonly { path: string; size: number }[]): string {
-  const hash = contentHash(streamsOf(files)) ?? dvdContentHash(files) ?? hddvdContentHash(files) ?? vcdContentHash(files);
+  const hash = contentHash(streamsOf(files)) ?? dvdContentHash(files) ?? hddvdContentHash(files) ?? vcdContentHash(files) ?? sacdContentHash(files);
   return hash === null ? `d.${discId}` : `f.${hash}`;
 }
 

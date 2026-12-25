@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
 import type { WorkerLike } from '../bdj-types';
-import { PROBE_DEADLINE_MS, probeVideoDecoderSpeed, splitPictures } from './video-probe';
+import { readFileSync } from 'node:fs';
+import { PROBE_DEADLINE_MS, probeStereoDecoderSpeed, probeVideoDecoderSpeed, splitPictures } from './video-probe';
+import { VideoWorkerCore, videoDecoderOpener } from './video-worker-core';
 import type { FromVideoWorker, ToVideoWorker } from './video-worker-protocol';
 
 describe('probeVideoDecoderSpeed', () => {
@@ -75,5 +77,50 @@ describe('probeVideoDecoderSpeed', () => {
     expect(splitPictures(data, 0).map((u) => u.length)).toEqual([16, 5]);
     expect(splitPictures(new Uint8Array(0), 0)).toEqual([]);
     expect(splitPictures(Uint8Array.of(1, 2, 3), 0)).toHaveLength(1);
+  });
+});
+
+describe('probeStereoDecoderSpeed', () => {
+  /** A decoder worker run in this thread over the committed mvc.wasm, on a clock that moves `msPerUnit` a unit decoded. */
+  function inProcess(msPerUnit: number) {
+    let now = 0;
+    const opened: string[] = [];
+    const wasm = readFileSync('packages/engine/wasm/mvc/mvc.wasm');
+    const createWorker = (): WorkerLike<ToVideoWorker, FromVideoWorker> => {
+      const worker: WorkerLike<ToVideoWorker, FromVideoWorker> = {
+        onmessage: null,
+        onerror: null,
+        postMessage: (message) => {
+          if (message.type === 'open') opened.push(message.wasmUrl);
+          if (message.type === 'decode') now += msPerUnit;
+          core.enqueue(message);
+        },
+        terminate: () => undefined,
+      };
+      const core = new VideoWorkerCore({
+        post: (message) => queueMicrotask(() => worker.onmessage?.({ data: message } as MessageEvent<FromVideoWorker>)),
+        openDecoder: videoDecoderOpener(() => Promise.resolve(new Response(wasm))),
+        now: () => now,
+      });
+      return worker;
+    };
+    return { createWorker, opened, nowMs: () => now };
+  }
+  const clip = (): Uint8Array => new Uint8Array(readFileSync('fixtures/synthetic/mvc-es/base.264'));
+
+  it('answers the pictures a second the MVC decoder gives the clip, from its own module', async () => {
+    const w = inProcess(10);
+    const fps = await probeStereoDecoderSpeed({ nowMs: w.nowMs, videoWasm: { createWorker: w.createWorker, wasmUrl: 'video.wasm', mvcWasmUrl: 'mvc.wasm', stereoBench: { h264Url: 'clip', fetchBytes: async () => clip() } } });
+    expect(fps).toBeCloseTo(100, 0); // 96 units at 10 ms each
+    expect(w.opened).toEqual(['mvc.wasm']);
+  });
+
+  it('answers null without the module, without a clip, and for a clip that decodes to nothing', async () => {
+    const w = inProcess(10);
+    const base = { createWorker: w.createWorker, wasmUrl: 'video.wasm' };
+    await expect(probeStereoDecoderSpeed({ nowMs: w.nowMs, videoWasm: { ...base, stereoBench: { h264Url: 'clip', fetchBytes: async () => clip() } } })).resolves.toBeNull();
+    await expect(probeStereoDecoderSpeed({ nowMs: w.nowMs, videoWasm: { ...base, mvcWasmUrl: 'mvc.wasm' } })).resolves.toBeNull();
+    await expect(probeStereoDecoderSpeed({ nowMs: w.nowMs, videoWasm: { ...base, mvcWasmUrl: 'mvc.wasm', stereoBench: { h264Url: 'clip', fetchBytes: async () => Uint8Array.of(0, 0, 1, 9, 0x10, 1, 2, 3) } } })).resolves.toBeNull();
+    await expect(probeStereoDecoderSpeed({ nowMs: w.nowMs, videoWasm: { ...base, mvcWasmUrl: 'mvc.wasm', stereoBench: { h264Url: 'clip', fetchBytes: async () => { throw new Error('offline'); } } } })).resolves.toBeNull();
   });
 });

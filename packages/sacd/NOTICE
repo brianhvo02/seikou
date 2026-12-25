@@ -1,0 +1,7 @@
+@seikou/sacd
+Copyright (C) 2026  Seikou contributors
+Licensed under LGPL-3.0-or-later; see LICENSE and COPYING (the GNU GPL, which the LGPL supplements).
+
+All files in this package are original Seikou code, written from measurements of Super Audio CD images
+(FORMAT.md records each structure and how it is known). Nothing is taken from sacd-ripper, libsacdread, the
+foobar2000 SACD plugins or any other SACD reader.

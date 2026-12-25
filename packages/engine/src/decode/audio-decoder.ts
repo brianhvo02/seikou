@@ -8,6 +8,7 @@ import { UnsupportedCodecError } from './decoder';
 import { dvdLpcmDecoder } from './dvd-lpcm';
 import { decodeLpcm, type PcmChunk } from './lpcm';
 import { AC3_CORE_EXTENSION, TrueHdCoreFilter } from './truehd-core';
+import { DSD_DECIMATED_RATE, DSD_PCM_RATE, DsdDecimator } from './dsd-decimator';
 import { AudioFrameError, WasmCodec, WasmFrameDecoder, type AudioWasm, type DecodedFrame, type WasmCodecId } from './wasm-audio';
 
 /** One PES payload of an audio stream, as the pipeline hands it to a decoder. */
@@ -95,6 +96,11 @@ export interface AudioDecoderOptions {
   readonly nowMs?: () => number;
   /** Where a fallback to the core is logged. */
   readonly log?: (message: string) => void;
+  /**
+   * The stream's own channel count, for a coding type whose frames do not say it (a Super Audio CD area's DSD or DST:
+   * 2, or 6 for 5.1). Default 2.
+   */
+  readonly streamChannels?: number;
 }
 
 /**
@@ -328,6 +334,117 @@ export class LosslessDecoder implements AudioDecoder {
   }
 }
 
+/** The samples a channel FFmpeg gives for one frame (1/75 s) of 2.8224 MHz DSD, a byte each. */
+const DSD_FRAME_SAMPLES = 4704;
+
+/** DSD's digital silence: the byte 0x69, as many ones as zeros, the pattern FFmpeg's DSD decoders idle on. */
+const DSD_IDLE = 0x69;
+
+/** What SacdAudioDecoder needs of a frame decoder (a WasmFrameDecoder). */
+type FrameDecoder = Pick<WasmFrameDecoder, 'decode' | 'reset' | 'close'>;
+
+/**
+ * Decodes a Super Audio CD area's sound, one whole frame (1/75 s) a unit: plain DSD (`CodingType.SACD_DSD`) or DST
+ * (`CodingType.SACD_DST`). FFmpeg's decoders give 4704 samples a channel at 352.8 kHz a frame, which a `DsdDecimator`
+ * brings to 1176 at 88.2 kHz (the player's resampler takes it on from there); a frame's output starts at the frame's
+ * own time, since 4704 is a whole number of the decimator's four-sample cycles. A DST frame whose first bit says it is
+ * not DST-coded holds plain DSD after its one-byte header and goes to the DSD decoder: FFmpeg's DST decoder accepts
+ * such a frame but decodes it to the wrong sound. A frame the decoder rejects, or that comes out at another rate,
+ * channel count or length than a whole frame's, is skipped and counted. The DSD decoder is fed a few bytes of digital
+ * silence when made, on each reset(), and when a DST stream turns back to it from coded frames, its output dropped:
+ * FFmpeg's DSD filter starts from a history that is not silence's steady state (a click near -46 dB in its first
+ * samples) and would otherwise keep the history of sound from another time. The DST decoder is flushed when the
+ * stream turns to it; FFmpeg's flush leaves its filter's 16 bytes a channel of history as they are, and a coded frame
+ * is the only thing that can refill them, so its first samples after a turn still carry some of what it decoded last.
+ */
+export class SacdAudioDecoder implements AudioDecoder {
+  private readonly decimator: DsdDecimator;
+  private lastChannels: ChannelLayout | null = null;
+  private planes: Float32Array[] = [];
+  /** The decoder the last frame went to, so a turn from one to the other is seen. */
+  private lastRoute: 'dsd' | 'dst' | null = null;
+
+  /** `dst` decodes DST-coded frames (needed for `CodingType.SACD_DST` only); `dsd` decodes plain DSD. */
+  constructor(
+    private readonly codingType: number,
+    private readonly channels: number,
+    private readonly dsd: FrameDecoder,
+    private readonly dst: FrameDecoder | null,
+  ) {
+    this.decimator = new DsdDecimator(channels);
+    this.prime();
+  }
+
+  /** Fills the DSD decoder's filter history with silence (more than its 16 bytes a channel). */
+  private prime(): void {
+    try {
+      this.dsd.decode(new Uint8Array(this.channels * 32).fill(DSD_IDLE));
+    } catch (err) {
+      if (!(err instanceof AudioFrameError)) throw err;
+    }
+  }
+
+  decode(unit: AudioUnit): AudioDecodeResult {
+    let data = unit.data;
+    let route: 'dsd' | 'dst' = 'dsd';
+    if (this.codingType === CodingType.SACD_DST) {
+      if (data.length === 0) return { chunks: [], failedFrames: 1 };
+      if ((data[0] & 0x80) !== 0 && this.dst) route = 'dst';
+      else data = data.subarray(1);
+    }
+    if (this.lastRoute !== null && route !== this.lastRoute) {
+      if (route === 'dsd') {
+        this.dsd.reset();
+        this.prime();
+      } else {
+        this.dst?.reset();
+      }
+    }
+    this.lastRoute = route;
+    const decoder = route === 'dst' && this.dst ? this.dst : this.dsd;
+    let out: DecodedFrame;
+    try {
+      out = decoder.decode(data);
+    } catch (err) {
+      if (!(err instanceof AudioFrameError)) throw err;
+      return { chunks: [], failedFrames: 1 };
+    }
+    const ch = out.channels.length;
+    if (ch === 0) return { chunks: [], failedFrames: 0 };
+    if (ch !== this.channels || out.sampleRate !== DSD_PCM_RATE) return { chunks: [], failedFrames: 1 };
+    const n = out.samples.length / ch;
+    if (n !== DSD_FRAME_SAMPLES) return { chunks: [], failedFrames: 1 };
+    if (this.planes.length !== ch || this.planes[0].length !== n) this.planes = Array.from({ length: ch }, () => new Float32Array(n));
+    for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) this.planes[c][i] = out.samples[i * ch + c];
+    const decimated = this.decimator.push(this.planes);
+    const frames = decimated[0].length;
+    const samples = new Float32Array(frames * ch);
+    for (let c = 0; c < ch; c++) {
+      const p = decimated[c];
+      for (let i = 0; i < frames; i++) samples[i * ch + c] = p[i];
+    }
+    this.lastChannels = out.channels;
+    return { chunks: [{ ptsUs: unit.ptsUs, sampleRate: DSD_DECIMATED_RATE, frames, channels: out.channels, samples }], failedFrames: 0 };
+  }
+
+  reset(): void {
+    this.dsd.reset();
+    this.dst?.reset();
+    this.decimator.reset();
+    this.prime();
+    this.lastRoute = null;
+  }
+
+  close(): void {
+    this.dsd.close();
+    this.dst?.close();
+  }
+
+  decoding(): AudioDecoding | null {
+    return this.lastChannels ? { part: 'plain', channels: this.lastChannels } : null;
+  }
+}
+
 const WASM_KINDS: ReadonlyMap<number, FramerKind> = new Map([
   [CodingType.AC3, 'ac3'],
   [CodingType.TRUEHD, 'ac3'],
@@ -341,9 +458,26 @@ const WASM_KINDS: ReadonlyMap<number, FramerKind> = new Map([
   [CodingType.MPEG2_AUDIO, 'mpa'],
 ]);
 
+/** A SacdAudioDecoder over the module, both decoders open for DST; UnsupportedCodecError when one cannot be opened. */
+function sacdDecoder(codingType: number, channels: number, module: AudioWasm): SacdAudioDecoder {
+  let dsd: WasmFrameDecoder | null = null;
+  let dst: WasmFrameDecoder | null = null;
+  try {
+    dsd = new WasmFrameDecoder(module, WasmCodec.DSD, 2, channels);
+    if (codingType === CodingType.SACD_DST) dst = new WasmFrameDecoder(module, WasmCodec.DST, 2, channels);
+    return new SacdAudioDecoder(codingType, channels, dsd, dst);
+  } catch (err) {
+    dsd?.close();
+    dst?.close();
+    throw new UnsupportedCodecError(codingType, `${codingName(codingType)} with ${channels} channels cannot be decoded (${err instanceof Error ? err.message : String(err)}).`);
+  }
+}
+
 /**
  * Builds decoders per coding type. The WASM module is loaded on first use and shared; a failed load is retried next
  * time. With `lossless`, TrueHD and DTS-HD are decoded whole (`LosslessDecoder`, the core as fallback); else their cores.
+ * A Super Audio CD's DSD and DST take one frame a unit (`SacdAudioDecoder`), with `streamChannels` saying how many
+ * channels the area has.
  */
 export function createAudioDecoderFactory(loadWasm: () => Promise<AudioWasm>): AudioDecoderFactory {
   let wasm: Promise<AudioWasm> | null = null;
@@ -360,6 +494,7 @@ export function createAudioDecoderFactory(loadWasm: () => Promise<AudioWasm>): A
   return async (codingType, options = {}) => {
     if (codingType === CodingType.LPCM) return lpcmDecoder();
     if (codingType === CODING_DVD_LPCM) return dvdLpcmDecoder();
+    if (codingType === CodingType.SACD_DSD || codingType === CodingType.SACD_DST) return sacdDecoder(codingType, options.streamChannels ?? 2, await getWasm());
     const kind = WASM_KINDS.get(codingType);
     if (!kind) throw new UnsupportedCodecError(codingType, `${codingName(codingType)} audio is not supported.`);
     const module = await getWasm();

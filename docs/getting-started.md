@@ -1,6 +1,6 @@
 # Getting started
 
-Seikou opens a decrypted Blu-ray, DVD or HD DVD (a folder or an `.iso` image), and a Video CD or Super Video CD (a disc image), in your browser. Nothing is uploaded: the disc is read on your device.
+Seikō opens a decrypted Blu-ray, DVD or HD DVD (a folder or an `.iso` image), a Video CD or Super Video CD (a disc image), and a Super Audio CD (an `.iso` image), in your browser. Nothing is uploaded: the disc is read on your device.
 
 The player's address is now `bluray.pages.dev`; it used to be `bluray-web.pages.dev`, which is gone. What a browser keeps (NAS pairings, recent discs, the places of local discs, imported shaders, disc saves from a local folder) stayed with the old address, so pair again at the new one. Places and disc saves kept on a NAS belong to your person there and come back once this device is paired as you again; ask the NAS owner for a code for your person if you can't make one yourself.
 
@@ -23,11 +23,11 @@ The switch at the top of the page, beside **Help**, sets the look: **Auto** foll
 
 ## Open a disc
 
-You need a Blu-ray, DVD or HD DVD disc as a folder or an `.iso` image, already decrypted (the player does not remove copy protection). The folder is the one that contains `BDMV` (a Blu-ray), `VIDEO_TS` (a DVD) or `HVDVD_TS` and `ADV_OBJ` (an HD DVD). The `BDMV` or `VIDEO_TS` folder itself works too; for an HD DVD pick the folder that holds both of its folders. A Video CD or Super Video CD opens from its disc image: a cue sheet (`.cue`) with the `.bin` files it names, picked together or as the folder that holds them. A folder copied from a mounted Video CD (the one with `MPEGAV` in it) opens too.
+You need a Blu-ray, DVD or HD DVD disc as a folder or an `.iso` image, already decrypted (the player does not remove copy protection). The folder is the one that contains `BDMV` (a Blu-ray), `VIDEO_TS` (a DVD) or `HVDVD_TS` and `ADV_OBJ` (an HD DVD). The `BDMV` or `VIDEO_TS` folder itself works too; for an HD DVD pick the folder that holds both of its folders. A Video CD or Super Video CD opens from its disc image: a cue sheet (`.cue`) with the `.bin` files it names, picked together or as the folder that holds them. A folder copied from a mounted Video CD (the one with `MPEGAV` in it) opens too. A Super Audio CD opens from its `.iso` image, as ripping programs write it.
 
 1. Open the player and choose **Open disc folder** (or **Open disc image** for an `.iso`, or for a `.cue` with its `.bin` files: select them all), or drag the folder or the image's files onto the page.
 2. Pick the whole disc folder, including `BDMV/STREAM` and `BDMV/CLIPINF` on a Blu-ray. If files are missing the player lists them.
-3. The disc's own menu appears, as it would on a player. If the disc has no usable menu, you get a list to choose from (see [Playing discs](playing-discs.md)). A DVD shows its menu the same way. An HD DVD always opens to a list of its titles, and a Video CD to a list of its tracks.
+3. The disc's own menu appears, as it would on a player. If the disc has no usable menu, you get a list to choose from (see [Playing discs](playing-discs.md)). A DVD shows its menu the same way. An HD DVD always opens to a list of its titles, a Video CD to a list of its tracks, and a Super Audio CD to its album.
 
 Notes:
 
@@ -51,7 +51,7 @@ The player installs as an app (a "progressive web app"):
 
 ## Getting around with a remote or the arrow keys
 
-The **Seikou** name at the top left goes back to the first screen from any NAS screen.
+The **Seikō** name at the top left goes back to the first screen from any NAS screen.
 
 Every page outside the player works with a TV remote's D-pad or a keyboard's arrow keys: an arrow moves to the nearest button, link or card in that direction, and **OK** or **Enter** presses it. The remote's **Back** key goes back a page. An arrow moves only to something on screen; when the next thing that way is out of view, the page scrolls instead and the next press reaches it. A text box keeps Left and Right for typing until the caret is at an end (Up and Down leave it), and open menus and sliders keep their own arrow keys. A choice in a group (Light or Dark, a quality level) is picked with **OK** or **Enter**, not by moving onto it, and **OK** opens a drop-down list. **Back** closes an open dialog first. In the player the arrows seek and work disc menus, as before (see Playing discs).
 
@@ -65,7 +65,7 @@ A few things need a network: a NAS, the first use of a built-in video shader, an
 
 ## Versions and the beta site
 
-The help pages' About section says which version of Seikou this site runs, and [What's changed](../CHANGELOG.md) lists what each version brought. `beta.bluray.pages.dev` gets changes before they are released here. Your browser treats it as a separate site, so it has its own NAS pairings, settings and recent discs: pair it with your NAS again to use it.
+The help pages' About section says which version of Seikō this site runs, and [What's changed](../CHANGELOG.md) lists what each version brought. `beta.bluray.pages.dev` gets changes before they are released here. Your browser treats it as a separate site, so it has its own NAS pairings, settings and recent discs: pair it with your NAS again to use it.
 
 ## Next
 

@@ -422,6 +422,28 @@ describe('Player on the element path', () => {
     expect(h.clockReader.read()?.running).toBe(false);
   });
 
+  it('plays slow motion on the element path: the clock block carries the rate, and Play brings normal speed back', async () => {
+    const h = await harness();
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilState(h, 'playing');
+    await h.play(300);
+    await h.player.handle({ type: 'slow' });
+    await h.player.handle({ type: 'slow' });
+    await h.play(200);
+    const r = h.clockReader.read()!;
+    expect(r.rate).toBe(0.25);
+    expect(r.running).toBe(true);
+    const a = r.clockUs;
+    await h.play(400);
+    const moved = h.clockReader.read()!.clockUs - a;
+    expect(moved).toBeGreaterThan(50_000); // a quarter of 400 ms of wall time
+    expect(moved).toBeLessThan(200_000);
+    expect(h.events.some((e) => e.type === 'notice')).toBe(false);
+    await h.player.handle({ type: 'play' });
+    await h.play(300);
+    expect(h.clockReader.read()?.rate).toBe(1);
+  });
+
   it('restarts the video at the clock when an element is attached again during an element session', async () => {
     const h = await harness();
     await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });

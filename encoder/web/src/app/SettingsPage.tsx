@@ -404,7 +404,7 @@ function ProfileRow({ profile, editing, onEdit, onCancel, onSave, onDuplicate, o
  * NAS" pairs the encoder with the NAS (`NasPairing`).
  */
 export function SettingsPage({ api }: SettingsPageProps) {
-  useDocumentTitle('Settings · Seikou encoder');
+  useDocumentTitle('Settings · Seikō encoder');
   const [profiles, setProfiles] = useState<readonly Profile[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   /** The id of the profile open for editing, `new` for the form that makes one, or null. */
@@ -489,7 +489,7 @@ export function SettingsPage({ api }: SettingsPageProps) {
       <NasPairing api={api} />
       {build && (
         <p className="muted" data-testid="encoder-version">
-          Seikou encoder {formatBuild(build)}
+          Seikō encoder {formatBuild(build)}
         </p>
       )}
     </main>

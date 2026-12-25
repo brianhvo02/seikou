@@ -1743,7 +1743,7 @@ export class TitleService {
     const { choices } = this.opts.owner.snapshot();
     const releases = new Map<string, DiscEvidence[]>();
     for (const e of evidence) {
-      const group = musicGroupOf(e, this.matches.get(e.discId), choices.get(e.discId));
+      const group = musicGroupOf(e, this.matches.get(e.discId), choices.get(e.discId), evidence);
       if (group !== null) releases.set(group, [...(releases.get(group) ?? []), e]);
     }
     for (const discs of releases.values()) discs.sort(byDiscPath);

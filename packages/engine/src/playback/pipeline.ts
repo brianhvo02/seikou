@@ -21,6 +21,7 @@ import type { Dsi, Pci } from '@seikou/dvd/ps/nav';
 import type { DvdLpcmHeader } from '@seikou/dvd/ps/ps-reader';
 import { subPathPlace } from '../nav/sub-path';
 import type { Timeline } from '../nav/timeline';
+import { StereoPairer } from './stereo-pairing';
 import { audioEntryFor, igEntryFor } from './stream-selection';
 
 /**
@@ -60,6 +61,11 @@ export interface PipelineUnit {
   readonly key?: boolean;
   /** The PTS as the stream carries it (90 kHz, before the timeline); given for menu graphics, whose timeouts are stream times. */
   readonly streamPts?: number;
+  /**
+   * For a video unit of a 3D playlist read with its dependent view: that view's unit of the same picture, or null when
+   * it has none. Absent when the dependent view is not read.
+   */
+  readonly dependent?: Uint8Array | null;
 }
 
 /** An audio unit, with what the decoder needs to know about its stream. */
@@ -117,6 +123,11 @@ export interface PipelineSinks {
    * reads call it.
    */
   nav?(pci: Pci, dsi: Dsi | null, atUs: number): void;
+  /**
+   * The dependent view of a 3D playlist can't be read any more (its clip is missing, unreadable, or ended before the
+   * base view's): video units come with no dependent unit from here on. Called once for a start().
+   */
+  stereoFailed?(reason: string): void;
   /** Backpressure: reading pauses while this returns true. */
   isFull(): boolean;
   /** Every play item has been read to its end. */
@@ -207,6 +218,11 @@ export interface PipelineConfig {
   readonly midClipHeadBytes?: number;
   /** The angle played at first, 0-based (libbluray `NAV_TITLE.angle`); default 0. `clips` must hold every angle's clip. */
   readonly angle?: number;
+  /**
+   * For a 3D playlist played in 3D: the dependent view's clip of each play item (`dependentClip`), null where it has
+   * none. Each is read beside its base clip and its units come with the video units. `clips` must hold these clips.
+   */
+  readonly dependentClips?: readonly ({ readonly clipId: string; readonly stcId: number; readonly pid: number } | null)[];
 }
 
 /**
@@ -240,6 +256,10 @@ export class PlaybackPipeline implements SessionPipeline {
   private audioStream: number | null;
   private igStream: number | null;
   private pgPid: number | null = null;
+  /** Reader of the dependent view's clip for the item being read. */
+  private currentDependent: M2tsReader | null = null;
+  /** The dependent view failed since start(): the rest is read without it. */
+  private stereoOff = false;
 
   constructor(
     private readonly config: PipelineConfig,
@@ -386,6 +406,16 @@ export class PlaybackPipeline implements SessionPipeline {
     this.running = false;
     this.current?.cancel(); // don't let a read nobody wants keep the disk (or network share) busy
     this.side?.cancel();
+    this.currentDependent?.cancel();
+  }
+
+  /** The dependent view can't go on: said once for a start(), and the reads after it leave it out. */
+  private failStereo(reason: string): void {
+    this.currentDependent?.cancel();
+    this.currentDependent = null;
+    if (this.stereoOff) return;
+    this.stereoOff = true;
+    this.sinks.stereoFailed?.(reason);
   }
 
   /**
@@ -474,6 +504,8 @@ export class PlaybackPipeline implements SessionPipeline {
 
   private async run(gen: number, fromUs: number): Promise<void> {
     this.doneAtUs = null;
+    this.stereoOff = false;
+    const pairer = new StereoPairer();
     const { source, timeline, clips, playItems } = this.config;
     const endItem = Math.min(timeline.items.length, this.config.endItem ?? Infinity);
     const readVideo = this.config.readVideo ?? true;
@@ -530,7 +562,10 @@ export class PlaybackPipeline implements SessionPipeline {
         // first keyframe (an IG display set at the clip start) is read; a seek inside the item starts at its keyframe.
         const cc = playItems[i]?.connectionCondition;
         const fromClipStart = joinAt === null && target <= item.inTime && (i === 0 || cc === 5 || cc === 6);
-        const startSpn = fromClipStart || !ep ? range.startSpn : (findEpBefore(ep, target, range)?.spn ?? range.startSpn);
+        const startEntry = fromClipStart || !ep ? undefined : findEpBefore(ep, target, range);
+        const startSpn = startEntry?.spn ?? range.startSpn;
+        /** The 45 kHz time of the key picture the video read starts at; null when it starts at the clip's (or the sequence's) first packet. */
+        let videoStart45: number | null = startEntry?.pts ?? null;
         const endSpn = ep ? (findEpAfter(ep, item.outTime, range)?.spn ?? rangeEnd) : rangeEnd;
         // A seek inside the item: PG alone from a few seconds earlier (not before the item's IN time, so never a previous
         // item's subtitle), so a subtitle shown since before the keyframe comes back; the reader passes the other PIDs from
@@ -554,6 +589,7 @@ export class PlaybackPipeline implements SessionPipeline {
           const headEnd = startSpn + Math.ceil((this.config.midClipHeadBytes ?? MID_CLIP_HEAD_BYTES) / SOURCE_PACKET_SIZE);
           if (key && key.pts <= item.inTime && alignedUnit(key.spn) > alignedUnit(headEnd)) {
             readerStartSpn = key.spn;
+            videoStart45 = key.pts;
             const graphics = new Set([...pids].filter((pid) => pgPids.has(pid) || pid === igEntry?.pid));
             if (graphics.size > 0) head = { fromSpn: startSpn, toSpn: headEnd, pids: graphics };
             if (pgPids.size > 0) {
@@ -564,6 +600,7 @@ export class PlaybackPipeline implements SessionPipeline {
             }
           } else if (readVideo && key && key.pts <= item.inTime && alignedUnit(key.spn) > alignedUnit(startSpn)) {
             readerStartSpn = key.spn;
+            videoStart45 = key.pts;
             lead = { fromSpn: startSpn, pids: new Set([...pids].filter((pid) => pid !== videoPid)) };
           }
         }
@@ -580,6 +617,56 @@ export class PlaybackPipeline implements SessionPipeline {
         const placeStartUs = joinAt !== null ? timeline.itemStartUs(i) + ((joinAt - item.inTime) * 1000) / 45 : i === startPos.item.index ? fromUs : timeline.itemStartUs(i);
         const byRate = clip.recordingRate > 0 && placeStartUs <= timeline.itemStartUs(i) && inTimeAtStcStart(clip, stcId, item.inTime);
         this.currentPlace = { item: i, clipId, entries, startSpn, endSpn: endSpn ?? clip.numSourcePackets, startUs: placeStartUs, byRate, recordingRate: clip.recordingRate };
+
+        // The dependent view of a 3D item, read beside it from the key picture of the same time. Not for a multi-angle
+        // item, whose dependent clips per angle are not read.
+        pairer.reset();
+        this.currentDependent?.cancel();
+        this.currentDependent = null;
+        const dep = readVideo && !this.stereoOff && joinAt === null && playItems[i]!.angleCount <= 1 ? (this.config.dependentClips?.[i] ?? null) : null;
+        const stereo = this.config.dependentClips !== undefined && readVideo;
+        let depReader: M2tsReader | null = null;
+        if (dep) {
+          const depClip = clips.get(dep.clipId);
+          if (!depClip || !source.exists(streamPath(dep.clipId))) this.failStereo(`the dependent view's clip ${dep.clipId} is missing`);
+          else {
+            const depEp = depClip.epMaps.find((m) => m.pid === dep.pid) ?? depClip.epMaps[0];
+            const depRange = stcSpnRange(depClip, dep.stcId);
+            const depStart = videoStart45 === null || !depEp ? depRange.startSpn : (findEpBefore(depEp, videoStart45, depRange)?.spn ?? depRange.startSpn);
+            const depEnd = depEp ? (findEpAfter(depEp, item.outTime, depRange)?.spn ?? (Number.isFinite(depRange.endSpn) ? depRange.endSpn : undefined)) : Number.isFinite(depRange.endSpn) ? depRange.endSpn : undefined;
+            depReader = new M2tsReader({ source, path: streamPath(dep.clipId), startSpn: depStart, endSpn: depEnd, pids: new Set([dep.pid]) });
+            this.currentDependent = depReader;
+          }
+        }
+        if (!depReader) pairer.dependentEnded(); // an item with no dependent view, or one that can't be read: its units go out alone
+        const depPid = dep?.pid;
+        /** Sends the video units whose dependent unit is known, reading the dependent clip as far as they need. */
+        const sendPairs = async (): Promise<boolean> => {
+          for (;;) {
+            for (const pair of pairer.take()) this.sinks.video({ ...pair.base, dependent: pair.dependent });
+            if (pairer.waiting === 0 || !depReader || this.currentDependent !== depReader) return true;
+            let batch: Awaited<ReturnType<M2tsReader['next']>>;
+            try {
+              batch = await depReader.next();
+            } catch (err) {
+              if (gen !== this.generation) return false;
+              this.failStereo(`the dependent view could not be read: ${err instanceof Error ? err.message : String(err)}`);
+              pairer.dependentEnded();
+              continue;
+            }
+            if (gen !== this.generation) return false;
+            if (batch === null) {
+              // the base view still has pictures the dependent view never gave: it ended early
+              if (this.currentDependent === depReader) this.failStereo("the dependent view's clip ended before the base view's");
+              pairer.dependentEnded();
+              continue;
+            }
+            for (const pes of batch) {
+              if (pes.pid !== depPid || pes.pts === undefined) continue;
+              pairer.pushDependent({ data: pes.payload, ptsUs: timeline.toPlaylistUs(i, pes.pts).us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange: true });
+            }
+          }
+        };
 
         for (;;) {
           while (this.sinks.isFull()) {
@@ -605,7 +692,11 @@ export class PlaybackPipeline implements SessionPipeline {
             if (gen !== this.generation) return;
             if (pes.pts === undefined) continue;
             const { us, inRange } = timeline.toPlaylistUs(i, pes.pts);
-            if (readVideo && pes.pid === videoPid) this.sinks.video({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
+            if (readVideo && pes.pid === videoPid) {
+              const unit: PipelineUnit = { data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange };
+              if (stereo) pairer.pushBase(unit);
+              else this.sinks.video(unit);
+            }
             else if (igEntry && pes.pid === igEntry.pid) this.sinks.ig?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange, streamPts: pes.pts });
             else if (pgPids.has(pes.pid)) {
               const unit = { data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange };
@@ -623,6 +714,12 @@ export class PlaybackPipeline implements SessionPipeline {
               }
             }
           }
+          if (stereo && !(await sendPairs())) return;
+        }
+        if (stereo) {
+          if (!(await sendPairs())) return;
+          this.currentDependent?.cancel();
+          this.currentDependent = null;
         }
         const change = this.pendingChange;
         if (change?.reader === reader) {

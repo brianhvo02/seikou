@@ -126,7 +126,7 @@ describe('LibraryPage', () => {
   it('sets the document title', async () => {
     render(<LibraryPage api={fakeApi()} />);
     await screen.findByText('LANTERN_HARBOR_D1');
-    expect(document.title).toBe('Seikou encoder');
+    expect(document.title).toBe('Seikō encoder');
   });
 
   it('with no library folders it explains and lets the user add one', async () => {

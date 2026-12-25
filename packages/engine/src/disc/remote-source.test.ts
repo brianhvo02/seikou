@@ -159,6 +159,42 @@ describe('RemoteSource', () => {
     expect(auto.calls.map((c) => c.offset)).toEqual(Array.from({ length: 20 }, (_, i) => i * CHUNK));
   });
 
+  it('reads one file in small pieces fetching each chunk once: the chunk being read is not dropped for read-ahead', async () => {
+    const clip = pattern(40 * MiB);
+    const files = new Map([['C', clip]]);
+    const auto = new FakeTransport(files, true);
+    const s = new RemoteSource(manifest(files), auto, { readAheadBytes: 16 * MiB, chunkBytes: CHUNK, inFlight: 4 });
+    for (let at = 0; at < clip.length; at += 192 * 1024) {
+      expectBytes(await s.read('C', at, 192 * 1024), clip.subarray(at, at + 192 * 1024));
+      await tick();
+    }
+    expect(auto.calls.reduce((sum, c) => sum + c.length, 0)).toBe(clip.length);
+  });
+
+  it("reads two files in turn (a 3D film's two views) fetching each chunk once, and reads ahead in both", async () => {
+    const base = pattern(48 * MiB);
+    const dependent = pattern(16 * MiB);
+    const files = new Map([['BDMV/STREAM/00001.M2TS', base], ['BDMV/STREAM/00002.M2TS', dependent]]);
+    const auto = new FakeTransport(files, true);
+    const s = new RemoteSource(manifest(files), auto, { readAheadBytes: 16 * MiB, chunkBytes: CHUNK, inFlight: 4 });
+    // as the pipeline reads them: three parts of the base view to one of the dependent view, in small pieces
+    const piece = 192 * 1024;
+    let b = 0;
+    let d = 0;
+    while (b < base.length || d < dependent.length) {
+      for (let k = 0; k < 3 && b < base.length; k++, b += piece) expectBytes(await s.read('BDMV/STREAM/00001.M2TS', b, piece), base.subarray(b, b + piece));
+      if (d < dependent.length) {
+        expectBytes(await s.read('BDMV/STREAM/00002.M2TS', d, piece), dependent.subarray(d, d + piece));
+        d += piece;
+      }
+      // read-ahead keeps both files' next chunks: the one just read is not the only file with bytes ahead
+      if (b < base.length - 4 * CHUNK && d < dependent.length - 4 * CHUNK && b > 4 * CHUNK) expect(s.bufferedAhead('BDMV/STREAM/00001.M2TS').bytes).toBeGreaterThan(0);
+      await tick();
+    }
+    const fetched = auto.calls.reduce((sum, c) => sum + c.length, 0);
+    expect(fetched).toBeLessThanOrEqual((base.length + dependent.length) * 1.1);
+  });
+
   it('peek reads just its range, starts no read-ahead and leaves the last read\'s read-ahead as it was', async () => {
     const clip = pattern(40 * MiB);
     const other = pattern(20 * MiB);
@@ -192,7 +228,8 @@ describe('RemoteSource', () => {
     expectBytes(await second, other.subarray(4 * MiB, 4 * MiB + 10));
     for (const c of ahead) c.resolve();
     await tick();
-    expect(transport.inFlight().map((c) => [c.path, c.offset])).toEqual([10, 12, 14, 16].map((m) => ['C', m * MiB]));
+    // the chunk of the last read is kept (the next read is usually in it), so the 16 MiB budget leaves room for three more
+    expect(transport.inFlight().map((c) => [c.path, c.offset])).toEqual([10, 12, 14].map((m) => ['C', m * MiB]));
     // bytes a chunk already holds are peeked from it, with no request
     const before = transport.calls.length;
     expectBytes(await s.peek('C', CHUNK + 5, 100), clip.subarray(CHUNK + 5, CHUNK + 105));
@@ -296,15 +333,13 @@ describe('RemoteSource', () => {
     expect(s.bufferedAhead('C')).toEqual({ bytes: 2 * CHUNK, toEnd: false });
     expect(s.bufferedAhead('c').bytes).toBe(2 * CHUNK); // paths are case-insensitive
     expect(s.bufferedAhead('D')).toEqual({ bytes: 0, toEnd: false }); // not the file being read
-    // The budget (8 MiB) holds chunks 1 to 4 once chunk 0 is dropped; read-ahead stops when they have landed.
+    // The budget (8 MiB) holds chunks 0 to 3: the chunk of the last read is kept, since the next read is usually in
+    // it. Read-ahead stops when they have landed.
     transport.answer(6 * MiB);
-    await tick();
-    expect(s.readingAhead).toBe(true);
-    transport.answer(8 * MiB);
     await tick();
     expect(transport.inFlight()).toHaveLength(0);
     expect(s.readingAhead).toBe(false);
-    expect(s.bufferedAhead('C')).toEqual({ bytes: 4 * CHUNK, toEnd: false });
+    expect(s.bufferedAhead('C')).toEqual({ bytes: 3 * CHUNK, toEnd: false });
   });
 
   it('says when the bytes ahead run to the end of the file', async () => {

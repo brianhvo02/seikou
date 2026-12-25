@@ -24,6 +24,7 @@ import type { RemoteDiscSpec } from '@seikou/engine/disc/disc-spec';
 import { discKeyOf } from '@seikou/nas/disc-key';
 import { mainPlaylistId } from './nas/library-model';
 import { LOCAL_DEVICE_NAME, type LaunchSettings, type PlaceSaver } from './place-saver';
+import { localDiscName } from './player-title';
 import { ResumePrompt } from './nas/ResumePrompt';
 import { playlistsOf } from './nas/resume-model';
 import { askOrOpen, localKeyOf, recentResumeLabel, type AskOffer } from './local-resume';
@@ -362,9 +363,11 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
   };
 
   /** A folder's files open, and its place is saved on this device under its fingerprint. */
-  const openLocal = (entries: ReadonlyArray<readonly [string, File]>, discKey: string | null = localKeyOf(entries)): Promise<void> =>
+  const openLocal = (entries: ReadonlyArray<readonly [string, File]>, discKey: string | null = localKeyOf(entries), name: string | null = localDiscName(entries)): Promise<void> =>
     openAskingFirst(discKey, null, (start, launch) => {
       controller.open(entries, start);
+      // the player names it: its folder, or its image
+      playingRoute.startLocal(name);
       if (discKey !== null) {
         places.begin({ discKey, discId: null, remote: false, chosen: start?.playlistId ?? null, mainPlaylistId: null, deviceName: LOCAL_DEVICE_NAME, pairing: null }, launch);
       }
@@ -420,7 +423,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
       throw err;
     }
     const discKey = localKeyOf(entries);
-    run(openLocal(entries, discKey));
+    run(openLocal(entries, discKey, file.name.replace(/\.iso$/i, '')));
     if (!handle) return;
     try {
       await saveRecentDisc(handle, Date.now(), undefined, undefined, discKey);
@@ -431,7 +434,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
   };
 
   /**
-   * An image picked or dropped as files: one `.iso`, or a cue sheet with its `.bin` track files (a Video CD). An image
+   * An image picked or dropped as files: one `.iso`, or a cue sheet with its `.bin` track files (a Video CD); an `.iso` may be a Super Audio CD. An image
    * in parts is not kept in Recent discs, which holds one handle per disc.
    */
   const openImageFiles = async (files: readonly File[]): Promise<void> => {
@@ -498,7 +501,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
     run(
       dropPending.then(async (dropped) => {
         if (!dropped) {
-          setLocalError('Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or a disc image: one .iso, or a .cue with its .bin files.');
+          setLocalError('Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or a disc image: one .iso (a Blu-ray, DVD, HD DVD or Super Audio CD), or a .cue with its .bin files (a Video CD).');
           return;
         }
         if (dropped.kind === 'entries') await openLocal(dropped.entries);
@@ -605,7 +608,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
           {/* the name is the way home from any NAS screen */}
           <AppLink history={history} to="/" className="app-home" testId="app-home">
             <img className="app-mark" src="/favicon.svg" alt="" width={32} height={32} />
-            Seikou
+            Seikō
           </AppLink>
         </h1>
         <HistoryArrows history={history} />
@@ -623,7 +626,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
           {!browsing && <div className="drop-disc" aria-hidden="true" />}
           <div className="drop-text">
             {!browsing && <h2 className="drop-title">Play a disc</h2>}
-            {!browsing && <p>Drop a decrypted Blu-ray, DVD or HD DVD folder here (the disc folder, or the BDMV or VIDEO_TS folder inside it), an .iso image, or a Video CD image (a .cue with its .bin files).</p>}
+            {!browsing && <p>Drop a decrypted Blu-ray, DVD or HD DVD folder here (the disc folder, or the BDMV or VIDEO_TS folder inside it), an .iso image (a Blu-ray, DVD, HD DVD or Super Audio CD), or a Video CD image (a .cue with its .bin files).</p>}
             {!browsing && capabilities.core.ok && !capabilities.bdj.ok && (
               <p className="hint" data-testid="bdj-capability-hint">
                 BD-J (Java) menus can't run in this browser: it lacks {capabilities.bdj.missing.join(', ')}. Discs with them open to their playlists.

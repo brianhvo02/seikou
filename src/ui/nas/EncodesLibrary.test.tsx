@@ -55,7 +55,7 @@ describe('the Encodes tab', () => {
 
   it('tells an owner with the folder to encode an episode', async () => {
     show(fakeNas({ configured: true, count: 0 }, async () => ({ shows: [], unfiled: [] })), true);
-    expect(await screen.findByText('Encode an episode in Seikou encoder to add it here.')).toBeTruthy();
+    expect(await screen.findByText('Encode an episode in Seikō encoder to add it here.')).toBeTruthy();
   });
 
   it('a guest sees the library is currently empty', async () => {

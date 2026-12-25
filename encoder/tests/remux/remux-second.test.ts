@@ -14,7 +14,7 @@ import { DiscLabelStore } from '../../src/plan/disc-label';
 import { EpisodeInfoStore, type EpisodeTitle } from '../../src/plan/episode-info';
 import { parseEpisodeSpec, planEpisodes } from '../../src/plan/episodes';
 import { remuxPlan } from '../../src/remux/remux';
-import { LineUpError } from '../../src/second/lineup';
+import { LineUpError } from '@seikou/lineup';
 import { haveRemuxTools, remuxToolPaths } from '../helpers/tools';
 import { fx } from '../paths';
 

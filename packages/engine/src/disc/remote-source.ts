@@ -57,11 +57,15 @@ interface Chunk {
   waiters: number;
 }
 
+/** Files read ahead at once: a 3D film's two views. */
+const MAX_CURSORS = 2;
+
 /**
  * ByteSource over a NAS disc. Files the manifest inlines are served from memory; the rest is read in chunks of
  * `chunkBytes`, aligned in each file. After every read the chunks that follow it are fetched ahead, `inFlight` at a
  * time, until `readAheadBytes` are held; a read elsewhere in the same file (a seek) aborts that read-ahead and starts
- * it again from there.
+ * it again from there. Read-ahead follows the last two files read (a 3D film's two views), and the chunk of a file's
+ * last read is kept, since its next read usually starts in it.
  * @example ../../examples/remote-source.ts#construct
  */
 export class RemoteSource implements ByteSource {
@@ -71,8 +75,11 @@ export class RemoteSource implements ByteSource {
   private readonly chunks = new Map<string, Chunk>();
   private held = 0;
   private fetching = 0;
-  /** The last chunk of the last read: read-ahead continues after it. */
-  private cursor: { readonly path: string; readonly index: number } | null = null;
+  /**
+   * The last chunk read in each file being read, most recent last: two at most, as a 3D film reads its two views in
+   * turn. Read-ahead runs after each, and what lies ahead of either is kept over what lies behind.
+   */
+  private readonly cursors = new Map<string, number>();
   private waitingReads = 0;
   private closed = false;
   private cache: ChunkCache | null = null;
@@ -105,16 +112,16 @@ export class RemoteSource implements ByteSource {
 
   /**
    * Bytes of `path` landed after the chunk of the last read (the reader holds that one), up to the first chunk not yet
-   * landed, and whether they run to the end of the file. Nothing when the last read was in another file.
+   * landed, and whether they run to the end of the file. Nothing for a file not among the last two read.
    * @example ../../examples/remote-source.ts#bufferedAhead
    */
   bufferedAhead(path: string): { bytes: number; toEnd: boolean } {
     const key = path.toUpperCase();
-    const c = this.cursor;
-    if (!c || c.path !== key) return { bytes: 0, toEnd: false };
+    const at = this.cursors.get(key);
+    if (at === undefined) return { bytes: 0, toEnd: false };
     const count = Math.ceil((this.sizes.get(key) ?? 0) / this.opts.chunkBytes);
     let bytes = 0;
-    let i = c.index + 1;
+    let i = at + 1;
     for (; i < count; i++) {
       const chunk = this.chunks.get(chunkKey(key, i));
       if (!chunk?.bytes) break;
@@ -247,7 +254,7 @@ export class RemoteSource implements ByteSource {
     this.peeking.clear();
     this.chunks.clear();
     this.held = 0;
-    this.cursor = null;
+    this.cursors.clear();
   }
 
   /**
@@ -330,10 +337,12 @@ export class RemoteSource implements ByteSource {
     const first = Math.floor(offset / chunkBytes);
     const last = Math.floor((end - 1) / chunkBytes);
     if (!peek) {
-      const c = this.cursor;
-      const sequential = c !== null && c.path === key && (first === c.index || first === c.index + 1);
-      if (c !== null && c.path === key && !sequential && !this.chunks.has(chunkKey(key, first))) this.abortReadAhead(key);
-      this.cursor = { path: key, index: last };
+      const at = this.cursors.get(key);
+      const sequential = at !== undefined && (first === at || first === at + 1);
+      if (at !== undefined && !sequential && !this.chunks.has(chunkKey(key, first))) this.abortReadAhead(key);
+      this.cursors.delete(key);
+      this.cursors.set(key, last);
+      if (this.cursors.size > MAX_CURSORS) this.cursors.delete(this.cursors.keys().next().value!);
     }
 
     const needed: Chunk[] = [];
@@ -422,23 +431,25 @@ export class RemoteSource implements ByteSource {
     return bytes;
   }
 
-  /** Starts read-ahead after the cursor while requests and the budget allow. */
+  /** Starts read-ahead after each file's last read while requests and the budget allow. */
   private pump(): void {
-    const c = this.cursor;
-    if (!c || this.closed) return;
-    const fileSize = this.sizes.get(c.path) ?? 0;
-    const count = Math.ceil(fileSize / this.opts.chunkBytes);
+    if (this.closed) return;
     const window = Math.floor(this.opts.readAheadBytes / this.opts.chunkBytes);
-    for (let i = c.index + 1; i < count && i <= c.index + window && this.fetching < this.opts.inFlight; i++) {
-      if (this.chunks.has(chunkKey(c.path, i))) continue;
-      const size = Math.min(this.opts.chunkBytes, fileSize - i * this.opts.chunkBytes);
-      if (this.held + size > this.opts.readAheadBytes) this.evict(this.opts.readAheadBytes - size, true);
-      if (this.held + size > this.opts.readAheadBytes) return;
-      this.fetch(c.path, i, fileSize);
+    // the file read last first: its next chunk is the one a read waits for soonest
+    for (const [path, index] of [...this.cursors].reverse()) {
+      const fileSize = this.sizes.get(path) ?? 0;
+      const count = Math.ceil(fileSize / this.opts.chunkBytes);
+      for (let i = index + 1; i < count && i <= index + window && this.fetching < this.opts.inFlight; i++) {
+        if (this.chunks.has(chunkKey(path, i))) continue;
+        const size = Math.min(this.opts.chunkBytes, fileSize - i * this.opts.chunkBytes);
+        if (this.held + size > this.opts.readAheadBytes) this.evict(this.opts.readAheadBytes - size, true);
+        if (this.held + size > this.opts.readAheadBytes) break;
+        this.fetch(path, i, fileSize);
+      }
     }
   }
 
-  /** After a read: back within the budget, dropping what is not ahead of the cursor first. */
+  /** After a read: back within the budget, dropping what is not ahead of a file's last read first. */
   private trim(): void {
     this.evict(this.opts.readAheadBytes, true);
     this.evict(this.opts.readAheadBytes, false);
@@ -455,8 +466,9 @@ export class RemoteSource implements ByteSource {
   }
 
   private isAhead(chunk: Chunk): boolean {
-    const c = this.cursor;
-    return c !== null && chunk.path === c.path && chunk.index > c.index;
+    // the chunk of the last read counts too: the next read of the file is usually still in it
+    const at = this.cursors.get(chunk.path);
+    return at !== undefined && chunk.index >= at;
   }
 
   /** A seek: read-ahead of `path` that no read waits for is cancelled. */

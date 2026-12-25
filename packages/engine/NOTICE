@@ -99,6 +99,13 @@ FreeType (https://freetype.org), FreeType License (FTL)
   code that makes the FreeType calls of libbluray's
   src/libbluray/bdj/native/java_awt_BDFontMetrics.c and java_awt_BDGraphics.c.
 
+edge264 (https://github.com/tvlabs/edge264), BSD 3-Clause License
+  Copyright (c) 2013-2014, Celticom / TVLabs; Copyright (c) 2014-2026, edge264 authors. All rights reserved.
+  mvc.wasm (wasm/mvc/), which decode/wasm-mvc.ts loads for a 3D Blu-ray's two views, is built from edge264 at commit
+  c2b1eb8, unmodified, with wasm/mvc/shim.c (original code). The licence text, which must accompany the binary, is in
+  wasm/mvc/NOTICE with the exact source and build. wasm/mvc/bench/h264-1080p.264 is made by
+  scripts/make-mvc-bench.ts from ffmpeg's test pattern: no third-party material.
+
 wasm/video/bench/vc1-1080i.vc1 is third-party material, not Seikou's own code and not derived from the projects above.
   "Stumpy Lake forest in HD" by Microdac, 2008
   https://archive.org/details/MicrodacStumpyLakeforestinHD

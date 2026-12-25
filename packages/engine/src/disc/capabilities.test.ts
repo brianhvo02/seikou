@@ -32,6 +32,31 @@ describe('applyCapabilities', () => {
     expect(libbluray.psrRead(24)).toBe(0xffffffff);
   });
 
+  it('tells a 3D disc the player and the display are 3D while a 3D output is chosen, and takes it back', () => {
+    const regs = new RegisterFile();
+    const disc = index('0200', true);
+    applyCapabilities(regs, disc, { ...desktop, stereo: true });
+    // as libbluray's psr_init_3D, without interlaced 3D, which the decoder does not decode
+    expect(regs.psrRead(21)).toBe(1);
+    expect(regs.psrRead(23)).toBe(0x01 | 0x02 | 0x04);
+    expect(regs.psrRead(24)).toBe(0xffffffff);
+    expect(regs.psrRead(31)).toBe((0x13 << 16) | 0x0240);
+    applyCapabilities(regs, disc, desktop);
+    expect([21, 23, 24].map((p) => regs.psrRead(p))).toEqual([0, 0, 0]);
+    expect(regs.psrRead(31)).toBe((0x03 << 16) | 0x0200);
+  });
+
+  it('leaves a disc with no 3D content, and an Ultra HD disc, as they are with a 3D output chosen', () => {
+    const plain = new RegisterFile();
+    applyCapabilities(plain, index('0200', false), { ...desktop, stereo: true });
+    expect([21, 23, 24].map((p) => plain.psrRead(p))).toEqual([0, 0, 0]);
+    expect(plain.psrRead(31)).toBe((0x03 << 16) | 0x0200);
+    const uhd = new RegisterFile();
+    applyCapabilities(uhd, index('0300', true), { ...desktop, stereo: true });
+    expect(uhd.psrRead(31)).toBe(0x0310);
+    expect(uhd.psrRead(21)).toBe(0);
+  });
+
   it('tells an Ultra HD disc what the player and the display do, and follows the display', () => {
     const regs = new RegisterFile();
     applyCapabilities(regs, index('0300'), desktop);

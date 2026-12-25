@@ -137,6 +137,12 @@ export interface MplsSpec {
   subPaths?: SubPathSpec[];
   /** Picture-in-picture metadata, written as the extension data's entry 1.1. */
   pipMetadata?: PipMetadataSpec[];
+  /** The dependent view of a 3D playlist: extension entries 2.1 (STN_table_SS) and 2.2 (a type 8 sub-path of its clips, one per play item). */
+  stereo?: { dependentClipIds: string[]; pid: number; format?: number; rate?: number; /** How many offset sequences the dependent view carries, and the sequence of each PG stream of a play item (the same for every item). */ offsetSequences?: number; pgOffsetSequences?: number[] };
+  /** AppInfoPlayList's mvc_base_view_r_flag: the base view is the right eye's. */
+  baseViewIsRight?: boolean;
+  /** Further extension data entries, written as given. */
+  extensionData?: Array<{ id1: number; id2: number; data: Uint8Array }>;
   /** 8-byte UO mask table of the playlist. */
   uoMask?: ArrayLike<number>;
 }
@@ -249,7 +255,7 @@ export function buildMpls(spec: MplsSpec): Uint8Array<ArrayBuffer> {
   w.zeros(20);
   w.u32(14).u8(0).u8(1).u16(0);
   writeUoMask(w, spec.uoMask);
-  w.u16(0); // AppInfoPlayList
+  w.u16(spec.baseViewIsRight ? 0x1000 : 0); // AppInfoPlayList's flags: random access, audio mix, lossless bypass, MVC base view R
   w.patchU32(listPosAt, w.position);
   const listStart = w.position;
   w.u32(0).u16(0).u16(spec.playItems.length).u16((spec.subPaths ?? []).length);
@@ -260,29 +266,60 @@ export function buildMpls(spec: MplsSpec): Uint8Array<ArrayBuffer> {
   w.patchU32(listPosAt + 4, w.position);
   w.u32(2 + 14 * marks.length).u16(marks.length);
   for (const m of marks) w.u8(0).u8(m.type ?? 1).u16(m.playItemRef).u32(m.time).u16(0xffff).u32(0);
+  const extensions: Array<{ id1: number; id2: number; data: Uint8Array }> = [...(spec.extensionData ?? [])];
   const pip = spec.pipMetadata ?? [];
   if (pip.length > 0) {
-    const ext = w.position;
-    w.patchU32(listPosAt + 8, ext);
-    w.u32(0).u32(24).zeros(3).u8(1); // length, data block start, padding, one entry
-    w.u16(1).u16(1).u32(24).u32(0); // ID1 1, ID2 1, start, length
-    const block = w.position;
-    w.u32(0).u16(pip.length);
+    const b = new ByteWriter();
+    b.u32(0).u16(pip.length);
     const addressAt: number[] = [];
     for (const m of pip) {
-      w.u16(m.clipRef).u8(m.secondaryVideoRef ?? 0).u8(0);
-      w.u16(((m.timelineType ?? 1) << 12) | (m.lumaKey !== undefined ? 0x800 : 0) | (m.trickPlay ? 0x400 : 0));
-      w.u8(0).u8(m.lumaKey ?? 0).u16(0);
-      addressAt.push(w.position);
-      w.u32(0);
+      b.u16(m.clipRef).u8(m.secondaryVideoRef ?? 0).u8(0);
+      b.u16(((m.timelineType ?? 1) << 12) | (m.lumaKey !== undefined ? 0x800 : 0) | (m.trickPlay ? 0x400 : 0));
+      b.u8(0).u8(m.lumaKey ?? 0).u16(0);
+      addressAt.push(b.position);
+      b.u32(0);
     }
     pip.forEach((m, i) => {
-      w.patchU32(addressAt[i]!, w.position - block);
-      w.u16(m.positions.length);
-      for (const p of m.positions) w.u32(p.time).u32((((p.x & 0xfff) << 20) | ((p.y & 0xfff) << 8) | (((p.scale ?? 1) & 0xf) << 4)) >>> 0);
+      b.patchU32(addressAt[i]!, b.position);
+      b.u16(m.positions.length);
+      for (const p of m.positions) b.u32(p.time).u32((((p.x & 0xfff) << 20) | ((p.y & 0xfff) << 8) | (((p.scale ?? 1) & 0xf) << 4)) >>> 0);
     });
-    w.patchU32(block, w.position - block - 4);
-    w.patchU32(ext + 20, w.position - block);
+    b.patchU32(0, b.position - 4);
+    extensions.unshift({ id1: 1, id2: 1, data: b.toBytes() });
+  }
+  if (spec.stereo) {
+    // STN_table_SS, one table per play item: the dependent view's stream entry (through the sub-path below), its
+    // attributes and no offset sequences. Then the sub-path extension with the type 8 sub-path of dependent clips.
+    const table = new ByteWriter();
+    for (let i = 0; i < spec.playItems.length; i++) {
+      const pgSequences = spec.stereo.pgOffsetSequences ?? [];
+      table.u16(20 + 2 * pgSequences.length).u16(0);
+      table.u8(9).u8(2).u8((spec.subPaths ?? []).length).u8(0).u16(spec.stereo.pid).zeros(4); // sub-path ids count on from the playlist's own sub-paths
+      table.u8(5).u8(0x20).u8(((spec.stereo.format ?? 6) << 4) | (spec.stereo.rate ?? 1)).zeros(3);
+      table.u16(spec.stereo.offsetSequences ?? 0);
+      for (const sequence of pgSequences) table.u8(sequence).u8(0);
+    }
+    extensions.push({ id1: 2, id2: 1, data: table.toBytes() });
+    const paths = new ByteWriter();
+    paths.u32(0).u16(1);
+    writeSubPath(paths, {
+      type: 8,
+      items: spec.playItems.map((item, i) => ({ clipId: spec.stereo!.dependentClipIds[i]!, inTime: item.inTime, outTime: item.outTime, syncPlayItemId: i, syncPts: item.inTime })),
+    });
+    paths.patchU32(0, paths.position - 4);
+    extensions.push({ id1: 2, id2: 2, data: paths.toBytes() });
+  }
+  if (extensions.length > 0) {
+    const ext = w.position;
+    const blockStart = 12 + 12 * extensions.length;
+    w.patchU32(listPosAt + 8, ext);
+    w.u32(0).u32(blockStart).zeros(3).u8(extensions.length); // length, data block start, padding, entries
+    let at = blockStart;
+    for (const e of extensions) {
+      w.u16(e.id1).u16(e.id2).u32(at).u32(e.data.length);
+      at += e.data.length;
+    }
+    for (const e of extensions) w.bytes(e.data);
     w.patchU32(ext, w.position - ext - 4);
   }
   return w.toBytes();

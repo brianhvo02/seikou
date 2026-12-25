@@ -305,9 +305,9 @@ describe('NasClient', () => {
     await nas.manifest('0123456789abcdef');
     await nas.releaseViewing('0123456789abcdef', { level: 'h264-1080', audio: 1 });
     expect(asked).toEqual([
-      { route: 'library', method: 'GET', formats: 'hddvd,vcd,svcd,parts', rest: '?path=media5%2FA+%26+B' },
-      { route: 'discs/resolve/d.0123456789abcdef', method: 'GET', formats: 'hddvd,vcd,svcd,parts', rest: '' },
-      { route: 'discs/0123456789abcdef/manifest', method: 'GET', formats: 'hddvd,vcd,svcd,parts', rest: '' },
+      { route: 'library', method: 'GET', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '?path=media5%2FA+%26+B' },
+      { route: 'discs/resolve/d.0123456789abcdef', method: 'GET', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '' },
+      { route: 'discs/0123456789abcdef/manifest', method: 'GET', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '' },
       // a request that reads nothing says nothing
       { route: 'discs/0123456789abcdef/viewing', method: 'DELETE', formats: null, rest: '?level=h264-1080&audio=1' },
     ]);
@@ -330,9 +330,9 @@ describe('NasClient', () => {
     await nas.title('anilist:1');
     await nas.title('anilist:1', {});
     expect(asked).toEqual([
-      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,parts', rest: '?audio=jpn&subs=eng&country=JP' },
-      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,parts', rest: '' },
-      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,parts', rest: '' },
+      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '?audio=jpn&subs=eng&country=JP' },
+      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '' },
+      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '' },
     ]);
   });
 
@@ -1633,6 +1633,18 @@ describe('NasClient subtitles', () => {
     };
     return { nas, server, calls };
   }
+
+  it('asks what a playlist can borrow from another release; a NAS without the route has nothing', async () => {
+    const { nas, server, calls } = await paired();
+    const answer = { episodes: [{ number: 1, other: { discKey: 'd.0123456789abcdef', discId: '0123456789abcdef', playlistId: '00001', label: 'USBD' }, lineUp: { state: 'pending' } }] };
+    server.nas = async (url) => {
+      calls.push({ method: 'GET', route: url.pathname.slice(new URL(BASE).pathname.length) + url.search, body: undefined });
+      return calls.length === 1 ? Response.json(answer) : Response.json({ error: 'not found' }, { status: 404 });
+    };
+    expect(await nas.otherRelease('aaaa', '00001')).toEqual(answer);
+    expect(await nas.otherRelease('aaaa', '00002')).toEqual({ episodes: [] });
+    expect(calls.map((c) => c.route)).toEqual(['discs/aaaa/other-release?playlist=00001', 'discs/aaaa/other-release?playlist=00002']);
+  });
 
   it('lists by disc and by title with the keys encoded', async () => {
     const { nas, calls } = await paired();

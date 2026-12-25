@@ -49,9 +49,11 @@ PlaybackState
 NoticeCode
 ErrorCode
 VideoPath
+VisualizerMode
 ElementPreference
 ElementPreferenceReason
 DeinterlaceMode
+StereoMode
 DeinterlaceTelemetry
 # deinterlace/deinterlacer
 DeinterlaceStats

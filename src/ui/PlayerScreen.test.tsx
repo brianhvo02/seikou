@@ -135,6 +135,14 @@ function setup(snapshot: PlayerSnapshot, nasOver: Record<string, unknown> = {}) 
 }
 
 describe('the player for an encoded episode', () => {
+  it("shows the show and the episode beside Back, once the show is read", async () => {
+    setup(snapshotAt('100-1', 100 * S));
+    expect(screen.queryByTestId('player-title')).toBeNull();
+    const title = await screen.findByTestId('player-title');
+    expect(title.textContent).toBe('Starfall WandererEpisode 1');
+    expect(title.parentElement?.contains(screen.getByTestId('player-back'))).toBe(true);
+  });
+
   it('Skip opening seeks to the chapter after the Opening', async () => {
     const t = setup(snapshotAt('100-1', 100 * S));
     const skip = await screen.findByTestId('skip-chapter');

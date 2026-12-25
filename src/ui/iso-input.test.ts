@@ -7,6 +7,7 @@ import { entriesFromImageFiles, entriesFromIso, isImageFile, isIsoFile, isoDiscK
 
 const ISO = 'fixtures/synthetic/disc1.iso';
 const FOLDER = 'fixtures/synthetic/disc1';
+const SACD = 'fixtures/synthetic/disc-sacd/disc-sacd.iso';
 
 /** Every file under `dir` as an upper-case path relative to it, with its bytes. */
 function walk(dir: string, prefix = ''): Map<string, Buffer> {
@@ -31,6 +32,15 @@ describe('entriesFromIso', () => {
     for (const [path, file] of entries) {
       expect(Buffer.from(await file.arrayBuffer()).equals(folder.get(path.slice('disc1/'.length))!)).toBe(true);
     }
+  });
+
+  it('gives a Super Audio CD image as one file under its own name, without reading it as UDF', async () => {
+    const image = new File([readFileSync(SACD)], 'Lantern Road I.iso');
+    const entries = await entriesFromIso(image);
+    expect(entries.map(([path]) => path)).toEqual(['Lantern Road I/Lantern Road I.iso']);
+    expect(entries[0]![1].size).toBe(image.size);
+    // the page's own path rules root it at that folder, where the engine finds one image
+    expect([...normalizeDiscPaths(entries).keys()]).toEqual(['LANTERN ROAD I.ISO']);
   });
 
   it('refuses an image that is not UDF', async () => {

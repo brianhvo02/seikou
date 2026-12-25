@@ -219,7 +219,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const what = tail === null ? 'an encode' : 'a remux';
   /** Whether the remux profile has "Add a second release's tracks" off. */
   const noSecond = profile?.settings.kind === 'remux' && profile.settings.second === false;
-  useDocumentTitle(loaded?.label ? `${loaded.label} · queue ${what}` : `Queue ${what} · Seikou encoder`);
+  useDocumentTitle(loaded?.label ? `${loaded.label} · queue ${what}` : `Queue ${what} · Seikō encoder`);
 
   // The preview follows what was typed: none while the release is cleared, and none without a folder once the release
   // is filled in (before that it is asked with no folder, which answers the remembered base alone). The last names stay
@@ -863,7 +863,7 @@ function BatchQueueDialog({ api, batch, profile: startProfile, from }: BatchQueu
   const [profileId, setProfileId] = useState('default');
   const [results, setResults] = useState<ReadonlyMap<number, BatchResult>>(new Map());
   const [busy, setBusy] = useState(false);
-  useDocumentTitle('Queue encodes · Seikou encoder');
+  useDocumentTitle('Queue encodes · Seikō encoder');
 
   useEffect(() => {
     let live = true;

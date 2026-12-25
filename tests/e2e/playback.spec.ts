@@ -22,6 +22,14 @@ test('lists playlists with the main feature first', async ({ page }) => {
   await expect(page.getByTestId('playlist-00001')).toContainText('0:04');
 });
 
+test("the player names the disc's folder beside Back, with the controls", async ({ page }) => {
+  await openDisc(page);
+  await startPlaylist(page, '00000');
+  await page.getByTestId('player').hover();
+  await expect(page.getByTestId('player-title')).toHaveText('disc1');
+  if (process.env.PLAYER_TITLE_SHOT) await page.screenshot({ path: process.env.PLAYER_TITLE_SHOT });
+});
+
 test('plays in sync with night mode on, and the menu shows it on', async ({ page, browserName, isMobile }) => {
   test.skip(browserName !== 'chromium' || isMobile, CHROME_ONLY);
   await page.addInitScript(() => localStorage.setItem('bluray-web:night-mode', 'on'));
@@ -254,7 +262,7 @@ test('an .iso picked through the file picker joins Recent discs and reopens from
 test('says why an .iso that is not a disc image does not open', async ({ page }) => {
   await page.goto('/');
   await page.getByTestId('iso-input').setInputFiles({ name: 'blank.iso', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1 << 20) });
-  await expect(page.getByTestId('landing')).toContainText("\"blank.iso\" can't be read as a Blu-ray, DVD or HD DVD image");
+  await expect(page.getByTestId('landing')).toContainText("\"blank.iso\" can't be read as a Blu-ray, DVD, HD DVD or Super Audio CD image");
 });
 
 test('a local disc remembers its place on this device', async ({ page }) => {

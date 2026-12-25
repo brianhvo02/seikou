@@ -1,6 +1,6 @@
 # @seikou/titles
 
-Naming a disc library. The package turns folder names and disc evidence into titles, seasons, episodes and music releases, looks them up on public metadata sources, and builds the catalogue a player shows. It is used by Seikou's NAS server. Most of it is pure functions; the parts that keep files on disk (`ArtCache`, `OwnerStore`, the atomic-write helpers) use Node's `node:` modules.
+Naming a disc library. The package turns folder names and disc evidence into titles, seasons, episodes and music releases, looks them up on public metadata sources, and builds the catalogue a player shows. It is used by Seikō's NAS server. Most of it is pure functions; the parts that keep files on disk (`ArtCache`, `OwnerStore`, the atomic-write helpers) use Node's `node:` modules.
 
 The reference, with an example for every function, is at [/developers/titles](https://bluray.pages.dev/developers/titles).
 
@@ -37,7 +37,7 @@ import { createAniList, Pacer, parseName } from '@seikou/titles';
 
 ## Documentation and references
 
-Links to repository files are relative to the Seikou repository.
+Links to repository files are relative to the Seikō repository.
 
 - Using the packages in your own page or tool: the integration guide, [`docs/integrating.md`](../../docs/integrating.md).
 - Library titles, matching and the catalogue: [`docs/superpowers/specs/2026-10-17-nas-library-titles-design.md`](../../docs/superpowers/specs/2026-10-17-nas-library-titles-design.md).

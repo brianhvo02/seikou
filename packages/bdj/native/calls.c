@@ -342,18 +342,33 @@ static inline int byte_mask(uint32_t mask, uint32_t *shift) {
   return 0;
 }
 
+/*
+ * The shifts of the DirectColorModel at `cm`, packed as bdj_pixels_direct takes them (red in the low byte, then green
+ * and blue, and alpha in the top byte, PIXELS_NO_ALPHA for a model without one), in *shifts: 1; or 0, for a model
+ * C_CALL_DIRECT_GET_RGB leaves. The model's parameters are those of that call at their indexes (C_PARAMS_DIRECT_GET_RGB_)
+ * from `p`, which the caller has checked for the nine words: its class exactly, sRGB, not linear, not premultiplied,
+ * each colour mask eight contiguous bits, and an alpha mask of eight contiguous bits or none, as supportsAlpha says.
+ */
+static inline int direct_shifts(uint32_t cm, uint32_t p, uint32_t first, uint32_t top, uint32_t *shifts) {
+  uint32_t size = call_exact(first, top, cm, C_PARAM(p, BDJ_C_PARAMS_DIRECT_GET_RGB_CLASS));
+  if (size == 0 || !call_fields_ok(p, BDJ_C_PARAMS_DIRECT_GET_RGB_RED_MASK, BDJ_C_PARAMS_DIRECT_GET_RGB_SRGB, size)) return 0;
+#define FIELD(name) bdj_u32(cm + C_PARAM(p, BDJ_C_PARAMS_DIRECT_GET_RGB_##name))
+  if (FIELD(SRGB) != 1 || FIELD(LINEAR) != 0 || FIELD(PREMULTIPLIED) != 0) return 0;
+  uint32_t r, g, b, a = 0;
+  if (!byte_mask(FIELD(RED_MASK), &r) || !byte_mask(FIELD(GREEN_MASK), &g) || !byte_mask(FIELD(BLUE_MASK), &b)) return 0;
+  uint32_t alpha = FIELD(ALPHA_MASK), supports = FIELD(SUPPORTS_ALPHA);
+  if (alpha == 0 ? supports != 0 : supports != 1 || !byte_mask(alpha, &a)) return 0;
+#undef FIELD
+  *shifts = r | (g << 8) | (b << 16) | ((alpha == 0 ? (uint32_t)BDJ_PIXELS_NO_ALPHA : a) << 24);
+  return 1;
+}
+
 int bdj_call_direct_get_rgb(uint32_t args, uint32_t p, uint32_t first, uint32_t top, uint32_t *work) {
   uint32_t cm = C_ARG(0), pixel = C_ARG(1);
-  uint32_t size = call_exact(first, top, cm, C_PARAM(p, BDJ_C_PARAMS_DIRECT_GET_RGB_CLASS));
-  if (size == 0 || !call_fields_ok(p, BDJ_C_PARAMS_DIRECT_GET_RGB_RED_MASK, BDJ_C_PARAMS_DIRECT_GET_RGB_SRGB, size)) return BDJ_C_LEAVE;
-#define FIELD(name) bdj_u32(cm + C_PARAM(p, BDJ_C_PARAMS_DIRECT_GET_RGB_##name))
-  if (FIELD(SRGB) != 1 || FIELD(LINEAR) != 0 || FIELD(PREMULTIPLIED) != 0) return BDJ_C_LEAVE;
-  uint32_t r, g, b, a = 0;
-  if (!byte_mask(FIELD(RED_MASK), &r) || !byte_mask(FIELD(GREEN_MASK), &g) || !byte_mask(FIELD(BLUE_MASK), &b)) return BDJ_C_LEAVE;
-  uint32_t alpha = FIELD(ALPHA_MASK), supports = FIELD(SUPPORTS_ALPHA);
-  if (alpha == 0 ? supports != 0 : supports != 1 || !byte_mask(alpha, &a)) return BDJ_C_LEAVE;
-#undef FIELD
-  uint32_t argb = (alpha == 0 ? 0xff000000u : ((pixel >> a) & 255u) << 24) | ((pixel >> r) & 255u) << 16 | ((pixel >> g) & 255u) << 8 | ((pixel >> b) & 255u);
+  uint32_t shifts;
+  if (!direct_shifts(cm, p, first, top, &shifts)) return BDJ_C_LEAVE;
+  uint32_t r = shifts & 255u, g = (shifts >> 8) & 255u, b = (shifts >> 16) & 255u, a = shifts >> 24;
+  uint32_t argb = (a == BDJ_PIXELS_NO_ALPHA ? 0xff000000u : ((pixel >> a) & 255u) << 24) | ((pixel >> r) & 255u) << 16 | ((pixel >> g) & 255u) << 8 | ((pixel >> b) & 255u);
   *work = 1;
   return c_done(args, argb);
 }

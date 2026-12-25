@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Runs interp-bench.ts in JavaScriptCore's shell with its JIT off (JIT=1 leaves it on): sh tools/bdj-bench/run-jsc.sh [rounds [micro|each|count|handoff]]
+# Runs interp-bench.ts in JavaScriptCore's shell with its JIT off (JIT=1 leaves it on): sh tools/bdj-bench/run-jsc.sh [rounds [micro|each|count|handoff|trip]]
 # (BDJ_VERIFY=off|count|on chooses the JVM's verification, on when unset)
 set -e
 cd "$(dirname "$0")/../.."

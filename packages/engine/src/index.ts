@@ -54,10 +54,12 @@ export type {
   NoticeCode,
   ErrorCode,
   VideoPath,
+  VisualizerMode,
   ElementPreference,
   ElementPreferenceReason,
   VideoDecoderSpeed,
   DeinterlaceMode,
+  StereoMode,
   DeinterlaceTelemetry,
 } from './protocol';
 // What the deinterlacer reports in telemetry.

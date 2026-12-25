@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import SevenZip from '7z-wasm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type {
-  DiscSlot, EpisodeRef, FansubBatch, FansubPick, FansubPickStatus, FansubTitleState, StoredSubtitle, TitleDetail, TitleSummary, ToshoReleaseFiles, ToshoSearchResult,
+  DiscSlot, EpisodeRef, FansubBatch, FansubChosenRun, FansubPick, FansubPickStatus, FansubTitleState, StoredSubtitle, TitleDetail, TitleSummary, ToshoReleaseFiles, ToshoSearchResult,
 } from '@seikou/nas/nas-api';
 import { SPEECH_BURSTS } from '../../../tests/helpers/speech-bursts';
 import { appHandlers } from '../app';
@@ -233,10 +233,41 @@ describe('fansub routes', () => {
     expect((await call('PUT', '/api/fansubs/languages', guest, { languages: ['spa'] })).status).toBe(403);
   });
 
+  it('takes a release the owner chose, file by file, and says how far it has got', async () => {
+    const owner = await tokenFor('Hana', true);
+    const guest = await tokenFor('Noor', false);
+    const path = `/api/fansubs/titles/${encodeURIComponent(TITLE)}/chosen`;
+    const body = { releaseId: 1, timing: { kind: 'own', offsetMs: -250 }, items: [{ fileId: 102, tracks: [0], seasonId: SEASON, episode: 1 }] };
+    expect((await call('GET', path, owner)).status).toBe(404);
+    expect((await call('POST', path, guest, body)).status).toBe(403);
+    expect((await call('PUT', path, owner, body)).status).toBe(405);
+    for (const bad of [
+      {}, { ...body, extra: 1 }, { ...body, items: [] }, { ...body, timing: { kind: 'sideways' } },
+      { ...body, items: [{ ...body.items[0], tracks: [] }] }, { ...body, items: [body.items[0], body.items[0]] },
+    ]) expect((await call('POST', path, owner, bad)).status).toBe(400);
+    const missing = await call('POST', path, owner, { ...body, items: [{ ...body.items[0], fileId: 999 }] });
+    expect([missing.status, await missing.json()]).toEqual([409, { error: 'chosen-refused', reason: 'file' }]);
+    // the listing an owner's sheet reads names no disc: every file, none matched
+    const files = (await (await call('GET', '/api/fansubs/releases/1', owner)).json()) as ToshoReleaseFiles;
+    expect([files.files.map((f) => f.id), files.matchedFileId]).toEqual([[101, 102], null]);
+
+    const started = await call('POST', path, owner, body);
+    expect(started.status).toBe(202);
+    expect(await started.json()).toMatchObject({ state: 'running', items: [{ fileId: 102, seasonId: SEASON, episode: 1 }] });
+    let run = { state: 'running' } as FansubChosenRun;
+    for (let i = 0; i < 200 && run.state === 'running'; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      run = (await (await call('GET', path, owner)).json()) as FansubChosenRun;
+    }
+    expect(run).toMatchObject({ state: 'done', items: [{ state: 'attached' }] });
+    const ep1 = (await listed(owner)).filter((s) => s.attachment.kind === 'episode' && s.attachment.episode === 1);
+    expect(ep1).toMatchObject([{ name: 'GroupA · Full', offsetMs: -250, source: { toshoFileId: 102, chosen: true, alignment: { kind: 'original' } } }]);
+  }, 20_000);
+
   it('gives a never-run title blank, runs it, lists the tracks with their source, and remembers a deleted one', async () => {
     const owner = await tokenFor('Hana', true);
     expect(await (await call('GET', `/api/fansubs/titles/${encodeURIComponent(TITLE)}`, owner)).json())
-      .toEqual({ titleId: TITLE, lastRunAt: null, running: false, nothingFound: false, seasons: {}, episodes: {} });
+      .toEqual({ titleId: TITLE, lastRunAt: null, running: false, nothingFound: false, seasons: {}, episodes: {}, takesChosen: true });
     const done = await runTitle(owner);
     expect(done.episodes).toEqual({ [`${SEASON}#1`]: { status: 'attached' }, [`${SEASON}#2`]: { status: 'attached' } });
 
@@ -426,6 +457,22 @@ describe('fansub routes', () => {
     const refused = await call('POST', '/api/fansubs/batches', guest, batchBody);
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ error: 'nothing-to-get' });
+  });
+
+  it("takes a pick's timing, says it does, and refuses a timing that is none", async () => {
+    const guest = await tokenFor('Noor', false);
+    const listed = (await (await call('GET', '/api/fansubs/releases/1', guest)).json()) as ToshoReleaseFiles;
+    expect(listed.timings).toBe(true);
+    const elsewhere = `f.${'8'.repeat(32)}`;
+    const whole = { fileId: 101, track: 1, discKey: elsewhere, playlistId: '00007' };
+    const own = (await (await call('POST', '/api/fansubs/picks', guest, { ...whole, timing: { kind: 'own', offsetMs: 400 } })).json()) as FansubPick;
+    expect(own.source.alignment).toEqual({ kind: 'original' });
+    expect(own.offsetMs).toBe(400);
+    expect((await call('POST', '/api/fansubs/picks', guest, { ...whole, part: { fromMs: 1_440_000, toMs: 2_880_000 }, timing: { kind: 'line-up' } })).status).toBe(200);
+    for (const bad of [{ kind: 'own' }, { kind: 'own', offsetMs: 1.5 }, { kind: 'own', offsetMs: 600_001 }, { kind: 'line-up', offsetMs: 0 }, { kind: 'soon' }, 'own', null]) {
+      expect((await call('POST', '/api/fansubs/picks', guest, { ...whole, timing: bad })).status).toBe(400);
+      expect((await call('POST', '/api/fansubs/batches', guest, { ...batchBody, timing: bad })).status).toBe(400);
+    }
   });
 
   it('starts a batch, reads it only for its person, refuses a second, and stops it', async () => {

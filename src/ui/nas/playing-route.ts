@@ -10,9 +10,13 @@ const JUMP_FLOOR_MS = 1000;
 /** Marks an encode in the key PlayingRoute follows (no disc key starts so). */
 const ENCODE_PREFIX = 'encode:';
 
-/** What the launch knew of the disc: its name, and the catalogue title it was opened from (null: a folder or a link). */
+/**
+ * What the launch knew of the disc: its name, its id on the NAS (absent for a disc that is not the NAS's), and the
+ * catalogue title it was opened from (null: a folder or a link).
+ */
 export interface PlayingAbout {
   readonly discName: string;
+  readonly discId?: string;
   readonly title: { readonly id: string; readonly name: string } | null;
 }
 
@@ -61,6 +65,14 @@ export class PlayingRoute {
   /** Follows a NAS disc's playback (`/nas/play/<discKey>`). */
   start(discKey: string, about: PlayingAbout | null = null): void {
     this.begin(discKey, null, about);
+  }
+
+  /**
+   * A disc that is not the NAS's opened (a folder, an image, a disc server's): nothing is followed, since its playback
+   * leaves the address bar alone, but the player can name it. `discName` null: nothing is known of it.
+   */
+  startLocal(discName: string | null): void {
+    this.begin(null, null, discName === null ? null : { discName, title: null });
   }
 
   /** Follows an encoded episode's playback (`/nas/encodes/play/<id>?t=`) in place of any disc's. */

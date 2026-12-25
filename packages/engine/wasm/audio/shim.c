@@ -1,5 +1,5 @@
 /*
- * Seikou audio decoder shim over FFmpeg libavcodec (eac3, dca, truehd, mp2).
+ * Seikou audio decoder shim over FFmpeg libavcodec (eac3, dca, truehd, mp2, dst, dsd_msbf).
  * Copyright (c) 2026 Seikou contributors
  *
  * Original code, kept LGPL-2.1-or-later because it is compiled into audio.wasm with FFmpeg, which is LGPL-2.1-or-later,
@@ -15,6 +15,8 @@
 #include "libavutil/channel_layout.h"
 #include "libavutil/dict.h"
 #include "libavutil/log.h"
+
+#define MAX_CHANNELS 8
 
 typedef struct Decoder {
   AVCodecContext *ctx;
@@ -33,31 +35,71 @@ EMSCRIPTEN_KEEPALIVE void audio_close(Decoder *d) {
   free(d);
 }
 
-/*
- * codec 0: AC-3 and E-AC-3 (FFmpeg's eac3 decoder handles both by bsid); 1: DTS core only; 2: DTS with its extensions
- * (XLL, XBR, X96, XXCH); 3: TrueHD. out_channels 2 asks for a stereo downmix; 6 asks TrueHD and DTS for 5.1 (their
- * own presentation or embedded downmix); anything else asks for nothing and the stream's own layout comes out.
- */
-EMSCRIPTEN_KEEPALIVE Decoder *audio_open(int codec, int out_channels) {
+/* Allocates a Decoder for an FFmpeg codec id, without opening it. */
+static Decoder *decoder_alloc(enum AVCodecID id, const AVCodec **codec) {
   av_log_set_level(AV_LOG_QUIET);
-  enum AVCodecID id = codec == 1 || codec == 2 ? AV_CODEC_ID_DTS : codec == 3 ? AV_CODEC_ID_TRUEHD : codec == 4 ? AV_CODEC_ID_MP2 : AV_CODEC_ID_EAC3;
-  const AVCodec *c = avcodec_find_decoder(id);
-  if (!c) return NULL;
+  *codec = avcodec_find_decoder(id);
+  if (!*codec) return NULL;
   Decoder *d = calloc(1, sizeof(*d));
   if (!d) return NULL;
-  d->ctx = avcodec_alloc_context3(c);
+  d->ctx = avcodec_alloc_context3(*codec);
   d->pkt = av_packet_alloc();
   d->frame = av_frame_alloc();
+  if (!d->ctx || !d->pkt || !d->frame) {
+    audio_close(d);
+    return NULL;
+  }
+  return d;
+}
+
+/*
+ * codec 0: AC-3 and E-AC-3 (FFmpeg's eac3 decoder handles both by bsid); 1: DTS core only; 2: DTS with its extensions
+ * (XLL, XBR, X96, XXCH); 3: TrueHD; 4: MPEG Layer II. out_channels 2 asks for a stereo downmix; 6 asks TrueHD and DTS
+ * for 5.1 (their own presentation or embedded downmix); anything else asks for nothing and the stream's own layout
+ * comes out. Codecs 5 and 6 open only through audio_open_raw.
+ */
+EMSCRIPTEN_KEEPALIVE Decoder *audio_open(int codec, int out_channels) {
+  if (codec < 0 || codec > 4) return NULL;
+  enum AVCodecID id = codec == 1 || codec == 2 ? AV_CODEC_ID_DTS : codec == 3 ? AV_CODEC_ID_TRUEHD : codec == 4 ? AV_CODEC_ID_MP2 : AV_CODEC_ID_EAC3;
+  const AVCodec *c;
+  Decoder *d = decoder_alloc(id, &c);
+  if (!d) return NULL;
   AVDictionary *opts = NULL;
   if (out_channels == 2) av_dict_set(&opts, "downmix", "stereo", 0);
   else if (out_channels == 6 && codec >= 2) av_dict_set(&opts, "downmix", "5.1(side)", 0);
   if (codec == 1) av_dict_set(&opts, "core_only", "1", 0);
-  int ok = d->ctx && d->pkt && d->frame && avcodec_open2(d->ctx, c, &opts) >= 0;
+  int ok = avcodec_open2(d->ctx, c, &opts) >= 0;
   /* avcodec_open2 removes the options it consumed. A leftover "core_only" means DTS extensions would be decoded: fail.
    * A leftover "downmix" is tolerated; the caller folds whatever layout comes out. */
   if (ok && codec == 1 && av_dict_get(opts, "core_only", NULL, 0)) ok = 0;
   av_dict_free(&opts);
   if (!ok) {
+    audio_close(d);
+    return NULL;
+  }
+  return d;
+}
+
+/*
+ * A decoder for a stream whose packets do not say their channels or rate, which the container gives instead: codec 5
+ * is DST (a Super Audio CD's lossless coding of DSD), 6 is plain DSD with the most significant bit first, the bytes
+ * interleaved by channel. sample_rate is the DSD rate over eight (352800 for 2.8224 MHz), the rate both put out at.
+ * channels 2 is stereo; 6 is 5.1 in the order front left, front right, centre, low frequency, side left, side right;
+ * other counts take FFmpeg's default layout for the count.
+ */
+EMSCRIPTEN_KEEPALIVE Decoder *audio_open_raw(int codec, int channels, int sample_rate) {
+  if ((codec != 5 && codec != 6) || channels < 1 || channels > MAX_CHANNELS || sample_rate <= 0) return NULL;
+  const AVCodec *c;
+  Decoder *d = decoder_alloc(codec == 5 ? AV_CODEC_ID_DST : AV_CODEC_ID_DSD_MSBF, &c);
+  if (!d) return NULL;
+  if (channels == 6) {
+    AVChannelLayout l51 = (AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1;
+    av_channel_layout_copy(&d->ctx->ch_layout, &l51);
+  } else {
+    av_channel_layout_default(&d->ctx->ch_layout, channels);
+  }
+  d->ctx->sample_rate = sample_rate;
+  if (avcodec_open2(d->ctx, c, NULL) < 0) {
     audio_close(d);
     return NULL;
   }
@@ -76,8 +118,6 @@ static float sample_at(const AVFrame *f, int ch, int i) {
     default: return 0.0f;
   }
 }
-
-#define MAX_CHANNELS 8
 
 /* Interleaved, in the decoder's own channel order (audio_channel names each). */
 static int write_frame(Decoder *d, const AVFrame *f, float *out, int max_frames) {

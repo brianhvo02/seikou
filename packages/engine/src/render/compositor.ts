@@ -9,6 +9,13 @@ import type { HdrOverlayPresenter } from './hdr-presenter';
 import type { Rect, TextRenderOptions, TextRendererLike } from '@seikou/ass/host-types';
 import { applyLumaKey, lumaReadable, readLuma } from '../pip/luma-key';
 import type { PipRect } from '../pip/pip-window';
+import type { StereoMode, VisualizerMode } from '../protocol';
+import { stereoFrames } from '../decode/video-decoder';
+import type { AnaglyphStage } from './anaglyph';
+import type { VisualFrame } from '../visualizer/analysis';
+import { drawBeam } from '../visualizer/beam';
+import { BACKGROUND } from '../visualizer/palette';
+import { ScoreView } from '../visualizer/score';
 
 /**
  * The picture's sizes on the element path, from its init segment: the size it shows at (`width`, `height`, where
@@ -122,6 +129,10 @@ export interface CompositorLike {
   bdjBytes?(): number;
   /** Shades every video frame drawn from now on with the stage's set (null: draw frames as they are). */
   setShaderStage?(stage: ShaderStage | null): void;
+  /** How the frame of a 3D pair is drawn from now on (`off`: its left view alone). */
+  setStereoMode?(mode: StereoMode): void;
+  /** The depth of the PG plane from the next drawPg on, in pixels of a 1920-wide plane, positive in front of the screen; it shows in the split 3D modes. */
+  setPgOffset?(pixels: number): void;
   /**
    * The maximum content light level of the HDR stream now decoded, in cd/m² (null: it gives none): what the HDR to
    * SDR conversion of the canvas path takes as the stream's peak.
@@ -141,6 +152,16 @@ export interface CompositorLike {
   hdrActive?(): boolean;
   /** In HDR overlay mode, the layer's size in pixels; null outside it. */
   hdrLayerSize?(): { readonly width: number; readonly height: number } | null;
+  /**
+   * Draws the visualizer over the whole canvas in place of a picture (an album with none): `mode` from `frame` (null:
+   * silence), Score at playlist time `timeS` in seconds; `off` leaves the background alone. `step` is the step down under
+   * load: 1 or more halves the filaments and Score's history across, 2 also draws at half the resolution.
+   */
+  drawVisualizer?(mode: VisualizerMode, frame: VisualFrame | null, timeS: number, step: number): void;
+  /** Empties Score's history (a seek, an area switch, another album): the old sound is not drawn at the new place. */
+  clearVisualizer?(): void;
+  /** Lets the visualizer's canvases go (the album stopped), their backing stores freed now; a later draw makes them again. */
+  releaseVisualizer?(): void;
 }
 
 /**
@@ -220,6 +241,12 @@ export class Compositor implements CompositorLike {
   private stage: ShaderStage | null = null;
   /** Converts PQ frames to SDR before they are shaded and drawn; null leaves them to the browser. */
   private readonly toneMapper: ToneMapper | null;
+  /** Mixes a 3D pair into one red and cyan picture; null where WebGL2 is not to be had. */
+  private readonly anaglyph: AnaglyphStage | null;
+  /** How a 3D pair is drawn. */
+  private stereoMode: StereoMode = 'off';
+  /** How far in front of the screen (behind it, negative) the PG plane sits, in pixels of a 1920-wide plane. */
+  private pgOffset = 0;
   private hdrPeak: number | null = null;
   /** The last video frame drawn on the canvas was PQ: PG and IG palettes are then BT.2020 PQ too. */
   private pqVideo = false;
@@ -231,13 +258,18 @@ export class Compositor implements CompositorLike {
   private element = false;
   /** In element mode, the page's video element shows a frame of this playlist: the background still is not drawn. */
   private elementShown = false;
+  /** Score's view, with its history canvas; made at its first draw. */
+  private score: ScoreView | null = null;
+  /** The half-resolution canvas the visualizer is drawn on two steps down. */
+  private visualizerLow: { readonly canvas: OffscreenCanvas; readonly ctx: OffscreenCanvasRenderingContext2D } | null = null;
 
   constructor(
     private readonly canvas: OffscreenCanvas,
     private readonly createCanvas: (width: number, height: number) => OffscreenCanvas = (w, h) => new OffscreenCanvas(w, h),
-    options: { readonly toneMapper?: ToneMapper | null } = {},
+    options: { readonly toneMapper?: ToneMapper | null; readonly anaglyph?: AnaglyphStage | null } = {},
   ) {
     this.toneMapper = options.toneMapper ?? null;
+    this.anaglyph = options.anaglyph ?? null;
     // with alpha, so the element path can clear to transparent; the canvas path fills opaque black under every frame
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) throw new Error('2D canvas context is unavailable');
@@ -398,6 +430,59 @@ export class Compositor implements CompositorLike {
     return { rect, clip };
   }
 
+  setStereoMode(mode: StereoMode): void {
+    this.stereoMode = mode;
+  }
+
+  setPgOffset(pixels: number): void {
+    this.pgOffset = pixels;
+  }
+
+  /**
+   * Runs `draw` for each eye's part of the canvas. In the split modes that is twice, with the whole canvas squeezed
+   * into the left then the right half (side by side) or the top then the bottom half (top and bottom), as a 3D
+   * display takes them; `eye` 1 is the right eye's. Otherwise once, over the whole canvas.
+   */
+  private eyes(draw: (eye: 0 | 1) => void): void {
+    const mode = this.stereoMode;
+    if (mode !== 'side-by-side' && mode !== 'top-bottom') {
+      draw(0);
+      return;
+    }
+    const { width, height } = this.canvas;
+    for (const eye of [0, 1] as const) {
+      if (mode === 'side-by-side') this.ctx.setTransform(0.5, 0, 0, 1, (eye * width) / 2, 0);
+      else this.ctx.setTransform(1, 0, 0, 0.5, 0, (eye * height) / 2);
+      draw(eye);
+    }
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  /**
+   * Draws the frame of a 3D pair (two views side by side in one frame) in `r`, the rectangle one view fits: each view
+   * in its eye's part in the split modes, the two mixed in red and cyan for anaglyph, and the left view alone
+   * otherwise (and where the anaglyph picture can't be made). Shaders and the HDR conversion are not for a pair.
+   */
+  private drawPair(frame: VideoFrame, r: Rect): void {
+    if (this.stereoMode === 'anaglyph') {
+      const mixed = this.anaglyph?.process(frame) ?? null;
+      if (mixed) {
+        this.ctx.drawImage(mixed, r.x, r.y, r.width, r.height);
+        return;
+      }
+    }
+    // One view of the pair: the whole frame drawn at twice the rectangle's width, clipped to the rectangle. A source
+    // rectangle would say the same, but WebKit ignores one on a VideoFrame and draws both views.
+    this.eyes((eye) => {
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.rect(r.x, r.y, r.width, r.height);
+      this.ctx.clip();
+      this.ctx.drawImage(frame, r.x - eye * r.width, r.y, 2 * r.width, r.height);
+      this.ctx.restore();
+    });
+  }
+
   drawVideo(frame: VideoFrame | DrawnPicture | null): void {
     const { width, height } = this.canvas;
     if (this.element) {
@@ -412,20 +497,33 @@ export class Compositor implements CompositorLike {
     }
     this.ctx.fillStyle = '#000';
     this.ctx.fillRect(0, 0, width, height);
-    const placed = frame ? this.placeVideo(frame.displayWidth, frame.displayHeight) : null;
+    // the frame of a 3D pair holds two views side by side: everything is placed by one view
+    const pair = frame !== null && !('image' in frame) && stereoFrames.has(frame);
+    const shownWidth = frame ? (pair ? frame.displayWidth / 2 : frame.displayWidth) : 0;
+    const placed = frame ? this.placeVideo(shownWidth, frame.displayHeight) : null;
     const r = placed?.rect ?? null;
     this.drawBackground(r);
     if (!frame || !r || !placed) return;
-    this.frameSize = { width: frame.displayWidth, height: frame.displayHeight };
+    this.frameSize = { width: shownWidth, height: frame.displayHeight };
+    if (pair) {
+      // a pair is drawn whole at its place: a clip region a BD-J title sets is not applied to it
+      const whole = frame as VideoFrame;
+      this.storageSize = { width: (whole.visibleRect?.width ?? whole.codedWidth) / 2, height: whole.visibleRect?.height ?? whole.codedHeight };
+      this.pqVideo = false;
+      this.drawPair(whole, r);
+      return;
+    }
     const clip = placed.clip;
     const shown = r.width > 0 && r.height > 0 && (!clip || (clip.width > 0 && clip.height > 0));
     // the shaded image is already at the fitted size (shaders see it as OUTPUT); of a clipped picture the whole is
     // shaded at the size that puts its shown part at the fitted size
     const output = !shown ? null : clip ? { width: Math.round(r.width / clip.width), height: Math.round(r.height / clip.height) } : { width: r.width, height: r.height };
-    /** Draws `image` (its own size given) at the picture's place, the clip region of it only when there is one. */
+    /** Draws `image` (its own size given) at the picture's place, the clip region of it only when there is one, once for each eye's part. */
     const draw = (image: CanvasImageSource, imageWidth: number, imageHeight: number): void => {
-      if (!clip) this.ctx.drawImage(image, r.x, r.y, r.width, r.height);
-      else if (shown) this.ctx.drawImage(image, clip.x * imageWidth, clip.y * imageHeight, clip.width * imageWidth, clip.height * imageHeight, r.x, r.y, r.width, r.height);
+      this.eyes(() => {
+        if (!clip) this.ctx.drawImage(image, r.x, r.y, r.width, r.height);
+        else if (shown) this.ctx.drawImage(image, clip.x * imageWidth, clip.y * imageHeight, clip.width * imageWidth, clip.height * imageHeight, r.x, r.y, r.width, r.height);
+      });
     };
     if ('image' in frame) {
       // a deinterlaced picture: its image is at the stream's visible size, which is the storage size
@@ -443,6 +541,53 @@ export class Compositor implements CompositorLike {
     if (image) draw(image, image.width, image.height);
     else if (sdr) draw(sdr, sdr.width, sdr.height);
     else draw(frame, frame.displayWidth, frame.displayHeight);
+  }
+
+  drawVisualizer(mode: VisualizerMode, frame: VisualFrame | null, timeS: number, step: number): void {
+    const { width, height } = this.canvas;
+    if (mode === 'off') {
+      this.ctx.fillStyle = BACKGROUND;
+      this.ctx.fillRect(0, 0, width, height);
+      return;
+    }
+    let ctx = this.ctx;
+    let w = width;
+    let h = height;
+    const low = step >= 2 ? this.lowCanvas(Math.max(1, Math.round(width / 2)), Math.max(1, Math.round(height / 2))) : null;
+    if (low) {
+      ctx = low.ctx;
+      w = low.canvas.width;
+      h = low.canvas.height;
+    }
+    if (mode === 'beam') drawBeam(ctx, w, h, frame, step);
+    else (this.score ??= new ScoreView(this.createCanvas)).draw(ctx, w, h, frame, timeS, step);
+    if (low) this.ctx.drawImage(low.canvas, 0, 0, w, h, 0, 0, width, height);
+  }
+
+  clearVisualizer(): void {
+    this.score?.clear();
+  }
+
+  releaseVisualizer(): void {
+    this.score?.release();
+    this.score = null;
+    if (this.visualizerLow) this.visualizerLow.canvas.width = this.visualizerLow.canvas.height = 0;
+    this.visualizerLow = null;
+  }
+
+  /** The half-resolution canvas at `width` × `height`, or null where it can't be made (the visualizer then draws at full size). */
+  private lowCanvas(width: number, height: number): { readonly canvas: OffscreenCanvas; readonly ctx: OffscreenCanvasRenderingContext2D } | null {
+    const low = this.visualizerLow;
+    if (low) {
+      if (low.canvas.width !== width) low.canvas.width = width;
+      if (low.canvas.height !== height) low.canvas.height = height;
+      return low;
+    }
+    const canvas = this.createCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    this.visualizerLow = { canvas, ctx };
+    return this.visualizerLow;
   }
 
   elementFrameShown(): void {
@@ -471,7 +616,7 @@ export class Compositor implements CompositorLike {
     const r = fitRect(main.width, main.height, this.canvas.width, this.canvas.height);
     if (r.width <= 0 || main.width <= 0) return;
     const scale = r.width / main.width;
-    const draw = (image: CanvasImageSource): void => this.ctx.drawImage(image, r.x + rect.x * scale, r.y + rect.y * scale, rect.width * scale, rect.height * scale);
+    const draw = (image: CanvasImageSource): void => this.eyes(() => this.ctx.drawImage(image, r.x + rect.x * scale, r.y + rect.y * scale, rect.width * scale, rect.height * scale));
     this.keyedReady = false;
     if (lumaKey === null || this.keyUnreadable) {
       draw(frame);
@@ -518,7 +663,7 @@ export class Compositor implements CompositorLike {
   }
 
   drawPg(plane: OverlayPlane): void {
-    this.pg = this.drawPlane(this.pg, plane);
+    this.pg = this.drawPlane(this.pg, plane, this.pgOffset);
   }
 
   drawIg(plane: OverlayPlane): void {
@@ -542,7 +687,7 @@ export class Compositor implements CompositorLike {
     const { width, height } = plane.size();
     if (width > 0 && height > 0 && plane.visible()) {
       const r = fitRect(PLANE_WIDTH, PLANE_HEIGHT, this.canvas.width, this.canvas.height);
-      this.ctx.drawImage(b.canvas, 0, 0, width, height, r.x, r.y, r.width, r.height);
+      this.eyes(() => this.ctx.drawImage(b.canvas, 0, 0, width, height, r.x, r.y, r.width, r.height));
     }
   }
 
@@ -582,10 +727,10 @@ export class Compositor implements CompositorLike {
     // no frame yet: none drawn, unless the playlist has no picture at all (then the 1920×1080 screen)
     const f = this.frameSize ?? (this.noPicture ? { width: PLANE_WIDTH, height: PLANE_HEIGHT } : null);
     if (!f) return;
-    renderer.render(this.ctx, timeUs, fitRect(f.width, f.height, this.canvas.width, this.canvas.height), { ...opts, storage: opts.storage ?? this.storageSize });
+    this.eyes(() => renderer.render(this.ctx, timeUs, fitRect(f.width, f.height, this.canvas.width, this.canvas.height), { ...opts, storage: opts.storage ?? this.storageSize }));
   }
 
-  private drawPlane(held: PlaneCanvas | null, plane: OverlayPlane): PlaneCanvas {
+  private drawPlane(held: PlaneCanvas | null, plane: OverlayPlane, depth = 0): PlaneCanvas {
     // a plane with a matrix of its own (a DVD subpicture) is never an Ultra HD disc's
     const colours = plane.matrix === 'bt709' ? this.planeColours() : null;
     const key = colours?.key ?? null;
@@ -617,7 +762,10 @@ export class Compositor implements CompositorLike {
     // a DVD subpicture plane (non-square pixels) covers the video's display rectangle; any other keeps its own shape
     const shape = plane.fitVideo && this.frameSize ? this.frameSize : plane;
     const r = fitRect(shape.width, shape.height, width, height);
-    this.ctx.drawImage(pc.canvas, r.x, r.y, r.width, r.height);
+    // depth: the two eyes see the plane moved apart, right in the left eye for something in front of the screen
+    const split = this.stereoMode === 'side-by-side' || this.stereoMode === 'top-bottom';
+    const shift = split ? (depth * r.width) / PLANE_WIDTH : 0;
+    this.eyes((eye) => this.ctx.drawImage(pc.canvas, r.x + (eye === 0 ? shift : -shift), r.y, r.width, r.height));
     return pc;
   }
 }

@@ -16,7 +16,15 @@ export interface VideoUnit {
   readonly discard: boolean;
   /** The container's key-frame flag (a Matroska block's), for codecs whose units carry no random access marker the decoder reads. */
   readonly key?: boolean;
+  /** The dependent view's access unit of the same picture, for a decoder configured for a 3D pair; null or absent for the base view alone. */
+  readonly dependent?: Uint8Array | null;
 }
+
+/**
+ * The frames that hold a 3D pair: the left eye's view in the left half and the right eye's in the right half, each at
+ * a view's full size, so the frame is twice a view's width.
+ */
+export const stereoFrames: WeakSet<VideoFrame> = new WeakSet();
 
 /** The part of WebCodecs' VideoDecoder the engine uses, so tests can inject a fake. */
 export interface VideoDecoderLike {

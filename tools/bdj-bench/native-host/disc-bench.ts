@@ -454,9 +454,20 @@ let lastFlush = null as Snapshot | null;
 let flushes = 0;
 let firstPlaylist = false;
 
+/**
+ * With PROFILE=sample: JavaScriptCore's samples since the last dump, written out under `label` (run.sh's samples.mjs
+ * reads and sums them up).
+ */
+const sampleDump = (label: string): void => {
+  if (profile !== 'sample') return;
+  say(`SAMPLES ${label}`);
+  (globalThis as { __dumpAndClearSamplingProfilerSamples?: () => void }).__dumpAndClearSamplingProfilerSamples?.();
+};
+
 const onFromBdj = (m: FromBdj): void => {
   if (m.type === 'call' && m.name === 'selectPlaylist' && !firstPlaylist) {
     firstPlaylist = true;
+    sampleDump('startup');
     points['playlist'] = snapshot();
     linkAtPlaylist = linkTimes();
     nativesAtPlaylist = [...nativeTime].map(([k, v]) => ({ key: k, ...v })).sort((x, y) => y.ms - x.ms);
@@ -534,6 +545,7 @@ const nativesSince = (before: Map<string, { calls: number; ms: number }>): Array
     .filter((e) => e.calls > 0)
     .sort((x, y) => y.ms - x.ms);
 const pressKey = async (): Promise<void> => {
+  sampleDump(keyIndex < 0 ? 'settle' : `still ${keyIndex}`);
   keyIndex++;
   keyAt = snapshot();
   points[`key ${keyIndex}`] = keyAt;
@@ -569,6 +581,7 @@ for (;;) {
   const to = lastFlush!.at > keyAt!.at ? { ...lastFlush!, keys } : { ...keyAt!, keys };
   const hash = plane?.hash() ?? null;
   changes.push({ key: keyList[keyIndex]!, flushes: flushes - flushesAtKey, from: keyAt!, to, hash, natives: profile === 'natives' ? nativesSince(nativesAtKey) : null });
+  sampleDump(`change ${keyIndex}`);
   points[`change ${keyIndex}`] = to;
   if (keyIndex === 0) {
     points['change'] = to;

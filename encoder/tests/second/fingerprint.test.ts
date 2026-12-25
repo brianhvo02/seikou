@@ -6,8 +6,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { loadPlaylist } from '../../src/disc/playlist';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
-import { buildFingerprintScript, fingerprintEpisode, FINGERPRINT_HEIGHT, FINGERPRINT_WIDTH, type Fingerprints } from '../../src/second/fingerprint';
-import { lineUp, LineUpError } from '../../src/second/lineup';
+import { buildFingerprintScript, fingerprintEpisode } from '../../src/second/fingerprint';
+import { FINGERPRINT_HEIGHT, FINGERPRINT_WIDTH, lineUp, LineUpError, type Fingerprints } from '@seikou/lineup';
 import { haveRemuxTools, remuxToolPaths } from '../helpers/tools';
 import { fx } from '../paths';
 

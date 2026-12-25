@@ -78,6 +78,33 @@ describe('reduceEvent', () => {
   });
 });
 
+describe('an album (a Super Audio CD)', () => {
+  it("keeps the disc's album title and whether the playlist is sound alone, until the next disc or playlist", () => {
+    expect(INITIAL_SNAPSHOT).toMatchObject({ albumTitle: null, audioOnly: false });
+    let s = reduceEvent(INITIAL_SNAPSHOT, { type: 'titles', playlists: [summary], usesBdj: false, bdjSupported: false, warnings: [], albumTitle: 'Starfall Wanderer' });
+    expect(s.albumTitle).toBe('Starfall Wanderer');
+    s = reduceEvent(s, { type: 'chapters', playlistId: 'A01', durationUs: 3_266_667, chapters: [{ index: 0, startUs: 0 }], audioOnly: true });
+    expect(s.audioOnly).toBe(true);
+    s = reduceEvent(s, { type: 'playlistCleared' });
+    expect(s).toMatchObject({ audioOnly: false, albumTitle: 'Starfall Wanderer' });
+    s = reduceEvent(s, { type: 'chapters', playlistId: 'A01', durationUs: 3_266_667, chapters: [], audioOnly: true });
+    s = reduceEvent(s, { type: 'chapters', playlistId: '00000', durationUs: 8_000_000, chapters: [] });
+    expect(s.audioOnly).toBe(false);
+    s = reduceEvent(s, { type: 'titles', playlists: [summary], usesBdj: false, bdjSupported: false, warnings: [] });
+    expect(s).toMatchObject({ albumTitle: null, audioOnly: false });
+  });
+
+  it('chapters sent again for the open playlist keep the time; another playlist starts at 0', () => {
+    let s = reduceEvent(INITIAL_SNAPSHOT, { type: 'chapters', playlistId: 'A01', durationUs: 3_266_667, chapters: [{ index: 0, startUs: 0 }], audioOnly: true });
+    s = reduceEvent(s, { type: 'time', timeUs: 2_000_000 });
+    // an album's other area: its own track starts and length, the same playlist, the same place
+    s = reduceEvent(s, { type: 'chapters', playlistId: 'A01', durationUs: 3_300_000, chapters: [{ index: 0, startUs: 13_333 }], audioOnly: true });
+    expect(s).toMatchObject({ timeUs: 2_000_000, durationUs: 3_300_000 });
+    s = reduceEvent(s, { type: 'chapters', playlistId: '00000', durationUs: 8_000_000, chapters: [] });
+    expect(s.timeUs).toBe(0);
+  });
+});
+
 describe('playlist lifecycle', () => {
   it('clears the playlist when the engine reports it gone', () => {
     let s = reduceEvent(INITIAL_SNAPSHOT, { type: 'chapters', playlistId: '00000', durationUs: 8_000_000, chapters: [{ index: 0, startUs: 0 }] });
@@ -747,6 +774,15 @@ describe('audio tracks', () => {
     c.setNightMode(true);
     c.setNightMode(false);
     expect(worker.posted).toEqual([{ type: 'setNightMode', on: true }, { type: 'setNightMode', on: false }]);
+  });
+
+  it('sends the 3D output with whether the device decodes it', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    worker.posted.length = 0;
+    c.setStereoOutput('anaglyph', true);
+    c.setStereoOutput('off', false);
+    expect(worker.posted).toEqual([{ type: 'setStereoOutput', mode: 'anaglyph', decodable: true }, { type: 'setStereoOutput', mode: 'off', decodable: false }]);
   });
 
   it('turns secondary audio on and off only while the playlist has it', () => {

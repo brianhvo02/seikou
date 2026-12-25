@@ -134,7 +134,7 @@ function RootsEditor({ roots, runRoots, unreadable, onSave }: RootsEditorProps) 
  * page asks again every second.
  */
 export function LibraryPage({ api, pollMs = SCAN_POLL_MS, view: asked }: LibraryPageProps) {
-  useDocumentTitle('Seikou encoder');
+  useDocumentTitle('Seikō encoder');
   const [library, setLibrary] = useState<LibraryAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
   // each view keeps its own filter text, so a show's name typed in By show doesn't empty This Mac

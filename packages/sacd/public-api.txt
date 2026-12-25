@@ -1,0 +1,18 @@
+# @seikou/sacd public API: the image check, opening an image and its playlists, and the package's error, with every type the results reach.
+# image
+isSacdImage
+SacdRead
+# model
+openSacd
+sacdPlaylists
+SacdDisc
+SacdPlaylistSummary
+# area
+SacdArea
+SacdTrack
+# master
+AreaRef
+SacdMaster
+# error
+SacdErrorCode
+SacdParseError

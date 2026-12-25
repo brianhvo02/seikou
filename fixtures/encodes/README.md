@@ -1,6 +1,6 @@
 # Encoded-episode fixtures
 
-Two short episodes in the shape the Seikou encoder writes, for the NAS server's encodes index, the engine's Matroska playback and the end-to-end check. `npm run fixture:encodes` (`scripts/make-encode-fixture.ts`) rebuilds them and the output is committed. It needs VapourSynth with BestSource, SvtAv1EncApp and opusenc.
+Two short episodes in the shape the Seikō encoder writes, for the NAS server's encodes index, the engine's Matroska playback and the end-to-end check. `npm run fixture:encodes` (`scripts/make-encode-fixture.ts`) rebuilds them and the output is committed. It needs VapourSynth with BestSource, SvtAv1EncApp and opusenc.
 
 The video and audio are cut from `encoder/fixtures/disc-speech` (episodes `1-2,3-4` of playlist `00000`, so each starts at a chapter and lasts 60 s) with a fast, small encode (preset 10, CRF 40, film grain 0, capped at 10 kb/s, Opus at 24 kb/s, so the files stay small). The files are then rewritten through `@seikou/matroska` with no re-encode, to set what the encoder does not write yet: chapter names, tags, the ASS track with its font and the PGS track. Everything named here is made up. `packages/matroska/src/fixtures-encodes.test.ts` checks the facts below.
 

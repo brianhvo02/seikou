@@ -926,6 +926,83 @@ test('a player that does not say it opens Video CDs is not listed one', async ({
   await expect(page.locator('[data-testid="nas-folder"][data-name="disc-vcd"]')).toHaveCount(0);
 });
 
+/** The stand-in's Super Audio CD (fixtures/synthetic/disc-sacd): its folder, and the image in it. */
+const SACD_FOLDER = 'disc-sacd';
+const SACD_IMAGE = 'disc-sacd.iso';
+/** The formats a build of the site from before Super Audio CDs names. */
+const BEFORE_SACD = 'hddvd,vcd,svcd';
+
+async function openSacdFolder(page: Page): Promise<void> {
+  await page.locator(`[data-testid="nas-folder"][data-name="${SACD_FOLDER}"]`).click();
+  await expect(discRow(page, SACD_IMAGE)).toBeVisible({ timeout: 15_000 });
+}
+
+test('a Super Audio CD lists with its label, and as a release on the Music shelf', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'the answer is the NAS’s: one browser is enough');
+  // the owner screens' tests change the shelves under the same lock
+  await exclusivelyAsync('catalogue', async () => {
+    await openTitles(page, browserName);
+    // it has no catalogue number to look up, so it is filed by its folder's name, under Various artists
+    await shelfChip(page, 'music').click();
+    await openArtist(page, 'Various artists');
+    await expect(musicRelease(page, SACD_FOLDER)).toBeVisible();
+  });
+  await page.getByRole('button', { name: 'Back to Music' }).click();
+  await page.getByTestId('browse-folders').click();
+  await openSacdFolder(page);
+  await expect(discRow(page, SACD_IMAGE)).toContainText('SACD');
+});
+
+test('a Super Audio CD plays from the NAS, read by range from its image', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'one browser is enough for the NAS route; the album plays in every browser in sacd.spec.ts');
+  test.setTimeout(90_000);
+  await openLibrary(page, browserName);
+  const imageReads: string[] = [];
+  page.on('request', (r) => {
+    if (/\/files\/[^?]*\.ISO/i.test(r.url())) imageReads.push(r.url());
+  });
+  await openSacdFolder(page);
+  await discRow(page, SACD_IMAGE).click();
+  await expect(page.getByTestId('nas-preflight')).toBeVisible();
+  // the NAS offers a Super Audio CD at Original only, so the pre-flight lists no levels
+  await expect(page.getByTestId('nas-play')).toBeEnabled({ timeout: 20_000 });
+  await expect(page.getByTestId('level-list')).toHaveCount(0);
+  await page.getByTestId('nas-play').click();
+  // the album, from the tables the manifest carries
+  await expect(page.getByTestId('playlist-A01')).toContainText('Starfall Wanderer', { timeout: 20_000 });
+  await page.getByTestId('playlist-A01').click();
+  await expect(playerState(page)).toHaveAttribute('data-state', 'playing', { timeout: 30_000 });
+  await expect(page.getByTestId('album-title')).toHaveText('Starfall Wanderer');
+  await expect.poll(async () => (await telemetry(page))?.clockUs ?? 0, { timeout: 15_000, intervals: [100] }).toBeGreaterThan(1_000_000);
+  const t = await telemetry(page);
+  expect(t?.audioCodec).toBe('DSD');
+  expect(t?.audioDecodeErrors ?? 0).toBe(0);
+  expect(imageReads.length).toBeGreaterThan(0);
+});
+
+test('a player that does not say it opens Super Audio CDs is neither listed one nor given its manifest', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'the answer is the NAS’s: one browser is enough');
+  // a build of the site from before Super Audio CDs names the formats before them
+  await page.route(/[?&]formats=hddvd/, (route) => route.continue({ url: route.request().url().replace(/([?&]formats=)[a-z,]+/, `$1${BEFORE_SACD}`) }));
+  await openLibrary(page, browserName);
+  await expect(discRow(page, 'disc-vcd')).toBeVisible();
+  // the folder is a folder like any other, and lists nothing in it for this player
+  await page.locator(`[data-testid="nas-folder"][data-name="${SACD_FOLDER}"]`).click();
+  await expect(page.getByTestId('nas-crumbs')).toContainText(SACD_FOLDER);
+  await expect(discRow(page, SACD_IMAGE)).toHaveCount(0);
+  // the same through the API: the folder's listing, and the disc's manifest by its id
+  const listing = async (formats: string): Promise<{ discs: { id: string; name: string; format?: string }[] } | null> => {
+    const res = await ownerApi(`library?path=${encodeURIComponent(`syn/${SACD_FOLDER}`)}&formats=${formats}`);
+    return res.ok ? ((await res.json()) as { discs: { id: string; name: string; format?: string }[] }) : null;
+  };
+  const shown = (await listing(BEFORE_SACD + ',sacd'))!.discs.find((d) => d.name === SACD_IMAGE);
+  expect(shown?.format).toBe('sacd');
+  expect((await listing(BEFORE_SACD))?.discs.some((d) => d.name === SACD_IMAGE) ?? false).toBe(false);
+  const manifest = (formats: string): Promise<Response> => ownerApi(`discs/${encodeURIComponent(shown!.id)}/manifest?formats=${formats}`);
+  expect((await manifest(BEFORE_SACD + ',sacd')).status).toBe(200);
+  expect((await manifest(BEFORE_SACD)).status).toBe(404);
+});
+
 test('a disc deleted after its folder was listed says so', async ({ page, browserName }, testInfo) => {
   const project = testInfo.project.name;
   const dir = restoreChangedDisc(project); // listed by the server's scan at start
@@ -1142,7 +1219,8 @@ async function browseByTitle(page: Page, browserName: string): Promise<void> {
   const shelf = (id: string) => page.locator(`[data-testid="title-shelf"][data-shelf="${id}"]`);
   await expect(shelf('series')).toHaveText(/^Series\s*7$/);
   await expect(shelf('movie')).toHaveText(/^Movies\s*1$/);
-  await expect(shelf('music')).toHaveText(/^Music\s*1$/);
+  // the recorded release, and the Super Audio CD (disc-sacd), filed as music by its format
+  await expect(shelf('music')).toHaveText(/^Music\s*2$/);
   await expect(shelf('unsorted')).toContainText('Unsorted');
   const card = (name: string) => page.locator(`[data-testid="title-card"][data-name="${name}"]`);
   await expect(card('Starfall Wanderer')).toContainText('星降りの旅人');
@@ -1385,6 +1463,11 @@ test("tapping an episode plays the episode's playlist", async ({ page, browserNa
   // The episode is disc1's 4-second playlist 00001, not the 00000 the disc's picker would offer first.
   await page.waitForFunction(() => document.querySelector('[data-testid="player"]')?.getAttribute('data-state') === 'playing', undefined, { polling: 'raf', timeout: 15_000 });
   await expect(playerState(page)).toHaveAttribute('data-playlist', '00001');
+  // the player names the series and the episode beside Back, while its controls show
+  await page.getByTestId('player').hover();
+  await expect(page.getByTestId('player-title')).toContainText('Starfall Wanderer');
+  await expect(page.getByTestId('player-title')).toContainText('Episode 1');
+  if (process.env.PLAYER_TITLE_SHOT) await page.screenshot({ path: process.env.PLAYER_TITLE_SHOT });
 });
 
 test('"Browse by folder instead" opens the folder browser', async ({ page, browserName }) => {
@@ -1698,6 +1781,9 @@ test('a disc that keeps its episodes in one play-all lists them, and the second 
   // it starts there: the first time the clock is read it is already past the first episode
   expect((await telemetry(page))?.clockUs ?? 0).toBeGreaterThanOrEqual(4_000_000);
   await expect.poll(() => playLinkOf(page).pl).toBe('00000');
+  // the title follows the time through the play-all: this is its second episode
+  await page.getByTestId('player').hover();
+  await expect(page.getByTestId('player-title')).toContainText('Episode 2');
 });
 
 test('a disc listed in two seasons plays its later episode from the second', async ({ page, browserName }) => {
@@ -2876,6 +2962,34 @@ test('an upload with two subtitle files is refused before anything is sent', asy
   expect(writes).toEqual([]);
 });
 
+test('owner picks an Anime Tosho release for a season, file by file', async ({ page, browserName }) => {
+  await openTitles(page, browserName);
+  await withStarfallSubtitles(async () => {
+    await openStarfallSeason(page);
+    await page.getByTestId('subtitle-add').click();
+    await page.getByTestId('subtitle-upload-tosho').click();
+    await expect(page.getByTestId('tosho-choose-query')).toHaveValue('Starfall Wanderer');
+    const first = page.locator('[data-testid^="tosho-choose-release-"]').first();
+    await expect(first).toContainText('[GroupA] Starfall Wanderer (BD 1080p)', { timeout: 15_000 });
+    await first.click();
+    // the release's one file is named for episode 1: skipped there is nothing to get, given its episode again there is
+    const goesTo = page.getByTestId('tosho-choose-episode-7101');
+    await expect(goesTo).toHaveValue('1', { timeout: 15_000 });
+    await goesTo.selectOption({ label: 'Skip' });
+    await expect(page.getByTestId('tosho-choose-get')).toBeDisabled();
+    await goesTo.selectOption('1');
+    await page.getByTestId('tosho-choose-own').click();
+    await page.getByTestId('tosho-choose-offset').fill('0.5');
+    await page.getByTestId('tosho-choose-get').click();
+    await expect(page.getByTestId('tosho-choose-state-7101')).toHaveText('Added', { timeout: 60_000 });
+    await expect(page.getByTestId('tosho-choose-status')).toHaveText('1 of 1 file added.');
+    const stored = (await (await ownerApi(`subtitles?titleId=${encodeURIComponent(STARFALL)}`)).json()) as { offsetMs: number; attachment: { episode?: number }; source?: { chosen?: boolean; alignment?: { kind: string } } }[];
+    const chosen = stored.filter((s) => s.source?.chosen === true);
+    expect(chosen.length).toBeGreaterThan(0);
+    for (const s of chosen) expect([s.attachment.episode, s.offsetMs, s.source?.alignment?.kind]).toEqual([1, 500, 'original']);
+  });
+});
+
 test('everyone picks a stored subtitle in the player, at its default offset', async ({ page, browserName }) => {
   await openTitles(page, browserName);
   await skipWithoutH264(page, { realtime: false });
@@ -2980,6 +3094,9 @@ test('a guest searches Anime Tosho from the player', async ({ page, browser, bro
           const full = guest.getByTestId('tosho-track-7101-0');
           await expect(full).toHaveText('English · Full', { timeout: 15_000 });
           await full.click();
+          // the player asks how the track is timed before anything is fetched
+          await expect(guest.getByTestId('tosho-timing')).toContainText('How should it be timed?');
+          await guest.getByTestId('tosho-timing-line-up').click();
           await expect(full).toHaveAttribute('aria-checked', 'true', { timeout: 90_000 });
           await guest.keyboard.press('Escape');
           await expect(guest.getByTestId('tosho-query')).toHaveCount(0);

@@ -26,6 +26,10 @@ import { createSeaDex } from '@seikou/fansubs/seadex';
 import type { SeaDex } from '@seikou/fansubs/seadex';
 import { FansubService } from './fansubs/service';
 import { FansubState } from './fansubs/state';
+import { LineUpStore } from './lineups/store';
+import { OtherReleaseService, discSides } from './lineups/service';
+import { watchedDiscs } from './lineups/watched';
+import { loadDisc } from './levels/level-version';
 import { createTosho } from '@seikou/fansubs/tosho';
 import type { Tosho } from '@seikou/fansubs/tosho';
 import { createServer } from './http';
@@ -248,22 +252,54 @@ async function serve(config: Config): Promise<void> {
   const discs = libraryDiscSources(library, isoTrees);
   const lookup = libraryFansubDiscs(library);
   const decoder = ffmpegAudioDecoder(config.levels.ffmpegPath);
+  // set below: the fansub service and the line-ups each wait for the other's job
+  let lineups: OtherReleaseService | undefined;
   const fansubs = new FansubService({
     store: subtitleStore, state: fansubState, seadex, tosho, cache: fansubCache, titles, discs, discKey: lookup.discKey, durationMs: lookup.durationMs,
-    decoder, activity, encoding: () => (levels?.encodingNow().length ?? 0) > 0, windowEnd: config.fansubs.windowEnd, log: console.log,
+    decoder, activity, encoding: () => (levels?.encodingNow().length ?? 0) > 0 || (lineups?.busy() ?? false), windowEnd: config.fansubs.windowEnd, log: console.log,
   });
   const picks = new FansubPicks({ dataDir: config.dataDir, tosho, cache: fansubCache, discs, lookup, decoder, maxBytes: config.fansubs.picksBytes, log: console.log });
+  // Episodes two editions of a season both hold are lined up by picture: asked pairs at once, the rest at night,
+  // while no level encodes and no fansub job runs or waits (a fansub job waits for a line-up in turn).
+  lineups = config.lineups.enabled
+    ? new OtherReleaseService({
+        store: new LineUpStore(join(config.dataDir, 'lineups'), config.lineups.fingerprintBytes),
+        sides: discSides({
+          disc: async (discId) => {
+            const source = await discs(discId);
+            return source ? loadDisc(discId, source) : null;
+          },
+          ffmpegPath: config.levels.ffmpegPath,
+          decode: config.lineups.decode,
+        }),
+        titles,
+        watched: () => watchedDiscs(config.dataDir, library),
+        activity,
+        busy: () => (levels?.encodingNow().length ?? 0) > 0 || fansubs.busy(),
+        windowEnd: config.fansubs.windowEnd,
+        log: console.log,
+      })
+    : undefined;
   const batches = new FansubBatches({ picks, tosho, targets: batchTargets(() => titles.catalogue(), lookup), log: console.log });
   // After a scan the titles are matched first, so the nightly fansub pass sees the discs filed. `FANSUB_NIGHTLY=off`
   // (only the E2E stand-in sets it) keeps the pass from attaching tracks to the fixture series while tests run at night.
   const nightly = process.env.FANSUB_NIGHTLY !== 'off';
   library.onScanned(() => {
-    void titles.runNow().then(() => (nightly ? fansubs.startNightly() : undefined)).catch((err: unknown) => console.error('fansub pass failed', err));
+    // the line-ups start with the fansub pass, not after it: they take the gaps it leaves, so a long pass, or one
+    // that fails, doesn't cost them the night
+    void titles
+      .runNow()
+      .catch((err: unknown) => console.error('title matching failed', err))
+      .then(() => {
+        if (!nightly) return;
+        void fansubs.startNightly().catch((err: unknown) => console.error('fansub pass failed', err));
+        void lineups?.startNightly();
+      });
   });
   const encodes = config.encodesDir === null ? undefined : new EncodeIndex({ dir: config.encodesDir, dataDir: config.dataDir, log: console.log });
   const encodeUploads = encodes && config.encodesDir !== null ? new UploadStore({ dir: config.encodesDir, index: encodes, log: console.log }) : undefined;
   const remuxes = config.remuxDir === null ? undefined : new RemuxStore({ dir: config.remuxDir, dataDir: config.dataDir, log: console.log });
-  const handlers = appHandlers({ auth, library, ...(encodes ? { encodes } : {}), ...(encodeUploads ? { encodeUploads } : {}), ...(remuxes ? { remuxes } : {}), bdjStore: new BdjStore(config.dataDir), playbackStore: new PlaybackStore(config.dataDir), playerSettingsStore: new PlayerSettingsStore(config.dataDir), subtitleStore, publicBase: config.publicBase, appUrl: config.appUrl, ...(config.rendezvousUrl !== undefined ? { rendezvousUrl: config.rendezvousUrl } : {}), registrar: rendezvous, ...(issueTicket ? { issueTicket } : {}), trustProxy, titles: { service: titles, owner }, relay, nasId, isoTrees, ...(levels ? { levels } : {}), activity, fansubs: { service: fansubs, state: fansubState, seadex, tosho, picks, batches, lookup } });
+  const handlers = appHandlers({ auth, library, ...(lineups ? { otherRelease: { service: lineups, discKey: lookup.discKey } } : {}), ...(encodes ? { encodes } : {}), ...(encodeUploads ? { encodeUploads } : {}), ...(remuxes ? { remuxes } : {}), bdjStore: new BdjStore(config.dataDir), playbackStore: new PlaybackStore(config.dataDir), playerSettingsStore: new PlayerSettingsStore(config.dataDir), subtitleStore, publicBase: config.publicBase, appUrl: config.appUrl, ...(config.rendezvousUrl !== undefined ? { rendezvousUrl: config.rendezvousUrl } : {}), registrar: rendezvous, ...(issueTicket ? { issueTicket } : {}), trustProxy, titles: { service: titles, owner }, relay, nasId, isoTrees, ...(levels ? { levels } : {}), activity, fansubs: { service: fansubs, state: fansubState, seadex, tosho, picks, batches, lookup } });
   console.log(`Seikou server ${formatBuild(SERVER_BUILD)}`);
   const server = createServer(handlers);
   const stopRtc = rendezvous && config.rendezvousUrl !== undefined ? startRtc(config, config.rendezvousUrl, rendezvous, handlers, auth, relay) : async () => {};
@@ -326,6 +362,7 @@ async function serve(config: Config): Promise<void> {
       titles.close();
       animeLists.stop();
       fansubs.close();
+      lineups?.close();
       levels?.close();
       void stopRtc();
       server.close(() => process.exit(0));

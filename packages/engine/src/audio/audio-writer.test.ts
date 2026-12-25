@@ -336,4 +336,62 @@ describe('AudioWriter night mode', () => {
     writer.enqueue(chunk(1_000_000, 4, 0.01));
     expect(views.data[(at % capacity) * 2]).toBeCloseTo(0.01 * up(8), 5);
   });
+
+  describe('tap', () => {
+    function tapped(seconds = 1, channels: 2 | 6 = 2) {
+      const views = ringViews(createRing(48_000, seconds, channels));
+      const ring = new RingWriter(views);
+      const taps: Array<{ samples: number[]; channels: number; at: number }> = [];
+      const writer = new AudioWriter(ring);
+      writer.setTap((pcm, ch, at) => void taps.push({ samples: Array.from(pcm), channels: ch, at }));
+      return { writer, ring, views, taps };
+    }
+
+    it('is called only while set: none before, and none after it is cleared, padding included', () => {
+      const { writer, taps } = tapped();
+      expect(writer.hasTap).toBe(true);
+      writer.setTap(null);
+      expect(writer.hasTap).toBe(false);
+      writer.start(0);
+      writer.enqueue(chunk(0, 480, 1));
+      writer.fillSilenceTo(100_000);
+      expect(taps).toEqual([]);
+      expect(new AudioWriter(new RingWriter(ringViews(createRing(48_000, 1)))).hasTap).toBe(false);
+    });
+
+    it('sees each chunk as the ring takes it: mixed to its channels, at its ring frame', () => {
+      const { writer, taps } = tapped(1, 6);
+      writer.start(0);
+      writer.enqueue(chunk(0, 4, 0.5));
+      writer.enqueue(chunk(1_000_000 / 48_000 * 10, 2, 0.25));
+      expect(taps.map((t) => [t.channels, t.at, t.samples.length])).toEqual([[6, 0, 24], [6, 10, 12]]);
+      // stereo onto 5.1: the fronts carry it
+      expect(taps[0]!.samples.slice(0, 6)).toEqual([0.5, 0.5, 0, 0, 0, 0]);
+    });
+
+    it('sees nothing while the ring has no room, and the chunk once it has', () => {
+      const { writer, views, taps } = tapped(0.01);
+      writer.start(0);
+      writer.enqueue(chunk(0, 480, 1));
+      writer.enqueue(chunk(10_000, 240, 2));
+      expect(taps.map((t) => t.at)).toEqual([0]);
+      const left = new Float32Array(128);
+      const right = new Float32Array(128);
+      Atomics.store(views.control, Control.Playing, 1);
+      for (let i = 0; i < 2; i++) renderQuantum(views, left, right);
+      writer.drain();
+      expect(taps.map((t) => t.at)).toEqual([0, 480]);
+    });
+
+    it('sees the silence padded after the last chunk as zeros at their frames', () => {
+      const { writer, taps } = tapped();
+      writer.start(0);
+      writer.enqueue(chunk(0, 480, 1));
+      writer.fillSilenceTo(200_000);
+      const padded = taps.slice(1);
+      expect(padded[0]!.at).toBe(480);
+      expect(padded.reduce((n, t) => n + t.samples.length / 2, 0)).toBe(9600 - 480);
+      expect(padded.every((t) => t.samples.every((v) => v === 0))).toBe(true);
+    });
+  });
 });

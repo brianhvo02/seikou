@@ -10,7 +10,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-import { AudioWriter } from './audio/audio-writer';
+import { AudioWriter, type AudioTap } from './audio/audio-writer';
 import { OUTPUT_SAMPLE_RATE, RingWriter, ringViews } from './audio/ring';
 import type { Mpls, PlayItem, StreamEntry, SubPath } from '@seikou/bdmv/mpls-parser';
 import { BDJ_RUNTIME, bdjUnsupportedMessage, type BdjProvider } from './bdj-provider';
@@ -42,7 +42,7 @@ import { UnsupportedCodecError, type DecoderError } from './decode/decoder';
 import { describeAudioDecoding, type AudioDecodeResult, type AudioDecoder, type AudioDecoderFactory } from './decode/audio-decoder';
 import type { OutputChannels } from './audio/channel-map';
 import { WebCodecsVideoDecoder, canDecodeVideo, canStartStream, type CanvasVideoDecoder, type VideoCodecApi, type VideoUnit } from './decode/video-decoder';
-import { probeVideoDecoderSpeed, type VideoBench } from './decode/video-probe';
+import { probeStereoDecoderSpeed, probeVideoDecoderSpeed, type StereoBench, type VideoBench } from './decode/video-probe';
 import { WasmVideoDecoder, frameFromPicture } from './decode/wasm-video-decoder';
 import { wasmVideoCodecFor } from './decode/wasm-video';
 import type { FromVideoWorker, ToVideoWorker } from './decode/video-worker-protocol';
@@ -74,7 +74,9 @@ import { PSR, RegisterFile, SETTING_PSRS, type PsrEvent } from './hdmv/registers
 import { chooseAudioStream, type StreamRules } from './nav/stream-procedures';
 import { langToUint32 } from './nav/stream-psrs';
 import type { UoOp } from './hdmv/uo-mask';
-import { angleClip } from '@seikou/bdmv/mpls-parser';
+import { angleClip, dependentClip } from '@seikou/bdmv/mpls-parser';
+import { offsetMetadata } from '@seikou/bdmv/codecs/offset-metadata';
+import { StereoOffsets } from './playback/stereo-offsets';
 import { pipAt, pipRect, pipWindows, videoFormatSize, type PipWindow } from './pip/pip-window';
 import { SecondaryVideo } from './pip/secondary-video';
 import { Navigator, type DiscNavigator, type IgUnit, type NavigatorEvent, type PlaybackPort, type PlayAt } from './nav/navigator';
@@ -85,7 +87,7 @@ import { SubPathTooLargeError } from './nav/subpath-pg';
 import type { FreeType } from './fonts/freetype';
 import { createTextStGlyphs } from './fonts/textst-glyphs';
 import { Timeline, type Chapter } from './nav/timeline';
-import { PlaybackPipeline, type PipelineAudioUnit, type PipelineSecondaryUnit, type PipelineSinks, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
+import { PlaybackPipeline, type PipelineAudioUnit, type PipelineConfig, type PipelineSecondaryUnit, type PipelineSinks, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
 import { DvdPipeline } from './playback/dvd-pipeline';
 import { dvdTitleCells, type DvdTitleCells } from '@seikou/dvd/model';
 import { dvdLanguage } from '@seikou/dvd/language';
@@ -95,6 +97,9 @@ import { DvdSpuControl } from './nav/dvd-spu-control';
 import { HdDvdSpuControl } from './nav/hddvd-spu-control';
 import { HdDvdPipeline } from './playback/hddvd-pipeline';
 import { VcdPipeline } from './playback/vcd-pipeline';
+import { SacdPipeline, sacdAlbumEndUs, sacdChapters, sacdPlaylistAreas, sacdStartUs } from './playback/sacd-pipeline';
+import type { SacdArea } from '@seikou/sacd/area';
+import { sacdPlaylists, type SacdDisc } from '@seikou/sacd/model';
 import { HDDVD_SUBPICTURE_CODEC, hddvdNames } from '@seikou/hddvd/model';
 import { bufferRanges } from './playback/buffer-ranges';
 import { streamCodingName } from './playback/coding-name';
@@ -125,7 +130,8 @@ import type { ColourDescription } from '@seikou/bdmv/codecs/param-sets';
 import { ElementCodecQueries, ElementSession } from './element/element-session';
 import type { Mat3 } from '@seikou/ass/transform';
 import type { AssTrack } from '@seikou/ass/types';
-import { BDJ_STORAGE_MESSAGE, bdjVerifyMessage, ENCODE_FILE, ENCODE_PLAYLIST_ID, HDDVD_MENU_MESSAGE, NO_PICTURE_MESSAGE, VCD_MENU_MESSAGE, type AudioTrack, type EncodeSpec, type BufferRequest, type BdjMemoryTelemetry, type DeinterlaceTelemetry, type ElementPreferenceReason, type EngineCommand, type EngineEvent, type FileData, type MenuKey, type NoticeCode, type PlaceState, type PgTrack, type PlaybackState, type ElementQuery, type ElementQueryTelemetry, type HdrOverlayTelemetry, type ShaderSetData, type StartPoint, type SubtitleChoice, type Telemetry, type VideoDecoderSpeed, type VideoPath } from './protocol';
+import { BDJ_STORAGE_MESSAGE, bdjVerifyMessage, ENCODE_FILE, ENCODE_PLAYLIST_ID, HDDVD_MENU_MESSAGE, NO_PICTURE_MESSAGE, VCD_MENU_MESSAGE, type StereoMode, type StereoTelemetry, type AudioTrack, type EncodeSpec, type BufferRequest, type BdjMemoryTelemetry, type DeinterlaceTelemetry, type ElementPreferenceReason, type EngineCommand, type EngineEvent, type FileData, type MenuKey, type NoticeCode, type PlaceState, type PgTrack, type PlaybackState, type ElementQuery, type ElementQueryTelemetry, type HdrOverlayTelemetry, type ShaderSetData, type StartPoint, type SubtitleChoice, type Telemetry, type VideoDecoderSpeed, type VideoPath, type VisualizerMode } from './protocol';
+import { AlbumVisualizer } from './visualizer/visualizer';
 import type { CompositorLike, DrawnPicture, HdrPresenterOptions, TextRendererLike } from './render/compositor';
 import type { HdrOverlayPresenter, HdrPresenterResult } from './render/hdr-presenter';
 import { clampGain } from './render/hdr-overlay';
@@ -178,7 +184,7 @@ export interface PlayerDeps {
    * MPEG-1, MPEG-2 and VC-1 video: starts a decoder worker (decode/video-worker.ts) and says where it loads video.wasm
    * from. Without it (no nested workers here) those playlists play without a picture, with the no-picture notice.
    */
-  readonly videoWasm?: { createWorker(): WorkerLike<ToVideoWorker, FromVideoWorker>; readonly wasmUrl: string; /** The clips probeVideoDecoder decodes; without them it answers null. */ readonly bench?: VideoBench };
+  readonly videoWasm?: { createWorker(): WorkerLike<ToVideoWorker, FromVideoWorker>; readonly wasmUrl: string; /** Where the decoder worker fetches mvc.wasm from (a 3D Blu-ray's two views); without it a 3D playlist plays in 2D. */ readonly mvcWasmUrl?: string; /** The clip probeStereoDecoder decodes; without it that answers null. */ readonly stereoBench?: StereoBench; /** The clips probeVideoDecoder decodes; without them it answers null. */ readonly bench?: VideoBench };
   /** A monotonic clock in milliseconds (performance.now); it drives the master clock when no audio plays. */
   nowMs(): number;
   /** Calls `callback` once at the next frame (requestAnimationFrame, or a 16 ms timer in a worker without it); the render loop started by attachCanvas asks again after every tick. */
@@ -454,8 +460,6 @@ const SLOW_ENDED_BY: ReadonlySet<EngineCommand['type']> = new Set<EngineCommand[
 ]);
 /** The slowest slow motion; the speeds halve from a half. */
 const SLOW_MIN_RATE = 1 / 16;
-/** The `slow-unavailable` notice. */
-export const SLOW_UNAVAILABLE_MESSAGE = "Slow motion isn't available for this video.";
 
 /** A fast forward or reverse in progress: where and when it started at its rate, and the picture it is waiting on. */
 interface Scan {
@@ -550,6 +554,9 @@ interface RestartPoint {
 
 /** A video unit waiting for the decoder, or for the choice of path (the element path needs its decode time and range). */
 type HeldVideoUnit = VideoUnit & { readonly dtsUs?: number; readonly inRange?: boolean };
+
+const STEREO_FAILED_MESSAGE = "The second view of this 3D film can't be read or decoded here, so it plays in 2D.";
+const STEREO_SLOW_MESSAGE = "This device can't decode both views of a 3D film in time, so it plays in 2D.";
 
 /** A session's question for the page about its video element, with the colour description its SPS gives (null when none). */
 interface ElementQuestion {
@@ -662,13 +669,25 @@ interface Session {
   } | null;
   readonly owner: PlaylistCaller;
   readonly timeline: Timeline;
-  readonly chapters: readonly Chapter[];
+  /** The chapters; an album's move to the track starts of the area that plays (`albumChapters`). */
+  chapters: readonly Chapter[];
   readonly tracks: readonly AudioTrack[];
+  /**
+   * The playlist has sound and no picture at all (a Super Audio CD's album): no video stream, so the reads, the end
+   * and the canvas follow the sound alone, and trick play is refused.
+   */
+  readonly audioOnly: boolean;
   readonly videoCodingType: number;
   /** The play items this session's decoder plays, `start` to `end` (exclusive): those with its video (videoSpan). */
   readonly videoSpan: { readonly start: number; readonly end: number };
   /** The span played out and the playlist is opening again at the next one. */
   spanEnded: boolean;
+  /**
+   * Present for a 3D playlist (one with a second view): `on` while both views are decoded, `failed` once the second
+   * view could not be read or decoded (the playlist then plays in 2D), which eye's the base view is, and the pairs
+   * sent to the decoder.
+   */
+  readonly stereo?: { on: boolean; failed: boolean; readonly baseViewIsRight: boolean; pairs: number; /** The depth offsets read from the dependent view, and each play item's PG streams' offset sequences (STN_table_SS). */ readonly offsets: StereoOffsets; readonly pgSequences: readonly (readonly number[])[] };
   /**
    * WebCodecs for H.264, HEVC and AV1, the WASM decoder for MPEG-1, MPEG-2 and VC-1. Null when the video can't be
    * decoded here (MPEG-2 or VC-1 without the WASM decoder, or after it failed on this disc): the playlist plays without a
@@ -765,6 +784,16 @@ export class Player {
   private audioWriter: AudioWriter | null = null;
   /** The device's night mode choice, given to every audio writer. */
   private nightMode = false;
+  /** The device's visualizer choice, for every album played. */
+  private visualizerMode: VisualizerMode = 'beam';
+  /** The visualizer of the playing album (an audio-only session); null for any other session and between them. */
+  private visualizer: AlbumVisualizer | null = null;
+  /** What the audio writer is tapped with while an album plays: its sound, as the ring takes it, to the visualizer. */
+  private readonly visualizerTap: AudioTap = (pcm, channels, at) => this.visualizer?.push(pcm, channels, at);
+  /** When the last picture was presented while playing and visible; null after a pause, a hidden page, a seek or a mode change. */
+  private visualizerTickMs: number | null = null;
+  /** What the visualizer last drew (mode, result, time, step): a paused album isn't drawn again for nothing. */
+  private visualizerDrawn: string | null = null;
   private compositor: CompositorLike | null = null;
   private readonly presenter = new VideoPresenter<VideoFrame | Picture>();
   /** The presenter's `dropped` count at the last pacing report. */
@@ -775,6 +804,18 @@ export class Player {
   private softwareRenderer: string | null | undefined = undefined;
   /** The device's deinterlacing setting (setDeinterlace). */
   private deinterlaceSetting: DeinterlaceSetting = 'auto';
+  /** The 3D output chosen, and whether the page found the device decodes a 3D pair in time. */
+  private stereoMode: StereoMode = 'off';
+  private stereoDecodable = false;
+  /**
+   * Why the open disc's 3D playlists play in 2D since 3D was last turned on: the 3D decoder fell behind for good, or
+   * failed (it could not load, broke on the stream, or gave no picture). Null while nothing has gone wrong.
+   */
+  private stereoDisabled: 'slow' | 'failed' | null = null;
+  /** The 3D mode the compositor was last given; null until it is given one. */
+  private compositorStereo: StereoMode | null = null;
+  /** The 3D notices shown for the open disc since 3D was last turned on: each is said once. */
+  private readonly stereoNotices = new Set<NoticeCode>();
   /** The deinterlacer, kept across interlaced sessions (its GPU backend with it); null before the first. */
   private interlacedVideo: InterlacedVideo | null = null;
   /** Why the playing session's interlaced frames are drawn woven; null when they are deinterlaced, or the video is progressive. */
@@ -1092,10 +1133,12 @@ export class Player {
     // a hidden page pauses the BD-J start-up timeout at once, whatever the queue holds: the timeout counts only the time the page is visible
     if (cmd.type === 'visibility') {
       this.pageHidden = cmd.hidden;
+      if (this.visualizer) this.visualizerTickMs = null;
       // a loop waiting for an animation frame the hidden page won't give is ticked on a timer from now on
       const waiting = this.pendingTick;
       if (waiting && this.hiddenTicks()) (this.deps.setTimer ?? defaultSetTimer)(HIDDEN_TICK_MS, waiting);
       if (cmd.hidden && this.speedProbeRun) this.speedProbeRun.disturbed = true;
+      if (cmd.hidden && this.stereoProbeRun) this.stereoProbeRun.disturbed = true;
       this.interlacedVideo?.settlePacing();
       this.session?.bob?.settle();
       this.bdj?.session.setHidden(cmd.hidden);
@@ -1131,6 +1174,10 @@ export class Player {
     // the decode speed probe runs on a decoder of its own, so it needn't wait behind the queue
     if (cmd.type === 'probeVideoDecoder') {
       this.probeSpeed();
+      return Promise.resolve();
+    }
+    if (cmd.type === 'probeStereoDecoder') {
+      this.probeStereoSpeed();
       return Promise.resolve();
     }
     // a bufferFirst open waits for its fill: cancelling can't wait in the queue behind it
@@ -1200,6 +1247,7 @@ export class Player {
         case 'readPlace':
         case 'captureVideo':
         case 'probeVideoDecoder':
+        case 'probeStereoDecoder':
         case 'videoElementAnswer':
         case 'videoBuffered':
         case 'videoStalled':
@@ -1216,6 +1264,7 @@ export class Player {
         case 'attachCanvas':
           this.compositor = this.deps.createCompositor(cmd.canvas);
           if (this.shaderStage) this.compositor.setShaderStage?.(this.shaderStage);
+          this.compositorStereo = null; // the next paint tells the new compositor
           if (this.background?.current) this.compositor.setBackground?.(this.background.current);
           if (this.bdjVideoArea) this.compositor.setVideoArea?.(this.bdjVideoArea);
           this.hdrSync();
@@ -1224,6 +1273,7 @@ export class Player {
         case 'attachAudio':
           this.ring = new RingWriter(ringViews(cmd.ring));
           this.audioWriter = new AudioWriter(this.ring);
+          if (this.visualizer) this.audioWriter.setTap(this.visualizerTap);
           this.audioWriter.setNightMode(this.nightMode);
           this.syncCapabilities();
           break;
@@ -1293,6 +1343,9 @@ export class Player {
         case 'setDeinterlace':
           await this.setDeinterlace(cmd.mode);
           break;
+        case 'setStereoOutput':
+          await this.setStereoOutput(cmd.mode, cmd.decodable);
+          break;
         case 'setDiscPreferences':
           this.playerSettings = cmd.settings; // from the next disc open on
           break;
@@ -1329,6 +1382,9 @@ export class Player {
         case 'setNightMode':
           this.nightMode = cmd.on;
           this.audioWriter?.setNightMode(cmd.on);
+          break;
+        case 'setVisualizer':
+          this.setVisualizer(cmd.mode);
           break;
         case 'selectAudio':
           await this.selectAudio(cmd.index);
@@ -1505,7 +1561,8 @@ export class Player {
 
   /** Redraws the current picture at once: the video and every plane over it. */
   private repaint(): void {
-    this.compositor?.drawVideo(this.drawable(this.presenter.current));
+    if (this.visualizer) this.drawVisualizer(false, true);
+    else this.compositor?.drawVideo(this.drawable(this.presenter.current));
     this.drawPip();
     const pg = this.pgPlane();
     if (pg) this.compositor?.drawPg?.(pg);
@@ -1514,6 +1571,69 @@ export class Player {
     if (this.navigator?.igPlane) this.compositor?.drawIg?.(this.navigator.igPlane);
     if (this.bdj) this.compositor?.drawBdj?.(this.bdj.plane);
     this.presentOverlays();
+  }
+
+  /**
+   * Draws the album's visualizer for the sound heard now: the analysis result for the ring frame the audio clock is at
+   * (where the audio writer placed the samples of the clock's time), Score at the clock's time. Off draws the
+   * background alone. A `presented` picture (a tick's, not a repaint's) paces the steps down under load by the
+   * interval since the last one. Nothing is drawn when nothing it shows changed since the last draw (the mode, the
+   * result, the step, and for Score the time), unless `force`. Returns whether it drew.
+   */
+  private drawVisualizer(presented: boolean, force: boolean): boolean {
+    const v = this.visualizer;
+    const c = this.compositor;
+    if (!v || !c?.drawVisualizer) return false;
+    if (presented) this.paceVisualizer(v);
+    const nowUs = this.clock.nowUs();
+    const frame = v.mode !== 'off' && this.audioWriter ? v.frameAt(this.audioWriter.frameAt(nowUs)) : null;
+    // only Score moves with the time; Beam is its result alone, and off the background
+    const drawn = `${v.mode} ${frame?.stamp ?? '-'} ${v.mode === 'score' ? nowUs : ''} ${v.pacer.step}`;
+    if (!force && drawn === this.visualizerDrawn) return false;
+    this.visualizerDrawn = drawn;
+    c.drawVisualizer(v.mode, frame, nowUs / 1e6, v.pacer.step);
+    return true;
+  }
+
+  /**
+   * The next presented picture starts the intervals afresh after a seek, an area switch or a mode change: the interval
+   * across it is not counted, and the pacer forgets the display's interval it had seen. (A pause, a wait or a hidden
+   * page only leave out the interval across them: the display's rate is the same after.)
+   */
+  private restartPacing(): void {
+    this.visualizerTickMs = null;
+    this.visualizer?.pacer.resetInterval();
+  }
+
+  /** A picture is presented now: while playing, the interval since the last one tells the pacer whether it was late. */
+  private paceVisualizer(v: AlbumVisualizer): void {
+    if (this.state !== 'playing' || this.held) {
+      this.visualizerTickMs = null;
+      return;
+    }
+    const nowMs = this.deps.nowMs();
+    if (this.visualizerTickMs !== null) v.pacer.note(nowMs - this.visualizerTickMs, nowMs);
+    this.visualizerTickMs = nowMs;
+  }
+
+  /** The device's visualizer setting, applied at once to the album playing. Score starts its history afresh. */
+  private setVisualizer(mode: VisualizerMode): void {
+    this.visualizerMode = mode;
+    const v = this.visualizer;
+    if (!v || v.mode === mode) return;
+    v.mode = mode;
+    this.restartPacing();
+    this.compositor?.clearVisualizer?.();
+    this.repaint();
+  }
+
+  /** The album's sound analysed and Score's history are forgotten (a seek, an area switch): nothing old is drawn at the new place. */
+  private clearVisualizer(): void {
+    if (!this.visualizer) return;
+    this.visualizer.clear();
+    this.restartPacing();
+    this.visualizerDrawn = null;
+    this.compositor?.clearVisualizer?.();
   }
 
   /** Sends the showing text as plain text when it differs from what was sent last (setTextCues). */
@@ -1556,17 +1676,33 @@ export class Player {
     const textChanged = this.subtitlesDirty || (text !== null && text.changed(subtitlesUs, textOpts));
     this.subtitlesDirty = false;
     const current = this.presenter.current;
+    const stereo = this.compositorStereoMode();
+    if (stereo !== this.compositorStereo) {
+      this.compositorStereo = stereo;
+      this.compositor?.setStereoMode?.(stereo);
+      this.shadersDirty = true; // the picture on screen is drawn again the new way, paused or not
+    }
     const changed = pgChanged || igChanged || textChanged || bdjChanged || this.shadersDirty || this.backgroundDirty || this.elementDirty || this.pipDirty || this.compositor?.secondaryDirty?.() === true;
     this.pipDirty = false;
     this.shadersDirty = false;
     this.backgroundDirty = false;
     this.elementDirty = false;
-    if (frame) this.compositor?.drawVideo(this.drawable(frame));
+    // an album has no picture: its visualizer takes the picture's place at every frame (none while the page is hidden)
+    let visualized = false;
+    if (this.visualizer) {
+      if (this.pageHidden) {
+        this.visualizerTickMs = null;
+        return;
+      }
+      // a plane that changed is drawn over a fresh picture
+      visualized = this.drawVisualizer(true, changed);
+    } else if (frame) this.compositor?.drawVideo(this.drawable(frame));
     else if (changed) this.compositor?.drawVideo(this.drawable(current));
-    if (!(frame || changed)) return;
+    if (!(frame || changed || visualized)) return;
     this.drawPip();
     // an empty plane needs no per-frame draw
     if (pg && (pg.hasContent || pgChanged)) {
+      this.compositor?.setPgOffset?.(this.pgDepth(subtitlesUs));
       if (this.compositor?.drawPg) this.compositor.drawPg(pg);
       else pg.takeDirty();
     }
@@ -1627,6 +1763,127 @@ export class Player {
     const disc = this.disc;
     if (!s || !disc || !s.interlaced || !s.decoder || this.state === 'error') return;
     await this.restart(disc, this.restartPoint(s));
+  }
+
+  /** Whether a 3D playlist is to be played in 3D: a 3D output is chosen, the device decodes pairs in time and has the decoder. */
+  private get stereoWanted(): boolean {
+    return this.stereoMode !== 'off' && this.stereoDecodable && this.stereoDisabled === null && this.deps.videoWasm?.mvcWasmUrl !== undefined;
+  }
+
+  /**
+   * The device's 3D output (the setStereoOutput command). A change between 3D modes is a change of drawing; turning
+   * 3D on or off reopens a playing 3D playlist at the same time, with or without its second view, and the open disc's
+   * capability registers follow. A 3D disc playing a 2D playlist it chose when it started is told nothing new by this:
+   * the `stereo-restart` notice says it must be started again.
+   */
+  async setStereoOutput(mode: StereoMode, decodable: boolean): Promise<void> {
+    const was = this.stereoWanted;
+    const first = this.stereoMode === 'off' && mode !== 'off';
+    if (first) {
+      this.stereoNotices.clear();
+      this.stereoDisabled = null;
+    }
+    this.stereoMode = mode;
+    this.stereoDecodable = decodable;
+    this.shadersDirty = true; // the picture on screen is drawn again the new way, paused or not
+    const wanted = this.stereoWanted;
+    if (wanted !== was) this.syncCapabilities();
+    const s = this.session;
+    const disc = this.disc;
+    if (!s || !disc || this.state === 'error') return;
+    const playlist3d = s.stereo !== undefined;
+    if (!playlist3d) {
+      const index = disc.index;
+      if (first && wanted && index && index.version[1] === '2' && index.version < '0300' && index.appInfo.contentExistFlag) {
+        this.notice('stereo-restart', 'This disc chose its 2D film when it started. Start the disc again to watch it in 3D.');
+      }
+      return;
+    }
+    if (mode !== 'off' && !wanted) this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
+    if ((s.stereo!.on && !wanted) || (!s.stereo!.on && wanted && !s.stereo!.failed)) await this.restart(disc, this.restartPoint(s));
+  }
+
+  /**
+   * The 3D decoder of the session can't show the film (`slow`: it fell behind for good; `failed`: it could not load,
+   * broke on the stream, or gave no picture): the disc's 3D playlists play in 2D until 3D is next turned on, with one
+   * notice, and the session opens again where it is, through the command queue as the other fallbacks do.
+   */
+  private stereoBreak(s: Session, why: 'slow' | 'failed', reason: string): void {
+    const st = s.stereo;
+    if (!st || this.session !== s) return;
+    this.deps.log?.(`3D: ${reason}`);
+    this.stereoDisabled = why;
+    st.on = false;
+    st.failed = why === 'failed';
+    this.syncCapabilities();
+    if (why === 'failed') this.stereoNotice('stereo-failed', STEREO_FAILED_MESSAGE);
+    else this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
+    const disc = this.disc;
+    this.enqueue(async () => {
+      if (this.session === s && this.disc === disc && disc && this.state !== 'error') await this.restart(disc, this.restartPoint(s));
+    });
+  }
+
+  /**
+   * The 3D mode the compositor draws with: the chosen one while a 3D Blu-ray is open and its video is on the canvas
+   * (its 2D playlists and menus then show whole in each eye's half, flat on a 3D display), `off` otherwise. A 2D disc
+   * is never split, and neither is video in the page's element, over which overlays alone would be.
+   */
+  private compositorStereoMode(): StereoMode {
+    const disc = this.disc;
+    const index = disc?.index;
+    const disc3d = disc?.format === 'bdmv' && index !== undefined && index.version[1] === '2' && index.version < '0300' && index.appInfo.contentExistFlag;
+    if (!disc3d || this.session?.element) return 'off';
+    return this.stereoMode;
+  }
+
+  /** A 3D notice, once for the open disc until 3D is turned on again. */
+  private stereoNotice(code: NoticeCode, message: string): void {
+    if (this.stereoNotices.has(code)) return;
+    this.stereoNotices.add(code);
+    this.notice(code, message);
+  }
+
+  /**
+   * How far in front of the screen the subtitle on screen sits at `timeUs`, in pixels of a 1920-wide plane: the offset
+   * the 3D disc gives the selected PG stream's offset sequence for that picture, 0 when the playlist is not playing in
+   * 3D or names no sequence for the stream.
+   */
+  private pgDepth(timeUs: number): number {
+    const s = this.session;
+    const st = s?.stereo;
+    if (!s || !st?.on) return 0;
+    const pid = this.pg?.pid ?? null;
+    if (pid === null) return 0;
+    const item = s.timeline.locate(timeUs).item.index;
+    const stream = s.playItems[item]?.stn.pg.findIndex((e) => e.pid === pid) ?? -1;
+    const sequence = stream >= 0 ? (st.pgSequences[item]?.[stream] ?? null) : null;
+    return st.offsets.at(timeUs, sequence);
+  }
+
+  /** Telemetry's 3D field for the playing session. */
+  private stereoTelemetry(s: Session | null): StereoTelemetry | null {
+    if (!s) return null;
+    const st = s.stereo;
+    const playing = st?.on === true;
+    const decoder = s.decoder;
+    return {
+      mode: this.stereoMode,
+      playing,
+      pairs: st?.pairs ?? 0,
+      decodeMs: playing && decoder instanceof WasmVideoDecoder ? decoder.decodeMs : null,
+      off: playing ? null : this.stereoMode === 'off' ? 'setting' : !st ? 'not-3d' : st.failed ? 'failed' : 'slow',
+    };
+  }
+
+  /** The second view of the session's 3D playlist can't be read or decoded: said once, and the playlist goes on in 2D. */
+  private stereoFailed(s: Session, reason: string): void {
+    const st = s.stereo;
+    if (!st || st.failed) return;
+    st.failed = true;
+    st.on = false;
+    this.deps.log?.(`3D: ${reason}`);
+    this.stereoNotice('stereo-failed', STEREO_FAILED_MESSAGE);
   }
 
   /** Telemetry's deinterlacing field: null unless the playing session is interlaced. */
@@ -1917,6 +2174,8 @@ export class Player {
     this.bdjTapsIgnored = 0;
     this.noPictureNotice = 'unsent';
     this.videoWasmFailed = false;
+    this.stereoNotices.clear();
+    this.stereoDisabled = null;
     this.videoWasmFailure = null;
     this.missingAudioLogged = new Set();
     this.levelAudioAsked = null;
@@ -1964,7 +2223,7 @@ export class Player {
     this.bindPg(pgRegs);
     this.resetTextSubtitles();
     this.emitSubtitles();
-    this.deps.emit({ type: 'titles', playlists: disc.summaries, usesBdj: disc.usesBdj, bdjSupported: this.bdjSupported, bdjMissing: this.bdjMissing, warnings: disc.warnings });
+    this.deps.emit({ type: 'titles', playlists: disc.summaries, usesBdj: disc.usesBdj, bdjSupported: this.bdjSupported, bdjMissing: this.bdjMissing, warnings: disc.warnings, ...(disc.sacd ? { albumTitle: disc.sacd.albumTitle } : {}) });
     if (disc.movieObjects) this.emitIndexTitles(disc);
     // a DVD's menus: the Top Menu and Pop-up keys call its title and root menus; its titles stay in the playlist list
     else if (disc.format === 'dvd' && disc.dvd) this.deps.emit({ type: 'indexTitles', titles: [], hasTopMenu: dvdHasMenu(disc.dvd) });
@@ -2141,6 +2400,7 @@ export class Player {
       timeline,
       chapters: encodeChapters(file),
       tracks: audio.tracks,
+      audioOnly: false,
       videoCodingType: CODING_AV1,
       videoSpan: { start: 0, end: 1 },
       spanEnded: false,
@@ -2300,8 +2560,8 @@ export class Player {
    */
   private async openAt(disc: DiscModel, start: StartPoint): Promise<void> {
     const mpls = disc.playlists.get(start.playlistId);
-    // a Blu-ray playlist's number, or a DVD or HD DVD title's synthetic id (T01, T02…)
-    const startable = disc.format === 'bdmv' ? /^\d{5}$/ : /^T\d{2,}$/;
+    // a Blu-ray playlist's number, a DVD or HD DVD title's synthetic id (T01, T02…), or an album's (A01)
+    const startable = disc.format === 'bdmv' ? /^\d{5}$/ : disc.format === 'sacd' ? /^A\d{2,}$/ : /^T\d{2,}$/;
     if (!mpls || mpls.playItems.length === 0 || !startable.test(start.playlistId)) {
       this.deps.emit({ type: 'startFailed', reason: 'no-playlist' });
       this.setState('idle');
@@ -2796,7 +3056,7 @@ export class Player {
 
   /** What the player can do right now, for the registers a disc asks (disc/capabilities.ts). */
   private capabilities(): PlayerCapabilities {
-    return { displayHdr: this.displayHdr, outputChannels: this.ring?.channels ?? 0, losslessAudio: this.memory.losslessAudio };
+    return { displayHdr: this.displayHdr, outputChannels: this.ring?.channels ?? 0, losslessAudio: this.memory.losslessAudio, stereo: this.stereoWanted };
   }
 
   /**
@@ -3610,10 +3870,37 @@ export class Player {
       setRate: (rate) =>
         this.enqueue(async () => {
           // repeated starts are harmless: play() while playing changes nothing
-          if (!live() || this.session?.owner !== 'bdj' || this.state === 'ended' || this.state === 'error') return;
-          if (rate === 0) this.pause();
-          else await this.play();
+          const s = this.session;
+          if (!live() || s?.owner !== 'bdj' || this.state === 'ended' || this.state === 'error') return;
+          const played = this.playedRate(rate);
+          if (played !== 0 && played !== 1 && !this.held) {
+            // the program's own fast forward, reverse or slow motion: no key to take and no mask to ask
+            if (Math.abs(played) > 1) {
+              if (this.slow) {
+                this.endSlow();
+                await this.pictureKept(() => this.startAt(this.clock.nowUs(), false, 'keep'));
+              }
+              this.scanAt(s, played);
+            } else {
+              this.endScan();
+              await this.slowAt(s, played);
+            }
+            return;
+          }
+          const scanning = this.scan !== null;
+          this.endScan();
+          if (this.slow) {
+            // the sound comes back with a re-read where the picture is
+            this.endSlow();
+            if (played === 0) this.pause();
+            await this.pictureKept(() => this.startAt(this.clock.nowUs(), played !== 0, 'keep'));
+            return;
+          }
+          if (played === 0) {
+            if (!scanning) this.pause(); // a scan already holds the picture
+          } else await this.play();
         }),
+      playedRate: (rate) => (live() ? this.playedRate(rate) : rate === 0 ? 0 : 1),
       currentClipTime45: () => (live() ? this.currentClipTime45() : undefined),
       playlistOpen: () => live() && this.session !== null,
       playSound: (id) => {
@@ -3985,8 +4272,10 @@ export class Player {
     const hddvd = this.disc?.format === 'hddvd' ? (this.disc.hddvd ?? null) : null;
     // nor has a Video CD's track: its pipeline reads the track's sectors
     const vcd = this.disc?.vcd ?? null;
+    // nor a Super Audio CD's album: its pipeline reads an area's sound sectors
+    const sacd = this.disc?.format === 'sacd' ? (this.disc.sacd ?? null) : null;
     for (;;) {
-      if (dvd || hddvd || vcd) {
+      if (dvd || hddvd || vcd || sacd) {
         clips = new Map();
         break;
       }
@@ -4040,11 +4329,16 @@ export class Player {
     const names = hddvd ? hddvdNames(hddvd, playlistId) : null;
 
     const choice = chooseStreams(mpls.playItems[0].stn);
+    // a Super Audio CD's album has no video stream at all: it plays on its sound alone (every other playlist without a
+    // video stream is refused, as before)
+    const audioOnly = sacd !== null && mpls.playItems.every((item) => item.stn.video.length === 0);
     // The video is the start item's: each play item has its own stream table, and the session plays the run of items
     // whose video is the same (videoSpan); at an item of another coding type, format or rate the playlist opens again.
-    const span = dvd || hddvd || vcd ? { start: 0, end: mpls.playItems.length } : videoSpan(mpls.playItems, startItem);
+    const span = dvd || hddvd || vcd || sacd ? { start: 0, end: mpls.playItems.length } : videoSpan(mpls.playItems, startItem);
     const video = chooseStreams(mpls.playItems[startItem]!.stn).video ?? choice.video;
-    if (!video) {
+    const album = sacd ? sacdPlaylists(sacd).summaries.find((p) => p.id === playlistId) : undefined;
+    const offered = sacd ? this.sacdOffered(sacd, mpls) : null;
+    if (!video && !audioOnly) {
       this.deps.emit({ type: 'error', code: 'no-video', message: 'This playlist has no video stream.', paths: [] });
       if (viaNavigator) return false;
       this.setState('error');
@@ -4058,7 +4352,7 @@ export class Player {
     // subtitles, menus and the clock run), with a notice once per disc. With nothing else playable either it still plays,
     // silent black, as libbluray does (some HDMV programs expect the playlist to run to its end); UnsupportedCodecError stays for a decoder whose configuration fails.
     // MPEG-1, MPEG-2 and VC-1 have a picture through the WASM decoder while it can run here and hasn't failed on this disc.
-    const picture = canDecodeVideo(video.codingType, this.deps.videoWasm !== undefined && !this.videoWasmFailed);
+    const picture = video !== null && canDecodeVideo(video.codingType, this.deps.videoWasm !== undefined && !this.videoWasmFailed);
     // With a disc program (HDMV or BD-J) the audio stream register (PSR1) decides, when it names a playable stream
     let audioIndex = choice.audioIndex;
     let audioEntry = choice.audio;
@@ -4081,24 +4375,62 @@ export class Player {
     // names a stream of the playlist; until then the viewer's language decides
     const dvdAudio = (this.dvdNavRegs?.psrRead(PSR.PRIMARY_AUDIO_ID) ?? 0) & 0xfff;
     const dvdWanted = dvdAudio > 0 && audioEntryFor(mpls.playItems[startItem], dvdAudio, mpls.subPaths) ? dvdAudio : null;
-    const wanted = (audio ?? this.programRegs?.psrRead(PSR.PRIMARY_AUDIO_ID) ?? dvdWanted ?? this.preferredAudio(mpls.playItems[startItem]!) ?? 0) & 0xfff;
+    // an album starts in the area the output can play: its multichannel one on more than two channels, else stereo
+    const albumAreas = sacd ? sacdPlaylistAreas(sacd, mpls) : [];
+    const albumKind = (this.ring?.channels ?? 2) > 2 ? 'multichannel' : 'stereo';
+    const albumWanted = offered ? (offered.find((n) => albumAreas[n - 1]?.kind === albumKind) ?? offered[0] ?? null) : null;
+    const wanted = (audio ?? this.programRegs?.psrRead(PSR.PRIMARY_AUDIO_ID) ?? dvdWanted ?? (offered ? albumWanted : this.preferredAudio(mpls.playItems[startItem]!)) ?? 0) & 0xfff;
     // At a level the program's PSR1 counts the original's streams, and the level's one stream is its 1: the stream the
     // level carries plays whatever PSR1 says, and another wanted one asks the page to switch the level's audio.
     const carried = levelAudioOf(this.discSpec);
     const programWants = carried !== null && audio === null && this.programRegs !== null;
     if (programWants && wanted > 0 && wanted !== carried) this.wantLevelAudio(wanted);
     const wantedEntry = wanted > 0 && !programWants ? audioEntryFor(mpls.playItems[startItem], wanted, mpls.subPaths) : null;
-    if (wantedEntry && PLAYABLE_AUDIO.has(wantedEntry.codingType)) {
+    if (wantedEntry && PLAYABLE_AUDIO.has(wantedEntry.codingType) && (!offered || offered.includes(wanted))) {
       audioIndex = wanted;
       audioEntry = wantedEntry;
+    } else if (offered) {
+      // an album plays only a stream it offers: the first, when the one wanted is not
+      audioIndex = offered[0] ?? null;
+      audioEntry = audioIndex !== null ? audioEntryFor(mpls.playItems[0], audioIndex) : null;
     }
     // without a program the private registers keep the stream that plays, which a saved place reads (readPlace)
     if (!this.programRegs && audioIndex !== null) this.pgRegs?.psrWrite(PSR.PRIMARY_AUDIO_ID, audioIndex);
     const audioActive = audioEntry !== null && this.ring !== null;
     if (audioEntry && !this.ring) this.notice('audio-disabled', 'Audio output is not available, so video will play without sound.');
 
+    // A 3D playlist (a Blu-ray's, with a second view for some play item): played in 3D when a 3D output is chosen, the
+    // device decodes pairs in time, and the second view's clips are there to read (a quality level has none).
+    let stereo: Session['stereo'];
+    let dependentClips: PipelineConfig['dependentClips'];
+    if (!dvd && !hddvd && !vcd && picture && video.codingType === CodingType.AVC) {
+      const dependents = mpls.playItems.map((_, i) => dependentClip(mpls, i));
+      if (dependents.some((d) => d !== null)) {
+        stereo = { on: false, failed: false, baseViewIsRight: mpls.baseViewIsRight, pairs: 0, offsets: new StereoOffsets(1e6 / (frameRateOf(video.rate) ?? 24_000 / 1001)), pgSequences: mpls.dependentVideo.map((d) => d?.pgOffsetSequences ?? []) };
+        if (this.stereoWanted) {
+          const ids = [...new Set(dependents.flatMap((d) => (d ? [d.clipId] : [])))];
+          const there = ids.filter((id) => source.exists(streamPath(id)));
+          let loaded: typeof clips | null = null;
+          try {
+            if (there.length > 0) loaded = await loadClips(source, there);
+          } catch (err) {
+            this.deps.log?.(`3D: the second view's clip information could not be read: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          if (generation !== this.openGeneration) return true; // superseded while loading
+          if (loaded) {
+            clips = new Map([...clips, ...loaded]);
+            dependentClips = dependents;
+            stereo.on = true;
+          } else {
+            stereo.failed = true;
+            this.stereoNotice('stereo-failed', STEREO_FAILED_MESSAGE);
+          }
+        } else if (this.stereoDisabled === 'failed') stereo.failed = true; // said when it failed
+        else if (this.stereoMode !== 'off') this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
+      }
+    }
     // a Video CD's picture is 4:3 whatever its sequence header says of its pixels (a Super Video CD states its shape)
-    const decoder = picture ? this.createVideoDecoder(video.codingType, this.disc?.format === 'vcd' ? { displayAspect: 4 / 3 } : {}) : null;
+    const decoder = picture && video ? this.createVideoDecoder(video.codingType, { ...(this.disc?.format === 'vcd' ? { displayAspect: 4 / 3 } : {}), stereo: stereo?.on === true }) : null;
     const ref: { current: Session | null } = { current: null };
     const delivered = (ptsUs: number): void => {
       if (ref.current && ptsUs > ref.current.deliveredEndUs) ref.current.deliveredEndUs = ptsUs;
@@ -4185,6 +4517,9 @@ export class Player {
             },
           }
         : {}),
+      stereoFailed: (reason) => {
+        if (ref.current) this.stereoFailed(ref.current, reason);
+      },
       isFull: () => ref.current !== null && this.isFull(ref.current),
       ended: () => {
         pip?.video.end();
@@ -4202,7 +4537,9 @@ export class Player {
         ? new HdDvdPipeline({ disc: hddvd, playlistId, playlist: mpls, timeline, source, audioStream, readVideo: picture }, sinks)
         : vcd
           ? new VcdPipeline({ disc: vcd, playlistId, playlist: mpls, timeline, audioStream, readVideo: picture }, sinks)
-          : new PlaybackPipeline({ source, timeline, clips, videoPid: video.pid, endItem: span.end, subPaths: mpls.subPaths, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
+          : sacd
+            ? new SacdPipeline({ disc: sacd, source, playlist: mpls, audioStream }, sinks)
+            : new PlaybackPipeline({ source, timeline, clips, videoPid: video?.pid ?? 0, endItem: span.end, subPaths: mpls.subPaths, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle, ...(dependentClips ? { dependentClips } : {}) }, sinks);
     const session: Session = {
       playlistId,
       angle,
@@ -4211,13 +4548,17 @@ export class Player {
       secondaryAudio,
       owner: caller,
       timeline,
-      chapters: names ? chapters.map((c) => named(c, names.chapters[c.index])) : chapters,
-      tracks: audioTracks((mpls.playItems[startItem].stn.audio.length > 0 ? mpls.playItems[startItem] : audioItem).stn, undefined, levelAudioOf(this.discSpec) === null ? mpls.subPaths : undefined).map((t) => named(t.playable || !names?.audioCodecs[t.index - 1] ? t : { ...t, codec: names.audioCodecs[t.index - 1]! }, names?.audio[t.index - 1])),
-      videoCodingType: video.codingType,
+      chapters: names ? chapters.map((c) => named(c, names.chapters[c.index])) : album ? chapters.map((c) => named(c, album.chapterNames[c.index])) : chapters,
+      tracks: album && offered
+        ? audioTracks(mpls.playItems[0].stn).filter((t) => offered.includes(t.index)).map((t) => named(t, album.audioNames[t.index - 1]))
+        : audioTracks((mpls.playItems[startItem].stn.audio.length > 0 ? mpls.playItems[startItem] : audioItem).stn, undefined, levelAudioOf(this.discSpec) === null ? mpls.subPaths : undefined).map((t) => named(t.playable || !names?.audioCodecs[t.index - 1] ? t : { ...t, codec: names.audioCodecs[t.index - 1]! }, names?.audio[t.index - 1])),
+      audioOnly,
+      videoCodingType: video?.codingType ?? 0,
       videoSpan: span,
       spanEnded: false,
+      ...(stereo ? { stereo } : {}),
       decoder,
-      wasmSkip: decoder instanceof WasmVideoDecoder ? { frameUs: 1e6 / (frameRateOf(video.rate) ?? 30_000 / 1001), on: false, early: 0, onUs: 0, lastUs: null, slowSent: false, blankUs: 0, blankLastMs: null } : null,
+      wasmSkip: decoder instanceof WasmVideoDecoder ? { frameUs: 1e6 / (frameRateOf(video?.rate ?? 0) ?? 30_000 / 1001), on: false, early: 0, onUs: 0, lastUs: null, slowSent: false, blankUs: 0, blankLastMs: null } : null,
       pipeline,
       videoCodecPrivate: null,
       encode: null,
@@ -4248,14 +4589,14 @@ export class Player {
       element: null,
       startedAtUs: 0,
       startClips: [clips.get(angleClip(mpls.playItems[startItem]!, angle).clipId)].filter((c): c is Clpi => c !== undefined),
-      videoRate: video.rate,
+      videoRate: video?.rate ?? 0,
       elementHdr: false,
       shaderHeldQuery: null,
       canvasRefused: false,
       byPreference: false,
       elementQuery: null,
-      videoFormat: video.format,
-      interlaced: decoder !== null && isInterlacedFormat(video.format),
+      videoFormat: video?.format ?? 0,
+      interlaced: decoder !== null && isInterlacedFormat(video?.format ?? 0),
       deinterlace: null,
       bob: null,
     };
@@ -4273,15 +4614,28 @@ export class Player {
     this.clearAudioDecoding();
     this.sentPgTracks = '';
     this.compositor?.startPlaylist?.(picture);
+    // an album draws no picture: the canvas shows the background, never what was on it before
+    if (audioOnly) this.compositor?.drawVideo(null);
+    // no visualizer outlives the playlist it was made for, whatever path led here
+    this.dropVisualizer();
+    // its visualizer starts a step down on a phone, and sees the sound as the ring takes it
+    if (audioOnly) {
+      this.visualizer = new AlbumVisualizer(this.ring?.sampleRate ?? OUTPUT_SAMPLE_RATE, this.visualizerMode, this.memoryName === 'constrained' ? 1 : 0);
+      this.visualizerTickMs = null;
+      this.visualizerDrawn = null;
+      this.audioWriter?.setTap(this.visualizerTap);
+      this.compositor?.clearVisualizer?.();
+    }
     // the disc's no-picture notice, only for a playlist that opened (one that failed to open does not use it up)
-    if (!picture && this.noPictureNotice === 'unsent') {
+    if (!picture && video && this.noPictureNotice === 'unsent') {
       this.noPictureNotice = 'shown';
       this.deps.emit({ type: 'unsupported', kind: 'video', codec: streamCodingName(video.codingType), message: NO_PICTURE_MESSAGE, noPicture: true });
     } else if (picture && this.noPictureNotice === 'shown') {
       this.noPictureNotice = 'cleared'; // the picture is back: the notice goes, and this disc does not show it again
       this.deps.emit({ type: 'noticeCleared', code: 'no-picture' });
     }
-    this.deps.emit({ type: 'chapters', playlistId, durationUs: timeline.durationUs, chapters: session.chapters, episodeStarts: this.episodeStartsOf(session) });
+    if (audioOnly) this.albumChapters(session);
+    else this.deps.emit({ type: 'chapters', playlistId, durationUs: timeline.durationUs, chapters: session.chapters, episodeStarts: this.episodeStartsOf(session) });
     this.emitTracks(session);
     if (restart) await this.startAt(startUs, restart.autoplay, 'keep');
     else await this.startAt(startUs, caller !== 'bdj', openPkt);
@@ -4664,10 +5018,19 @@ export class Player {
     decoder.onError = (err) => this.onDecoderError(session, err);
   }
 
+  /** Lets an album's visualizer go, with its tap on the sound and its canvases; nothing when there is none. */
+  private dropVisualizer(): void {
+    if (!this.visualizer) return;
+    this.visualizer = null;
+    this.audioWriter?.setTap(null);
+    this.compositor?.releaseVisualizer?.();
+  }
+
   private teardownSession(): void {
     const s = this.session;
     if (!s) return;
     this.session = null;
+    this.dropVisualizer(); // the album's tap and canvases go with it
     this.endScan();
     this.endSlow();
     this.codedWidth = 0;
@@ -4969,8 +5332,8 @@ export class Player {
       this.deps.log?.(`Playlist ${s.playlistId} has no audio stream ${index}: ignored`);
     }
     if (!track?.playable) return;
-    if (s.encode) {
-      // an encode's decoder belongs to its track: the new track's loads in startAt
+    if (s.encode || s.audioOnly) {
+      // an encode's decoder belongs to its track, an album's to its area (its channel count): the new one loads in startAt
       for (const d of s.audioDecoders.values()) d.close();
       s.audioDecoders.clear();
       s.audioDecoderLoads.clear();
@@ -4980,13 +5343,45 @@ export class Player {
     s.audioActive = this.ring !== null;
     s.audioErrorDisabled = false;
     s.audioStalledBeat = null;
+    if (s.audioOnly) this.albumChapters(s);
     this.emitTracks(s);
     if (this.encodeSubs) {
       // a forced track follows the audio's language; the re-read below brings back a PGS one at once
       this.applyEncodeSubtitle(false);
       this.subtitlesChanged();
     }
-    await this.startAt(this.clock.nowUs(), this.wantPlaying, 'keep');
+    // an album's other area may end before the time: play goes on at its last track's start
+    const area = this.sacdArea(s);
+    await this.startAt(area ? sacdStartUs(area, this.clock.nowUs()) : this.clock.nowUs(), this.wantPlaying, 'keep');
+  }
+
+  /**
+   * The audio streams of an album's playlist that this device plays, in stream order: every area, except a DST
+   * multichannel area on the constrained profile when the playlist also has a stereo area (DST 5.1 may not decode in
+   * time there). A playlist whose only area is DST multichannel offers it: never none.
+   */
+  private sacdOffered(sacd: SacdDisc, mpls: Mpls): number[] {
+    const areas = sacdPlaylistAreas(sacd, mpls);
+    const leaveOut = this.memoryName === 'constrained' && areas.some((a) => a.kind === 'stereo');
+    return areas.flatMap((area, i) => (leaveOut && area.kind === 'multichannel' && area.frameFormat === 0 ? [] : [i + 1]));
+  }
+
+  /**
+   * Sends an album's chapters at the track starts of the area it plays, with that area's own end as its length, so a
+   * chapter change comes with the sound's track start and the length is the sound's.
+   */
+  private albumChapters(s: Session): void {
+    const area = this.sacdArea(s);
+    if (area) s.chapters = sacdChapters(s.chapters, area);
+    this.deps.emit({ type: 'chapters', playlistId: s.playlistId, durationUs: area ? sacdAlbumEndUs(area) : s.timeline.durationUs, chapters: s.chapters, audioOnly: true });
+  }
+
+  /** The area an album's session plays (its audio stream's); null for any other session. */
+  private sacdArea(s: Session): SacdArea | null {
+    const sacd = s.audioOnly ? (this.disc?.sacd ?? null) : null;
+    const mpls = sacd ? this.disc?.playlists.get(s.playlistId) : undefined;
+    if (!sacd || !mpls || s.audioStream === null) return null;
+    return sacdPlaylistAreas(sacd, mpls)[s.audioStream - 1] ?? null;
   }
 
   /**
@@ -5011,6 +5406,7 @@ export class Player {
       this.releaseBdjStill();
     }
     const t = Math.min(Math.max(0, targetUs), Math.max(0, s.timeline.durationUs - 1));
+    this.clearVisualizer();
     if (marks !== 'keep') {
       const mpls = this.disc?.playlists.get(s.playlistId);
       this.navNextMark = mpls ? this.nextMarkAt(mpls, marks ?? this.titlePktAt(s.timeline, s.playItems, t), s.timeline, t, s.owner === 'bdj') : -1;
@@ -5089,6 +5485,7 @@ export class Player {
       if (gen !== this.seekGeneration) return;
       this.clock.useAudio(ring, t);
       this.audioWriter.start(t);
+      this.clearVisualizer(); // what was analysed while the old place drained
       this.audioWriter.setSecondary(secondary !== null);
     } else {
       this.clock.useWall(t, false);
@@ -5158,15 +5555,21 @@ export class Player {
    */
   private async startScan(direction: 1 | -1): Promise<void> {
     const s = this.session;
-    if (!s || this.held) return;
+    if (!s || this.held || s.audioOnly) return;
     if (this.state !== 'playing' && this.state !== 'paused' && this.state !== 'buffering') return;
     if (await this.bdjTakesKey(direction > 0 ? 'fastForward' : 'rewind')) return;
     if (this.session !== s || this.refused(direction > 0 ? 'forwardPlay' : 'backwardPlay')) return;
-    const nowMs = this.deps.nowMs();
     const old = this.scan;
     // the same direction again doubles the speed; the other direction starts over
     const rate = old && Math.sign(old.rate) === direction ? direction * Math.min(Math.abs(old.rate) * 2, SCAN_MAX_RATE) : direction * 2;
-    if (old && old.rate === rate) return;
+    if (this.scanAt(s, rate)) this.bdj?.host.setRate(rate * RATE_NORMAL);
+  }
+
+  /** Scans `s` at `rate` (±2 to ±32) from the picture on screen, or changes a scan's speed; false when it already ran at it. */
+  private scanAt(s: Session, rate: number): boolean {
+    const nowMs = this.deps.nowMs();
+    const old = this.scan;
+    if (old && old.rate === rate) return false;
     const fromUs = old ? old.lastUs : this.clock.nowUs();
     if (!old) {
       this.pause();
@@ -5177,6 +5580,20 @@ export class Player {
       seekMs: old?.seekMs ?? nowMs, shownMs: old ? old.shownMs : nowMs - SCAN_DWELL_MS, busy: old?.busy ?? false,
     };
     this.deps.emit({ type: 'scan', rate });
+    return true;
+  }
+
+  /**
+   * The rate the player plays when a program asks for `rate` (1 is normal speed): held at 0, fast forward and reverse
+   * at the nearest of 2 to 32 times, slow motion at the nearest of a half to a sixteenth, else normal speed.
+   */
+  private playedRate(rate: number): number {
+    if (!Number.isFinite(rate) || rate === 0) return 0;
+    const nearest = (v: number, lowest: number, highest: number): number => Math.min(highest, Math.max(lowest, 2 ** Math.round(Math.log2(v))));
+    if (rate < 0) return -nearest(Math.max(-rate, 2), 2, SCAN_MAX_RATE);
+    if (rate >= 1.5) return nearest(rate, 2, SCAN_MAX_RATE);
+    if (rate < 0.75) return nearest(rate, SLOW_MIN_RATE, 0.5);
+    return 1;
   }
 
   private endScan(): void {
@@ -5236,19 +5653,23 @@ export class Player {
   /**
    * Slow motion (Forward Play at a fraction of the speed): the session plays on without sound against the wall
    * clock at the rate, from a re-read where the picture is. `endSlow` gives the sound back; the command that ended
-   * it re-reads. Not on the element path, whose video element keeps its own time.
+   * it re-reads. On the element path the clock block carries the rate, and the page plays the element at it.
    */
   private async startSlow(): Promise<void> {
     const s = this.session;
-    if (!s || this.held) return;
+    if (!s || this.held || s.audioOnly) return;
     if (this.state !== 'playing' && this.state !== 'paused' && this.state !== 'buffering') return;
     if (this.refused('forwardPlay')) return;
-    if (s.element) {
-      this.notice('slow-unavailable', SLOW_UNAVAILABLE_MESSAGE);
-      return;
-    }
     const old = this.slow;
     const rate = old ? Math.max(old.rate / 2, SLOW_MIN_RATE) : 0.5;
+    if (old?.rate === rate) return;
+    this.bdj?.host.setRate(rate * RATE_NORMAL);
+    await this.slowAt(s, rate);
+  }
+
+  /** Plays `s` in slow motion at `rate` (a half to a sixteenth), or changes the speed of slow motion. */
+  private async slowAt(s: Session, rate: number): Promise<void> {
+    const old = this.slow;
     if (old?.rate === rate) return;
     this.slow = { rate, session: s, audio: old ? old.audio : s.audioActive };
     this.clock.setRate(rate);
@@ -5273,7 +5694,7 @@ export class Player {
    */
   private async frameStep(back: boolean): Promise<void> {
     const s = this.session;
-    if (!s || this.state !== 'paused' || this.held) return;
+    if (!s || this.state !== 'paused' || this.held || s.audioOnly) return;
     if (this.refused(back ? 'backwardPlay' : 'forwardPlay')) return;
     const shown = this.presenter.current?.timestamp;
     const frameUs = 1e6 / (frameRateOf(s.videoRate) ?? 30_000 / 1001);
@@ -5330,7 +5751,14 @@ export class Player {
       ...(u.key !== undefined ? { key: u.key } : {}),
       ...(u.dtsUs !== undefined ? { dtsUs: u.dtsUs } : {}),
       inRange: u.inRange,
+      ...(s.stereo?.on ? { dependent: u.dependent ?? null } : {}),
     };
+    if (s.stereo?.on && u.dependent) {
+      if (u.inRange) s.stereo.pairs++;
+      // the first unit of a group of pictures carries the group's depth offsets
+      const offsets = offsetMetadata(u.dependent);
+      if (offsets) s.stereo.offsets.add(u.ptsUs, offsets);
+    }
     switch (s.videoState) {
       case 'configured':
         s.pendingVideo.push(unit);
@@ -5360,7 +5788,7 @@ export class Player {
   private configureDecoder(s: Session, decoder: CanvasVideoDecoder, u: PipelineUnit): void {
     // the canvas path converts PQ video to SDR for the peak the stream's first access unit gives
     this.compositor?.setHdrPeak?.(s.videoCodingType === CodingType.HEVC ? streamMaxCll(u.data) : null);
-    decoder.configure({ codingType: s.videoCodingType, firstUnit: u.data, interlaced: s.interlaced, ...(u.key !== undefined ? { key: u.key } : {}), ...(s.videoCodecPrivate ? { codecPrivate: s.videoCodecPrivate } : {}) }).then(
+    decoder.configure({ codingType: s.videoCodingType, firstUnit: u.data, interlaced: s.interlaced, ...(s.stereo?.on ? { stereo: { baseViewIsRight: s.stereo.baseViewIsRight } } : {}), ...(u.key !== undefined ? { key: u.key } : {}), ...(s.videoCodecPrivate ? { codecPrivate: s.videoCodecPrivate } : {}) }).then(
       () => {
         if (this.session !== s) {
           decoder.close(); // configure() finished after teardown and opened a fresh decoder
@@ -5792,7 +6220,15 @@ export class Player {
     const writer = this.clockWriter;
     if (!writer) return;
     const epochMs = this.elementEpochMs();
-    const line = this.clockLine.at(this.clock.nowUs(), this.state === 'playing' && !this.held, epochMs);
+    const running = this.state === 'playing' && !this.held;
+    const slow = this.slow;
+    if (slow) {
+      // slow motion runs on the wall clock, which has no steps to draw a line through: published as read, with its rate
+      this.clockLine.at(0, false, epochMs);
+      writer.write(this.clock.nowUs(), running, epochMs, slow.rate);
+      return;
+    }
+    const line = this.clockLine.at(this.clock.nowUs(), running, epochMs);
     writer.write(line.clockUs, line.running, epochMs);
   }
 
@@ -5857,6 +6293,8 @@ export class Player {
               lossless: this.memory.losslessAudio,
               nowMs: this.deps.nowMs,
               log: this.deps.log,
+              // an album's area tells its decoder how many channels its frames carry
+              ...(s.audioOnly ? { streamChannels: this.sacdArea(s)?.channels ?? 2 } : {}),
             });
       load = p;
       s.audioDecoderLoads.set(codingType, p);
@@ -6170,13 +6608,49 @@ export class Player {
     });
   }
 
-  /** The decoder for a stream of this coding type: the WASM decoder for MPEG-1, MPEG-2 and VC-1, WebCodecs otherwise. */
-  private createVideoDecoder(codingType: number, opts: { readonly preferSoftware?: boolean; readonly displayAspect?: number } = {}): CanvasVideoDecoder {
+  /** The 3D measurement in progress, or the successful one the Player keeps; a failed one is forgotten. */
+  private stereoProbe: Promise<number | null> | null = null;
+  /** The 3D measurement in flight: `disturbed` once a disc loads or plays or the page hides before it ends. */
+  private stereoProbeRun: { disturbed: boolean } | null = null;
+
+  /**
+   * Answers probeStereoDecoder with stereoDecoderSpeed, as probeSpeed does for the other decoders: one measurement at
+   * a time, a success kept, a failure (the clip could not be decoded: the module, the stream or the deadline) answered
+   * as 0 pictures a second and forgotten, and null without measuring while the page is
+   * hidden or a disc loads or plays, or when one of those overlapped the measurement.
+   */
+  private probeStereoSpeed(): void {
     const wasm = this.deps.videoWasm;
-    if (!wasm || wasmVideoCodecFor(codingType) === null) return new WebCodecsVideoDecoder(this.deps.videoCodecApi, opts.preferSoftware !== undefined ? { preferSoftware: opts.preferSoftware } : {});
+    const busy = this.pageHidden || this.state === 'loading' || this.state === 'buffering' || this.state === 'playing';
+    if (!wasm || wasm.mvcWasmUrl === undefined || (busy && !this.stereoProbe)) {
+      this.deps.emit({ type: 'stereoDecoderSpeed', speed: null });
+      return;
+    }
+    if (!this.stereoProbe) {
+      const run = { disturbed: false };
+      this.stereoProbeRun = run;
+      this.stereoProbe = probeStereoDecoderSpeed({ videoWasm: wasm, nowMs: () => this.deps.nowMs(), ...(this.deps.setTimer ? { setTimer: this.deps.setTimer } : {}) }).then((fps) => {
+        if (this.stereoProbeRun === run) this.stereoProbeRun = null;
+        // a measurement a disc or a hidden page overlapped is no answer; one that could not decode the clip is 0
+        return run.disturbed ? null : (fps ?? 0);
+      });
+    }
+    const probe = this.stereoProbe;
+    const moduleUrl = wasm.mvcWasmUrl;
+    void probe.then((fps) => {
+      if ((fps === null || fps === 0) && this.stereoProbe === probe) this.stereoProbe = null;
+      this.deps.emit({ type: 'stereoDecoderSpeed', speed: fps === null ? null : { fps, moduleUrl } });
+    });
+  }
+
+  /** The decoder for a stream of this coding type: the WASM decoder for MPEG-1, MPEG-2 and VC-1, WebCodecs otherwise. */
+  private createVideoDecoder(codingType: number, opts: { readonly preferSoftware?: boolean; readonly displayAspect?: number; readonly stereo?: boolean } = {}): CanvasVideoDecoder {
+    const wasm = this.deps.videoWasm;
+    if (!wasm || (wasmVideoCodecFor(codingType) === null && !(opts.stereo && wasm.mvcWasmUrl))) return new WebCodecsVideoDecoder(this.deps.videoCodecApi, opts.preferSoftware !== undefined ? { preferSoftware: opts.preferSoftware } : {});
     return new WasmVideoDecoder({
       createWorker: () => wasm.createWorker(),
       wasmUrl: wasm.wasmUrl,
+      ...(wasm.mvcWasmUrl !== undefined ? { mvcWasmUrl: wasm.mvcWasmUrl } : {}),
       makeFrame: frameFromPicture,
       ...(opts.displayAspect !== undefined ? { displayAspect: opts.displayAspect } : {}),
       nowMs: () => this.deps.nowMs(),
@@ -6226,6 +6700,11 @@ export class Player {
     skip.lastUs = nowUs;
     if (skip.slowSent || skip.onUs < SLOW_DECODE_US) return;
     skip.slowSent = true;
+    if (s.stereo?.on) {
+      // the 3D decoder can skip nothing (each view refers to the other's pictures): the film goes on in 2D
+      this.stereoBreak(s, 'slow', `the decoder has been behind for ${SLOW_DECODE_US / 1e6} s`);
+      return;
+    }
     this.deps.log?.(`The video decoder has skipped pictures for ${SLOW_DECODE_US / 1e6} s in a row to keep up`);
     this.deps.emit({ type: 'videoDecoderTrouble', reason: 'slow' });
   }
@@ -6272,6 +6751,11 @@ export class Player {
    */
   private videoWasmFallback(s: Session, reason: string): void {
     if (this.session !== s) return;
+    if (s.stereo?.on) {
+      // the 3D decoder failed: the film goes on in 2D through WebCodecs; the MPEG-2 and VC-1 decoder is not to blame
+      this.stereoBreak(s, 'failed', reason);
+      return;
+    }
     this.videoWasmFailed = true;
     this.videoWasmFailure = reason;
     this.deps.log?.(`The video decoder failed, so the video plays without a picture: ${reason}`);
@@ -6439,8 +6923,10 @@ export class Player {
         hdrOverlay: this.hdrOverlayTelemetry(),
         elementQuery: s?.elementQuery ?? null,
         deinterlace: this.deinterlaceTelemetry(s),
+        stereo: this.stereoTelemetry(s),
         videoDecoder: videoDecoderTelemetry(s?.decoder ?? null),
         videoDecoderFailure: this.videoWasmFailure,
+        visualizer: this.visualizer?.telemetry() ?? null,
         bdj: this.bdjStartup ? { ...this.bdjStartup, inputLatencyMs: this.bdjLatency?.stats ?? null, verifyRejected: this.bdjVerifyRejected } : null,
         ...(this.deps.memoryTelemetry ? { bdjMemory: this.bdjMemory() } : {}),
         bdjPlane: this.bdj ? { flushes: this.bdj.plane.flushCount(), tapsIgnored: this.bdjTapsIgnored, ...(this.deps.planeHashTelemetry ? { hash: this.settledPlaneHash(this.bdj.plane) } : {}) } : null,
@@ -6500,8 +6986,12 @@ export class Player {
   private setState(state: PlaybackState): void {
     if (state === this.state) return;
     this.state = state;
+    if (this.visualizer) this.visualizerTickMs = null; // the interval across a pause or a wait presents nothing
     if (state !== 'paused') this.pausedHere = false;
-    if (this.speedProbeRun && (state === 'loading' || state === 'buffering' || state === 'playing')) this.speedProbeRun.disturbed = true;
+    if (state === 'loading' || state === 'buffering' || state === 'playing') {
+      if (this.speedProbeRun) this.speedProbeRun.disturbed = true;
+      if (this.stereoProbeRun) this.stereoProbeRun.disturbed = true;
+    }
     this.deps.emit({ type: 'state', state });
   }
 

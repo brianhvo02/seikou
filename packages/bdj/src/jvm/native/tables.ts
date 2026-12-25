@@ -84,6 +84,22 @@ import {
   C_CALL_APPEND_STRING,
   C_CALL_ARRAYCOPY,
   C_CALL_GET_CLASS,
+  C_CALL_BYTE_RUN,
+  C_CALL_BYTES_WIDEN,
+  C_PARAMS_BYTE_RUN_AT,
+  C_PARAMS_BYTE_RUN_DST,
+  C_PARAMS_BYTE_RUN_INDEX,
+  C_PARAMS_BYTE_RUN_LIMIT,
+  C_PARAMS_BYTE_RUN_MAX,
+  C_PARAMS_BYTE_RUN_SRC,
+  C_PARAMS_BYTE_RUN_TO_PC,
+  C_PARAMS_BYTE_RUN_WORDS,
+  C_PARAMS_BYTES_WIDEN_COUNT,
+  C_PARAMS_BYTES_WIDEN_DST,
+  C_PARAMS_BYTES_WIDEN_OFFSET,
+  C_PARAMS_BYTES_WIDEN_SRC,
+  C_PARAMS_BYTES_WIDEN_TO_PC,
+  C_PARAMS_BYTES_WIDEN_WORDS,
   C_CALL_STRING_FROM_CHARS,
   C_CALL_STRING_LAST_INDEX_OF,
   C_CALL_UNSAFE_GET_OBJECT,
@@ -195,6 +211,14 @@ import {
   C_PARAMS_DIRECT_GET_RGB_PREMULTIPLIED,
   C_PARAMS_DIRECT_GET_RGB_SRGB,
   C_PARAMS_DIRECT_GET_RGB_WORDS,
+  C_CALL_SET_PIXELS_BYTES,
+  C_CALL_SET_PIXELS_INTS,
+  C_PARAMS_SET_PIXELS_BACK_BUFFER,
+  C_PARAMS_SET_PIXELS_CLASS,
+  C_PARAMS_SET_PIXELS_DIRECT,
+  C_PARAMS_SET_PIXELS_EXIT_PC,
+  C_PARAMS_SET_PIXELS_WIDTH,
+  C_PARAMS_SET_PIXELS_WORDS,
   C_CALL_DIS_READ_INT,
   C_CALL_DIS_READ_UNSIGNED_SHORT,
   C_PARAMS_DIS_READ_CLASS,
@@ -808,6 +832,12 @@ export interface ParamFinder {
 interface CCall {
   readonly n: number;
   readonly native: boolean;
+  /**
+   * For the twin of a loop hook, not of a call: the pc of the hooked goto. The method is then neither native nor has an
+   * intrinsic, and gets the number only while that hook is its one loop hook (the class library's bytecode is the one
+   * the hook was written for); the C loop asks the twin at the goto.
+   */
+  readonly hook?: number;
   /** The class loader's own classes that must be initialised first (the intrinsic declines until they are). */
   readonly needs?: readonly string[];
   /**
@@ -976,6 +1006,48 @@ const directRgbParams = (f: ParamFinder): readonly number[] | undefined =>
     [C_PARAMS_DIRECT_GET_RGB_SRGB, f.field(DIRECT_COLOR_MODEL, 'is_sRGB', 'Z')],
   ]));
 
+/**
+ * The parameters of C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES, for the overload whose copy loops end at
+ * `exitPc`: that pc, BDImageConsumer's class id (the receiver's class exactly) and the width and backBuffer it
+ * inherits, then C_CALL_DIRECT_GET_RGB's own parameters, moved up by C_PARAMS_SET_PIXELS_DIRECT.
+ */
+const setPixelsParams = (exitPc: number) => (f: ParamFinder): readonly number[] | undefined => {
+  const direct = directRgbParams(f);
+  if (direct === undefined) return undefined;
+  return paramWords(C_PARAMS_SET_PIXELS_WORDS, new Map<number, number | undefined>([
+    [C_PARAMS_SET_PIXELS_EXIT_PC, exitPc],
+    [C_PARAMS_SET_PIXELS_CLASS, f.classId(IMAGE_CONSUMER)],
+    [C_PARAMS_SET_PIXELS_WIDTH, f.field(IMAGE_CONSUMER, 'width', 'I')],
+    [C_PARAMS_SET_PIXELS_BACK_BUFFER, f.field(IMAGE_CONSUMER, 'backBuffer', '[I')],
+    ...direct.map((v, k): [number, number] => [C_PARAMS_SET_PIXELS_DIRECT + 1 + k, v]),
+  ]));
+};
+
+/**
+ * C_CALL_BYTE_RUN's parameters: the locals of the one loop it is tabled for and the pc after it. They are numbers of
+ * the class library's bytecode, the same in every virtual machine, and say nothing else of the method.
+ */
+const byteRunParams = (o: { to: number; src: number; dst: number; index: number; at: number; limit: number; max: number }) => (): readonly number[] | undefined =>
+  paramWords(C_PARAMS_BYTE_RUN_WORDS, new Map([
+    [C_PARAMS_BYTE_RUN_TO_PC, o.to],
+    [C_PARAMS_BYTE_RUN_SRC, o.src],
+    [C_PARAMS_BYTE_RUN_DST, o.dst],
+    [C_PARAMS_BYTE_RUN_INDEX, o.index],
+    [C_PARAMS_BYTE_RUN_AT, o.at],
+    [C_PARAMS_BYTE_RUN_LIMIT, o.limit],
+    [C_PARAMS_BYTE_RUN_MAX, o.max],
+  ]));
+
+/** C_CALL_BYTES_WIDEN's parameters, as byteRunParams: the locals of the one loop it is tabled for and the pc after it. */
+const bytesWidenParams = (o: { to: number; src: number; dst: number; count: number; offset: number }) => (): readonly number[] | undefined =>
+  paramWords(C_PARAMS_BYTES_WIDEN_WORDS, new Map([
+    [C_PARAMS_BYTES_WIDEN_TO_PC, o.to],
+    [C_PARAMS_BYTES_WIDEN_SRC, o.src],
+    [C_PARAMS_BYTES_WIDEN_DST, o.dst],
+    [C_PARAMS_BYTES_WIDEN_COUNT, o.count],
+    [C_PARAMS_BYTES_WIDEN_OFFSET, o.offset],
+  ]));
+
 const DATA_INPUT = 'java/io/DataInputStream';
 const BYTE_STREAM = 'java/io/ByteArrayInputStream';
 
@@ -1080,6 +1152,12 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['sun/security/provider/SHA.implCompress0([BI)V', { n: C_CALL_SHA_COMPRESS, native: false, params: shaParams }],
   ['java/util/ArrayList.get(I)Ljava/lang/Object;', { n: C_CALL_ARRAY_LIST_GET, native: false, params: arrayListParams }],
   ['java/awt/image/DirectColorModel.getRGB(I)I', { n: C_CALL_DIRECT_GET_RGB, native: false, params: directRgbParams }],
+  // the loop hooks of natives/intrinsics/image.ts (imageLoopHooks), by their gotos and the pcs after their loops
+  ['java/awt/BDImageConsumer.setPixels(IIIILjava/awt/image/ColorModel;[III)V', { n: C_CALL_SET_PIXELS_INTS, native: false, hook: 64, params: setPixelsParams(73) }],
+  ['java/awt/BDImageConsumer.setPixels(IIIILjava/awt/image/ColorModel;[BII)V', { n: C_CALL_SET_PIXELS_BYTES, native: false, hook: 68, params: setPixelsParams(77) }],
+  // two loop hooks of the class library's own, each a loop over a byte[] and a char[] that its locals alone describe
+  ['java/io/DataInputStream.readUTF(Ljava/io/DataInput;)Ljava/lang/String;', { n: C_CALL_BYTE_RUN, native: false, hook: 131, params: byteRunParams({ to: 134, src: 2, dst: 3, index: 7, at: 8, limit: 1, max: 127 }) }],
+  ['java/lang/String.<init>([BIII)V', { n: C_CALL_BYTES_WIDEN, native: false, hook: 49, params: bytesWidenParams({ to: 52, src: 1, dst: 5, count: 6, offset: 3 }) }],
   ['java/io/DataInputStream.readInt()I', { n: C_CALL_DIS_READ_INT, native: false, params: dataInputParams }],
   ['java/io/DataInputStream.readUnsignedShort()I', { n: C_CALL_DIS_READ_UNSIGNED_SHORT, native: false, params: dataInputParams }],
   ['java/util/jar/Manifest$FastInputStream.readLine([BII)I', { n: C_CALL_MANIFEST_READ_LINE, native: false, params: readLineParams }],
@@ -1127,7 +1205,9 @@ export function cCallOf(m: JMethod, t?: JvmTables): number {
   const c = C_CALLS.get(m.nativeKey);
   if (c === undefined || m.nativeKey !== `${m.cls.name}.${m.name}${m.desc}`) return 0;
   if (STRESS && (c.n === C_CALL_UNSAFE_PUT_OBJECT || c.n === C_CALL_UNSAFE_CAS_OBJECT)) return 0;
-  if (c.native ? !m.isNative || m.intrinsic !== undefined : m.intrinsic === undefined) return 0;
+  if (c.hook !== undefined) {
+    if (m.isNative || m.intrinsic !== undefined || m.loopHooks?.size !== 1 || !m.loopHooks.has(c.hook)) return 0;
+  } else if (c.native ? !m.isNative || m.intrinsic !== undefined : m.intrinsic === undefined) return 0;
   const waits = (c.needs !== undefined && (t === undefined || !c.needs.every((name) => t.initialisedBoot.has(name)))) ||
     (c.params !== undefined && (t === undefined || !t.cParams.has(c.n)));
   if (waits) {

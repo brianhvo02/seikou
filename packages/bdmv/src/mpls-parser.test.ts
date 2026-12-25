@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildMpls } from '../../../tests/helpers/bdmv-builders';
 import { ParseError } from './byte-reader';
-import { angleClip, MarkType, parseMpls } from './mpls-parser';
+import { angleClip, dependentClip, MarkType, parseMpls } from './mpls-parser';
 import { CodingType } from './stream-types';
 
 const VIDEO = { pid: 0x1011, codingType: CodingType.AVC, format: 6, rate: 1 };
@@ -293,5 +293,96 @@ describe('parseMpls', () => {
     };
     for (const v of ['0100', '0200', '0240', '0300']) expect(parseMpls(make(v)).version).toBe(v);
     expect(() => parseMpls(make('9999'))).toThrow(ParseError);
+  });
+});
+
+describe('the 3D tables of a playlist', () => {
+  const items = [
+    { clipId: '00001', inTime: 900_000, outTime: 1_800_000, video: [VIDEO] },
+    { clipId: '00003', inTime: 450_000, outTime: 900_000, connectionCondition: 5, video: [VIDEO] },
+  ];
+  const stereo = { dependentClipIds: ['00002', '00004'], pid: 0x1012 };
+
+  it('reads the sub-path extension and the dependent video of each play item', () => {
+    const mpls = parseMpls(buildMpls({ playItems: items, stereo }));
+    expect(mpls.extSubPaths).toHaveLength(1);
+    expect(mpls.extSubPaths[0]!.type).toBe(8);
+    expect(mpls.extSubPaths[0]!.items.map((i) => i.clipId)).toEqual(['00002', '00004']);
+    expect(mpls.dependentVideo).toEqual([
+      { pid: 0x1012, codingType: CodingType.MVC, subPathId: 0, subClipId: 0, offsetSequences: 0, pgOffsetSequences: [] },
+      { pid: 0x1012, codingType: CodingType.MVC, subPathId: 0, subClipId: 0, offsetSequences: 0, pgOffsetSequences: [] },
+    ]);
+    expect(dependentClip(mpls, 0)).toEqual({ clipId: '00002', stcId: 0, pid: 0x1012 });
+    expect(dependentClip(mpls, 1)).toEqual({ clipId: '00004', stcId: 0, pid: 0x1012 });
+    expect(dependentClip(mpls, 2)).toBeNull();
+    expect(mpls.baseViewIsRight).toBe(false);
+  });
+
+  it("counts the dependent view's sub-path id on from the playlist's own sub-paths", () => {
+    const own = [{ type: 3, items: [{ clipId: '00009', inTime: 0, outTime: 45_000 }] }, { type: 3, items: [{ clipId: '00010', inTime: 0, outTime: 45_000 }] }];
+    const mpls = parseMpls(buildMpls({ playItems: items, subPaths: own, stereo }));
+    expect(mpls.subPaths).toHaveLength(2);
+    expect(mpls.dependentVideo[0]).toMatchObject({ pid: 0x1012, codingType: CodingType.MVC, subPathId: 2, subClipId: 0 });
+    expect(dependentClip(mpls, 1)).toEqual({ clipId: '00004', stcId: 0, pid: 0x1012 });
+  });
+
+  it('reads a playlist without them as not 3D', () => {
+    const mpls = parseMpls(buildMpls({ playItems: items }));
+    expect(mpls.extSubPaths).toEqual([]);
+    expect(mpls.dependentVideo).toEqual([]);
+    expect(dependentClip(mpls, 0)).toBeNull();
+    expect(mpls.baseViewIsRight).toBe(false);
+  });
+
+  it('reads them beside picture-in-picture metadata', () => {
+    const mpls = parseMpls(buildMpls({ playItems: items, stereo, pipMetadata: [{ clipRef: 0, positions: [{ time: 900_000, x: 10, y: 20 }] }] }));
+    expect(mpls.pipMetadata).toHaveLength(1);
+    expect(dependentClip(mpls, 1)?.clipId).toBe('00004');
+  });
+
+  it('reads extension data cut short as not 3D, without an error', () => {
+    const whole = buildMpls({ playItems: items, stereo });
+    for (const cut of [1, 10, 40, 70]) {
+      const mpls = parseMpls(whole.subarray(0, whole.length - cut));
+      expect(mpls.playItems).toHaveLength(2);
+      expect(dependentClip(mpls, 1)).toBeNull();
+    }
+  });
+
+  it('reads a table that names no dependent video as not 3D there', () => {
+    // a stream entry of type 1 (in the play item's own clip) is not a dependent view on a sub-path
+    const table = new Uint8Array([0, 20, 0, 0, 9, 1, 0x10, 0x12, 0, 0, 0, 0, 0, 0, 5, 0x20, 0x61, 0, 0, 0, 0, 0]);
+    const mpls = parseMpls(buildMpls({ playItems: items.slice(0, 1), extensionData: [{ id1: 2, id2: 1, data: table }] }));
+    expect(mpls.dependentVideo).toEqual([null]);
+    expect(dependentClip(mpls, 0)).toBeNull();
+  });
+
+  it('reads a sub-path extension with no table, or a table with no sub-path, as not 3D', () => {
+    const both = parseMpls(buildMpls({ playItems: items, stereo }));
+    expect(dependentClip({ ...both, extSubPaths: [] }, 0)).toBeNull();
+    expect(dependentClip({ ...both, dependentVideo: [] }, 0)).toBeNull();
+  });
+
+  it("reads how many offset sequences the stream carries and which one each subtitle stream sits at", () => {
+    // as measured on a disc: after the video's attributes, the count of offset sequences, then two bytes for each PG
+    // stream of the play item, the first its offset sequence
+    const table = new Uint8Array([0, 30, 0, 0, 9, 2, 0, 0, 0x10, 0x12, 0, 0, 0, 0, 5, 0x20, 0x61, 0, 0, 0, 0, 0x20, 4, 0, 2, 0, 3, 0, 0, 0, 1, 0]);
+    const pg = [0x1200, 0x1201, 0x1202, 0x1203, 0x1204].map((pid) => ({ pid, codingType: CodingType.PG, lang: 'eng' }));
+    const mpls = parseMpls(buildMpls({ playItems: [{ ...items[0]!, pg }], extensionData: [{ id1: 2, id2: 1, data: table }] }));
+    expect(mpls.dependentVideo[0]).toMatchObject({ pid: 0x1012, offsetSequences: 32, pgOffsetSequences: [4, 2, 3, 0, 1] });
+  });
+
+  it('reads no subtitle offsets from a table that ends before them, or that marks a stream as having views of its own', () => {
+    const short = parseMpls(buildMpls({ playItems: items, stereo }));
+    expect(short.dependentVideo[0]).toMatchObject({ offsetSequences: 0, pgOffsetSequences: [] });
+    // the second byte of a stream's pair is not zero: a layout this parser does not read
+    const table = new Uint8Array([0, 24, 0, 0, 9, 2, 0, 0, 0x10, 0x12, 0, 0, 0, 0, 5, 0x20, 0x61, 0, 0, 0, 0, 0x20, 4, 0x80, 2, 0]);
+    const pg = [0x1200, 0x1201].map((pid) => ({ pid, codingType: CodingType.PG, lang: 'eng' }));
+    const odd = parseMpls(buildMpls({ playItems: [{ ...items[0]!, pg }], extensionData: [{ id1: 2, id2: 1, data: table }] }));
+    expect(odd.dependentVideo[0]).toMatchObject({ pid: 0x1012, offsetSequences: 32, pgOffsetSequences: [] });
+  });
+
+  it('reads the flag that makes the base view the right eye', () => {
+    expect(parseMpls(buildMpls({ playItems: items, stereo, baseViewIsRight: true })).baseViewIsRight).toBe(true);
   });
 });

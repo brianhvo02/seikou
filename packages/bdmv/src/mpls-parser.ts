@@ -217,9 +217,28 @@ export interface PipMetadata {
   readonly positions: readonly PipPosition[];
 }
 
+/** The dependent view's stream of one play item of a 3D playlist, from `STN_table_SS`. */
+export interface DependentVideo {
+  /** The stream's PID in the dependent view's clip. */
+  readonly pid: number;
+  /** Its coding type; 0x20 (MVC) on a 3D Blu-ray. */
+  readonly codingType: number;
+  /** Which sub-path carries it, counted through `Mpls.subPaths` and on into `Mpls.extSubPaths`. */
+  readonly subPathId: number;
+  /** The clip entry of a multi-clip sub play item. */
+  readonly subClipId: number;
+  /** How many offset sequences the dependent view's stream carries for this play item; 0 when the table says none. */
+  readonly offsetSequences: number;
+  /**
+   * The offset sequence each PG stream of the play item sits at (same order as its STN's PG streams), which places the
+   * subtitle in depth; empty when the table does not give them in the layout this parser reads.
+   */
+  readonly pgOffsetSequences: readonly number[];
+}
+
 /**
- * A parsed `BDMV/PLAYLIST/*.mpls` playlist, libbluray `MPLS_PL` (`mpls_data.h`). Of its extension data only the
- * picture-in-picture metadata is read.
+ * A parsed `BDMV/PLAYLIST/*.mpls` playlist, libbluray `MPLS_PL` (`mpls_data.h`). Of its extension data the
+ * picture-in-picture metadata and the 3D tables are read.
  */
 export interface Mpls {
   /** The four version characters after the `MPLS` signature, such as `0200`. */
@@ -241,6 +260,12 @@ export interface Mpls {
   readonly marks: readonly PlayListMark[];
   /** `ext_pip_data`: the picture-in-picture metadata of the extension data; empty when the file has none or it can't be read. */
   readonly pipMetadata: readonly PipMetadata[];
+  /** `ext_sub_path`: the sub-paths of the sub-path extension; a 3D playlist keeps its dependent view's (type 8) here. Empty when the file has none. */
+  readonly extSubPaths: readonly SubPath[];
+  /** The dependent view's stream of each play item (null where the table names none); empty when the playlist is not 3D. */
+  readonly dependentVideo: readonly (DependentVideo | null)[];
+  /** `MPLS_AI.mvc_base_view_r_flag`: the base view of a 3D playlist is the right eye's (the left eye's otherwise). */
+  readonly baseViewIsRight: boolean;
 }
 
 /** `PlayListMark.type` values, libbluray `BD_MARK_ENTRY` and `BD_MARK_LINK`. */
@@ -270,7 +295,13 @@ export function parseMpls(bytes: Uint8Array): Mpls {
   const playbackType = r.u8();
   r.skip(2);
   const uoMask = r.take(8).slice();
-  const randomAccessFlag = appInfoLength >= 13 && r.flag();
+  let randomAccessFlag = false;
+  let baseViewIsRight = false;
+  if (appInfoLength >= 13) {
+    randomAccessFlag = r.flag();
+    r.skipBits(2); // audio_mix_flag, lossless_bypass_flag
+    baseViewIsRight = r.flag();
+  }
   r.seek(appInfoStart + appInfoLength);
 
   r.seek(listPos);
@@ -283,15 +314,37 @@ export function parseMpls(bytes: Uint8Array): Mpls {
   const subPaths: SubPath[] = [];
   for (let i = 0; i < subPathCount; i++) subPaths.push(readSubPath(r));
 
-  return { version, playbackType, uoMask, ...(randomAccessFlag ? { randomAccessFlag } : {}), playItems, subPaths, marks: readMarks(r, markPos), pipMetadata: readPipMetadata(bytes, extPos) };
+  const extensions = readExtensions(bytes, extPos);
+  return {
+    version,
+    playbackType,
+    uoMask,
+    ...(randomAccessFlag ? { randomAccessFlag } : {}),
+    playItems,
+    subPaths,
+    marks: readMarks(r, markPos),
+    pipMetadata: readPipMetadata(bytes, extensions),
+    extSubPaths: readExtSubPaths(bytes, extensions),
+    dependentVideo: readDependentVideo(bytes, extensions, playItems),
+    baseViewIsRight,
+  };
+}
+
+/** One entry of a playlist's extension data: its two ids and where its bytes lie in the file. */
+interface ExtensionEntry {
+  readonly id1: number;
+  readonly id2: number;
+  readonly start: number;
+  readonly length: number;
 }
 
 /**
- * `bdmv_parse_extension_data` (`extdata_parse.c`) with `_parse_pip_metadata_extension`: the extension entry with ID1 1
- * and ID2 1. As in libbluray a broken extension is not an error of the playlist: it reads as no metadata.
+ * `bdmv_parse_extension_data` (`extdata_parse.c`): the entries of the extension data that lie inside the file. As in
+ * libbluray a broken extension is not an error of the playlist: it reads as no entries.
  */
-function readPipMetadata(bytes: Uint8Array, extPos: number): PipMetadata[] {
+function readExtensions(bytes: Uint8Array, extPos: number): ExtensionEntry[] {
   if (extPos < 1 || extPos + 12 > bytes.length) return [];
+  const out: ExtensionEntry[] = [];
   try {
     const r = new ByteReader(bytes);
     r.seek(extPos);
@@ -304,12 +357,125 @@ function readPipMetadata(bytes: Uint8Array, extPos: number): PipMetadata[] {
       const start = r.u32();
       const length = r.u32();
       if (extPos + start + length > bytes.length) return [];
-      if (id1 === 1 && id2 === 1) return readPipBlocks(r, extPos + start);
+      out.push({ id1, id2, start: extPos + start, length });
     }
   } catch {
-    // a read past the end: no metadata
+    return []; // a read past the end
   }
-  return [];
+  return out;
+}
+
+/**
+ * `_parse_subpath_extension`: the sub-paths of the extension entry with ID1 2 and ID2 2, where a 3D playlist keeps the
+ * sub-path of its dependent view (type 8). Empty when the playlist has none or it can't be read.
+ */
+function readExtSubPaths(bytes: Uint8Array, extensions: readonly ExtensionEntry[]): SubPath[] {
+  const entry = extensions.find((e) => e.id1 === 2 && e.id2 === 2);
+  if (!entry) return [];
+  try {
+    const r = new ByteReader(bytes.subarray(0, entry.start + entry.length));
+    r.seek(entry.start);
+    r.u32(); // length
+    const count = r.u16();
+    const out: SubPath[] = [];
+    for (let i = 0; i < count; i++) out.push(readSubPath(r));
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The dependent view's stream of each play item, from `STN_table_SS` (the extension entry with ID1 2 and ID2 1): one
+ * table per play item, each a 16-bit length, 16 bits of flags, then the dependent video's stream entry and its
+ * attributes, the number of offset sequences and each PG stream's offset sequence (what follows for the menu
+ * streams is not read). libbluray skips this entry;
+ * the layout is as measured on a disc. Null for a play item whose entry is not a stream on a sub-path; empty when the
+ * playlist has no table, or the table does not hold one whole entry per play item.
+ */
+function readDependentVideo(bytes: Uint8Array, extensions: readonly ExtensionEntry[], playItems: readonly PlayItem[]): (DependentVideo | null)[] {
+  const entry = extensions.find((e) => e.id1 === 2 && e.id2 === 1);
+  if (!entry) return [];
+  const end = entry.start + entry.length;
+  const out: (DependentVideo | null)[] = [];
+  try {
+    const r = new ByteReader(bytes.subarray(0, end));
+    let at = entry.start;
+    for (let i = 0; i < playItems.length; i++) {
+      r.seek(at);
+      const length = r.u16();
+      const next = at + 2 + length;
+      if (next > end) return [];
+      r.skip(2); // fixed_offset_during_PopUp_flag and reserved bits
+      const entryLength = r.u8();
+      const entryStart = r.position;
+      const type = r.u8();
+      const subPathId = r.u8();
+      const subClipId = r.u8();
+      const pid = r.u16();
+      r.seek(entryStart + entryLength);
+      const attributesLength = r.u8();
+      const attributesStart = r.position;
+      const codingType = r.u8();
+      if (r.position > next) return [];
+      // then the number of offset sequences and, for each PG stream, its offset sequence and a byte of flags; a set
+      // flag means more follows for that stream (views of its own), which is not read
+      let offsetSequences = 0;
+      let pgOffsetSequences: number[] = [];
+      const after = attributesStart + attributesLength;
+      if (after + 2 <= next) {
+        r.seek(after);
+        offsetSequences = r.u16() & 0x3f;
+        const pgCount = playItems[i]!.stn.pg.length;
+        if (r.position + 2 * pgCount <= next) {
+          for (let k = 0; k < pgCount; k++) {
+            const sequence = r.u8();
+            if (r.u8() !== 0) {
+              pgOffsetSequences = [];
+              break;
+            }
+            pgOffsetSequences.push(sequence);
+          }
+        }
+      }
+      out.push(type === 2 ? { pid, codingType, subPathId, subClipId, offsetSequences, pgOffsetSequences } : null);
+      at = next;
+    }
+  } catch {
+    return [];
+  }
+  return out;
+}
+
+/**
+ * The dependent view's clip of play item `index` of a 3D playlist: the clip the type 8 sub-path of the sub-path
+ * extension gives that play item, with the PID `STN_table_SS` names. Null when the playlist is not 3D there.
+ * @internal
+ */
+export function dependentClip(mpls: Mpls, index: number): { readonly clipId: string; readonly stcId: number; readonly pid: number } | null {
+  const video = mpls.dependentVideo[index];
+  if (!video) return null;
+  // a sub-path id counts through the playlist's own sub-paths and on into the extension's
+  const path = mpls.extSubPaths[video.subPathId - mpls.subPaths.length];
+  if (!path || path.type !== 8) return null;
+  const at = path.items[index];
+  const item = at && at.syncPlayItemId === index ? at : path.items.find((i) => i.syncPlayItemId === index);
+  return item ? { clipId: item.clipId, stcId: item.stcId, pid: video.pid } : null;
+}
+
+/**
+ * `_parse_pip_metadata_extension`: the extension entry with ID1 1 and ID2 1. As in libbluray a broken extension is not
+ * an error of the playlist: it reads as no metadata.
+ */
+function readPipMetadata(bytes: Uint8Array, extensions: readonly ExtensionEntry[]): PipMetadata[] {
+  const entry = extensions.find((e) => e.id1 === 1 && e.id2 === 1);
+  if (!entry) return [];
+  try {
+    const r = new ByteReader(bytes);
+    return readPipBlocks(r, entry.start);
+  } catch {
+    return []; // a read past the end: no metadata
+  }
 }
 
 function readPipBlocks(r: ByteReader, start: number): PipMetadata[] {

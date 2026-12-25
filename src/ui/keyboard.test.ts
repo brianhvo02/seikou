@@ -138,3 +138,14 @@ describe('keyWakesControls (ruling R11)', () => {
     for (const key of ['ArrowLeft', 'ArrowUp', ' ', 'm', 'p', 'Enter', 'Shift']) expect(wakes(key, false)).toBe(true);
   });
 });
+
+describe('keyToAction for an audio-only playlist', () => {
+  it('maps no trick-play key, and keeps the others', () => {
+    for (const key of ['>', '<', '.', ',', '/']) {
+      expect(keyToAction(key, { menuActive: false, audioOnly: true })).toBeNull();
+      expect(keyToAction(key, { menuActive: false, audioOnly: false })).not.toBeNull();
+    }
+    expect(keyToAction(' ', { menuActive: false, audioOnly: true })).toEqual({ type: 'togglePlay' });
+    expect(keyToAction('ArrowRight', { menuActive: false, audioOnly: true })).toEqual({ type: 'seekBy', deltaUs: 10_000_000 });
+  });
+});

@@ -1,6 +1,6 @@
 # Encoder test fixtures
 
-Small Blu-ray discs and stream files the encoder's tests and end-to-end checks run on. All content is synthetic. The encoder is described in [`../README.md`](../README.md), The Seikou-wide fixtures are in `fixtures/` at the repository root, built by the scripts in `scripts/`.
+Small Blu-ray discs and stream files the encoder's tests and end-to-end checks run on. All content is synthetic. The encoder is described in [`../README.md`](../README.md), The Seikō-wide fixtures are in `fixtures/` at the repository root, built by the scripts in `scripts/`.
 
 - `disc1/`: a copy of `fixtures/synthetic/disc1` (two 4 s H.264 clips, LPCM stereo, chapters every 2 s).
 - `disc1-late/`: `disc1` with every audio timestamp 20 ms later, so the audio starts after the video (`encoder/scripts/make-late-audio-disc.ts`).

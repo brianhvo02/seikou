@@ -31,9 +31,14 @@ pressed, clicked and released. Under HDMV and DVD menus a release does nothing. 
 and `release` on keyup for menu keys, maps R, G, Y and B to the colours while a BD-J title runs, and shows four
 colour buttons on the on-screen remote then.
 
-**Rates.** The player plays at normal speed (a rate of 0.5 and up) or holds the picture (below). When Java selects
-another rate, the host sends `BDJ_EVENT_RATE` with the one played after the call, so the handler's rate and its
-`RateChangeEvent` end on the truth.
+**Rates.** A rate Java selects is played with what the player has (`Player.playedRate`, through the port): 0 holds
+the picture; 1.5 and up is fast forward at the nearest of 2, 4, 8, 16 and 32 times; a negative rate is fast reverse
+at the nearest of those; below 0.75 is slow motion at the nearest of a half to a sixteenth (normal speed on the
+element path, which has no slow motion); anything else is normal speed. The program's own rate takes no key and asks
+no mask. When the rate played is not the one asked, the host sends `BDJ_EVENT_RATE` with the one played after the
+call, so the handler's rate and its `RateChangeEvent` end on the truth. The viewer's own fast forward, reverse and
+slow motion under a BD-J title are announced the same way (added 2026-12-04, after the first version, which played
+normal speed or held the picture only).
 
 **A stop.** libbluray's `doStop` selects rate 0 and closes the playlist (`selectPlaylist(-1)`). The host remembers
 the playlist and the 90 kHz playlist time reached. A seek while nothing is open moves that time (a start at a
@@ -44,7 +49,7 @@ time and plays. Any other playlist, a title change or a close forgets it.
 
 - A tap on the on-screen remote is a press and a release at once.
 - Between a stop and a start the picture is cleared, as after any closed playlist; what a player shows was not found.
-- Java's rates are not played with the player's fast forward or slow motion; they are reported as normal speed.
+- Java's fast rates show pictures in turn with no sound, as the viewer's fast forward does; none was tried on a real disc.
 
 ## Tests
 
