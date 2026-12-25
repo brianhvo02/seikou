@@ -30,7 +30,7 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, C_CALL_CLONE_ARRAY, C_CALL_COPY_OF_RANGE_CHARS, C_CALL_RECTANGLE_INTERSECTION, C_CALL_STRING_FROM_BYTES, HEAP_ALLOCATIONS, HEAP_ROOM, HEAP_TOP, HEAP_USED, C_CALL_ARRAY_LIST_GET, C_CALL_BACK_BUFFER_CLEAR, C_CALL_DIRECT_GET_RGB, C_CALL_DIS_READ_INT, C_CALL_DIS_READ_UNSIGNED_SHORT, C_CALL_MANIFEST_READ_LINE, C_CALL_ARRAYCOPY, C_CALL_B2I_BIG, C_CALL_BIG_ADD_ONE, C_CALL_BIG_DESTRUCTIVE_MUL_ADD, C_CALL_BIG_MUL_ADD, C_CALL_LOWER_CASE_HASH, C_CALL_NAME_IS_VALID, C_CALL_NORMALIZE, C_CALL_PARSE_INT, C_CALL_SHA_COMPRESS, C_CALL_TABLE_SIZE_FOR, C_CALL_DRAW_IMAGE, C_CALL_INFLATE_BYTES, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, C_CALL_CLONE_ARRAY, C_CALL_COPY_OF_RANGE_CHARS, C_CALL_FILL_RECT, C_CALL_RECTANGLE_INTERSECTION, C_CALL_STRING_FROM_BYTES, HEAP_ALLOCATIONS, HEAP_ROOM, HEAP_TOP, HEAP_USED, C_CALL_ARRAY_LIST_GET, C_CALL_BACK_BUFFER_CLEAR, C_CALL_DIRECT_GET_RGB, C_CALL_DIS_READ_INT, C_CALL_DIS_READ_UNSIGNED_SHORT, C_CALL_MANIFEST_READ_LINE, C_CALL_ARRAYCOPY, C_CALL_B2I_BIG, C_CALL_BIG_ADD_ONE, C_CALL_BIG_DESTRUCTIVE_MUL_ADD, C_CALL_BIG_MUL_ADD, C_CALL_LOWER_CASE_HASH, C_CALL_NAME_IS_VALID, C_CALL_NORMALIZE, C_CALL_PARSE_INT, C_CALL_SHA_COMPRESS, C_CALL_TABLE_SIZE_FOR, C_CALL_DRAW_IMAGE, C_CALL_INFLATE_BYTES, C_CALL_DRAW_SPAN, C_CALL_RECTANGLE_INIT, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { cCallCounts, type CCallCount } from '@seikou/bdj/jvm/native/kernels';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
@@ -3995,6 +3995,10 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       readonly composite: readonly [rule: number, alpha: number] | null;
       readonly xor: number | null;
       readonly xorCls?: string;
+      /** fillRect's foreground (null: none) with its class, and the origin. */
+      readonly fg?: number | null;
+      readonly fgCls?: string;
+      readonly origin?: readonly [number, number];
     }
     let pair: Pair;
     /** Color subclasses: one overriding getRGB (the twin declines), one not; and a subclass of Rectangle. */
@@ -4017,6 +4021,8 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       defineBoth([], subRect, [], 'java/awt/Rectangle');
       pair = defineBoth([
         { name: 'd', desc: DESC, maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: DRAW }, RETURN] },
+        // fillRect(x, y, w, h), whose rows are drawSpanN's
+        { name: 'f', desc: DESC, maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKEVIRTUAL, { c: m(GB, 'fillRect', '(IIII)V') }, RETURN] },
         // the same call with the dirty area's monitor taken by the caller around it
         { name: 'held', desc: DESC, maxLocals: 5, maxStack: 6, code: [
           ALOAD, 0, GETFIELD, { c: DIRTY_F }, MONITORENTER,
@@ -4045,6 +4051,8 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       const g = obj(s.cls, [
         ['width', 'I', s.width], ['backBuffer', '[I', buf], ['actualClip', 'Ljava/awt/Rectangle;', clip], ['dirty', 'Ljava/awt/Area;', area],
         ['composite', 'Ljava/awt/AlphaComposite;', comp], ['xorColor', 'Ljava/awt/Color;', xor],
+        ['foreground', 'Ljava/awt/Color;', s.fg === undefined || s.fg === null ? null : obj(s.fgCls ?? 'java/awt/Color', [['value', 'I', s.fg]])],
+        ['originX', 'I', s.origin?.[0] ?? 0], ['originY', 'I', s.origin?.[1] ?? 0],
       ]);
       return { g, buf, area };
     }
@@ -4193,6 +4201,54 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
         ['no composite', { ...base, composite: null }, [1, 1, 2, 3]],
       ];
       for (const [label, s, args] of left) expect(leaves('d', s, args), label).toBe(true);
+    }));
+
+    it('fillRect: pixels, dirty area and outcomes equal in both modes over seeded rectangles, origins, clips, foregrounds and composites; finished in C', () => withVerify('library', () => {
+      setUp();
+      const nm = nJvm.loader.loadBoot(GB)!.methods.get('fillRect(IIII)V')!;
+      expect(U32[(methodRecordAt(nm.id) + METHOD_C_CALL) >>> 2]).toBe(C_CALL_FILL_RECT);
+      both('f', { ...base, fg: 1 }, [0, 0, 1, 1]);
+      const before = { ...cCallCounts().get('fill_rect')! };
+      const wrong: string[] = [];
+      const edge = [0, 1, -1, 2, INT_MIN, INT_MAX, INT_MIN + 1, INT_MAX - 1, W, H, -W];
+      let thrown = 0, drawn = 0;
+      for (let i = 0; i < 400; i++) {
+        const r = rng(0xf177 + i);
+        const width = 1 + (r() % 12), height = 1 + (r() % 6);
+        const pick = <T,>(xs: readonly T[]): T => xs[r() % xs.length]!;
+        const near = (lo: number, hi: number): number => lo + (r() % (hi - lo + 1));
+        const s: Spec = {
+          cls: 'java/awt/BDGraphics',
+          width: r() % 40 === 0 ? pick([0, -width, INT_MAX]) : width,
+          buf: r() % 30 === 0 ? null : Array.from({ length: width * height - (r() % 10 === 0 ? 1 + (r() % 4) : 0) }, () => pixel(r)),
+          clip: r() % 40 === 0 ? null : r() % 12 === 0 ? [pick(edge), near(-5, 5), pick(edge), pick(edge)] : r() % 3 !== 0 ? [0, 0, width, height] : [near(-3, width - 1), near(-2, height - 1), near(1, width + 5), near(1, height + 4)],
+          clipCls: r() % 30 === 0 ? subRect : undefined,
+          area: r() % 40 === 0 ? null : r() % 2 === 0 ? [INT_MAX, INT_MAX, -1, -1] : [near(0, 10), near(0, 3), near(0, 50), near(0, 8)],
+          composite: r() % 40 === 0 ? null : [pick([1, 2, 3, 3, 3, 2, near(0, 12)]), pick([1, 0.5, Math.fround((r() % 1000) / 999), 0, Math.fround(0.3)])],
+          xor: r() % 8 === 0 ? (r() | 0) : null,
+          fg: r() % 40 === 0 ? null : pixel(r),
+          fgCls: pick([undefined, undefined, undefined, plainColor, ownRgb]),
+          origin: r() % 3 === 0 ? [near(-3, 3), near(-2, 2)] : r() % 25 === 0 ? [pick(edge), pick(edge)] : undefined,
+        };
+        const args = [
+          r() % 12 === 0 ? pick(edge) : near(-2, width - 1), r() % 12 === 0 ? pick(edge) : near(-1, height - 1),
+          r() % 10 === 0 ? pick(edge) : near(0, width + 3), r() % 10 === 0 ? pick(edge) : near(0, height + 2),
+        ];
+        const out = both('f', s, args, i % 10 === 0 ? 1 + (i % 7) : undefined);
+        // a row loop with no end (a height past an int's range) stops at the budget in both, at whichever instruction
+        for (const o of [out.ts, out.c] as { out: Outcome }[]) if (o.out.kind === 'budget') o.out = { kind: 'budget' } as Outcome;
+        if (JSON.stringify(out.ts) !== JSON.stringify(out.c)) wrong.push(`case ${i} (${args.join(', ')}) ${JSON.stringify(s)}: TypeScript ${JSON.stringify(out.ts)}, C ${JSON.stringify(out.c)}`);
+        if ((out.ts as { out: Outcome }).out.kind === 'throw') thrown++;
+        const after = (out.ts as { state: { buf: number[] | null } }).state.buf;
+        if (after !== null && s.buf !== null && after.some((v, k) => v !== s.buf![k])) drawn++;
+      }
+      expect(wrong.slice(0, 4), `${wrong.length} differ`).toEqual([]);
+      expect(thrown).toBeGreaterThan(3);
+      expect(drawn).toBeGreaterThan(80);
+      // most finished in C (a Color subclass that keeps Color's getRGB included); the rest ran the method's bytecode
+      const after = cCallCounts().get('fill_rect')!;
+      expect(after.done - before.done).toBeGreaterThan(200);
+      expect(after.bytecode - before.bytecode).toBeGreaterThan(30);
     }));
 
     it('a dirty area whose monitor another thread holds: left to TypeScript, the pixels and the area the same in both modes', () => withVerify('library', () => {

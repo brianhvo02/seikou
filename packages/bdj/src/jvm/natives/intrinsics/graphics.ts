@@ -420,6 +420,8 @@ const isBackBufferClear: IntrinsicFn = (_jvm, _t, m, stack, base) => {
 /** The intrinsics in this file by native-table key, for NativeTable.intrinsify. */
 export const graphicsIntrinsics: Readonly<Record<string, IntrinsicFn>> = {
   'java/awt/BDGraphicsBase.drawSpanN(IIII)V': drawSpanColor,
+  // fillRect is finished by the C loop's call alone; anywhere else its bytecode runs (drawSpanN a row)
+  'java/awt/BDGraphicsBase.fillRect(IIII)V': () => DECLINE,
   'java/awt/BDGraphicsBase.drawSpanN(III[IIZ)V': drawSpanPixels,
   'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z': drawImage,
   'java/awt/BDRootWindow.isBackBufferClear()Z': isBackBufferClear,

@@ -118,6 +118,15 @@ import {
   C_PARAMS_RECTANGLE_INIT_X,
   C_PARAMS_RECTANGLE_INIT_Y,
   C_CALL_DRAW_SPAN,
+  C_CALL_FILL_RECT,
+  C_PARAMS_FILL_RECT_ORIGIN_X,
+  C_PARAMS_FILL_RECT_ORIGIN_Y,
+  C_PARAMS_FILL_RECT_FOREGROUND,
+  C_PARAMS_FILL_RECT_ALPHA_COLOR,
+  C_PARAMS_FILL_RECT_DVB_COLOR,
+  C_PARAMS_FILL_RECT_GET_RGB,
+  C_PARAMS_FILL_RECT_GET_RGB_INDEX,
+  C_PARAMS_FILL_RECT_WORDS,
   C_PARAMS_DRAW_SPAN_GRAPHICS,
   C_PARAMS_DRAW_SPAN_WIDTH,
   C_PARAMS_DRAW_SPAN_BACK_BUFFER,
@@ -846,6 +855,8 @@ export interface ParamFinder {
    * instance field.
    */
   field(className: string, name: string, desc: string): number | undefined;
+  /** The method id and vtable index of `className`'s own method `key` (name and descriptor); undefined when the class is not linked yet or declares none. */
+  method(className: string, key: string): { id: number; vtableIndex: number } | undefined;
   /** The class id of `className` in the JVM; undefined when it is not linked yet. */
   classId(className: string): number | undefined;
   /** Whether `className` is linked and initialised (its static initialiser has run). */
@@ -937,6 +948,24 @@ const drawSpanParams = (f: ParamFinder): readonly number[] | undefined =>
     [C_PARAMS_DRAW_SPAN_RECT_WIDTH, f.field(RECTANGLE, 'width', 'I')],
     [C_PARAMS_DRAW_SPAN_RECT_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
   ]));
+
+/** C_CALL_FILL_RECT's parameters: drawSpanN's, then BDGraphicsBase's originX, originY and foreground. */
+const fillRectParams = (f: ParamFinder): readonly number[] | undefined => {
+  const span = drawSpanParams(f);
+  const more = [f.field(GRAPHICS, 'originX', 'I'), f.field(GRAPHICS, 'originY', 'I'), f.field(GRAPHICS, 'foreground', `L${COLOR};`)];
+  if (span === undefined || more.some((v) => v === undefined) || span.length + more.length + 1 !== C_PARAMS_FILL_RECT_ALPHA_COLOR) return undefined;
+  void [C_PARAMS_FILL_RECT_ORIGIN_X, C_PARAMS_FILL_RECT_ORIGIN_Y, C_PARAMS_FILL_RECT_FOREGROUND, C_PARAMS_FILL_RECT_WORDS];
+  const rgb = f.method(COLOR, 'getRGB()I');
+  if (rgb === undefined || rgb.vtableIndex < 0) return undefined;
+  void [C_PARAMS_FILL_RECT_GET_RGB, C_PARAMS_FILL_RECT_GET_RGB_INDEX];
+  return [...span, ...(more as number[]), ...fillRectLater(f).map(([, v]) => v ?? 0), rgb.id, rgb.vtableIndex];
+};
+
+/** C_CALL_FILL_RECT's parameters it does not wait for: the ids of libbluray's two Color subclasses, once each is linked. */
+const fillRectLater = (f: ParamFinder): readonly (readonly [number, number | undefined])[] => [
+  [C_PARAMS_FILL_RECT_ALPHA_COLOR, f.classId('javax/tv/graphics/AlphaColor')],
+  [C_PARAMS_FILL_RECT_DVB_COLOR, f.classId('org/dvb/ui/DVBColor')],
+];
 
 const IMAGE = 'java/awt/BDImage';
 const IMAGE_CONSUMER = 'java/awt/BDImageConsumer';
@@ -1197,6 +1226,7 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['sun/awt/image/PNGImageDecoder.update_crc(I[BII)I', { n: C_CALL_PNG_UPDATE_CRC, native: false }],
   ['java/awt/Rectangle.<init>(IIII)V', { n: C_CALL_RECTANGLE_INIT, native: false, params: rectangleParams }],
   ['java/awt/BDGraphicsBase.drawSpanN(IIII)V', { n: C_CALL_DRAW_SPAN, native: false, params: drawSpanParams }],
+  ['java/awt/BDGraphicsBase.fillRect(IIII)V', { n: C_CALL_FILL_RECT, native: false, params: fillRectParams, later: fillRectLater }],
   ['java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z', { n: C_CALL_DRAW_IMAGE, native: false, params: drawImageParams, later: drawImageLater }],
   ['java/util/zip/Inflater.inflateBytes(J[BII)I', { n: C_CALL_INFLATE_BYTES, native: true, params: inflateParams }],
   ['java/util/HashMap.tableSizeFor(I)I', { n: C_CALL_TABLE_SIZE_FOR, native: false }],
@@ -1373,6 +1403,10 @@ function finderOf(t: JvmTables): ParamFinder {
       return OBJECT_HEADER_BYTES + 8 * f.slot;
     },
     classId: (className) => t.bootClasses.get(className)?.classId,
+    method(className, key) {
+      const m = t.bootClasses.get(className)?.methods.get(key);
+      return m === undefined || !m.id ? undefined : { id: m.id, vtableIndex: m.vtableIndex };
+    },
     initialised: (className) => t.bootClasses.get(className)?.state === 'initialized',
   };
 }

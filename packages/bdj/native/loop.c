@@ -755,6 +755,12 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
       if (p == 0) return BDJ_C_LEAVE;
       return (int)bdj_call_draw_span(args, p, token, first, top, work);
     }
+    case BDJ_C_CALL_FILL_RECT: {
+      /* (this, x, y, w, h): every row as drawSpanN's call draws it, in draw.c */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_FILL_RECT_WORDS, first, top);
+      if (p == 0) return BDJ_C_BYTECODE;
+      return (int)bdj_call_fill_rect(args, p, token, first, top, work);
+    }
     case BDJ_C_CALL_DRAW_IMAGE: {
       /* (this, img, dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY, bg, observer): in draw.c, as drawSpanN's */
       uint32_t p = c_params(cm, which, BDJ_C_PARAMS_DRAW_IMAGE_WORDS, first, top);

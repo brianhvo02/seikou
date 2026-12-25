@@ -1700,10 +1700,18 @@
 #define BDJ_C_CALL_RECTANGLE_RESIZE 57
 
 /*
+ * java/awt/BDGraphicsBase.fillRect(IIII)V (the intrinsic, which always declines; this, x, y, w, h): its parameters
+ * C_PARAMS_FILL_RECT_, the first 22 of them C_CALL_DRAW_SPAN's. Every row of the rectangle drawn as its drawSpanN would
+ * draw it, and C_BYTECODE with nothing changed wherever a row's drawSpanN would not finish in C or the method would
+ * throw.
+ */
+#define BDJ_C_CALL_FILL_RECT 58
+
+/*
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-#define BDJ_C_CALL_COUNT 58
+#define BDJ_C_CALL_COUNT 59
 
 /* A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call. */
 #define BDJ_C_LEAVE 0
@@ -1822,6 +1830,42 @@
 
 /* C_CALL_DRAW_SPAN: the words of its parameter table, the call number included. */
 #define BDJ_C_PARAMS_DRAW_SPAN_WORDS 23
+
+/*
+ * C_CALL_FILL_RECT (after C_CALL_DRAW_SPAN's 22 parameters, at their indexes): the byte offset of BDGraphicsBase's int
+ * field originX.
+ */
+#define BDJ_C_PARAMS_FILL_RECT_ORIGIN_X 23
+
+/* C_CALL_FILL_RECT: the byte offset of BDGraphicsBase's int field originY. */
+#define BDJ_C_PARAMS_FILL_RECT_ORIGIN_Y 24
+
+/* C_CALL_FILL_RECT: the byte offset of BDGraphicsBase's java/awt/Color field foreground. */
+#define BDJ_C_PARAMS_FILL_RECT_FOREGROUND 25
+
+/*
+ * C_CALL_FILL_RECT: the class id of javax/tv/graphics/AlphaColor, a foreground of exactly which has Color's value as
+ * its getRGB(); 0 while that class is not linked.
+ */
+#define BDJ_C_PARAMS_FILL_RECT_ALPHA_COLOR 26
+
+/*
+ * C_CALL_FILL_RECT: the class id of org/dvb/ui/DVBColor, as C_PARAMS_FILL_RECT_ALPHA_COLOR; 0 while that class is not
+ * linked.
+ */
+#define BDJ_C_PARAMS_FILL_RECT_DVB_COLOR 27
+
+/*
+ * C_CALL_FILL_RECT: the method id of java/awt/Color.getRGB()I: a foreground assignable to Color whose class's vtable
+ * has this method at C_PARAMS_FILL_RECT_GET_RGB_INDEX answers getRGB() with Color's value.
+ */
+#define BDJ_C_PARAMS_FILL_RECT_GET_RGB 28
+
+/* C_CALL_FILL_RECT: Color.getRGB()I's index in a vtable. */
+#define BDJ_C_PARAMS_FILL_RECT_GET_RGB_INDEX 29
+
+/* C_CALL_FILL_RECT: the words of its parameter table, the call number included. */
+#define BDJ_C_PARAMS_FILL_RECT_WORDS 30
 
 /* C_CALL_DRAW_IMAGE: the class id of java/awt/BDGraphicsBase, to which the receiver's class must be assignable. */
 #define BDJ_C_PARAMS_DRAW_IMAGE_GRAPHICS 1
@@ -2684,6 +2728,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xa1a3b25fu
+#define BDJ_LAYOUT_VERSION 0xae821991u
 
 #endif

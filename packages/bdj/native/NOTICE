@@ -22,7 +22,7 @@ CRC32.updateBytes and the PNG decoder's CRC through zlib's crc32, and Inflater.i
 (streams.c)). The drawing kernels (draw.c) derive from libbluray's BDGraphicsBase, Area and BDRootWindow, as
 src/jvm/natives/intrinsics/graphics.ts does, and keep its licence, LGPL-2.1-or-later (text in
 ../LICENSES/LGPL-2.1.txt), with their porting and copyright lines and an entry in packages/bdj/NOTICE; so do the
-loop's calls there (draw.c): drawSpanN and drawImageN with the dirty area's Area.add, whose clipping to a Rectangle
+loop's calls there (draw.c): drawSpanN, fillRect and drawImageN with the dirty area's Area.add, whose clipping to a Rectangle
 is written from the Java SE API documentation, not from the class library's helper, and BDRootWindow's
 isBackBufferClear (whether the back buffer's pixels are all zero). So does the plane copy (plane.c, libbluray's
 _updateGraphic through src/graphics-plane.ts's copy).

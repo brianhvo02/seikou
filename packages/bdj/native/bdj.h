@@ -253,6 +253,8 @@ int32_t bdj_crc32_of(uint32_t crc, uint32_t arr, int32_t off, int32_t len, uint3
  * cases layout.json's C_CALL_DRAW_SPAN names.
  */
 uint32_t bdj_call_draw_span(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work);
+/* BDGraphicsBase.fillRect(x, y, w, h) (draw.c): its arguments as bdj_call_draw_span's (5 slots), its table C_PARAMS_FILL_RECT_; C_DONE or C_BYTECODE. */
+uint32_t bdj_call_fill_rect(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work);
 
 /*
  * The loop's C call C_CALL_BACK_BUFFER_CLEAR, BDRootWindow.isBackBufferClear() (draw.c): the receiver's slot at `args`,

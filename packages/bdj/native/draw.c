@@ -261,6 +261,114 @@ uint32_t bdj_call_draw_span(uint32_t args, uint32_t params, uint32_t thread_toke
   return BDJ_C_DONE;
 }
 
+/*
+ * The loop's C call for BDGraphicsBase.fillRect(x, y, w, h) (layout.json's C_CALL_FILL_RECT): libbluray's method moves
+ * the rectangle by the origin, intersects it with the clip, reads the foreground's colour and calls drawSpanN for each
+ * row. Here every row is drawn by the kernel drawSpanN's call draws with, once every test that call makes has passed
+ * for all of them, so nothing is drawn unless all is; C_BYTECODE (the method's own bytecode) with nothing changed
+ * otherwise, and where the method would throw. The table's first 22 parameters are drawSpanN's, at their indexes.
+ */
+uint32_t bdj_call_fill_rect(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t g = C_ARG(0);
+  const uint32_t p = params;
+  uint32_t grec = g == 0 ? 0 : object_class(first, top, g);
+  if (grec == 0 || !bdj_is_assignable(bdj_u32(g + BDJ_OBJECT_CLASS), C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_GRAPHICS))) return BDJ_C_BYTECODE;
+  uint32_t gsize = bdj_u32(grec + BDJ_CLASS_INSTANCE_BYTES);
+  if (!draw_fields_ok(p, BDJ_C_PARAMS_DRAW_SPAN_WIDTH, BDJ_C_PARAMS_DRAW_SPAN_ACTUAL_CLIP, gsize) ||
+      !draw_fields_ok(p, BDJ_C_PARAMS_FILL_RECT_ORIGIN_X, BDJ_C_PARAMS_FILL_RECT_FOREGROUND, gsize) || !BDJ_REF_OK(first, top, g, gsize)) return BDJ_C_BYTECODE;
+  /* x and y moved by the origin, wrapping as Java's ints */
+  int32_t x = (int32_t)(C_ARG(1) + bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_FILL_RECT_ORIGIN_X)));
+  int32_t y = (int32_t)(C_ARG(2) + bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_FILL_RECT_ORIGIN_Y)));
+  int32_t w = as_i32(C_ARG(3)), h = as_i32(C_ARG(4));
+  /* the clip, exactly a Rectangle, and the foreground, exactly a Color or one of libbluray's two (another subclass may answer getRGB() otherwise) */
+  uint32_t clip = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_ACTUAL_CLIP));
+  uint32_t csize = draw_exact(first, top, clip, C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RECTANGLE));
+  if (csize == 0 || !draw_fields_ok(p, BDJ_C_PARAMS_DRAW_SPAN_RECT_X, BDJ_C_PARAMS_DRAW_SPAN_RECT_HEIGHT, csize)) return BDJ_C_BYTECODE;
+  uint32_t fg = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_FILL_RECT_FOREGROUND));
+  uint32_t fsize = draw_exact(first, top, fg, C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COLOR));
+  /* libbluray's AlphaColor and DVBColor answer getRGB() with Color's; each id is 0 until its class is linked */
+  for (uint32_t i = BDJ_C_PARAMS_FILL_RECT_ALPHA_COLOR; fsize == 0 && i <= BDJ_C_PARAMS_FILL_RECT_DVB_COLOR; i++) {
+    if (C_PARAM(p, i) != 0) fsize = draw_exact(first, top, fg, C_PARAM(p, i));
+  }
+  /* a subclass that does not override getRGB(): its vtable holds Color's own method */
+  if (fsize == 0 && fg != 0) {
+    uint32_t frec = object_class(first, top, fg), id = C_PARAM(p, BDJ_C_PARAMS_FILL_RECT_GET_RGB);
+    uint32_t index = C_PARAM(p, BDJ_C_PARAMS_FILL_RECT_GET_RGB_INDEX);
+    if (frec != 0 && id != 0 && bdj_is_assignable(bdj_u32(fg + BDJ_OBJECT_CLASS), C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COLOR))) {
+      uint32_t vtable = bdj_u32(frec + BDJ_CLASS_VTABLE), size = bdj_u32(frec + BDJ_CLASS_INSTANCE_BYTES);
+      if (vtable != 0 && index < bdj_u32(frec + BDJ_CLASS_VTABLE_LENGTH) && bdj_u32(vtable + 4u * index) == id && BDJ_REF_OK(first, top, fg, size)) fsize = size;
+    }
+  }
+  if (fsize == 0 || !int_field_ok(C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COLOR_VALUE), fsize)) return BDJ_C_BYTECODE;
+  uint32_t rgb = bdj_u32(fg + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COLOR_VALUE));
+  /*
+   * The intersection as Rectangle.intersection gives it (64 bits, a width or height below an int's range held at its
+   * lowest), then the method's own row loop in ints: where its end y + height does not fit an int the bytecode
+   * decides (it may run rows without end).
+   */
+  int64_t cx = bdj_i32(clip + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RECT_X)), cy = bdj_i32(clip + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RECT_Y));
+  int64_t cr = cx + bdj_i32(clip + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RECT_WIDTH)), cb = cy + bdj_i32(clip + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RECT_HEIGHT));
+  int64_t left = cx > x ? cx : x, upper = cy > y ? cy : y;
+  int64_t right = cr < (int64_t)x + w ? cr : (int64_t)x + w, lower = cb < (int64_t)y + h ? cb : (int64_t)y + h;
+  int64_t rw = right - left, rh = lower - upper;
+  if (rh < -0x80000000ll) rh = -0x80000000ll;
+  if (upper + rh > 0x7fffffff || upper + rh < -0x80000000ll) return BDJ_C_BYTECODE;
+  /* no row, rows of no width, or rows drawSpanN draws nothing on (left of 0, or all above it) */
+  if (rh <= 0 || rw <= 0 || left < 0 || lower <= 0) {
+    *work = 0;
+    return BDJ_C_DONE;
+  }
+  /* drawSpanN draws nothing on a row above 0 */
+  if (upper < 0) upper = 0;
+  int64_t sw = right - left, rows = lower - upper;
+  uint32_t buf = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_BACK_BUFFER));
+  uint32_t n;
+  if (buf == 0 || bdj_int_array_length(buf, &n) != BDJ_KERNEL_OK) return BDJ_C_BYTECODE;
+  uint32_t dirty = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_DIRTY));
+  uint32_t dsize = draw_exact(first, top, dirty, C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_AREA));
+  if (dsize == 0 || !draw_fields_ok(p, BDJ_C_PARAMS_DRAW_SPAN_AREA_X0, BDJ_C_PARAMS_DRAW_SPAN_AREA_Y1, dsize) || !monitor_free(dirty, thread_token)) return BDJ_C_BYTECODE;
+  /* every row's span inside the back buffer, with no wrapping: the first and the last are, so all between are */
+  int64_t width = bdj_i32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_WIDTH));
+  if (width < 0 || upper * width + left + sw > (int64_t)n || (lower - 1) * width + left + sw > (int64_t)n) return BDJ_C_BYTECODE;
+  uint32_t op, colour;
+  uint32_t xor = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_XOR_COLOR));
+  if (xor != 0) {
+    uint32_t xsize = draw_exact(first, top, xor, C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COLOR));
+    if (xsize == 0 || !int_field_ok(C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COLOR_VALUE), xsize)) return BDJ_C_BYTECODE;
+    op = BDJ_BLEND_XOR;
+    colour = bdj_u32(xor + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COLOR_VALUE)) ^ rgb;
+  } else {
+    uint32_t comp = bdj_u32(g + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_COMPOSITE));
+    uint32_t ksize = draw_exact(first, top, comp, C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_ALPHA_COMPOSITE));
+    if (ksize == 0 || !draw_fields_ok(p, BDJ_C_PARAMS_DRAW_SPAN_RULE, BDJ_C_PARAMS_DRAW_SPAN_EXTRA_ALPHA, ksize)) return BDJ_C_BYTECODE;
+    int32_t rule = bdj_i32(comp + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_RULE));
+    float extra = bits_float(bdj_u32(comp + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_EXTRA_ALPHA)));
+    if (rule == DRAW_RULE_CLEAR) {
+      op = BDJ_BLEND_SRC;
+      colour = 0;
+    } else if (rule == DRAW_RULE_SRC || rule == DRAW_RULE_SRC_OVER) {
+      op = rule == DRAW_RULE_SRC ? BDJ_BLEND_SRC : BDJ_BLEND_SRC_OVER;
+      colour = draw_composite(rgb, extra);
+    } else {
+      return BDJ_C_BYTECODE;
+    }
+  }
+  /* the first row tells whether the kernel takes the fill; the rest are the same fill a row on */
+  if (bdj_fill(buf, (int32_t)(upper * width + left), (int32_t)sw, op, (int32_t)colour) != BDJ_KERNEL_OK) return BDJ_C_BYTECODE;
+  for (int64_t row = upper + 1; row < lower; row++) (void)bdj_fill(buf, (int32_t)(row * width + left), (int32_t)sw, op, (int32_t)colour);
+  /* Area.add of each row's span, all at once */
+  uint32_t ax0 = dirty + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_AREA_X0), ay0 = dirty + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_AREA_Y0);
+  uint32_t ax1 = dirty + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_AREA_X1), ay1 = dirty + C_PARAM(p, BDJ_C_PARAMS_DRAW_SPAN_AREA_Y1);
+  int32_t sx = (int32_t)left, last = (int32_t)(right - 1), y0 = (int32_t)upper, y1 = (int32_t)(lower - 1);
+  if (bdj_i32(ax0) > sx) bdj_set_u32(ax0, (uint32_t)sx);
+  if (bdj_i32(ax1) < last) bdj_set_u32(ax1, (uint32_t)last);
+  if (bdj_i32(ay0) > y0) bdj_set_u32(ay0, (uint32_t)y0);
+  if (bdj_i32(ay1) < y1) bdj_set_u32(ay1, (uint32_t)y1);
+  int64_t total = sw * rows;
+  *work = total > 0x7fffffff ? 0x7fffffffu : (uint32_t)total;
+  return BDJ_C_DONE;
+}
+
 /* ImageObserver.ALLBITS: a BDImageConsumer's status once its pixels are complete. */
 #define DRAW_ALLBITS 32
 

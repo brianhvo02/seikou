@@ -369,4 +369,16 @@ for (`CCall.later`): 0 in the table until the class is linked, then written in, 
 image still gets the call. In the same run every `drawImageN` is finished in C (1,253, none left), and the submenu
 opening's time outside the loop went from 189 to 116 ms.
 
+**`fillRect` in one call.** With the trips out trimmed, the television's log put Java at 8 to 15 ms a menu frame, two
+thirds of it inside the loop, and a count by method (`PROFILE=count`, the last key's change) put about 85% of the
+bytecode in the disc's own classes and 6.8% in `BDGraphicsBase.fillRect`, whose rows each call `drawSpanN`.
+`C_CALL_FILL_RECT` draws every row at once after making, for all of them, each test `drawSpanN`'s call makes, so
+nothing is drawn unless all is; anything else is `C_BYTECODE`, the method's own code (its intrinsic only declines).
+It follows the method's own arithmetic: the intersection as `Rectangle.intersection` gives it, and a row loop whose
+end does not fit an int left to the bytecode, which may run without end. The foreground may be exactly a `Color`,
+libbluray's `AlphaColor` or `DVBColor`, or any subclass whose vtable still holds `Color.getRGB` (this disc's own
+colour class). On the Mac the submenu opening went from 527,000 to 301,000 instructions a frame and from 3.99 to
+3.76 ms of Java a frame, with the same pictures: the instructions saved were cheap, and what is left inside the loop
+is mostly the pixels themselves, some sixteen fills and a whole-screen copy a frame.
+
 Time inside the C loop is native code on the television too; only what leaves the loop pays the 3 to 3.5 times.
