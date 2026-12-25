@@ -2302,6 +2302,127 @@ function resolveInvoke(jvm: Jvm, t: JThread, m: JMethod, pc: number, op: number,
   throw new Error(`fatal: ${r.nativeKey}, called at pc ${pc} of ${m.nativeKey}, is not a method of this virtual machine`);
 }
 
+/**
+ * Resolves, ahead of their first run, the instructions of `m` (a method of a class library class, its code in the
+ * block) that can be resolved with nothing a program could see: a constant, or a reference to a class that is loaded
+ * already, with no class loaded or initialised and no Java run. Each becomes the quick form its first run would have
+ * made (QUICK_NEEDS_INIT where the class is not initialised yet), so that run leaves the loop for nothing. An
+ * instruction whose resolution would throw, load a class, link a call site or need the operand stack is left as it
+ * is, for its first run to resolve in its place. Answers how many instructions it rewrote.
+ */
+export function resolveAhead(jvm: Jvm, m: JMethod): number {
+  const cls = m.cls;
+  const bytes = m.code?.code;
+  if (cls.loader !== null || bytes === undefined || !cls.file) return 0;
+  const at = codeFor(m);
+  if (at === 0) return 0;
+  const cp = cls.file.cp;
+  const w = at >>> 2;
+  /** The class constant `index` names a class that is resolved or loaded already. */
+  const loaded = (index: number): boolean => {
+    if (cls.resolved[index]) return true;
+    const e = cp[index];
+    if (e?.tag !== 'class') return false;
+    const name = cp[e.name];
+    return name?.tag === 'utf8' && jvm.loader.bootLoaded(name.value) !== undefined;
+  };
+  const s4 = (i: number): number => ((bytes[i]! << 24) | (bytes[i + 1]! << 16) | (bytes[i + 2]! << 8) | bytes[i + 3]!) | 0;
+  let done = 0;
+  for (let pc = 0; pc < bytes.length; ) {
+    const op = bytes[pc]!;
+    let length = OPCODE_LENGTH[op]!;
+    if (op === 0xaa || op === 0xab) {
+      const p = (pc + 4) & ~3;
+      length = op === 0xaa ? p + 12 + 4 * (s4(p + 8) - s4(p + 4) + 1) - pc : p + 8 + 8 * s4(p + 4) - pc;
+    } else if (op === 0xc4) {
+      length = bytes[pc + 1] === 0x84 ? 6 : 4;
+    }
+    // an instruction this walk cannot measure ends it: what is left resolves at its first run
+    if (!(length > 0)) break;
+    if (U32[w + pc] === op) {
+      const index = op === 0x12 ? bytes[pc + 1]! : u2At(bytes, pc + 1);
+      try {
+        switch (op) {
+          case 0x12:
+          case 0x13: {
+            const e = cp[index];
+            if (e?.tag === 'int') quickenInBlock(m, pc, op === 0x12 ? QUICK_LDC : QUICK_LDC_W, [e.value]);
+            else if (e?.tag === 'float') quickenInBlock(m, pc, op === 0x12 ? QUICK_LDC : QUICK_LDC_W, [floatBits(e.value)]);
+            else break;
+            done++;
+            break;
+          }
+          case 0x14: {
+            const v = ldc2(cls, index);
+            const big = typeof v === 'bigint' ? BigInt.asUintN(64, v) : doubleBits(v);
+            quickenInBlock(m, pc, QUICK_LDC2_W, [Number(big & 0xffffffffn), Number(big >> 32n)]);
+            done++;
+            break;
+          }
+          case 0xb2:
+          case 0xb3:
+          case 0xb4:
+          case 0xb5: {
+            const ref = cp[index];
+            if (ref?.tag !== 'fieldref' || !loaded(ref.cls)) break;
+            if (op === 0xb2 || op === 0xb3) {
+              quickenStaticOrNew(jvm, m, pc, op, index);
+            } else {
+              const fld = resolveField(jvm, cls, index);
+              if (fld.isStatic || (op === 0xb5 && (fld.access & 0x0010) !== 0 && fld.cls !== cls)) break;
+              quickenInBlock(m, pc, (op === 0xb4 ? Q_GETFIELD : Q_PUTFIELD) + fieldKind(fld.desc), [16 + 8 * fld.slot]);
+            }
+            done++;
+            break;
+          }
+          case 0xbb:
+            if (!loaded(index)) break;
+            quickenStaticOrNew(jvm, m, pc, op, index);
+            done++;
+            break;
+          case 0xbd:
+            if (!loaded(index)) break;
+            quickenInBlock(m, pc, QUICK_ANEWARRAY, [jvm.loader.arrayOf(resolveClass(jvm, cls, index)).classId]);
+            done++;
+            break;
+          case 0xc0:
+          case 0xc1:
+            if (!loaded(index)) break;
+            quickenInBlock(m, pc, op === 0xc0 ? QUICK_CHECKCAST : QUICK_INSTANCEOF, [resolveClass(jvm, cls, index).classId]);
+            done++;
+            break;
+          case 0xb6:
+          case 0xb7:
+          case 0xb8:
+          case 0xb9: {
+            const ref = cp[index];
+            if ((ref?.tag !== 'methodref' && ref?.tag !== 'imethodref') || !loaded(ref.cls)) break;
+            let r = resolveMethod(jvm, cls, index);
+            if (r.isStatic !== (op === 0xb8) || r.desc !== siteDescriptor(cls, index)) break;
+            if (op === 0xb7 && r.name !== '<init>' && (r.access & 0x0002) === 0 && !r.cls.isInterface && r.cls !== cls && (cls.access & 0x0020) !== 0 && cls.isSubclassOf(r.cls)) {
+              r = cls.superClass!.findMethod(r.name, r.desc) ?? r;
+            }
+            if (r.cls.methods.get(r.name + r.desc) !== r || !hasRecord(r) || methodBeside(m, r.id) !== r) break;
+            if (op === 0xb8 && r.cls.state !== 'initialized') {
+              if (r.cls.state !== 'loaded' && r.cls.state !== 'linked') break;
+              quickenInBlock(m, pc, QUICK_NEEDS_INIT, [r.cls.classId, (op << 16) | index]);
+            } else {
+              quickenInBlock(m, pc, op === 0xb6 ? QUICK_INVOKEVIRTUAL : op === 0xb7 ? QUICK_INVOKESPECIAL : op === 0xb8 ? QUICK_INVOKESTATIC : QUICK_INVOKEINTERFACE, [r.id]);
+            }
+            done++;
+            break;
+          }
+          default:
+        }
+      } catch {
+        // its first run resolves it, and throws what this would have
+      }
+    }
+    pc += length;
+  }
+  return done;
+}
+
 /** The int `depth` slots below the top of `t`'s top frame's operand stack (1 is the top). */
 function stackInt(t: JThread, depth: number): number {
   const sp = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]!;

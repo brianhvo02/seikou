@@ -950,6 +950,11 @@ export class Loader {
     return (this.booleans ||= this.arrayOf(this.primitive('Z')).classId);
   }
 
+  /** The boot loader's class `name` when it is loaded already; undefined otherwise, and nothing is loaded. */
+  bootLoaded(name: string): JClass | undefined {
+    return this.boot.get(name);
+  }
+
   /** Bootstrap loading (§5.3.1); null when the class path has no such class. Throws ClassFormatError and the like for a bad class file. */
   loadBoot(name: string): JClass | null {
     const hit = this.boot.get(name);

@@ -12,7 +12,7 @@
 # each sum as a SAMPLED line (samples.mjs); BDJ_VERIFY=off|count|on chooses the JVM's verification (on when unset). Without the disc it says so and stops
 # (exit 0). PROFILE=classes prints the class library's classes the run loaded, in order, as a CLASSES line;
 # PRELOAD=<file of that line's JSON> loads those classes before the BD-J library's init (PRELOAD_MODE=code also writes
-# their methods' code), to measure what a start-up costs once the classes are there.
+# their methods' code, PRELOAD_MODE=resolve also resolves that code's references ahead), to measure what a start-up costs once the classes are there.
 set -e
 cd "$(dirname "$0")/../../.."
 ENTRY=tools/bdj-bench/interp-bench.ts

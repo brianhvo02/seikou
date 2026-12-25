@@ -55,6 +55,7 @@ import type { WorkerLike } from '@seikou/bdj/session';
 import type { FromBdj, ToBdj } from '@seikou/bdj/worker-protocol';
 import { Scheduler } from '@seikou/bdj/jvm/threads';
 import { codeFor } from '@seikou/bdj/jvm/native/tables';
+import { resolveAhead } from '@seikou/bdj/jvm/native/driver';
 import { Collector } from '@seikou/bdj/jvm/collector';
 import { NativeTable } from '@seikou/bdj/jvm/natives/index';
 import { heapStats } from '@seikou/bdj/jvm/store';
@@ -454,7 +455,7 @@ const points: Record<string, Snapshot> = {};
 /** The plane's hash when it was found still (`settled`, and `change` after a key): for comparing the engines' planes. */
 const planeHashes: Record<string, string | null> = {};
 let lastFlush = null as Snapshot | null;
-let preload = null as { asked: number; loaded: number; failed: number; coded: number; loadMs: number; codeMs: number } | null;
+let preload = null as { asked: number; loaded: number; failed: number; coded: number; resolved: number; loadMs: number; codeMs: number; resolveMs: number } | null;
 // the counters as the JDK's own start-up ends (`jdk`) and as the BD-J library's init returns (`init`)
 const bootJdk = Jvm.prototype.boot;
 Jvm.prototype.boot = async function (this: Jvm): Promise<void> {
@@ -473,7 +474,8 @@ Jvm.prototype.boot = async function (this: Jvm): Promise<void> {
       }
     }
     const loadMs = performance.now() - t;
-    if (preloadMode === 'code') {
+    let resolved = 0;
+    if (preloadMode === 'code' || preloadMode === 'resolve') {
       for (const c of this.loader.classById.slice()) {
         if (c.loader !== null) continue;
         for (const m of c.methods.values()) {
@@ -486,7 +488,14 @@ Jvm.prototype.boot = async function (this: Jvm): Promise<void> {
         }
       }
     }
-    preload = { asked: names.length, loaded: this.loader.classById.length - before, failed, coded, loadMs, codeMs: performance.now() - t - loadMs };
+    const codeMs = performance.now() - t - loadMs;
+    if (preloadMode === 'resolve') {
+      for (const c of this.loader.classById.slice()) {
+        if (c.loader !== null) continue;
+        for (const m of c.methods.values()) if (m.code && m.cls === c) resolved += resolveAhead(this, m);
+      }
+    }
+    preload = { asked: names.length, loaded: this.loader.classById.length - before, failed, coded, resolved, loadMs, codeMs, resolveMs: performance.now() - t - loadMs - codeMs };
   }
   points['jdk'] ??= snapshot();
 };

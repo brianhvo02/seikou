@@ -150,6 +150,30 @@ from the end of the JDK's start to the first drawing:
   B. What is left is each site's own resolution, about 4 µs apiece, which the image's resolved code (3.1, item 3)
   would remove: a further 190 to 230 ms. Resolving ahead of time is worth about as much as loading ahead of time.
 
+### Resolving ahead, measured 2026-12-25
+
+`resolveAhead` (`packages/bdj/src/jvm/native/driver.ts`) rewrites a class library method's instructions to their quick
+forms before their first run, where that takes nothing a program could see: a constant, or a reference to a class
+already loaded. It loads and initialises nothing and runs no Java; a site whose class is not initialised becomes the
+check the loop already has. The bench calls it over the preloaded classes (`PRELOAD_MODE=resolve`); nothing in the
+player calls it yet.
+
+| | Disc A | Disc B |
+|---|---|---|
+| As today | 936 ms | 1,578 ms |
+| Classes preloaded, code written | 665 ms | 1,254 ms |
+| The same, resolved ahead | 583 ms | 1,162 ms |
+
+- 134,951 instructions are rewritten, in 235 ms: more work the image must hold, not repeat.
+- RESOLVE exits fall from 48,300 to 14,600 on disc A (383 ms to 95 ms) and from 62,700 to 21,000 on disc B (466 ms to
+  115 ms). What is left: string and class constants, classes not on the list, and the disc's own code.
+- INIT_CLASS exits rise by about 6,000 (10 to 12 ms): sites left at the check for a class since initialised leave the
+  loop once each. The loop rewriting those itself (3.4) takes that back.
+- With the 80 ms of the JDK's start, an image of all this would save about 430 ms of disc A's 1,015 ms (43 %) and
+  about 495 ms of disc B's 1,657 ms (30 %). The earlier estimate of a further 190 to 230 ms from resolving ahead was
+  too high: it is 80 to 90 ms.
+- The plane's hash at rest is unchanged on both discs.
+
 ## 6. Risks
 
 - **State missed outside the block.** The JVM keeps class, method and thread registries in TypeScript, some of them
