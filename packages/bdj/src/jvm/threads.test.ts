@@ -6,7 +6,7 @@ import { Jvm } from './jvm';
 import { withMonitor } from './natives/util';
 import type { JMethod } from './loader';
 import { classOf, getStatic, monitorOf } from './object';
-import { refuseMonitors } from './store';
+import { heapStats, refuseMonitors } from './store';
 import type { JThread } from './threads';
 import { JavaThrowable } from './values';
 import type { JObject, JValue } from './values';
@@ -128,6 +128,9 @@ const T_METHODS: AsmMethod[] = [
     handlers: [[6, 20, 20, 'java/lang/InterruptedException']],
   },
   { name: 'sleeper', desc: '()V', code: [LDC2_W, long(50n), INVOKESTATIC, method('java/lang/Thread', 'sleep', '(J)V'), ICONST_1, PUTSTATIC, done, RETURN] },
+  // 6 MB of int[] dropped at once, then a sleep: long (the threads rest) or short (they do not)
+  { name: 'garbageLongSleep', desc: '()V', code: [LDC_W, { c: ['int', 1_500_000] }, 0xbc, 10, POP, LDC2_W, long(1000n), INVOKESTATIC, method('java/lang/Thread', 'sleep', '(J)V'), RETURN] },
+  { name: 'garbageShortSleep', desc: '()V', code: [LDC_W, { c: ['int', 1_500_000] }, 0xbc, 10, POP, LDC2_W, long(50n), INVOKESTATIC, method('java/lang/Thread', 'sleep', '(J)V'), RETURN] },
   {
     name: 'sleepCatch', desc: '()V', code: [
       LDC2_W, long(1000n), INVOKESTATIC, method('java/lang/Thread', 'sleep', '(J)V'), ICONST_1, PUTSTATIC, done, RETURN, // 0
@@ -528,6 +531,26 @@ describe('the scheduler\'s records of waiting threads', () => {
 });
 
 describe('sleep and interrupt', () => {
+  // the stress mode collects at every slice boundary, so its counts say nothing of rest
+  it.skipIf(process.env['BDJ_GC_STRESS'] === '1')('collects ahead of need once every thread rests for a while, and not while one wakes soon', async () => {
+    const short = setup();
+    const before = heapStats().collections;
+    short.spawn('garbageShortSleep');
+    expect(await short.jvm.threads.run()).toBe('idle');
+    expect(heapStats().collections).toBe(before);
+    expect(await runWithClock(short.jvm, short.clock)).toBe('idle');
+    short.jvm.dispose();
+    const long = setup();
+    const start = heapStats().collections;
+    long.spawn('garbageLongSleep');
+    expect(await long.jvm.threads.run()).toBe('idle');
+    expect(heapStats().collections).toBe(start + 1);
+    // nothing allocated since: resting again collects nothing
+    expect(await long.jvm.threads.run()).toBe('idle');
+    expect(heapStats().collections).toBe(start + 1);
+    long.jvm.dispose();
+  });
+
   it('Thread.sleep(50) in one thread does not hold up another', async () => {
     const { jvm, clock, spawn, get } = setup();
     const s = spawn('sleeper');

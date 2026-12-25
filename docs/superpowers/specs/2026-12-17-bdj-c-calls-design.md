@@ -345,4 +345,12 @@ Collections in the same run of BDJ_DISC_C (ms): 4.3, 6.7, 8.6, 9.1, 10.5, 10.4, 
 6.0, 5.7, 5.6, 5.7, 5.6, 16.2, 8.9, 9.8, 7.3 with the first two changes. What is left is the loader's and the
 monitors' roots (1 to 2 ms each) and the C mark and sweep.
 
+**When a collection runs.** The submenu's animation allocates 10.4 MB (115,000 objects, the disc's own rectangles),
+and a collection was due after a quarter of the live size, 10.25 MB here: so every opening met one in the middle.
+Now one is due after half the live size, at least 16 MB (the rule for a nearly full heap is unchanged), and the
+scheduler collects ahead of need when every thread waits and none wakes within 100 ms, if 4 MB has been allocated
+since the last (`collectAtRest`). In the same run the collections fall before the first drawing, just after the menu
+stands still and just after the submenu has opened; none falls inside the fade (its longest gap between frames went
+from 12 to 5.7 ms) or inside the submenu's animation.
+
 None of this is measured on the Apple TV, where the same figures have been 3 to 3.5 times the Mac's.

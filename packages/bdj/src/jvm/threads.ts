@@ -13,7 +13,7 @@ import type { JClass, JMethod } from './loader';
 import type { Jvm } from './jvm';
 import type { Heap } from './heap';
 import { chars, classOf, getRef, monitorOf, nativeData, setInt, setMonitor, tryEnterMonitor, tryExitMonitor } from './object';
-import { STRESS, collectIfDue, collectNow, hold, registerThread, setHolder, type BlockMonitor } from './store';
+import { STRESS, collectAtRest, collectIfDue, collectNow, hold, registerThread, setHolder, type BlockMonitor } from './store';
 import { BLOCKED, Invoke, Suspend, ThrowResult, andThen, checkArgs, complete, execute } from './interpreter';
 import type { Frame, NativeResult } from './interpreter';
 import { dropPerClassFastPaths } from './natives/intrinsics/common';
@@ -109,6 +109,8 @@ export class JThread {
   continuation: ((r: JValue | undefined | ThrowResult) => NativeResult) | null = null;
   /** The scheduler's, for this thread: what cancels its sleep's, timed wait's or park's timer; null while it has none. */
   timerCancel: (() => void) | null = null;
+  /** When the timer set (timerCancel not null) fires, on the scheduler's clock in milliseconds. */
+  timerDue = 0;
   /**
    * The scheduler's, for this thread: the object it waits on in Object.wait (with the recursion count to take its
    * monitor back at) or for a class's initialisation (count 0); null while it waits on neither.
@@ -200,6 +202,8 @@ export interface SchedulerOptions {
 }
 
 /** Slices between yields to the event loop, so that I/O promises settle. */
+/** How long every thread must still wait for the scheduler to call it rest, and collect ahead of need (Scheduler.atRest). */
+const REST_MS = 100;
 const YIELD_EVERY = 50;
 /** setTimeout's largest delay; a longer timed wait wakes early, which Java allows. */
 const MAX_TIMER_MS = 0x7fffffff;
@@ -633,6 +637,8 @@ export class Scheduler {
           this.wake = null;
           continue;
         }
+        // every thread waits: a collection now, if none wakes soon, is one fewer in the middle of what comes next
+        if (this.atRest()) collectAtRest();
         return this.timerCount > 0 || this.live.length === 0 ? 'idle' : 'deadlock';
       }
     } finally {
@@ -804,6 +810,14 @@ export class Scheduler {
     }
   }
 
+  /** Whether no thread's timer fires within REST_MS: the threads wait for an event, or sleep for a while yet. */
+  private atRest(): boolean {
+    if (this.timerCount === 0) return true;
+    const soon = this.opts.nowMs() + REST_MS;
+    for (const t of this.live) if (t.timerCancel !== null && t.timerDue < soon) return false;
+    return true;
+  }
+
   private after(t: JThread, ms: number, fn: () => void): void {
     this.cancelTimer(t);
     let cancel: () => void = () => {};
@@ -818,6 +832,7 @@ export class Scheduler {
     };
     cancel = this.opts.setTimer(Math.min(ms, MAX_TIMER_MS), fire);
     t.timerCancel = cancel;
+    t.timerDue = this.opts.nowMs() + Math.min(ms, MAX_TIMER_MS);
     this.timerCount++;
   }
 

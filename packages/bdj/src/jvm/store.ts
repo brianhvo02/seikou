@@ -105,7 +105,9 @@ export const CONSTRAINED_HEAP: HeapSizes = { initial: 16 * MB, max: 96 * MB };
  */
 const RESERVE = 512 * 1024;
 /** The least allocated since the last collection that makes the next one due, whatever the live size. */
-const MIN_COLLECT_BYTES = 8 * MB;
+const MIN_COLLECT_BYTES = 16 * MB;
+/** The least allocated since the last collection for one to run while every thread rests (collectAtRest). */
+const REST_COLLECT_BYTES = 4 * MB;
 
 let block: Block | null = null;
 let collector: Collector | null = null;
@@ -1097,7 +1099,8 @@ export function askForCollection(): void {
 
 /**
  * Whether a collection is due: one was asked for (askForCollection), an allocation failed for room, or the bytes
- * allocated since the last one passed a quarter of what was live after it (at least 8 MB), or the heap is three
+ * allocated since the last one passed half of what was live after it (at least 16 MB: a menu's animation allocates
+ * some 10 MB, and a collection in the middle of it shows), or the heap is three
  * quarters full and a thirty-second of it has been allocated since.
  */
 export function collectDue(): boolean {
@@ -1106,8 +1109,19 @@ export function collectDue(): boolean {
   const liveAfter = I32[LIVE_AFTER]!;
   const softMax = I32[LIMIT]!;
   const since = allocatedSince();
-  if (since >= Math.max(liveAfter / 4, MIN_COLLECT_BYTES)) return true;
+  if (since >= Math.max(liveAfter / 2, MIN_COLLECT_BYTES)) return true;
   return liveAfter + since > softMax * 0.75 && since >= softMax / 32;
+}
+
+/**
+ * Collects although none is due yet, when at least 4 MB has been allocated since the last: the scheduler calls it when
+ * every thread waits and none wakes soon, so that the collection a menu's next animation would have met in the middle
+ * happens while its picture stands still. Whether it collected.
+ */
+export function collectAtRest(): boolean {
+  if (block === null || allocatedSince() < REST_COLLECT_BYTES) return false;
+  collectNow();
+  return true;
 }
 
 /** Collects when one is due (collectDue); the scheduler calls it between slices, when no Java code or native runs. */
