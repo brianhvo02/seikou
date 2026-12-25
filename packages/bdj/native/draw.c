@@ -270,7 +270,8 @@ uint32_t bdj_call_draw_span(uint32_t args, uint32_t params, uint32_t thread_toke
  * BDImage drawn at its own size, every row whole, by one bdj_blend), the call that draws nothing for a zero size (false)
  * and the call whose image rectangle the clip does not meet (true, nothing drawn). Every other case is C_LEAVE with
  * nothing changed, every test made before the first write: drawImage's row-by-row path, an image of another class (a
- * BufferedImage or a DVBBufferedImage among them), a background colour, a scaled image, and whatever drawWhole declines.
+ * BufferedImage whose peer is neither), a background colour, a scaled image, and whatever drawWhole declines. A
+ * BufferedImage, and a DVBBufferedImage through its image, is drawn as its peer when that is one of the two.
  * Its helpers are drawSpanN's, above, and loop.c's.
  */
 uint32_t bdj_call_draw_image(uint32_t args, uint32_t params, uint32_t thread_token, uint32_t first, uint32_t top, uint32_t *work) {
@@ -295,6 +296,30 @@ uint32_t bdj_call_draw_image(uint32_t args, uint32_t params, uint32_t thread_tok
   uint32_t irec = object_class(first, top, img);
   if (irec == 0) return BDJ_C_LEAVE;
   uint32_t icls = bdj_u32(img + BDJ_OBJECT_CLASS), isize = bdj_u32(irec + BDJ_CLASS_INSTANCE_BYTES);
+  /*
+   * drawImageN draws a buffered image through its peer, as BDGraphicsBase does: exactly a DVBBufferedImage's
+   * bufferedImage first (a subclass may answer getImage() differently), then the peer of a BufferedImage or of a
+   * subclass of it. Each class's two parameters are 0 until it is linked, and no image is of a class not linked.
+   */
+  uint32_t dvb = C_PARAM(p, BDJ_C_PARAMS_DRAW_IMAGE_DVB_IMAGE), buffered = C_PARAM(p, BDJ_C_PARAMS_DRAW_IMAGE_BUFFERED_IMAGE);
+  if (dvb != 0 && icls == dvb) {
+    uint32_t off = C_PARAM(p, BDJ_C_PARAMS_DRAW_IMAGE_DVB_BUFFERED);
+    if (!int_field_ok(off, isize) || !BDJ_REF_OK(first, top, img, isize)) return BDJ_C_LEAVE;
+    img = bdj_u32(img + off);
+    irec = img == 0 ? 0 : object_class(first, top, img);
+    if (irec == 0) return BDJ_C_LEAVE;
+    icls = bdj_u32(img + BDJ_OBJECT_CLASS);
+    isize = bdj_u32(irec + BDJ_CLASS_INSTANCE_BYTES);
+  }
+  if (buffered != 0 && bdj_is_assignable(icls, buffered)) {
+    uint32_t off = C_PARAM(p, BDJ_C_PARAMS_DRAW_IMAGE_BUFFERED_PEER);
+    if (!int_field_ok(off, isize) || !BDJ_REF_OK(first, top, img, isize)) return BDJ_C_LEAVE;
+    img = bdj_u32(img + off);
+    irec = img == 0 ? 0 : object_class(first, top, img);
+    if (irec == 0) return BDJ_C_LEAVE;
+    icls = bdj_u32(img + BDJ_OBJECT_CLASS);
+    isize = bdj_u32(irec + BDJ_CLASS_INSTANCE_BYTES);
+  }
   int consumer = icls == C_PARAM(p, BDJ_C_PARAMS_DRAW_IMAGE_CONSUMER);
   if (!consumer && icls != C_PARAM(p, BDJ_C_PARAMS_DRAW_IMAGE_IMAGE)) return BDJ_C_LEAVE;
   if (!draw_fields_ok(p, BDJ_C_PARAMS_DRAW_IMAGE_IMAGE_WIDTH, BDJ_C_PARAMS_DRAW_IMAGE_IMAGE_BACK_BUFFER, isize) || !BDJ_REF_OK(first, top, img, isize)) return BDJ_C_LEAVE;

@@ -80,6 +80,9 @@ final class Bench: ObservableObject {
         if let n = Int(at("--slice", 1)) { ctx.setObject(n, forKeyedSubscript: "BDJ_SLICE" as NSString) }
         if args.contains("--bdj-profile") { ctx.setObject(true, forKeyedSubscript: "BDJ_PROFILE" as NSString) }
         if args.contains("--timers-at-frame") { ctx.setObject(true, forKeyedSubscript: "TIMERS_AT_FRAME" as NSString) }
+        // --trail: after each key, a line for every drawing, network read and call from Java, and the threads sampled on
+        // every frame; without it only a summary of the drawings' gaps, so that measuring does not slow what it measures
+        if args.contains("--trail") { ctx.setObject(true, forKeyedSubscript: "TRAIL" as NSString) }
         if args.contains("--bdj-profile-keys") { ctx.setObject("keys", forKeyedSubscript: "BDJ_PROFILE" as NSString) }
         if !at("--bdj-jit", 1).isEmpty { ctx.setObject(at("--bdj-jit", 1), forKeyedSubscript: "BDJ_JIT" as NSString) }
         if !at("--ui", 1).isEmpty { Front.shared.push(at("--ui", 1)) }

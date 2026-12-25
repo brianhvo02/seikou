@@ -353,4 +353,20 @@ since the last (`collectAtRest`). In the same run the collections fall before th
 stands still and just after the submenu has opened; none falls inside the fade (its longest gap between frames went
 from 12 to 5.7 ms) or inside the submenu's animation.
 
-None of this is measured on the Apple TV, where the same figures have been 3 to 3.5 times the Mac's.
+**On the Apple TV (2026-12-25, the owner watching).** The lag is much less noticeable, with a little left against
+a computer. The app's log of 167 menu frames: 79 came a display refresh apart, 59 one refresh late, 29 later; Java
+took 11 ms a frame in the middle and 5 to 8 ms in the smooth runs; the app's frame loop 5 ms. Java gets about 9 ms of
+each 16.7 ms refresh there (the frame loop's 4 to 5 ms and a 3 ms margin come off), so a frame that needs more slips
+a refresh. That build logged a line for every drawing and sampled every thread on every frame after a key, in the
+frames being judged; the app now does so only with `--trail`, and prints one line of the gaps otherwise. The start
+took 8.3 s to the first drawing, 6.0 s of it Java (between slices 2.5 s, `CALL` 2.8 s, `RESOLVE` 1.2 s).
+
+**The buffered image.** Each frame of this menu is drawn into a `DVBBufferedImage` and that image drawn whole onto
+the screen's graphics, which `drawImageN`'s C call left to TypeScript (about 1 to 2 ms a frame on the television).
+The call now draws a `BufferedImage` (or a subclass) through its peer and exactly a `DVBBufferedImage` through its
+image, as libbluray's `BDGraphicsBase` does. Their class ids and field offsets are parameters the call does not wait
+for (`CCall.later`): 0 in the table until the class is linked, then written in, so a disc that never makes such an
+image still gets the call. In the same run every `drawImageN` is finished in C (1,253, none left), and the submenu
+opening's time outside the loop went from 189 to 116 ms.
+
+Time inside the C loop is native code on the television too; only what leaves the loop pays the 3 to 3.5 times.

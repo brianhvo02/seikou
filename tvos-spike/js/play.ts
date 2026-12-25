@@ -166,6 +166,10 @@ g.idle = (): boolean => { if (timersLive && !(globalThis as any).TIMERS_AT_FRAME
 g.nextTimerMs = (): number => { if (!timersLive || (globalThis as any).TIMERS_AT_FRAME || !timers.length) return -1; let d = Infinity; for (const t of timers) if (t.due < d) d = t.due; return Math.max(0, d - time()); };
 /** The last key press: every drawing in the eight seconds after it is logged, to time a change of menu. */
 const trail = { at: 0, busy: 0 };
+/** `--trail`: the lines and samples after each key (they cost time in the very frames they describe); else a summary. */
+const TRAIL = !!(globalThis as any).TRAIL;
+/** Each drawing's gap from the one before since the last key, with Java's and the frame loop's share of it (ms). */
+const gaps = { gap: [] as number[], java: [] as number[], frame: [] as number[] };
 /** The previous drawing after a key (or the key): its time, Java's total and the frame loop's total then. */
 const gapAt = { t: 0, java: 0, frame: 0 };
 const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, busyAtKey: 0, keyToDraw: [] as string[], javaAtBoot: null as ReturnType<typeof javaNow> };
@@ -365,7 +369,8 @@ function drawBdj(plane: any): void {
       }
       if (trail.at && time() - trail.at < 8000) {
         const gap = time() - gapAt.t; const gj = idleTotal() - gapAt.java; const gf = why.frameMs - gapAt.frame;
-        say(`  drawing ${(time() - trail.at).toFixed(0)} ms after the key (Java ${(idleTotal() - trail.busy).toFixed(0)} ms); gap ${gap.toFixed(0)}: Java ${gj.toFixed(0)}, frame loop ${gf.toFixed(0)}, rest ${(gap - gj - gf).toFixed(0)}`);
+        gaps.gap.push(gap); gaps.java.push(gj); gaps.frame.push(gf);
+        if (TRAIL) say(`  drawing ${(time() - trail.at).toFixed(0)} ms after the key (Java ${(idleTotal() - trail.busy).toFixed(0)} ms); gap ${gap.toFixed(0)}: Java ${gj.toFixed(0)}, frame loop ${gf.toFixed(0)}, rest ${(gap - gj - gf).toFixed(0)}`);
         gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
         change.draws.push(time() - trail.at); change.last = javaNow(); change.javaMs = idleTotal() - trail.busy;
       }
@@ -554,6 +559,7 @@ g.frame = (): void => {
     // a key's change, once its eight seconds of drawings are over: how many drawings and how fast they came, Java's
     // time, and in native mode the exits by kind and the collections from the key to its last drawing
     if (change.key && time() - trail.at >= 8000) {
+      gapSummary();
       const d = change.draws;
       const span = d.length > 1 ? d[d.length - 1]! - d[0]! : 0;
       const rate = span > 0 ? `${((d.length - 1) * 1000 / span).toFixed(1)} a second from the first to the last` : 'no rate (fewer than two)';
@@ -594,11 +600,21 @@ g.setActive = (on: boolean): void => {
   if (!on) hold();
   else { vtResume(); say('after the return: ' + vtStatus().split(';')[0]); } // the hardware decoder gets the pictures it had lost again, so the held picture shows
 };
+/** The drawings since the last key, in a line: how many, their gaps by size, and the middle Java and frame-loop time of a gap. */
+function gapSummary(): void {
+  const n = gaps.gap.length;
+  if (!change.key || n === 0) return;
+  const mid = (v: number[]): number => [...v].sort((x, y) => x - y)[v.length >> 1]!;
+  const c = (lo: number, hi: number): number => gaps.gap.filter((g) => g > lo && g <= hi).length;
+  say(`BD-J drawings after ${change.key}: ${n}; gaps up to 20 ms ${c(-1, 20)}, to 40 ms ${c(20, 40)}, to 100 ms ${c(40, 100)}, longer ${c(100, Infinity)}; the first ${gaps.gap[0]!.toFixed(0)} ms after the key; a gap's Java ${mid(gaps.java).toFixed(1)} ms and frame loop ${mid(gaps.frame).toFixed(1)} ms in the middle, Java at most ${Math.max(...gaps.java).toFixed(0)} ms`);
+  gaps.gap = []; gaps.java = []; gaps.frame = [];
+}
 /** The remote: play/pause pauses and plays; select opens the pop-up menu when no menu is up; back closes a menu. */
 function remote(k: string): void {
+  gapSummary();
   keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time(); bdjStat.busyAtKey = idleTotal(); trail.at = time(); trail.busy = idleTotal();
   waits.timers.clear(); waits.steps = []; waits.stepAt = time();
-  why.javaAt = idleTotal(); why.on = true; why.samples = 0; why.states.clear(); why.late.clear(); gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
+  why.javaAt = idleTotal(); why.on = TRAIL; why.samples = 0; why.states.clear(); why.late.clear(); gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
   change.key = k; change.at = javaNow(); change.last = null; change.draws = []; change.javaMs = 0;
   if (profile && profileKeys && bdjStat.keys === 1) { setBytecodeProfile(profile); setTimeout(reportProfile, 25_000); }
   if (k === 'playpause') {

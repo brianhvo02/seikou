@@ -1916,8 +1916,32 @@
 /* C_CALL_DRAW_IMAGE: the byte offset of java/awt/BDImageConsumer's int field status. */
 #define BDJ_C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS 30
 
+/*
+ * C_CALL_DRAW_IMAGE: the class id of org/dvb/ui/DVBBufferedImage, an image of exactly which is drawn through its
+ * bufferedImage; 0 while that class is not linked.
+ */
+#define BDJ_C_PARAMS_DRAW_IMAGE_DVB_IMAGE 31
+
+/*
+ * C_CALL_DRAW_IMAGE: the byte offset of DVBBufferedImage's java/awt/image/BufferedImage field bufferedImage; 0 while
+ * that class is not linked.
+ */
+#define BDJ_C_PARAMS_DRAW_IMAGE_DVB_BUFFERED 32
+
+/*
+ * C_CALL_DRAW_IMAGE: the class id of java/awt/image/BufferedImage, an image assignable to which is drawn through its
+ * peer; 0 while that class is not linked.
+ */
+#define BDJ_C_PARAMS_DRAW_IMAGE_BUFFERED_IMAGE 33
+
+/*
+ * C_CALL_DRAW_IMAGE: the byte offset of BufferedImage's sun/awt/image/BufferedImagePeer field peer; 0 while that class
+ * is not linked.
+ */
+#define BDJ_C_PARAMS_DRAW_IMAGE_BUFFERED_PEER 34
+
 /* C_CALL_DRAW_IMAGE: the words of its parameter table, the call number included. */
-#define BDJ_C_PARAMS_DRAW_IMAGE_WORDS 31
+#define BDJ_C_PARAMS_DRAW_IMAGE_WORDS 35
 
 /*
  * C_CALL_INFLATE_BYTES: the class id of java/util/zip/Inflater, to which the receiver's class must be assignable and
@@ -2660,6 +2684,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0x2d452960u
+#define BDJ_LAYOUT_VERSION 0xa1a3b25fu
 
 #endif

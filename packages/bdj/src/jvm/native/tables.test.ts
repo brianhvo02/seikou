@@ -1245,7 +1245,20 @@ describe('parameter tables of C calls, per Jvm', () => {
       expect(number()).toBe(C_CALL_DRAW_IMAGE);
       const cls = (n: string): JClass => jvm.loader.loadBoot(n)!;
       const off = (c: string, n: string, d: string): number => OBJECT_HEADER_BYTES + 8 * cls(c).findField(n, d)!.slot;
-      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_DRAW_IMAGE_WORDS)).toEqual([
+      // the two buffered image classes are not waited for: their four words are 0 until each is linked, then filled in
+      const DVB = 'org/dvb/ui/DVBBufferedImage', BUFFERED = 'java/awt/image/BufferedImage';
+      const later = (): number[] => words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_DRAW_IMAGE_WORDS).slice(31);
+      const laterWant = (): number[] => [
+        ...(t.bootClasses.has(DVB) ? [cls(DVB).classId, off(DVB, 'bufferedImage', `L${BUFFERED};`)] : [0, 0]),
+        ...(t.bootClasses.has(BUFFERED) ? [cls(BUFFERED).classId, off(BUFFERED, 'peer', 'Lsun/awt/image/BufferedImagePeer;')] : [0, 0]),
+      ];
+      expect(later()).toEqual(laterWant());
+      jvm.loader.loadBoot(BUFFERED);
+      expect(later()).toEqual(laterWant());
+      jvm.loader.loadBoot(DVB);
+      expect(later()).toEqual(laterWant());
+      expect(later().every((w) => w !== 0)).toBe(true);
+      expect(words(word(methodRecordAt(m.id) + METHOD_C_PARAMS), C_PARAMS_DRAW_IMAGE_WORDS).slice(0, 31)).toEqual([
         C_CALL_DRAW_IMAGE, gb.classId, off(GB, 'width', 'I'), off(GB, 'backBuffer', '[I'), off(GB, 'dirty', `L${AREA};`),
         off(GB, 'composite', `L${COMP};`), off(GB, 'xorColor', `L${COLOR};`), off(GB, 'actualClip', `L${RECT};`), off(GB, 'originX', 'I'), off(GB, 'originY', 'I'),
         cls(AREA).classId, off(AREA, 'x0', 'I'), off(AREA, 'y0', 'I'), off(AREA, 'x1', 'I'), off(AREA, 'y1', 'I'),

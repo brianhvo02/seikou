@@ -172,6 +172,10 @@ import {
   C_PARAMS_DRAW_IMAGE_IMAGE_BACK_BUFFER,
   C_PARAMS_DRAW_IMAGE_CONSUMER,
   C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS,
+  C_PARAMS_DRAW_IMAGE_DVB_IMAGE,
+  C_PARAMS_DRAW_IMAGE_DVB_BUFFERED,
+  C_PARAMS_DRAW_IMAGE_BUFFERED_IMAGE,
+  C_PARAMS_DRAW_IMAGE_BUFFERED_PEER,
   C_PARAMS_DRAW_IMAGE_WORDS,
   C_CALL_INFLATE_BYTES,
   C_PARAMS_INFLATE_BYTES_CLASS,
@@ -382,6 +386,8 @@ export class JvmTables {
   readonly waitingCCalls = new Map<number, number>();
   /** The parameter tables written for this JVM (METHOD_C_PARAMS): call number to the table's address. */
   readonly cParams = new Map<number, number>();
+  /** The calls whose later parameters (CCall.later) are all in their table. */
+  readonly laterDone = new Set<number>();
   /**
    * The class loader's own classes (of the boot jars, not arrays or primitives) and the arrays of primitives whose
    * records this JVM has written, by name ('[C' for char[]): what a call's parameters are found in (ParamFinder).
@@ -864,6 +870,11 @@ interface CCall {
    * keeps number 0 and waits).
    */
   readonly params?: (find: ParamFinder) => readonly number[] | undefined;
+  /**
+   * Parameters the call does not wait for (index and value, undefined while the class is not linked): 0 in the table
+   * until then, written into it when a class links (fillLaterParams).
+   */
+  readonly later?: (find: ParamFinder) => readonly (readonly [number, number | undefined])[];
 }
 
 /**
@@ -967,7 +978,27 @@ const drawImageParams = (f: ParamFinder): readonly number[] | undefined =>
     [C_PARAMS_DRAW_IMAGE_IMAGE_BACK_BUFFER, f.field(IMAGE, 'backBuffer', '[I')],
     [C_PARAMS_DRAW_IMAGE_CONSUMER, f.classId(IMAGE_CONSUMER)],
     [C_PARAMS_DRAW_IMAGE_CONSUMER_STATUS, f.field(IMAGE_CONSUMER, 'status', 'I')],
+    ...drawImageLater(f).map(([i, v]) => [i, v ?? 0] as const),
   ]));
+
+const DVB_IMAGE = 'org/dvb/ui/DVBBufferedImage';
+const BUFFERED_IMAGE = 'java/awt/image/BufferedImage';
+
+/**
+ * C_CALL_DRAW_IMAGE's parameters for the buffered images it draws through their peers: each class's id and its field's
+ * offset, both undefined (0 in the table) until the class is linked. The call does not wait for them: a disc that
+ * never makes such an image never links them.
+ */
+const drawImageLater = (f: ParamFinder): readonly (readonly [number, number | undefined])[] => {
+  const dvb = f.field(DVB_IMAGE, 'bufferedImage', `L${BUFFERED_IMAGE};`);
+  const peer = f.field(BUFFERED_IMAGE, 'peer', 'Lsun/awt/image/BufferedImagePeer;');
+  return [
+    [C_PARAMS_DRAW_IMAGE_DVB_IMAGE, dvb === undefined ? undefined : f.classId(DVB_IMAGE)],
+    [C_PARAMS_DRAW_IMAGE_DVB_BUFFERED, dvb],
+    [C_PARAMS_DRAW_IMAGE_BUFFERED_IMAGE, peer === undefined ? undefined : f.classId(BUFFERED_IMAGE)],
+    [C_PARAMS_DRAW_IMAGE_BUFFERED_PEER, peer],
+  ];
+};
 
 const INFLATER = 'java/util/zip/Inflater';
 
@@ -1166,7 +1197,7 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['sun/awt/image/PNGImageDecoder.update_crc(I[BII)I', { n: C_CALL_PNG_UPDATE_CRC, native: false }],
   ['java/awt/Rectangle.<init>(IIII)V', { n: C_CALL_RECTANGLE_INIT, native: false, params: rectangleParams }],
   ['java/awt/BDGraphicsBase.drawSpanN(IIII)V', { n: C_CALL_DRAW_SPAN, native: false, params: drawSpanParams }],
-  ['java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z', { n: C_CALL_DRAW_IMAGE, native: false, params: drawImageParams }],
+  ['java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z', { n: C_CALL_DRAW_IMAGE, native: false, params: drawImageParams, later: drawImageLater }],
   ['java/util/zip/Inflater.inflateBytes(J[BII)I', { n: C_CALL_INFLATE_BYTES, native: true, params: inflateParams }],
   ['java/util/HashMap.tableSizeFor(I)I', { n: C_CALL_TABLE_SIZE_FOR, native: false }],
   ['sun/misc/ASCIICaseInsensitiveComparator.lowerCaseHashCode(Ljava/lang/String;)I', { n: C_CALL_LOWER_CASE_HASH, native: false }],
@@ -1346,6 +1377,24 @@ function finderOf(t: JvmTables): ParamFinder {
   };
 }
 
+/** The calls with parameters filled in later (CCall.later). */
+const LATER_CALLS: readonly CCall[] = [...C_CALLS.values()].filter((c) => c.later !== undefined);
+
+/**
+ * Writes into `t`'s parameter tables the parameters their calls did not wait for and whose classes are linked now.
+ * A table not made yet takes them when it is made. Nothing once every one is written.
+ */
+function fillLaterParams(t: JvmTables): void {
+  if (state === null || t.closed || t.laterDone.size === LATER_CALLS.length) return;
+  for (const c of LATER_CALLS) {
+    if (t.laterDone.has(c.n)) continue;
+    const table = t.cParams.get(c.n) ?? 0;
+    const values = c.later!(finderOf(t));
+    if (table !== 0) for (const [i, v] of values) if (v !== undefined) U32[(table >>> 2) + i] = v;
+    if (table !== 0 && values.every(([, v]) => v !== undefined)) t.laterDone.add(c.n);
+  }
+}
+
 /**
  * Gives each method of `t` whose C call waits its number, once what it waits for is there: the classes it needs
  * initialised, and its parameter table, written here on the first such method of its call (a table object of the
@@ -1355,6 +1404,7 @@ function finderOf(t: JvmTables): ParamFinder {
  * `t`'s.
  */
 function retryWaitingCCalls(t: JvmTables): void {
+  fillLaterParams(t);
   const s = state;
   if (s === null || t.closed || t.waitingCCalls.size === 0) return;
   let finder: ParamFinder | null = null;
