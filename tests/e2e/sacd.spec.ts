@@ -15,7 +15,7 @@ import { pausedClockUs, recordTelemetrySamples, telemetry, telemetrySamples, typ
 const ISO = 'fixtures/synthetic/disc-sacd/disc-sacd.iso';
 
 /** Why the audio clock and underrun checks are left out in Firefox on Linux. */
-const NO_FIREFOX_AUDIO = 'Firefox on Linux (CI) has no running audio output; these checks run in Firefox on macOS';
+const NO_FIREFOX_AUDIO = 'Firefox on Linux (CI) has no running audio output, so the album plays with no sound decoded; these checks run in Firefox on macOS';
 const skipsAudio = (browserName: string): boolean => browserName === 'firefox' && process.platform === 'linux';
 
 /** A4 and A6 on the visualizer's 96 pitch bands (C2 to C7). */
@@ -219,10 +219,10 @@ test('the album plays on the audio clock from track 1 into track 2 with no under
   expect(clockUs).toBeLessThan(2_400_000);
   await expect(page.getByTestId('album-track')).toHaveText('Lantern Road II');
   expect(after.audioDecodeErrors).toBe(0);
-  expect(after.audioCodec).toBe('DSD');
   if (skipsAudio(browserName)) {
     test.info().annotations.push({ type: 'skipped check', description: NO_FIREFOX_AUDIO });
   } else {
+    expect(after.audioCodec).toBe('DSD');
     expect(after.clockMode).toBe('audio');
     expect(typeof before.audioUnderruns).toBe('number');
     expect(typeof after.audioUnderruns).toBe('number');
@@ -248,7 +248,7 @@ test('a seek lands on its frame and the caption follows; 5.1 surround keeps the 
 
   // played in track 1 and paused there, then over to the 5.1 area while paused: nothing races the album's end
   const { clockUs: atSwitchUs, t: stereo } = await pauseAt(page, 300_000, 500_000);
-  expect(stereo.audioDecoding).toBe(STEREO_DECODING);
+  if (!skipsAudio(browserName)) expect(stereo.audioDecoding).toBe(STEREO_DECODING);
   await page.getByTestId('player').hover();
   await page.getByTestId('audio-menu').click();
   await expect(page.getByTestId('audio-track-2')).toContainText('5.1 surround');
@@ -260,7 +260,8 @@ test('a seek lands on its frame and the caption follows; 5.1 surround keeps the 
   // and the album plays on from there, from the 5.1 area
   await page.getByTestId('play-toggle').click();
   await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'playing');
-  await expect.poll(async () => (await sample(page))?.audioDecoding ?? null, { timeout: 5_000 }).toBe(SURROUND_DECODING);
+  if (skipsAudio(browserName)) test.info().annotations.push({ type: 'skipped check', description: NO_FIREFOX_AUDIO });
+  else await expect.poll(async () => (await sample(page))?.audioDecoding ?? null, { timeout: 5_000 }).toBe(SURROUND_DECODING);
   await expect.poll(async () => (await sample(page))?.clockUs ?? 0, { timeout: 5_000 }).toBeGreaterThan(atSwitchUs);
   const playing = (await sample(page))!;
   expect(playing.clockUs).toBeLessThan(atSwitchUs + 2_800_000);
@@ -333,6 +334,7 @@ test('the album remembers its place on this device and resumes there', async ({ 
 
 test('Beam lights the band of the tone that sounds, and only the line in silence', async ({ page, browserName }) => {
   test.skip(isLinuxWebKit(browserName), LINUX_WEBKIT_REALTIME);
+  test.skip(skipsAudio(browserName), NO_FIREFOX_AUDIO);
   await openAlbum(page);
   await playAlbum(page);
   expect((await sample(page))!.visualizer?.mode).toBe('beam');
@@ -367,6 +369,7 @@ test('Beam lights the band of the tone that sounds, and only the line in silence
 
 test('Score keeps track 1 as a streak at its pitch, left of the now line', async ({ page, browserName }) => {
   test.skip(isLinuxWebKit(browserName), LINUX_WEBKIT_REALTIME);
+  test.skip(skipsAudio(browserName), NO_FIREFOX_AUDIO);
   await openAlbum(page);
   await playAlbum(page);
   await chooseVisualizer(page, 'score');

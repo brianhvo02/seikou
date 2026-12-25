@@ -57,6 +57,24 @@ async function open(page: Page, mode: Mode, flags = 'wasmfast=1'): Promise<void>
   await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
 }
 
+/** Whether a worker in this browser gets WebGL2 on an OffscreenCanvas, which the anaglyph is mixed on (the engine draws in a worker). */
+async function workerHasWebGl2(page: Page): Promise<boolean> {
+  return page.evaluate(
+    () =>
+      new Promise<boolean>((resolve) => {
+        const url = URL.createObjectURL(new Blob(["postMessage(new OffscreenCanvas(2, 2).getContext('webgl2') !== null)"], { type: 'text/javascript' }));
+        const worker = new Worker(url);
+        const done = (answer: boolean): void => {
+          worker.terminate();
+          URL.revokeObjectURL(url);
+          resolve(answer);
+        };
+        worker.onmessage = (e) => done(e.data === true);
+        worker.onerror = () => done(false);
+      }),
+  );
+}
+
 test('with 3D off a 3D disc plays its left view, with no 3D decoder fetched', async ({ page }) => {
   const fetched: string[] = [];
   page.on('request', (r) => {
@@ -85,6 +103,7 @@ test('top and bottom shows the left view on top and the right view below', async
 test('anaglyph takes red from the left view and green and blue from the right view', async ({ page }) => {
   // the same paused picture three ways: each eye's view from the two halves, then the anaglyph of them
   await open(page, 'side-by-side');
+  test.skip(!(await workerHasWebGl2(page)), 'a worker gets no WebGL2 here (Firefox on CI’s Linux), so the left view is drawn in place of the anaglyph');
   const spots = [SQUARE, { x: 20 / 320, y: 100 / 176 }, { x: 200 / 320, y: 120 / 176 }];
   const left = await Promise.all(spots.map((at) => pixel(page, at, 'left')));
   const right = await Promise.all(spots.map((at) => pixel(page, at, 'right')));
