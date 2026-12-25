@@ -65,6 +65,12 @@ int32_t host_mark(int32_t kind);
  */
 int32_t host_keys_read(double *out, int32_t max);
 
+/*
+ * Added to the kind of a second entry counted for each EXIT_CALL, EXIT_RESOLVE and EXIT_INIT_CLASS: its key is the
+ * method that was running when the loop left (0 with no frame), so the exits can be told apart by whose code asked.
+ */
+#define HOST_KEY_FROM 32u
+
 /* Added to an EXIT_CALL's key when the loop selected no method. */
 #define HOST_KEY_UNSELECTED 0x80000000u
 

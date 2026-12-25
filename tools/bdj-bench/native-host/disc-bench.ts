@@ -49,7 +49,7 @@ import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics'
 import { runBdjWorker, type BdjPort, type BdjWorkerHandle } from '@seikou/bdj/bdj-worker';
 import { GraphicsPlaneReader, GraphicsPlaneWriter } from '@seikou/bdj/graphics-plane';
 import { seikouBdjProvider } from '@seikou/bdj/provider';
-import { runtimeHeapSizes } from '@seikou/bdj/runtime';
+import { BdjRuntime, runtimeHeapSizes } from '@seikou/bdj/runtime';
 import { MemoryBdjStore } from '@seikou/bdj/store/bdj-store';
 import type { WorkerLike } from '@seikou/bdj/session';
 import type { FromBdj, ToBdj } from '@seikou/bdj/worker-protocol';
@@ -59,8 +59,8 @@ import { NativeTable } from '@seikou/bdj/jvm/natives/index';
 import { heapStats } from '@seikou/bdj/jvm/store';
 import { cCallCounts, kernelCounts, type CCallCount } from '@seikou/bdj/jvm/native/kernels';
 import { setBytecodeProfile, type BytecodeProfile } from '@seikou/bdj/jvm/interpreter';
-import type { Jvm } from '@seikou/bdj/jvm/jvm';
-import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
+import { Jvm } from '@seikou/bdj/jvm/jvm';
+import { Loader, type JClass, type JMethod } from '@seikou/bdj/jvm/loader';
 import type { JObject } from '@seikou/bdj/jvm/values';
 import { checkMethodCode } from '@seikou/bdj/jvm/native/code-check';
 import { parseClassFile } from '@seikou/bdj/jvm/classfile';
@@ -111,6 +111,8 @@ const MARK = { between: 16, slice: 17, collect: 18, idle: 19 } as const;
 const KINDS = ['NONE', 'NEEDS_STACK', 'BUDGET', 'RETURNED', 'CALL', 'RESOLVE', 'INIT_CLASS', 'THROW_NEW', 'THROW', 'MONITOR', 'NO_ROOM', 'UNSUPPORTED', 'HOOK', '13', '14', '15', 'between slices', 'slice start', 'collector', 'idle'];
 const EXIT_KINDS = 16;
 const UNSELECTED = 0x80000000;
+/** Added to the kind of the entries keyed by the method that was running (host.h HOST_KEY_FROM). */
+const FROM = 32;
 const RESOLVE_CATCH = 65536;
 
 // Java's slices, collections and the rest told apart in the counters, in both engines
@@ -451,6 +453,25 @@ const points: Record<string, Snapshot> = {};
 /** The plane's hash when it was found still (`settled`, and `change` after a key): for comparing the engines' planes. */
 const planeHashes: Record<string, string | null> = {};
 let lastFlush = null as Snapshot | null;
+// the counters as the JDK's own start-up ends (`jdk`) and as the BD-J library's init returns (`init`)
+const bootJdk = Jvm.prototype.boot;
+Jvm.prototype.boot = async function (this: Jvm): Promise<void> {
+  await bootJdk.call(this);
+  points['jdk'] ??= snapshot();
+};
+const bootRuntime = BdjRuntime.prototype.boot;
+BdjRuntime.prototype.boot = async function (this: BdjRuntime): Promise<void> {
+  await bootRuntime.call(this);
+  points['init'] ??= snapshot();
+};
+/** The class library's packages: a class named outside them is the disc's. */
+const LIBRARY = /^(java|javax|org\/havi|org\/dvb|org\/bluray|org\/davic|org\/videolan|sun|com\/sun|jdk)\//;
+// the counters as the first class of the disc's own is defined: what came before is the class library's start alone
+const defineClass = Loader.prototype.define;
+Loader.prototype.define = function (this: Loader, name, bytes, loader, ...rest): JClass {
+  if (loader !== null && points['disc'] === undefined && !LIBRARY.test(name)) points['disc'] = snapshot();
+  return defineClass.call(this, name, bytes, loader, ...rest);
+};
 let flushes = 0;
 let firstPlaylist = false;
 
@@ -610,7 +631,6 @@ const boundaryResult = profile === 'boundary' ? boundaryProfile() : null;
 
 // ---- naming what the exits were about, from the live JVM ----
 
-const LIBRARY = /^(java|javax|org\/havi|org\/dvb|org\/bluray|org\/davic|org\/videolan|sun|com\/sun|jdk)\//;
 /** A class library class's name, or null for anything else (the disc's code). */
 const libraryName = (c: JClass | undefined): string | null => (c !== undefined && c.loader === null && LIBRARY.test(c.name) ? c.name : null);
 const jvm = jvmOf();
@@ -636,6 +656,7 @@ const keysBetween = (a: Snapshot, b: Snapshot): Array<{ kind: string; name: stri
   const out = new Map<string, { kind: string; name: string; exits: number; ms: number }>();
   for (let i = 0; i < b.keys.length; i += 4) {
     const kind = b.keys[i]!, key = b.keys[i + 1]!;
+    if (kind >= FROM) continue;
     const [e0, ns0] = before.get(`${kind}:${key}`) ?? [0, 0];
     const exits = b.keys[i + 2]! - e0, ns = b.keys[i + 3]! - ns0;
     if (exits === 0 && ns === 0) continue;
@@ -659,6 +680,26 @@ const cCallsBetween = (a: Snapshot, b: Snapshot): Record<string, CCallCount> => 
   }
   return out;
 };
+/**
+ * The CALL, RESOLVE and INIT_CLASS exits between two snapshots by whose code was running: the class library's, the
+ * disc's, or no frame at all.
+ */
+const fromBetween = (a: Snapshot, b: Snapshot): Record<string, Record<string, { exits: number; ms: number }>> => {
+  const before = new Map<string, [number, number]>();
+  for (let i = 0; i < a.keys.length; i += 4) before.set(`${a.keys[i]}:${a.keys[i + 1]}`, [a.keys[i + 2]!, a.keys[i + 3]!]);
+  const out: Record<string, Record<string, { exits: number; ms: number }>> = {};
+  for (let i = 0; i < b.keys.length; i += 4) {
+    const kind = b.keys[i]!, key = b.keys[i + 1]!;
+    if (kind < FROM) continue;
+    const [e0, ns0] = before.get(`${kind}:${key}`) ?? [0, 0];
+    const name = methodName(key);
+    const whose = name === 'disc code' ? 'disc' : name.startsWith('(') ? 'none' : 'library';
+    const e = ((out[KINDS[kind - FROM]!] ??= {})[whose] ??= { exits: 0, ms: 0 });
+    e.exits += b.keys[i + 2]! - e0;
+    e.ms += (b.keys[i + 3]! - ns0) / 1e6;
+  }
+  return out;
+};
 const span = (a: Snapshot, b: Snapshot) => {
   const d = (i: number): number => b.stats[i]! - a.stats[i]!;
   return {
@@ -672,6 +713,7 @@ const span = (a: Snapshot, b: Snapshot) => {
     collections: b.collections - a.collections,
     collectMs: b.collectMs - a.collectMs,
     keys: keysBetween(a, b),
+    from: fromBetween(a, b),
     cCalls: cCallsBetween(a, b),
   };
 };
@@ -683,6 +725,10 @@ const result = {
   failure: failure || null,
   flushes,
   pointsMs: Object.fromEntries(Object.entries(points).map(([k, s]) => [k, s.at - t0])),
+  jdk: has('jdk') ? span(points['open']!, points['jdk']!) : null,
+  init: has('jdk') && has('init') ? span(points['jdk']!, points['init']!) : null,
+  toDisc: has('init') && has('disc') ? span(points['init']!, points['disc']!) : null,
+  beforeDisc: has('disc') ? span(points['open']!, points['disc']!) : null,
   startup: has('playlist') ? span(points['open']!, points['playlist']!) : null,
   drawn: has('drawn') ? span(points['open']!, points['drawn']!) : null,
   settled: has('settled') ? span(points['open']!, points['settled']!) : null,

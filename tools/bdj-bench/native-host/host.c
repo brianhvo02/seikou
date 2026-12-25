@@ -39,6 +39,8 @@ static int last_kind = -1;
 static uint64_t last_return;
 /* The slot of the last exit's key, -1 for none. */
 static int32_t last_slot = -1;
+/* The slot of the last exit's running method (a CALL, RESOLVE or INIT_CLASS exit's, under HOST_KEY_FROM), -1 for none. */
+static int32_t last_from = -1;
 
 /* The slot for `kind` and `key`, made when new; -1 when the table is full. */
 static int32_t slot_of(uint32_t kind, uint32_t key) {
@@ -68,11 +70,19 @@ static uint32_t key_of(uint32_t thread, int32_t exit) {
   return bdj_u32(bdj_u32(thread + BDJ_THREAD_FRAMES) + (depth - 1) * BDJ_FRAME_RECORD_BYTES + BDJ_FRAME_METHOD);
 }
 
+/* The method running when `thread` left the loop, 0 with no frame. */
+static uint32_t running_method(uint32_t thread) {
+  uint32_t depth = bdj_u32(thread + BDJ_THREAD_DEPTH);
+  if (depth == 0) return 0;
+  return bdj_u32(bdj_u32(thread + BDJ_THREAD_FRAMES) + (depth - 1) * BDJ_FRAME_RECORD_BYTES + BDJ_FRAME_METHOD);
+}
+
 /* Charges the time since the last return or mark to what it belongs to, up to `now`. */
 static void charge(uint64_t now) {
   if (last_kind < 0) return;
   stats.outside[last_kind] += now - last_return;
   if (last_kind < HOST_EXIT_KINDS && last_slot >= 0) keys[last_slot].ticks += now - last_return;
+  if (last_kind < HOST_EXIT_KINDS && last_from >= 0) keys[last_from].ticks += now - last_return;
 }
 
 int32_t host_run(uint32_t thread, int32_t budget) {
@@ -89,6 +99,8 @@ int32_t host_run(uint32_t thread, int32_t budget) {
   stats.instructions += (uint64_t)(exit == BDJ_EXIT_BUDGET ? budget : budget - bdj_i32(thread + BDJ_THREAD_BUDGET));
   last_slot = slot_of((uint32_t)kind, key_of(thread, exit));
   if (last_slot >= 0) keys[last_slot].exits++;
+  last_from = exit == BDJ_EXIT_CALL || exit == BDJ_EXIT_RESOLVE || exit == BDJ_EXIT_INIT_CLASS ? slot_of((uint32_t)kind + HOST_KEY_FROM, running_method(thread)) : -1;
+  if (last_from >= 0) keys[last_from].exits++;
   last_kind = kind;
   last_return = t1;
   return exit;
@@ -108,6 +120,7 @@ void host_stats_start(void) {
   memset(&stats, 0, sizeof stats);
   memset(keys, 0, sizeof keys);
   key_count = 0;
+  last_from = -1;
   last_kind = -1;
   last_slot = -1;
   counting = 1;
