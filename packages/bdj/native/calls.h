@@ -69,4 +69,19 @@ int bdj_call_rectangle_intersection(uint32_t args, uint32_t params, uint32_t fir
  */
 int bdj_hook_set_pixels(uint32_t locals, uint32_t max_locals, uint32_t params, uint32_t flags, uint32_t code_length, uint32_t first, uint32_t top, uint32_t *work, uint32_t *next_pc);
 
+/*
+ * C_CALL_BYTE_RUN (runs.c): a run of small bytes copied into chars at its hooked goto, over the frame's locals at the
+ * block address `locals` (`max_locals` of them) as its parameter table at `params` (C_PARAMS_BYTE_RUN_WORDS words)
+ * names them. C_DONE with the chars and the two counters written, the pc the frame goes on at in *next_pc and the
+ * chars written in *work; C_LEAVE otherwise, with nothing written.
+ */
+int bdj_hook_byte_run(uint32_t locals, uint32_t max_locals, uint32_t params, uint32_t code_length, uint32_t *work, uint32_t *next_pc);
+
+/*
+ * C_CALL_BYTES_WIDEN (runs.c): the bytes a counter still counts widened into chars at its hooked goto, as
+ * bdj_hook_byte_run with a table of C_PARAMS_BYTES_WIDEN_WORDS words. C_DONE with the chars written and the counter
+ * left at -1; C_LEAVE otherwise, with nothing written.
+ */
+int bdj_hook_bytes_widen(uint32_t locals, uint32_t max_locals, uint32_t params, uint32_t code_length, uint32_t *work, uint32_t *next_pc);
+
 #endif

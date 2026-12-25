@@ -1626,10 +1626,30 @@
 #define BDJ_C_CALL_SET_PIXELS_BYTES 48
 
 /*
+ * A loop that copies a run of small bytes into chars, served at its hooked goto (opcode word 0xcb) as
+ * C_CALL_SET_PIXELS_INTS is: while (index < limit && (src[index] & 0xff) <= max) dst[at++] = (char) (src[index++] &
+ * 0xff), over the frame's locals its parameters C_PARAMS_BYTE_RUN_ name, which say nothing else of the method. It is
+ * taken only when src is a live byte[] and dst a live char[], index and at are not negative, limit is no more than
+ * src's length and at + (limit - index) no more than dst's; it then writes the chars and the two counters and goes on
+ * at the parameters' pc, whether the run ended at the limit or at a larger byte. Anything else is left, with nothing
+ * written.
+ */
+#define BDJ_C_CALL_BYTE_RUN 49
+
+/*
+ * A loop that widens count bytes into chars from the last to the first, served at its hooked goto as C_CALL_BYTE_RUN
+ * is: while (count-- > 0) dst[count] = (char) (src[count + offset] & 0xff), over the locals its parameters
+ * C_PARAMS_BYTES_WIDEN_ name. Taken only when src is a live byte[] and dst a live char[] (never the same object), count
+ * is between 0 and dst's length, offset is not negative and offset + count no more than src's length; it then writes
+ * the chars, leaves the counter at -1 and goes on at the parameters' pc. Anything else is left, with nothing written.
+ */
+#define BDJ_C_CALL_BYTES_WIDEN 50
+
+/*
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-#define BDJ_C_CALL_COUNT 49
+#define BDJ_C_CALL_COUNT 51
 
 /* A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call. */
 #define BDJ_C_LEAVE 0
@@ -1949,6 +1969,48 @@
 
 /* C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES: the words of the parameter table, the call number included. */
 #define BDJ_C_PARAMS_SET_PIXELS_WORDS 14
+
+/* C_CALL_BYTE_RUN (word 0 its number): the pc the frame goes on at when the run has ended. */
+#define BDJ_C_PARAMS_BYTE_RUN_TO_PC 1
+
+/* C_CALL_BYTE_RUN: the local that holds the byte[] read. */
+#define BDJ_C_PARAMS_BYTE_RUN_SRC 2
+
+/* C_CALL_BYTE_RUN: the local that holds the char[] written. */
+#define BDJ_C_PARAMS_BYTE_RUN_DST 3
+
+/* C_CALL_BYTE_RUN: the int local that counts through the bytes. */
+#define BDJ_C_PARAMS_BYTE_RUN_INDEX 4
+
+/* C_CALL_BYTE_RUN: the int local that counts through the chars; never the INDEX local. */
+#define BDJ_C_PARAMS_BYTE_RUN_AT 5
+
+/* C_CALL_BYTE_RUN: the int local the byte counter stops at. */
+#define BDJ_C_PARAMS_BYTE_RUN_LIMIT 6
+
+/* C_CALL_BYTE_RUN: the largest byte value (0 to 255) the run copies. */
+#define BDJ_C_PARAMS_BYTE_RUN_MAX 7
+
+/* C_CALL_BYTE_RUN: the words of the parameter table, the call number included. */
+#define BDJ_C_PARAMS_BYTE_RUN_WORDS 8
+
+/* C_CALL_BYTES_WIDEN (word 0 its number): the pc the frame goes on at when the bytes are widened. */
+#define BDJ_C_PARAMS_BYTES_WIDEN_TO_PC 1
+
+/* C_CALL_BYTES_WIDEN: the local that holds the byte[] read. */
+#define BDJ_C_PARAMS_BYTES_WIDEN_SRC 2
+
+/* C_CALL_BYTES_WIDEN: the local that holds the char[] written. */
+#define BDJ_C_PARAMS_BYTES_WIDEN_DST 3
+
+/* C_CALL_BYTES_WIDEN: the int local that counts down: how many chars remain, the next one written at one less. */
+#define BDJ_C_PARAMS_BYTES_WIDEN_COUNT 4
+
+/* C_CALL_BYTES_WIDEN: the int local added to a char's index for its byte's. */
+#define BDJ_C_PARAMS_BYTES_WIDEN_OFFSET 5
+
+/* C_CALL_BYTES_WIDEN: the words of the parameter table, the call number included. */
+#define BDJ_C_PARAMS_BYTES_WIDEN_WORDS 6
 
 /*
  * C_CALL_DIS_READ_INT and C_CALL_DIS_READ_UNSIGNED_SHORT (each a table of its own, word 0 its number): the class id of
@@ -2520,6 +2582,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xae2fb864u
+#define BDJ_LAYOUT_VERSION 0x2fee5893u
 
 #endif

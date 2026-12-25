@@ -865,6 +865,16 @@ static int c_hook(uint32_t which, uint32_t m, uint32_t locals, uint32_t code_len
       if (p == 0) return BDJ_C_LEAVE;
       return bdj_hook_set_pixels(locals, bdj_u32(m + BDJ_METHOD_MAX_LOCALS), p, which == BDJ_C_CALL_SET_PIXELS_BYTES ? BDJ_PIXELS_BYTES : 0u, code_length, first, top, work, to);
     }
+    case BDJ_C_CALL_BYTE_RUN: {
+      uint32_t p = c_params(m, which, BDJ_C_PARAMS_BYTE_RUN_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_hook_byte_run(locals, bdj_u32(m + BDJ_METHOD_MAX_LOCALS), p, code_length, work, to);
+    }
+    case BDJ_C_CALL_BYTES_WIDEN: {
+      uint32_t p = c_params(m, which, BDJ_C_PARAMS_BYTES_WIDEN_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_hook_bytes_widen(locals, bdj_u32(m + BDJ_METHOD_MAX_LOCALS), p, code_length, work, to);
+    }
     default:
       return BDJ_C_LEAVE;
   }

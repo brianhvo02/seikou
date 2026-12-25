@@ -67,6 +67,8 @@ BDJ_EXPORT("bdj_plane_copy") int32_t bdj_plane_copy(uint32_t *plane, int32_t pla
 #include "draw.c"
 /* consumer.c uses calls.c's helpers (call_exact, direct_shifts) and loop.c's (C_PARAM, int_field_ok) */
 #include "consumer.c"
+/* runs.c uses loop.c's C_PARAM and arrays.h */
+#include "runs.c"
 
 uint32_t bdj_class_record(uint32_t id) {
   return bdj_class_at(id);

@@ -1,6 +1,6 @@
 # BD-J image rows finished inside the C loop
 
-Status: step 1 built for a `DirectColorModel` and measured (section 6). Not built: the `IndexColorModel` case (no disc measured sends one through `setPixels`) and step 2, the PNG decoder's row loop, which was dropped: its loop does not fit a generic row description (section 6).
+Status: step 1 built for a `DirectColorModel` and measured (section 6). Not built: the `IndexColorModel` case (no disc measured sends one through `setPixels`) and step 2, the PNG decoder's row loop, which was dropped: its loop does not fit a generic row description (section 6). Two byte loops of the class library (`readUTF`'s run of one-byte characters, `String(byte[], int, int, int)`) have generic twins (section 6).
 
 ## 1. Why
 
@@ -119,4 +119,13 @@ The planes' hashes are equal on both discs. The exits' time fell by what the mea
 
 **What the same runs show next.** The hook exits left are, by time: the PNG decoder's row loop (step 2: 37 ms in disc B's change, 35 ms in disc A's start-up), then loops that are not images at all: `DataInputStream.readUTF` (38 ms of disc B's start-up, 23 ms of A's), `ManifestDigester.findSection` (33 ms and 27 ms, 9 ms in the change) and `String.<init>([BIII)` (21 ms and 16 ms). Those three are the class library's own loops over byte arrays and would take twins under this convention with no licence question beyond the one their TypeScript hooks already answer.
 
-**Step 2 was dropped.** The owner allowed a twin written from the PNG specification alone, as a generic row packer. A worker who may read the class library, and who never opens the C module, then checked the decoder's row hook against that description and reported only interface-level facts. It does not fit: the loop's bound is read from an object's field and not from a local; the kind of row is chosen as the loop runs, from a local and from whether an output array is null; the body tests and branches; and its one counter moves by a step held in a local and also gives the output position. A description wide enough to carry all of that would restate the decoder's loop, which is what C must not learn. The gain given up is the 37 ms and 35 ms above. Whether the three byte-array loops fit a generic description has not been checked.
+**Step 2 was dropped.** The owner allowed a twin written from the PNG specification alone, as a generic row packer. A worker who may read the class library, and who never opens the C module, then checked the decoder's row hook against that description and reported only interface-level facts. It does not fit: the loop's bound is read from an object's field and not from a local; the kind of row is chosen as the loop runs, from a local and from whether an output array is null; the body tests and branches; and its one counter moves by a step held in a local and also gives the output position. A description wide enough to carry all of that would restate the decoder's loop, which is what C must not learn. The gain given up is the 37 ms and 35 ms above. The three byte-array loops were checked the same way, next.
+
+**Two byte loops, built as generic twins (`runs.c`).** The same worker reported each of the three hooks against templates that name only locals and constants. Two fit, and each has a twin that knows its loop from a parameter table alone (which locals hold the byte[], the char[], the counters and the limit, and the pc after the loop), written from that description:
+
+- `C_CALL_BYTE_RUN`, tabled for the run of one-byte characters in `DataInputStream.readUTF(DataInput)`: `while (index < limit && (src[index] & 0xff) <= max) dst[at++] = (char) (src[index++] & 0xff)`.
+- `C_CALL_BYTES_WIDEN`, tabled for the byte loop of `String(byte[], int, int, int)` with no high byte: `while (count-- > 0) dst[count] = (char) (src[count + offset] & 0xff)`.
+
+Each is taken only when every index the whole loop can use is inside its array, and otherwise leaves with nothing written. The numbers in their tables (`tables.ts`) are local slots and pcs of the class library's bytecode. `tests/bdj/byte-run-twins.test.ts` compares both with the TypeScript interpreter.
+
+`ManifestDigester.findSection` does not fit: its array is read from a field on every turn and a second local is written when bytes are skipped, so a template for it would describe that one method. It stays in TypeScript.
