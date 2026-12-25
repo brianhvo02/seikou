@@ -61,6 +61,11 @@ int bdj_call_clone_array(uint32_t args, uint32_t first, uint32_t top, uint32_t *
 /* C_CALL_RECTANGLE_INTERSECTION: Rectangle.intersection(Rectangle), its parameter table at `params`. Allocates the result once. */
 int bdj_call_rectangle_intersection(uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
 /*
+ * C_CALL_RECTANGLE_IS_EMPTY to C_CALL_RECTANGLE_RESIZE (`which`): Rectangle's reads and stores of its four fields, the
+ * parameter table at `params` (C_PARAMS_RECTANGLE_FIELDS_WORDS words). Allocates nothing.
+ */
+int bdj_call_rectangle_fields(uint32_t which, uint32_t args, uint32_t params, uint32_t first, uint32_t top, uint32_t *work);
+/*
  * C_CALL_SET_PIXELS_INTS and C_CALL_SET_PIXELS_BYTES (consumer.c): the copy loop of BDImageConsumer.setPixels at its
  * hooked goto, over the frame's locals at the block address `locals` (8 bytes a slot, `max_locals` of them), its
  * parameter table at `params` (C_PARAMS_SET_PIXELS_WORDS words), `flags` PIXELS_BYTES for the byte[] overload, the

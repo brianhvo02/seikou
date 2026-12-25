@@ -32,7 +32,7 @@ import { codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests } from '@seikou/bdj/jvm/native/driver';
 import {
   EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, FRAME_RECORD_BYTES, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_METHOD_DIRECTORY, HEAP_RESULT,
-  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_INFLATE_BYTES, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_CALL_RECTANGLE_INTERSECTION, C_CALL_SHA_COMPRESS, C_CALL_DIS_READ_INT, C_CALL_DIS_READ_UNSIGNED_SHORT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
+  C_CALL_DRAW_IMAGE, C_CALL_DRAW_SPAN, C_CALL_INFLATE_BYTES, C_CALL_PNG_UPDATE_CRC, C_CALL_RECTANGLE_INIT, C_CALL_RECTANGLE_INTERSECTION, C_CALL_RECTANGLE_IS_EMPTY, C_CALL_RECTANGLE_COPY, C_CALL_RECTANGLE_SET_BOUNDS_FROM, C_CALL_RECTANGLE_SET_BOUNDS, C_CALL_RECTANGLE_RESHAPE, C_CALL_RECTANGLE_SET_SIZE, C_CALL_RECTANGLE_RESIZE, C_CALL_SHA_COMPRESS, C_CALL_DIS_READ_INT, C_CALL_DIS_READ_UNSIGNED_SHORT, C_PARAMS_RECTANGLE_INIT_WORDS, METHOD_C_CALL, METHOD_C_PARAMS, OBJECT_HEADER_BYTES, EXIT_UNSUPPORTED, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_STREAM_SLOTS, HEAP_TOP, NO_OPCODE, STREAM_ARENA, STREAM_SLOT_BYTES, TABLE_PAYLOAD, THREAD_DEPTH,
   THREAD_BUDGET, THREAD_ENTRY_DEPTH, THREAD_EXIT_A, THREAD_FRAMES, THREAD_MAX_SLOTS, THREAD_VALUES, THREAD_VALUES_LIMIT, OBJECT_LENGTH,
 } from '@seikou/bdj/jvm/native/layout';
 import { openStream, streamInflate } from '@seikou/bdj/jvm/native/streams';
@@ -427,11 +427,19 @@ describe('new Rectangle(x, y, width, height), finished in C through its paramete
     const t = tablesFor(jvm)!;
     expect(t.cParams.get(C_CALL_RECTANGLE_INIT)).toBe(table);
     expect(t.waitingCCalls.has(init.id)).toBe(false);
-    // no other method of the class names a table but intersection, a call of its own with its own table
+    // no other method of the class names a table but intersection and the plain reads and stores of the four fields,
+    // calls of their own with their own tables
+    const FIELD_CALLS = new Map<string, number>([
+      ['isEmpty()Z', C_CALL_RECTANGLE_IS_EMPTY], ['<init>(Ljava/awt/Rectangle;)V', C_CALL_RECTANGLE_COPY],
+      ['setBounds(Ljava/awt/Rectangle;)V', C_CALL_RECTANGLE_SET_BOUNDS_FROM], ['setBounds(IIII)V', C_CALL_RECTANGLE_SET_BOUNDS],
+      ['reshape(IIII)V', C_CALL_RECTANGLE_RESHAPE], ['setSize(II)V', C_CALL_RECTANGLE_SET_SIZE], ['resize(II)V', C_CALL_RECTANGLE_RESIZE],
+    ]);
     for (const o of cls.methods.values()) {
       if (o === init) continue;
       const other = U32[(methodRecordAt(o.id) + METHOD_C_PARAMS) >>> 2]!;
+      const fieldCall = FIELD_CALLS.get(o.nativeKey.slice(o.nativeKey.indexOf('.') + 1));
       if (o.name === 'intersection') expect(U32[other >>> 2], o.nativeKey).toBe(C_CALL_RECTANGLE_INTERSECTION);
+      else if (fieldCall !== undefined) expect(U32[other >>> 2], o.nativeKey).toBe(fieldCall);
       else expect(other, o.nativeKey).toBe(0);
     }
     jvm.collect();

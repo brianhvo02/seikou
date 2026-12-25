@@ -1621,10 +1621,64 @@ export const C_CALL_BYTE_RUN = 49;
 export const C_CALL_BYTES_WIDEN = 50;
 
 /**
+ * java/awt/Rectangle.isEmpty()Z (the intrinsic; this): its parameters C_PARAMS_RECTANGLE_FIELDS_, every field offset
+ * tested as C_CALL_RECTANGLE_INIT tests one against its object's class's CLASS_INSTANCE_BYTES, and every object read or
+ * written only once it passes BDJ_REF_OK for all its instance bytes. The receiver a live object whose class is
+ * assignable to the parameters' class. Finished: 1 when width or height is 0 or less, else 0. Anything else is left.
+ */
+export const C_CALL_RECTANGLE_IS_EMPTY = 51;
+
+/**
+ * java/awt/Rectangle.<init>(Ljava/awt/Rectangle;)V (the intrinsic; this, r): its parameters C_PARAMS_RECTANGLE_FIELDS_,
+ * every field offset tested as C_CALL_RECTANGLE_INIT tests one against its object's class's CLASS_INSTANCE_BYTES, and
+ * every object read or written only once it passes BDJ_REF_OK for all its instance bytes. The receiver and r live
+ * objects whose classes are assignable to the parameters' class (a subclass's constructor reaches this one through
+ * super; r's fields are read, never its methods called). Finished: r's x, y, width and height stored in the receiver. A
+ * null r (where the bytecode throws) and anything else are left.
+ */
+export const C_CALL_RECTANGLE_COPY = 52;
+
+/**
+ * java/awt/Rectangle.setBounds(Ljava/awt/Rectangle;)V (the intrinsic; this, r): as C_CALL_RECTANGLE_COPY, but the
+ * receiver of exactly the parameters' class (the bytecode stores through methods a subclass may override).
+ */
+export const C_CALL_RECTANGLE_SET_BOUNDS_FROM = 53;
+
+/**
+ * java/awt/Rectangle.setBounds(IIII)V (the intrinsic; this, x, y, width, height): its parameters
+ * C_PARAMS_RECTANGLE_FIELDS_, every field offset tested as C_CALL_RECTANGLE_INIT tests one against its object's class's
+ * CLASS_INSTANCE_BYTES, and every object read or written only once it passes BDJ_REF_OK for all its instance bytes. The
+ * receiver a live object of exactly the parameters' class (the bytecode stores through a method a subclass may
+ * override). Finished: the four values stored. Anything else is left.
+ */
+export const C_CALL_RECTANGLE_SET_BOUNDS = 54;
+
+/**
+ * java/awt/Rectangle.reshape(IIII)V (the intrinsic; this, x, y, width, height): as C_CALL_RECTANGLE_SET_BOUNDS, with
+ * the receiver's class only assignable to the parameters' class (reshape stores the fields itself).
+ */
+export const C_CALL_RECTANGLE_RESHAPE = 55;
+
+/**
+ * java/awt/Rectangle.setSize(II)V (the intrinsic; this, width, height): its parameters C_PARAMS_RECTANGLE_FIELDS_,
+ * every field offset tested as C_CALL_RECTANGLE_INIT tests one against its object's class's CLASS_INSTANCE_BYTES, and
+ * every object read or written only once it passes BDJ_REF_OK for all its instance bytes. The receiver a live object of
+ * exactly the parameters' class (the bytecode stores through a method a subclass may override). Finished: width and
+ * height stored. Anything else is left.
+ */
+export const C_CALL_RECTANGLE_SET_SIZE = 56;
+
+/**
+ * java/awt/Rectangle.resize(II)V (the intrinsic; this, width, height): as C_CALL_RECTANGLE_SET_SIZE, with the
+ * receiver's class only assignable to the parameters' class (resize stores the fields itself).
+ */
+export const C_CALL_RECTANGLE_RESIZE = 57;
+
+/**
  * One more than the highest C_CALL_ number: the rows of the C module's per-call counters (bdj_c_call_count), one for
  * each number below it. The generator refuses a layout where it is not.
  */
-export const C_CALL_COUNT = 51;
+export const C_CALL_COUNT = 58;
 
 /**
  * A C call's answer: left to TypeScript with nothing changed; the loop exits EXIT_CALL as for a call with no C call.
@@ -2093,6 +2147,30 @@ export const C_PARAMS_RECTANGLE_INTERSECTION_HEIGHT = 5;
 /** C_CALL_RECTANGLE_INTERSECTION: the words of its parameter table, the call number included. */
 export const C_PARAMS_RECTANGLE_INTERSECTION_WORDS = 6;
 
+/**
+ * C_CALL_RECTANGLE_IS_EMPTY to C_CALL_RECTANGLE_RESIZE: the class id of java/awt/Rectangle, which the receiver's class
+ * (and an argument Rectangle's) must be assignable to or, where the call says so, be exactly.
+ */
+export const C_PARAMS_RECTANGLE_FIELDS_CLASS = 1;
+
+/** C_CALL_RECTANGLE_IS_EMPTY to C_CALL_RECTANGLE_RESIZE: the byte offset of java/awt/Rectangle's int field x. */
+export const C_PARAMS_RECTANGLE_FIELDS_X = 2;
+
+/** C_CALL_RECTANGLE_IS_EMPTY to C_CALL_RECTANGLE_RESIZE: the byte offset of java/awt/Rectangle's int field y. */
+export const C_PARAMS_RECTANGLE_FIELDS_Y = 3;
+
+/** C_CALL_RECTANGLE_IS_EMPTY to C_CALL_RECTANGLE_RESIZE: the byte offset of java/awt/Rectangle's int field width. */
+export const C_PARAMS_RECTANGLE_FIELDS_WIDTH = 4;
+
+/** C_CALL_RECTANGLE_IS_EMPTY to C_CALL_RECTANGLE_RESIZE: the byte offset of java/awt/Rectangle's int field height. */
+export const C_PARAMS_RECTANGLE_FIELDS_HEIGHT = 5;
+
+/**
+ * C_CALL_RECTANGLE_IS_EMPTY to C_CALL_RECTANGLE_RESIZE: the words of each one's parameter table, the call number
+ * included.
+ */
+export const C_PARAMS_RECTANGLE_FIELDS_WORDS = 6;
+
 // quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
 // EXIT_RESOLVE or EXIT_INIT_CLASS) rewrites the opcode word in place to one of these and the operand words to what C
 // needs, never changing the instruction's length, its stack effect or any branch, so that the code check's proof still
@@ -2555,4 +2633,4 @@ export const INFLATE_MESSAGE_OTHER = 16;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x2fee5893;
+export const LAYOUT_VERSION = 0x2d452960;

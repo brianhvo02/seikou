@@ -15,7 +15,9 @@ method's documented and observed behaviour and from published algorithms (SHA-1 
 routines from schoolbook multiplication and addition), not from the class library's code. So are the other calls
 the loop finishes (calls.c and loop.c: ArrayList.get, DirectColorModel.getRGB(int), DataInputStream's readInt and
 readUnsignedShort, Manifest.FastInputStream's readLine, String(byte[], int, int, String) of ASCII bytes,
-Arrays.copyOfRange of a char[], Object.clone of an array, Rectangle's constructor and intersection,
+Arrays.copyOfRange of a char[], Object.clone of an array, Rectangle's constructor and intersection, Rectangle's
+plain reads and stores of its four fields (isEmpty, the constructor from a Rectangle, setBounds, reshape, setSize,
+resize), which the Java SE API documentation states outright,
 CRC32.updateBytes and the PNG decoder's CRC through zlib's crc32, and Inflater.inflateBytes through zlib's inflate
 (streams.c)). The drawing kernels (draw.c) derive from libbluray's BDGraphicsBase, Area and BDRootWindow, as
 src/jvm/natives/intrinsics/graphics.ts does, and keep its licence, LGPL-2.1-or-later (text in

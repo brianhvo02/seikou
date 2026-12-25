@@ -28,7 +28,7 @@ import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 import type { NativeModule } from './native/module';
 import type { RefusalReason } from './refusal';
 import { environmentModule } from './native/environment';
-import { closeTables, openTables, tableMirrorMade, type JvmTables } from './native/tables';
+import { BYTECODE_ON_LOOP, closeTables, openTables, tableMirrorMade, type JvmTables } from './native/tables';
 import { frameCount, frameMethod, framePc } from './native/frames';
 import { closeNativeThreads } from './native/threads-native';
 import { closeStreamsOf, jarInflater } from './native/streams';
@@ -191,9 +191,12 @@ let logCrossChecks: () => void = () => {};
 class JvmRoots implements RootSource {
   constructor(private readonly jvm: Jvm) {}
 
-  roots(exact: (at: number) => void, maybe: (n: number) => void): void {
+  roots(exact: (at: number) => void, maybe: (n: number) => void, _thread?: (record: number) => void, many?: (list: Uint32Array, count: number) => void): void {
     const jvm = this.jvm;
-    for (const s of jvm.heap.internedStrings()) exact(s);
+    if (many !== undefined) {
+      const interned = jvm.heap.internedList();
+      many(interned.list, interned.count);
+    } else for (const s of jvm.heap.internedStrings()) exact(s);
     jvm.loader.roots(exact);
     jvm.threads.roots(exact, maybe);
     if (jvm.mainThread !== null) exact(jvm.mainThread);
@@ -305,6 +308,8 @@ export class Jvm {
       if (opts.intrinsics !== false) {
         registerIntrinsics(this.natives);
         opts.extraIntrinsics?.(this.natives);
+        // on the C loop a small method's bytecode costs less than leaving the loop for its intrinsic
+        if (this.onLoop) this.natives.leaveToBytecode(BYTECODE_ON_LOOP);
       }
       this.threads = new Scheduler(this, {
         slice: TIME_SLICE,

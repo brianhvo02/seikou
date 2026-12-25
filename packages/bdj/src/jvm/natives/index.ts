@@ -101,6 +101,14 @@ export class NativeTable {
     for (const [key, fn] of Object.entries(entries)) this.intrinsicFns.set(key, fn);
   }
 
+  /**
+   * Takes the intrinsics of `keys` away again: classes defined afterwards run those methods' bytecode. For a JVM whose
+   * instruction loop runs the bytecode for less than a call out to an intrinsic costs.
+   */
+  leaveToBytecode(keys: Iterable<string>): void {
+    for (const key of keys) this.intrinsicFns.delete(key);
+  }
+
   /** The intrinsics by key (intrinsify). */
   get intrinsics(): ReadonlyMap<string, IntrinsicFn> {
     return this.intrinsicFns;

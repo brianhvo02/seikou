@@ -297,3 +297,52 @@ So what comes next, by these figures: at start-up `RESOLVE` (575 to 619 ms) now 
 calls together, and the class loader's calls are the largest of those; in a menu change the scheduler's waits and
 wake-ups are. The choice among resolution, the scheduler, the hooks and the verifier's own cost waits for the same
 measurement on the Apple TV, with the owner.
+
+## 9. A menu's own animation: Rectangle's field calls, and a collection's roots (2026-12-25)
+
+Measured on BDJ_DISC_C, a UHD disc whose menu fades in and whose submenus slide: the Mac bench, the C loop, no JIT.
+Its start-up is covered by the boot image design; this section is the menu once it is up.
+
+**What a frame cost.** Opening the Settings submenu drew 46 frames at 10.8 ms of Java each, and four fifths of that
+was the trip out of the loop for `java.awt.Rectangle`'s small methods, which the disc's own layout code calls some
+3,500 times a frame (164,500 `CALL` exits in the change, 408 ms of its 510 ms).
+
+**Seven calls finished in C** (`bdj_call_rectangle_fields`, one parameter table: the class and its four fields):
+`isEmpty`, `Rectangle(Rectangle)`, `setBounds(Rectangle)`, `setBounds(int, int, int, int)`, `reshape`, `setSize` and
+`resize`. Each is a read or a store of the four public fields, as the Java SE API documentation states it, so the C
+is written from that and from the differential test. `setBounds` (both) and `setSize` are finished only on a
+`Rectangle` itself: the class library's own code reaches `reshape` and `resize` through them, which a subclass may
+override, so a subclass's call is left. The others take any subclass, since nothing overridable lies behind them. A
+null argument is left, and throws as before.
+
+**Four intrinsics left to their bytecode on the C loop** (`BYTECODE_ON_LOOP` in `tables.ts`, taken out of the native
+table by `Jvm` when it runs on the loop): `add(Rectangle)`, `translate`, `union` and `intersects`. Their arithmetic
+has overflow rules that are the class library's own, so no C was written for them; the class library's bytecode
+running inside the loop costs less than the trip out to the TypeScript intrinsic did. Off the loop nothing changes.
+
+| Settings submenu opening | Frames | Java a frame | `CALL` exits |
+|---|---|---|---|
+| Before | 46 | 10.8 ms | 164,500 |
+| Seven calls in C | 102 | 4.7 ms | |
+| And four left to bytecode | 126 | 3.8 ms | 2,123 |
+
+The menu's first fade went from 2.1 to 1.9 ms a frame. The plane's hash at rest and after each of four changes is
+the same in every variant.
+
+**A collection's roots.** One collection landed inside that animation and took 13 to 25 ms, of which the C mark and
+sweep was 2 to 4 ms: the rest was TypeScript listing some 30,000 roots, one closure call each. Three changes:
+
+- A root source may hand a list of roots it has checked before to the collector whole (`RootSource.roots`' `many`),
+  which copies it in one step. The interned strings are kept as such a list, and so are the tables' kept objects.
+- The tables' kept list was read afresh from every record whenever a table had been made since the last collection,
+  which is always while a disc starts or a menu first draws. A new table is now appended to the list, and the list is
+  read afresh only when records end (a JVM closes) or a directory is replaced. A table made and then not entered
+  stays alive until that next reading. Under the stress mode every collection checks that the list lacks nothing the
+  records name.
+- The monitors' root loop tests a monitor's own words before asking whether its threads are alive.
+
+Collections in the same run of BDJ_DISC_C (ms): 4.3, 6.7, 8.6, 9.1, 10.5, 10.4, 25.4, 14.9, 19.8, 13.2 before; 4.1,
+6.0, 5.7, 5.6, 5.7, 5.6, 16.2, 8.9, 9.8, 7.3 with the first two changes. What is left is the loader's and the
+monitors' roots (1 to 2 ms each) and the C mark and sweep.
+
+None of this is measured on the Apple TV, where the same figures have been 3 to 3.5 times the Mac's.

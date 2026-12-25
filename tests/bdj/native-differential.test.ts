@@ -5710,6 +5710,13 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     const LENGTH = m(STRING, 'length', '()I');
     const cloneOf = (cls: string): Const => m(cls, 'clone', '()Ljava/lang/Object;');
     const RECT_FIELDS = ['x', 'y', 'width', 'height'] as const;
+    /** Rectangle's plain reads and stores of its fields that the C loop finishes: the callers' names, and each call's counter. */
+    const FIELD_OPS = ['isEmpty', 'copy', 'setBoundsFrom', 'setBounds', 'reshape', 'setSize', 'resize'] as const;
+    type FieldOp = (typeof FIELD_OPS)[number];
+    const FIELD_COUNTERS: Record<FieldOp, string> = {
+      isEmpty: 'rectangle_is_empty', copy: 'rectangle_copy', setBoundsFrom: 'rectangle_set_bounds_from', setBounds: 'rectangle_set_bounds',
+      reshape: 'rectangle_reshape', setSize: 'rectangle_set_size', resize: 'rectangle_resize',
+    };
 
     /** `for (i = 0; i < n; i++) body`, locals i and n. */
     const loop = (i: number, n: number, body: Code): Code => {
@@ -5766,11 +5773,19 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
 
     let made: Pair | undefined;
     let subRect = '';
+    let overRect = '';
     /** The callers, of a class with the class library's magic access (String's hash is private, Object.clone protected). */
     const callers = (): Pair => {
       if (made !== undefined) return made;
       subRect = modeName('CRectSub');
       defineBoth([{ name: '<init>', desc: '(IIII)V', access: 0x0001, maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: RECT_INIT }, RETURN] }], subRect, [], RECT);
+      // a subclass whose reshape and resize differ from Rectangle's: setBounds and setSize, which call them, must reach them
+      overRect = modeName('CRectOver');
+      defineBoth([
+        { name: '<init>', desc: '(IIII)V', access: 0x0001, maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: RECT_INIT }, RETURN] },
+        { name: 'reshape', desc: '(IIII)V', access: 0x0001, maxLocals: 5, maxStack: 5, code: [ALOAD, 0, ILOAD, 1, ICONST_1, IADD, ILOAD, 2, ILOAD, 3, ILOAD, 4, INVOKESPECIAL, { c: m(RECT, 'reshape', '(IIII)V') }, RETURN] },
+        { name: 'resize', desc: '(II)V', access: 0x0001, maxLocals: 3, maxStack: 3, code: [ALOAD, 0, ILOAD, 1, ICONST_1, IADD, ILOAD, 2, INVOKESPECIAL, { c: m(RECT, 'resize', '(II)V') }, RETURN] },
+      ], overRect, [], RECT);
       // (off, len): new String(bytes, off, len, name), then (hash field * 31 + length) * 31 + hashCode
       const fromBytes = (bytesCode: Code, nameCode: Code): AsmMethod => ({
         name: '', desc: '(II)I', maxLocals: 3, maxStack: 10, code: [
@@ -5828,7 +5843,33 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
         ...RECT_FIELDS.flatMap((f) => [BIPUSH, 31, IMUL, ALOAD, 10, GETFIELD, { c: ['field', RECT, f, 'I'] }, IADD] as Code),
         IRETURN,
       ];
+      // rf<op>(x1, y1, w1, h1, x2, y2, w2, h2): a Rectangle `a` of the first four and `b` of the last (or null), one of
+      // the field calls on them, then its int result (0 for a void one) and the four fields of what it wrote, folded
+      const fold = (local: number): Code => RECT_FIELDS.flatMap((f) => [BIPUSH, 31, IMUL, ALOAD, local, GETFIELD, { c: ['field', RECT, f, 'I'] }, IADD] as Code);
+      const fieldCall = (op: FieldOp, a: string, b: string | null): Code => [
+        NEW, { c: ['class', a] }, DUP, ILOAD, 0, ILOAD, 1, ILOAD, 2, ILOAD, 3, INVOKESPECIAL, { c: m(a, '<init>', '(IIII)V') }, ASTORE, 8,
+        ...(b === null ? [ACONST_NULL] as Code : [NEW, { c: ['class', b] }, DUP, ILOAD, 4, ILOAD, 5, ILOAD, 6, ILOAD, 7, INVOKESPECIAL, { c: m(b, '<init>', '(IIII)V') }] as Code),
+        ASTORE, 9,
+        ...({
+          isEmpty: [ALOAD, 8, INVOKEVIRTUAL, { c: m(RECT, 'isEmpty', '()Z') }],
+          copy: [NEW, { c: ['class', RECT] }, DUP, ALOAD, 9, INVOKESPECIAL, { c: m(RECT, '<init>', `(L${RECT};)V`) }, ASTORE, 8, ICONST_0_],
+          setBoundsFrom: [ALOAD, 8, ALOAD, 9, INVOKEVIRTUAL, { c: m(RECT, 'setBounds', `(L${RECT};)V`) }, ICONST_0_],
+          setBounds: [ALOAD, 8, ILOAD, 4, ILOAD, 5, ILOAD, 6, ILOAD, 7, INVOKEVIRTUAL, { c: m(RECT, 'setBounds', '(IIII)V') }, ICONST_0_],
+          reshape: [ALOAD, 8, ILOAD, 4, ILOAD, 5, ILOAD, 6, ILOAD, 7, INVOKEVIRTUAL, { c: m(RECT, 'reshape', '(IIII)V') }, ICONST_0_],
+          setSize: [ALOAD, 8, ILOAD, 4, ILOAD, 5, INVOKEVIRTUAL, { c: m(RECT, 'setSize', '(II)V') }, ICONST_0_],
+          resize: [ALOAD, 8, ILOAD, 4, ILOAD, 5, INVOKEVIRTUAL, { c: m(RECT, 'resize', '(II)V') }, ICONST_0_],
+        } as Record<FieldOp, Code>)[op],
+        ...fold(8), IRETURN,
+      ];
+      const fieldCalls: AsmMethod[] = FIELD_OPS.flatMap((op) => [
+        { name: `rf_${op}`, desc: '(IIIIIIII)I', maxLocals: 11, maxStack: 8, code: fieldCall(op, RECT, RECT) },
+        { name: `rf_${op}_SubThis`, desc: '(IIIIIIII)I', maxLocals: 11, maxStack: 8, code: fieldCall(op, subRect, RECT) },
+        { name: `rf_${op}_OverThis`, desc: '(IIIIIIII)I', maxLocals: 11, maxStack: 8, code: fieldCall(op, overRect, RECT) },
+        { name: `rf_${op}_SubArg`, desc: '(IIIIIIII)I', maxLocals: 11, maxStack: 8, code: fieldCall(op, RECT, overRect) },
+        { name: `rf_${op}_Null`, desc: '(IIIIIIII)I', maxLocals: 11, maxStack: 8, code: fieldCall(op, RECT, null) },
+      ]);
       made = defineBoth([
+        ...fieldCalls,
         ...BYTE_SETS.map((b, k) => ({ ...fromBytes(byteArray(b), utf8), name: `sb${k}` })),
         ...NAMES.map(([n], k) => ({ ...fromBytes(byteArray(ASCII), [LDC_W, { c: ['string', n] }]), name: `sn${k}` })),
         { ...fromBytes([ACONST_NULL], utf8), name: 'sbNull' },
@@ -5994,6 +6035,86 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       const after = counted('rectangle_intersection');
       expect(after.done - before.done).toBeGreaterThan(300);
       expect(after.left - before.left).toBeGreaterThan(10);
+    }));
+
+    it('Rectangle\'s plain field calls (isEmpty, the copy constructor, setBounds both ways, reshape, setSize, resize): finished in C on a Rectangle, by the documentation\'s values; setBounds and setSize left on a subclass, whose reshape and resize they reach; null left; the same in both modes', () => withVerify('library', () => {
+      const r = rng(0x7ec7);
+      const EDGES: readonly (readonly number[])[] = [
+        [0, 0, 10, 10, 5, 6, 7, 8], [1, 2, 0, 5, 9, 9, 0, 0], [1, 2, 5, 0, -3, -4, -5, -6], [1, 2, -1, 5, 0, 0, 1, 1], [3, 4, 5, -1, 1, 1, 1, 0],
+        [INT_MIN, INT_MAX, INT_MAX, INT_MIN, INT_MAX, INT_MIN, INT_MIN, INT_MAX], [0, 0, 1, 1, INT_MAX, INT_MAX, INT_MAX, INT_MAX], [0, 0, INT_MIN, 1, 0, 0, 1, INT_MIN],
+      ];
+      const tuples: number[][] = [...EDGES.map((t) => [...t])];
+      for (let i = 0; i < 24; i++) tuples.push(Array.from({ length: 8 }, (_, k) => (i % 3 === 0 ? randomInt(r) : (r() % 40) - (k % 4 < 2 ? 20 : 8))));
+      const folded = (first: number, f: readonly number[]): number => f.reduce((v, n) => (Math.imul(v, 31) + n) | 0, first);
+      // what the Java SE documentation says each leaves in the Rectangle read back, on a plain Rectangle
+      const want: Record<FieldOp, (t: readonly number[]) => number> = {
+        isEmpty: ([x, y, w, h]) => folded(w! <= 0 || h! <= 0 ? 1 : 0, [x!, y!, w!, h!]),
+        copy: (t) => folded(0, t.slice(4)),
+        setBoundsFrom: (t) => folded(0, t.slice(4)),
+        setBounds: (t) => folded(0, t.slice(4)),
+        reshape: (t) => folded(0, t.slice(4)),
+        setSize: ([x, y, , , w, h]) => folded(0, [x!, y!, w!, h!]),
+        resize: ([x, y, , , w, h]) => folded(0, [x!, y!, w!, h!]),
+      };
+      // the subclass's reshape adds 1 to x and its resize 1 to the width; setBounds and setSize call them
+      const wantOver: Partial<Record<FieldOp, (t: readonly number[]) => number>> = {
+        setBoundsFrom: ([, , , , x, y, w, h]) => folded(0, [(x! + 1) | 0, y!, w!, h!]),
+        setBounds: ([, , , , x, y, w, h]) => folded(0, [(x! + 1) | 0, y!, w!, h!]),
+        reshape: ([, , , , x, y, w, h]) => folded(0, [(x! + 1) | 0, y!, w!, h!]),
+        setSize: ([x, y, , , w, h]) => folded(0, [x!, y!, (w! + 1) | 0, h!]),
+        resize: ([x, y, , , w, h]) => folded(0, [x!, y!, (w! + 1) | 0, h!]),
+      };
+      const DESC = '(IIIIIIII)I';
+      const delta = (op: FieldOp, run: () => void): CCallCount => {
+        const before = counted(FIELD_COUNTERS[op]);
+        run();
+        const after = counted(FIELD_COUNTERS[op]);
+        return { done: after.done - before.done, left: after.left - before.left, bytecode: after.bytecode - before.bytecode };
+      };
+      const wrong: string[] = [];
+      const check = (name: string, outs: readonly Outcome[], f: (t: readonly number[]) => number): void => {
+        tuples.forEach((t, i) => {
+          if (valueOf(outs[i]!) !== f(t)) wrong.push(`${name}(${t}): ${valueOf(outs[i]!)}, want ${f(t)}`);
+        });
+      };
+      for (const op of FIELD_OPS) {
+        expect(numberOf(RECT, { isEmpty: 'isEmpty()Z', copy: `<init>(L${RECT};)V`, setBoundsFrom: `setBounds(L${RECT};)V`, setBounds: 'setBounds(IIII)V', reshape: 'reshape(IIII)V', setSize: 'setSize(II)V', resize: 'resize(II)V' }[op]), op).toBeGreaterThan(0);
+        // a Rectangle, and a Rectangle or a subclass of one as the argument: every call finished
+        const plain = delta(op, () => {
+          check(`rf_${op}`, sameInBothModes(callers(), `rf_${op}`, DESC, tuples, [1, 3]), want[op]);
+          check(`rf_${op}_SubArg`, sameInBothModes(callers(), `rf_${op}_SubArg`, DESC, tuples, []), want[op]);
+        });
+        expect(plain.done, `${op} done`).toBeGreaterThan(100);
+        expect(plain.left, `${op} left`).toBe(0);
+        // a subclass as the receiver (the copy's receiver is always the new Rectangle)
+        const exact = op === 'setBoundsFrom' || op === 'setBounds' || op === 'setSize';
+        const sub = delta(op, () => check(`rf_${op}_SubThis`, sameInBothModes(callers(), `rf_${op}_SubThis`, DESC, tuples, []), want[op]));
+        const over = delta(op, () => {
+          const outs = sameInBothModes(callers(), `rf_${op}_OverThis`, DESC, tuples, [2]);
+          // reshape and resize called on the subclass are its own methods: only the calls that reach them through Rectangle are checked
+          if (op !== 'reshape' && op !== 'resize') check(`rf_${op}_OverThis`, outs, wantOver[op] ?? want[op]);
+          else check(`rf_${op}_OverThis`, outs, wantOver[op]!);
+        });
+        if (exact) {
+          expect(sub.done + over.done, `${op} done on a subclass`).toBe(0);
+          expect(sub.left, `${op} left on a subclass`).toBeGreaterThan(20);
+          expect(over.left, `${op} left on an overriding subclass`).toBeGreaterThan(20);
+        } else {
+          expect(sub.left, `${op} left on a subclass`).toBe(0);
+          expect(sub.done, `${op} done on a subclass`).toBeGreaterThan(20);
+        }
+        // null where a Rectangle is read: left, and the same NullPointerException; elsewhere `b` is not used
+        const nulls = delta(op, () => {
+          const out = sameInBothModes(callers(), `rf_${op}_Null`, DESC, [[1, 2, 3, 4, 5, 6, 7, 8]])[0]!;
+          if (op === 'copy' || op === 'setBoundsFrom') expect(out, op).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException' });
+          else expect(valueOf(out), op).toBe(want[op]([1, 2, 3, 4, 5, 6, 7, 8]));
+        });
+        if (op === 'copy' || op === 'setBoundsFrom') {
+          expect(nulls.done, `${op} done with null`).toBe(0);
+          expect(nulls.left, `${op} left with null`).toBeGreaterThan(0);
+        }
+      }
+      expect(wrong.slice(0, 8), `${wrong.length} differ from the documentation`).toEqual([]);
     }));
 
     /** Arguments built afresh in a Jvm for one of the raw callers, and what to compare after the run (its result too). */

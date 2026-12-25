@@ -111,6 +111,7 @@ export class Heap {
     if (!str) {
       str = this.newString(s);
       this.interned.set(s, str);
+      this.internedAdd(str);
     }
     return str;
   }
@@ -121,12 +122,31 @@ export class Heap {
     const hit = this.interned.get(s);
     if (hit) return hit;
     this.interned.set(s, str);
+    this.internedAdd(str);
     return str;
   }
 
   /** Every interned string, for the collector's roots. */
   internedStrings(): IterableIterator<JObject> {
     return this.interned.values();
+  }
+
+  /** The interned strings in the order they were interned (none ever leaves), for the collector to take whole. */
+  private internedRefs = new Uint32Array(1024);
+  private internedCount = 0;
+
+  private internedAdd(str: JObject): void {
+    if (this.internedCount === this.internedRefs.length) {
+      const grown = new Uint32Array(2 * this.internedRefs.length);
+      grown.set(this.internedRefs);
+      this.internedRefs = grown;
+    }
+    this.internedRefs[this.internedCount++] = str;
+  }
+
+  /** Every interned string as a list of references and how many of it are filled: each a live String this heap keeps. */
+  internedList(): { readonly list: Uint32Array; readonly count: number } {
+    return { list: this.internedRefs, count: this.internedCount };
   }
 
   /**

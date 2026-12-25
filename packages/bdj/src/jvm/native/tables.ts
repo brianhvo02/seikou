@@ -248,6 +248,19 @@ import {
   C_PARAMS_COPY_OF_RANGE_CHARS_WORDS,
   C_CALL_CLONE_ARRAY,
   C_CALL_RECTANGLE_INTERSECTION,
+  C_CALL_RECTANGLE_IS_EMPTY,
+  C_CALL_RECTANGLE_COPY,
+  C_CALL_RECTANGLE_SET_BOUNDS_FROM,
+  C_CALL_RECTANGLE_SET_BOUNDS,
+  C_CALL_RECTANGLE_RESHAPE,
+  C_CALL_RECTANGLE_SET_SIZE,
+  C_CALL_RECTANGLE_RESIZE,
+  C_PARAMS_RECTANGLE_FIELDS_CLASS,
+  C_PARAMS_RECTANGLE_FIELDS_X,
+  C_PARAMS_RECTANGLE_FIELDS_Y,
+  C_PARAMS_RECTANGLE_FIELDS_WIDTH,
+  C_PARAMS_RECTANGLE_FIELDS_HEIGHT,
+  C_PARAMS_RECTANGLE_FIELDS_WORDS,
   C_PARAMS_RECTANGLE_INTERSECTION_CLASS,
   C_PARAMS_RECTANGLE_INTERSECTION_X,
   C_PARAMS_RECTANGLE_INTERSECTION_Y,
@@ -550,6 +563,7 @@ function table(words: number): number {
   if (words === 0) return 0;
   const at = tableObject(words, true);
   if (at === 0) throw new NoRoomForTables();
+  keptAdded(at);
   return at;
 }
 
@@ -559,7 +573,6 @@ function table(words: number): number {
  * The caller keeps it alive through a root source of its own. Needs the heap's tables: a Jvm made with the C module.
  */
 export function tableObject(words: number, reserve: boolean): number {
-  keptChanged();
   // a forced failure takes the place of no other: a test's failure due on the same allocation is spent with it
   const forced = forcedFailure;
   forcedFailure = false;
@@ -647,7 +660,8 @@ function enterPlaces(places: Places, made: { readonly directory: number; readonl
   }
   const directory = u32[places.directoryWord >>> 2]!;
   places.chunks.forEach((chunk, i) => void (u32[(directory >>> 2) + chunk] = made.chunks[i]!));
-  keptChanged();
+  // a directory replaced leaves the old one to go: the kept list is read afresh (new chunks it has already)
+  if (made.directory !== 0) keptChanged();
 }
 
 /** Throws unless `at` is inside the block's objects: a record or table is never written over the header or bitmaps. */
@@ -657,10 +671,13 @@ function checkPlace(at: number): void {
   }
 }
 
-/** Writes a record of `bytes` at `at`: zeros, then `words` (pairs of record offset and value). */
+/**
+ * Writes a record of `bytes` at `at`: zeros, then `words` (pairs of record offset and value). The tables it names were
+ * told to the kept list when they were made (table); a caller that names another object (a class's statics), or that
+ * ends a record, tells the list itself (keptObject, keptChanged).
+ */
 function writeRecord(at: number, bytes: number, words: readonly number[]): void {
   checkPlace(at);
-  keptChanged();
   const u32 = U32;
   u32.fill(0, at >>> 2, (at + bytes) >>> 2);
   for (let i = 0; i < words.length; i += 2) u32[(at + words[i]!) >>> 2] = words[i + 1]!;
@@ -779,6 +796,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
     CLASS_MIRROR, cls.mirror ?? 0,
     CLASS_STRING_FIELDS, stringFields,
   ]);
+  if (cls.statics !== 0) keptObject(cls.statics);
   s.classOwners[cls.classId] = t;
   t.classIds.push(cls.classId);
   // the class loader's own classes, and the arrays of primitives (whose ids some calls' parameters name)
@@ -1098,6 +1116,16 @@ const stringFromBytesParams = (f: ParamFinder): readonly number[] | undefined =>
 const copyOfRangeParams = (f: ParamFinder): readonly number[] | undefined =>
   paramWords(C_PARAMS_COPY_OF_RANGE_CHARS_WORDS, new Map([[C_PARAMS_COPY_OF_RANGE_CHARS_CHARS, f.classId(CHARS)]]));
 
+/** The parameters of the calls from C_CALL_RECTANGLE_IS_EMPTY to C_CALL_RECTANGLE_RESIZE: java/awt/Rectangle's class id and its four int fields. */
+const rectangleFieldsParams = (f: ParamFinder): readonly number[] | undefined =>
+  paramWords(C_PARAMS_RECTANGLE_FIELDS_WORDS, new Map([
+    [C_PARAMS_RECTANGLE_FIELDS_CLASS, f.classId(RECTANGLE)],
+    [C_PARAMS_RECTANGLE_FIELDS_X, f.field(RECTANGLE, 'x', 'I')],
+    [C_PARAMS_RECTANGLE_FIELDS_Y, f.field(RECTANGLE, 'y', 'I')],
+    [C_PARAMS_RECTANGLE_FIELDS_WIDTH, f.field(RECTANGLE, 'width', 'I')],
+    [C_PARAMS_RECTANGLE_FIELDS_HEIGHT, f.field(RECTANGLE, 'height', 'I')],
+  ]));
+
 /** C_CALL_RECTANGLE_INTERSECTION's parameters: java/awt/Rectangle's class id (both operands' class exactly, and the result's) and its four int fields. */
 const intersectionParams = (f: ParamFinder): readonly number[] | undefined =>
   paramWords(C_PARAMS_RECTANGLE_INTERSECTION_WORDS, new Map([
@@ -1166,7 +1194,26 @@ const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/util/Arrays.copyOfRange([CII)[C', { n: C_CALL_COPY_OF_RANGE_CHARS, native: false, needs: ['java/lang/Math'], params: copyOfRangeParams }],
   ['java/lang/Object.clone()Ljava/lang/Object;', { n: C_CALL_CLONE_ARRAY, native: true }],
   ['java/awt/Rectangle.intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;', { n: C_CALL_RECTANGLE_INTERSECTION, native: false, params: intersectionParams }],
+  ['java/awt/Rectangle.isEmpty()Z', { n: C_CALL_RECTANGLE_IS_EMPTY, native: false, params: rectangleFieldsParams }],
+  ['java/awt/Rectangle.<init>(Ljava/awt/Rectangle;)V', { n: C_CALL_RECTANGLE_COPY, native: false, params: rectangleFieldsParams }],
+  ['java/awt/Rectangle.setBounds(Ljava/awt/Rectangle;)V', { n: C_CALL_RECTANGLE_SET_BOUNDS_FROM, native: false, params: rectangleFieldsParams }],
+  ['java/awt/Rectangle.setBounds(IIII)V', { n: C_CALL_RECTANGLE_SET_BOUNDS, native: false, params: rectangleFieldsParams }],
+  ['java/awt/Rectangle.reshape(IIII)V', { n: C_CALL_RECTANGLE_RESHAPE, native: false, params: rectangleFieldsParams }],
+  ['java/awt/Rectangle.setSize(II)V', { n: C_CALL_RECTANGLE_SET_SIZE, native: false, params: rectangleFieldsParams }],
+  ['java/awt/Rectangle.resize(II)V', { n: C_CALL_RECTANGLE_RESIZE, native: false, params: rectangleFieldsParams }],
 ]);
+
+/**
+ * Methods with an intrinsic and no C call whose bytecode the C loop runs for less than the call out to the intrinsic
+ * costs: a JVM on the loop leaves these intrinsics out (NativeTable.leaveToBytecode). Measured on a disc whose menu
+ * calls them some 600 times a frame: 2.4 ms a frame as intrinsics, 0.2 ms as bytecode, with no JIT.
+ */
+export const BYTECODE_ON_LOOP: readonly string[] = [
+  'java/awt/Rectangle.add(Ljava/awt/Rectangle;)V',
+  'java/awt/Rectangle.translate(II)V',
+  'java/awt/Rectangle.union(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;',
+  'java/awt/Rectangle.intersects(Ljava/awt/Rectangle;)Z',
+];
 
 /** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */
 const NEEDED = new Set([...C_CALLS.values()].flatMap((c) => c.needs ?? []));
@@ -1328,6 +1375,7 @@ function retryWaitingCCalls(t: JvmTables): void {
         // the record is live and stays so while `t` is open, so the table is kept from here on (eachKept)
         table = tableObject(words.length + 1, false);
         if (table === 0) continue;
+        keptAdded(table);
         fill(table, [n, ...words]);
         t.cParams.set(n, table);
       }
@@ -1336,7 +1384,6 @@ function retryWaitingCCalls(t: JvmTables): void {
     // the views afresh: the allocation may have grown the block
     U32[(rec + METHOD_C_PARAMS) >>> 2] = table;
     U32[(rec + METHOD_C_CALL) >>> 2] = n;
-    keptChanged();
   }
 }
 
@@ -1419,7 +1466,6 @@ export function codeFor(m: JMethod): number {
   U32[(rec + METHOD_HANDLER_COUNT) >>> 2] = handlers.length;
   U32[(rec + METHOD_RET_TARGETS) >>> 2] = retTargets;
   U32[(rec + METHOD_CODE) >>> 2] = at;
-  keptChanged();
   m.loopCode = at;
   return at;
 }
@@ -1464,6 +1510,8 @@ export function closeTables(t: JvmTables): void {
   t.closed = true;
   const s = state;
   if (s === null || s.generation !== heapGeneration()) return;
+  // the records end: what they kept is read afresh, so that their tables go
+  keptChanged();
   for (const id of t.classIds) {
     const at = classRecordAt(id);
     if (at !== 0) writeRecord(at, CLASS_RECORD_BYTES, [CLASS_FLAGS, CLASS_IS_DEAD]);
@@ -1718,28 +1766,58 @@ function keptIn(directoryWord: number, capacityWord: number, isClass: boolean, i
 }
 
 /**
- * What eachKept visits, as it was when last read: made again only after a table was allocated or a record written
- * (keptChanged), since nothing else changes it, so that a collection does not read every record.
+ * What eachKept visits, as it was when last read, with the tables made for the records since (keptAdded) after it: read
+ * again only after a record was written or a directory changed (keptChanged), so that a collection does not read every
+ * record. A table made for a record and then not entered, or replaced in its record, stays in the list, and so alive,
+ * until the list is next read again.
  */
-let keptCache: { readonly generation: number; readonly objects: Uint32Array } | null = null;
+let keptCache: { readonly generation: number; objects: Uint32Array; count: number } | null = null;
 
-/** The tables or records changed: the next collection reads what they keep afresh. */
+/** The records or directories changed: the next collection reads what they keep afresh. */
 function keptChanged(): void {
   keptCache = null;
 }
 
+/** A table was made (its payload at `payload`) that a record will name: the list, when there is one, gains it. */
+function keptAdded(payload: number): void {
+  keptObject(payload - TABLE_PAYLOAD);
+}
+
+/** A record names the live object at `object` from now (a table, or a class's statics): the list, when there is one, gains it. */
+function keptObject(object: number): void {
+  const cache = keptCache;
+  if (cache === null || cache.generation !== heapGeneration()) return;
+  if (cache.count === cache.objects.length) {
+    const grown = new Uint32Array(2 * cache.objects.length + 16);
+    grown.set(cache.objects);
+    cache.objects = grown;
+  }
+  cache.objects[cache.count++] = object;
+}
+
 /** The tables' roots: every table they keep, and the statics objects of live classes. */
 const roots: RootSource = {
-  roots(exact) {
+  roots(exact, _maybe, _thread, many) {
     let cache = keptCache;
     if (cache === null || cache.generation !== heapGeneration()) {
       const list: number[] = [];
       const add = (at: number): void => void list.push(at);
       eachKept(add, add);
-      cache = keptCache = { generation: heapGeneration(), objects: Uint32Array.from(list) };
+      cache = keptCache = { generation: heapGeneration(), objects: Uint32Array.from(list), count: list.length };
+      // a list read afresh is checked root by root; the collections after it take it whole
+      many = undefined;
     }
     const objects = cache.objects;
-    for (let i = 0; i < objects.length; i++) exact(objects[i]!);
+    // the stress mode's check of a list kept from before: nothing the records keep now may be missing from it
+    if (STRESS && many !== undefined) {
+      const listed = new Set<number>(objects.subarray(0, cache.count));
+      const check = (at: number): void => {
+        if (!listed.has(at)) throw new Error(`the tables' kept list lacks the object at ${at}, which a record names`);
+      };
+      eachKept(check, check);
+    }
+    if (many !== undefined) many(objects, cache.count);
+    else for (let i = 0; i < cache.count; i++) exact(objects[i]!);
   },
 };
 

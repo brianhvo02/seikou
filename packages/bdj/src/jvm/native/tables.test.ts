@@ -76,6 +76,13 @@ import {
   C_CALL_COPY_OF_RANGE_CHARS,
   C_CALL_CLONE_ARRAY,
   C_CALL_RECTANGLE_INTERSECTION,
+  C_CALL_RECTANGLE_IS_EMPTY,
+  C_CALL_RECTANGLE_COPY,
+  C_CALL_RECTANGLE_SET_BOUNDS_FROM,
+  C_CALL_RECTANGLE_SET_BOUNDS,
+  C_CALL_RECTANGLE_RESHAPE,
+  C_CALL_RECTANGLE_SET_SIZE,
+  C_CALL_RECTANGLE_RESIZE,
   C_PARAMS_STRING_FROM_BYTES_WORDS,
   C_PARAMS_COPY_OF_RANGE_CHARS_WORDS,
   C_PARAMS_RECTANGLE_INTERSECTION_WORDS,
@@ -319,6 +326,13 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly 
   'java/util/Arrays.copyOfRange([CII)[C': [C_CALL_COPY_OF_RANGE_CHARS, false, ['java/lang/Math']],
   'java/lang/Object.clone()Ljava/lang/Object;': [C_CALL_CLONE_ARRAY, true],
   'java/awt/Rectangle.intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;': [C_CALL_RECTANGLE_INTERSECTION, false],
+  'java/awt/Rectangle.isEmpty()Z': [C_CALL_RECTANGLE_IS_EMPTY, false],
+  'java/awt/Rectangle.<init>(Ljava/awt/Rectangle;)V': [C_CALL_RECTANGLE_COPY, false],
+  'java/awt/Rectangle.setBounds(Ljava/awt/Rectangle;)V': [C_CALL_RECTANGLE_SET_BOUNDS_FROM, false],
+  'java/awt/Rectangle.setBounds(IIII)V': [C_CALL_RECTANGLE_SET_BOUNDS, false],
+  'java/awt/Rectangle.reshape(IIII)V': [C_CALL_RECTANGLE_RESHAPE, false],
+  'java/awt/Rectangle.setSize(II)V': [C_CALL_RECTANGLE_SET_SIZE, false],
+  'java/awt/Rectangle.resize(II)V': [C_CALL_RECTANGLE_RESIZE, false],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */

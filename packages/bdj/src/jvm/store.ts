@@ -486,15 +486,18 @@ const alive = (t: { readonly state: string; readonly retired: boolean }): boolea
 const inUse = (m: BlockMonitor, owner: number): boolean => (owner !== 0 && alive(threadOf(owner))) || m.entrySet.some(alive) || m.waitSet.some(alive);
 
 const allRoots: RootSource = {
-  roots(exact, maybe, thread) {
-    for (const s of sources) s.roots(exact, maybe, thread);
+  roots(exact, maybe, thread, many) {
+    for (const s of sources) s.roots(exact, maybe, thread, many);
     const table = U32[MONITORS] ?? 0;
     if (table === 0) return;
     exact(table - HEADER_BYTES);
     // an object whose monitor a live thread holds or waits on stays, whatever else holds it
     for (let i = 1; i < MONITOR_VALUES.length; i++) {
       const m = MONITOR_VALUES[i];
-      if (m !== undefined && inUse(m, U32[entryWord(i) + OWNER]!)) exact(monitorObjects[i]!);
+      if (m === undefined) continue;
+      // most monitors are held and awaited by no one: those are told apart before the threads are asked
+      const owner = U32[entryWord(i) + OWNER]!;
+      if ((owner !== 0 || m.entrySet.length > 0 || m.waitSet.length > 0) && inUse(m, owner)) exact(monitorObjects[i]!);
     }
   },
 };

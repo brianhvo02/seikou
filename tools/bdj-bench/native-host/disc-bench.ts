@@ -124,21 +124,28 @@ const RESOLVE_CATCH = 65536;
 // Java's slices, collections and the rest told apart in the counters, in both engines
 const proto = Scheduler.prototype as unknown as { execute(t: unknown): void };
 const execute = proto.execute;
+/** Each of Java's slices: when it began and how long it ran (ms), and each collection the same, for the turns. */
+const sliceLog: number[] = [];
+const collectLog: number[] = [];
 proto.execute = function (this: unknown, t: unknown): void {
   n.mark(MARK.slice);
+  const at = performance.now();
   try {
     execute.call(this, t);
   } finally {
     n.mark(MARK.between);
+    sliceLog.push(at, performance.now() - at);
   }
 };
 const collect = Collector.prototype.collect;
 Collector.prototype.collect = function (this: Collector, onFree?: (at: number) => void): number {
   const was = n.mark(MARK.collect);
+  const at = performance.now();
   try {
     return collect.call(this, onFree);
   } finally {
     if (was >= 0) n.mark(was);
+    collectLog.push(at, performance.now() - at);
   }
 };
 Scheduler.timeRuns = true;
@@ -560,6 +567,8 @@ const onBoot = (m: Extract<ToBdj, { type: 'boot' }>): void => {
 };
 /** Each visible flush's time and the Java time run by then, two values a flush: how evenly the menu's frames come. */
 const frameLog: number[] = [];
+/** With `natives`: each native's time at the first drawing, for the natives of the menu's appearing. */
+let nativesAtDrawn = new Map<string, { calls: number; ms: number }>();
 const flush = GraphicsPlaneWriter.prototype.flush;
 GraphicsPlaneWriter.prototype.flush = function (this: GraphicsPlaneWriter): void {
   flush.call(this);
@@ -567,6 +576,7 @@ GraphicsPlaneWriter.prototype.flush = function (this: GraphicsPlaneWriter): void
   flushes++;
   lastFlush = snapshot(false);
   frameLog.push(lastFlush.at, lastFlush.javaMs);
+  if (points['drawn'] === undefined) nativesAtDrawn = new Map([...nativeTime].map(([k, v]) => [k, { ...v }]));
   points['drawn'] ??= lastFlush;
 };
 
@@ -789,6 +799,21 @@ const pacing = (from: number, to: number) => {
   const r = (v: number): number => Math.round(v * 10) / 10;
   return { frames: gaps.length, gapMs: { median: r(q(gaps, 0.5)), p90: r(q(gaps, 0.9)), p99: r(q(gaps, 0.99)), max: r(q(gaps, 1)) }, javaMs: { median: r(q(java, 0.5)), p90: r(q(java, 0.9)), p99: r(q(java, 0.99)), max: r(q(java, 1)), sum: r(java.reduce((x, y) => x + y, 0)) } };
 };
+/** Java's turns since the open: each turn's start (ms from the open), length, slices and longest slice, the longest first, and how many there were over each length. */
+function turnsBetween(): { count: number; over: Record<string, number>; longest: Array<{ at: number; ms: number; slices: number; slice: number }> } {
+  const turns: Array<{ at: number; ms: number; slices: number; slice: number }> = [];
+  let cur: { at: number; end: number; slices: number; slice: number } | null = null;
+  for (let i = 0; i < sliceLog.length; i += 2) {
+    const at = sliceLog[i]!, ms = sliceLog[i + 1]!;
+    if (cur && at - cur.end < 0.5) { cur.end = at + ms; cur.slices++; cur.slice = Math.max(cur.slice, ms); continue; }
+    if (cur) turns.push({ at: Math.round(cur.at - t0), ms: Math.round((cur.end - cur.at) * 10) / 10, slices: cur.slices, slice: Math.round(cur.slice * 10) / 10 });
+    cur = { at, end: at + ms, slices: 1, slice: ms };
+  }
+  if (cur) turns.push({ at: Math.round(cur.at - t0), ms: Math.round((cur.end - cur.at) * 10) / 10, slices: cur.slices, slice: Math.round(cur.slice * 10) / 10 });
+  const over: Record<string, number> = {};
+  for (const limit of [5, 10, 20, 50, 100]) over[limit] = turns.filter((t) => t.ms > limit).length;
+  return { count: turns.length, over, longest: turns.sort((x, y) => y.ms - x.ms).slice(0, 25) };
+}
 const result = {
   preload,
   pacing: {
@@ -797,6 +822,10 @@ const result = {
     changes: changes.map((c) => ({ key: c.key, ...pacing(c.from.at, c.to.at) })),
   },
   frameLog: frameLog.map((v) => Math.round(v * 10) / 10),
+  // Java's turns: runs of slices with under half a millisecond between them (the scheduler lets the event loop in
+  // every 50 slices), which is how long Java keeps a thread it shares with the player
+  turns: turnsBetween(),
+  collections: collectLog.map((v, i) => Math.round((i % 2 === 0 ? v - t0 : v) * 10) / 10),
   engine,
   profile: profile || null,
   failure: failure || null,
@@ -811,7 +840,7 @@ const result = {
   settled: has('settled') ? span(points['open']!, points['settled']!) : null,
   change: changeSpans[0] ?? null,
   changes: changeSpans,
-  natives: profile === 'natives' ? { playlist: nativesAtPlaylist, end: [...nativeTime].map(([k, v]) => ({ key: k, ...v })).sort((x, y) => y.ms - x.ms) } : null,
+  natives: profile === 'natives' ? { playlist: nativesAtPlaylist, sinceDrawn: nativesSince(nativesAtDrawn), end: [...nativeTime].map(([k, v]) => ({ key: k, ...v })).sort((x, y) => y.ms - x.ms) } : null,
   link: profile === 'link' ? { playlist: linkAtPlaylist, end: linkTimes() } : null,
   verify: verifyResult,
   boundary: boundaryResult,

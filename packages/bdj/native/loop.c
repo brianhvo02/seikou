@@ -845,6 +845,18 @@ static int c_call(uint32_t which, uint32_t cm, uint32_t caller, uint32_t token, 
       if (p == 0) return BDJ_C_LEAVE;
       return bdj_call_rectangle_intersection(args, p, first, top, work);
     }
+    case BDJ_C_CALL_RECTANGLE_IS_EMPTY:
+    case BDJ_C_CALL_RECTANGLE_COPY:
+    case BDJ_C_CALL_RECTANGLE_SET_BOUNDS_FROM:
+    case BDJ_C_CALL_RECTANGLE_SET_BOUNDS:
+    case BDJ_C_CALL_RECTANGLE_RESHAPE:
+    case BDJ_C_CALL_RECTANGLE_SET_SIZE:
+    case BDJ_C_CALL_RECTANGLE_RESIZE: {
+      /* (this), (this, r), (this, x, y, width, height) or (this, width, height) */
+      uint32_t p = c_params(cm, which, BDJ_C_PARAMS_RECTANGLE_FIELDS_WORDS, first, top);
+      if (p == 0) return BDJ_C_LEAVE;
+      return bdj_call_rectangle_fields(which, args, p, first, top, work);
+    }
     default:
       return BDJ_C_LEAVE;
   }

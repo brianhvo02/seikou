@@ -586,11 +586,17 @@ describe('Rectangle: the constructor, reshape, isEmpty and add', () => {
       expect(res.on, `case ${i}`).toEqual(res.off);
       if (bytecodesIn(`${R}.add(Ljava/awt/Rectangle;)V`) === before) intrinsic++;
     }
-    expect(intrinsic).toBeGreaterThan(300);
+    // on the C module the loop runs add's own bytecode, which costs less there than the trip out to the intrinsic
+    // (BYTECODE_ON_LOOP); everywhere else the intrinsic takes all but the cases it leaves
+    if (process.env['BDJ_NATIVE'] === '1') expect(intrinsic).toBe(0);
+    else expect(intrinsic).toBeGreaterThan(300);
     expect(bytecodesIn(`${R}.<init>(IIII)V`)).toBe(0);
     expect(bytecodesIn(`${R}.reshape(IIII)V`)).toBe(0);
     expect(bytecodesIn(`${R}.isEmpty()Z`)).toBe(0);
-    for (const key of ['resize(II)V', 'translate(II)V']) expect(bytecodesIn(`${R}.${key}`), key).toBe(0);
+    expect(bytecodesIn(`${R}.resize(II)V`)).toBe(0);
+    // translate, like add, is left to its bytecode on the C module
+    if (process.env['BDJ_NATIVE'] === '1') expect(bytecodesIn(`${R}.translate(II)V`)).toBeGreaterThan(0);
+    else expect(bytecodesIn(`${R}.translate(II)V`)).toBe(0);
   });
 });
 

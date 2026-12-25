@@ -101,8 +101,11 @@ export interface RootSource {
    * Calls `exact` for each reference held, and `maybe` for each number that may be one. A source of native threads
    * whose areas are in the block, given `thread`, names their exact roots (record and areas) and then hands each
    * thread's record to `thread` for the C collector to scan its values, instead of calling `maybe` for them itself.
+   * A source that keeps a list of references it has handed to `exact` before, every one of which it still holds (so
+   * each is still a live object), may hand the first `count` of the list to `many` instead of calling `exact` again
+   * for each: with no JIT the calls for some thirty thousand roots took most of a collection's time.
    */
-  roots(exact: (at: number) => void, maybe: (n: number) => void, thread?: (record: number) => void): void;
+  roots(exact: (at: number) => void, maybe: (n: number) => void, thread?: (record: number) => void, many?: (list: Uint32Array, count: number) => void): void;
 }
 
 /** The C module's collector, as the collector calls it (NativeModule.collect). */
@@ -393,8 +396,11 @@ export class Collector {
     const maybe = (n: number): void => {
       if (block.isObject(n)) this.push(n);
     };
+    const many = (list: Uint32Array, count: number): void => {
+      for (let i = 0; i < count; i++) exact(list[i]!);
+    };
     for (const source of this.sources) {
-      source.roots(exact, maybe);
+      source.roots(exact, maybe, undefined, many);
       this.drain();
     }
   }
@@ -734,7 +740,17 @@ export class Collector {
       this.maybeRoots[this.maybeCount++] = n;
     };
     const thread = (record: number): void => void this.threads.push(record);
-    for (const source of this.sources) source.roots(exact, maybe, thread);
+    // a source's list of roots it has checked before, copied whole; under stress each is checked again
+    const many = (list: Uint32Array, count: number): void => {
+      if (this.stress) {
+        for (let i = 0; i < count; i++) exact(list[i]!);
+        return;
+      }
+      while (this.exactCount + count > this.exactRoots.length) this.exactRoots = grown(this.exactRoots);
+      this.exactRoots.set(count === list.length ? list : list.subarray(0, count), this.exactCount);
+      this.exactCount += count;
+    };
+    for (const source of this.sources) source.roots(exact, maybe, thread, many);
   }
 
   /** The C collector's shape entries and reference slots, made from the shapes array when it changed. */

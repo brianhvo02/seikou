@@ -7,7 +7,9 @@
  * DataInputStream.readInt and readUnsignedShort over a ByteArrayInputStream and Manifest.FastInputStream.readLine
  * within its buffer. The last four allocate one object each: String(byte[], int, int, String) of ASCII bytes in UTF-8,
  * Arrays.copyOfRange of a char[], Object.clone of an array and Rectangle.intersection (whose behaviour is taken from
- * the Java SE API documentation and the differential test, not from the class library's code or its intrinsic). Each
+ * the Java SE API documentation and the differential test, not from the class library's code or its intrinsic). And
+ * Rectangle's plain reads and stores of its four public fields, which the Java SE API documentation states outright:
+ * isEmpty, the constructor from a Rectangle, setBounds (both), reshape, setSize and resize. Each
  * is written from what the Java method is documented and observed to do (the Java SE API documentation where the
  * method is public, and the results of the class library's own code compared with these in
  * tests/bdj/native-differential.test.ts) and from published algorithms (SHA-1 from FIPS 180-4; multiply-and-add as
@@ -541,4 +543,59 @@ int bdj_call_rectangle_intersection(uint32_t args, uint32_t p, uint32_t first, u
   bdj_set_u32(r + fh, (uint32_t)h);
   *work = 4;
   return c_done(args, r);
+}
+
+/*
+ * The instance bytes of the object at `ref` when it is a live object whose class is assignable to the class `id`
+ * (exactly that class when `exact`) and whose instance bytes all lie below the top; 0 otherwise (null included).
+ */
+static inline uint32_t call_rectangle(uint32_t first, uint32_t top, uint32_t ref, uint32_t id, int exact) {
+  if (exact) return call_exact(first, top, ref, id);
+  uint32_t rec = ref == 0 ? 0 : object_class(first, top, ref);
+  if (rec == 0 || !bdj_is_assignable(bdj_u32(ref + BDJ_OBJECT_CLASS), id)) return 0;
+  uint32_t size = bdj_u32(rec + BDJ_CLASS_INSTANCE_BYTES);
+  return BDJ_REF_OK(first, top, ref, size) ? size : 0;
+}
+
+int bdj_call_rectangle_fields(uint32_t which, uint32_t args, uint32_t p, uint32_t first, uint32_t top, uint32_t *work) {
+  uint32_t r = C_ARG(0), id = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_FIELDS_CLASS);
+  int exact = which == BDJ_C_CALL_RECTANGLE_SET_BOUNDS_FROM || which == BDJ_C_CALL_RECTANGLE_SET_BOUNDS || which == BDJ_C_CALL_RECTANGLE_SET_SIZE;
+  uint32_t size = call_rectangle(first, top, r, id, exact);
+  if (size == 0 || !call_fields_ok(p, BDJ_C_PARAMS_RECTANGLE_FIELDS_X, BDJ_C_PARAMS_RECTANGLE_FIELDS_HEIGHT, size)) return BDJ_C_LEAVE;
+  uint32_t fx = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_FIELDS_X), fy = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_FIELDS_Y);
+  uint32_t fw = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_FIELDS_WIDTH), fh = C_PARAM(p, BDJ_C_PARAMS_RECTANGLE_FIELDS_HEIGHT);
+  switch (which) {
+    case BDJ_C_CALL_RECTANGLE_IS_EMPTY:
+      *work = 2;
+      return c_done(args, bdj_i32(r + fw) <= 0 || bdj_i32(r + fh) <= 0 ? 1u : 0u);
+    case BDJ_C_CALL_RECTANGLE_COPY:
+    case BDJ_C_CALL_RECTANGLE_SET_BOUNDS_FROM: {
+      /* the other Rectangle: only its fields are read, and a subclass keeps them where Rectangle has them */
+      uint32_t o = C_ARG(1), osize = call_rectangle(first, top, o, id, 0);
+      if (osize == 0 || !call_fields_ok(p, BDJ_C_PARAMS_RECTANGLE_FIELDS_X, BDJ_C_PARAMS_RECTANGLE_FIELDS_HEIGHT, osize)) return BDJ_C_LEAVE;
+      uint32_t x = bdj_u32(o + fx), y = bdj_u32(o + fy), w = bdj_u32(o + fw), h = bdj_u32(o + fh);
+      bdj_set_u32(r + fx, x);
+      bdj_set_u32(r + fy, y);
+      bdj_set_u32(r + fw, w);
+      bdj_set_u32(r + fh, h);
+      *work = 4;
+      return BDJ_C_DONE;
+    }
+    case BDJ_C_CALL_RECTANGLE_SET_BOUNDS:
+    case BDJ_C_CALL_RECTANGLE_RESHAPE:
+      bdj_set_u32(r + fx, C_ARG(1));
+      bdj_set_u32(r + fy, C_ARG(2));
+      bdj_set_u32(r + fw, C_ARG(3));
+      bdj_set_u32(r + fh, C_ARG(4));
+      *work = 4;
+      return BDJ_C_DONE;
+    case BDJ_C_CALL_RECTANGLE_SET_SIZE:
+    case BDJ_C_CALL_RECTANGLE_RESIZE:
+      bdj_set_u32(r + fw, C_ARG(1));
+      bdj_set_u32(r + fh, C_ARG(2));
+      *work = 2;
+      return BDJ_C_DONE;
+    default:
+      return BDJ_C_LEAVE;
+  }
 }
