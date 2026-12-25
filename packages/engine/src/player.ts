@@ -4285,7 +4285,6 @@ export class Player {
     const audioActive = audioEntry !== null && this.ring !== null;
     if (audioEntry && !this.ring) this.notice('audio-disabled', 'Audio output is not available, so video will play without sound.');
 
-    // a Video CD's picture is 4:3 whatever its sequence header says of its pixels (a Super Video CD states its shape)
     // A 3D playlist (a Blu-ray's, with a second view for some play item): played in 3D when a 3D output is chosen, the
     // device decodes pairs in time, and the second view's clips are there to read (a quality level has none).
     let stereo: Session['stereo'];
@@ -4293,7 +4292,7 @@ export class Player {
     if (!dvd && !hddvd && !vcd && picture && video.codingType === CodingType.AVC) {
       const dependents = mpls.playItems.map((_, i) => dependentClip(mpls, i));
       if (dependents.some((d) => d !== null)) {
-        stereo = { on: false, failed: false, baseViewIsRight: mpls.baseViewIsRight, pairs: 0, offsets: new StereoOffsets(1e6 / (frameRateOf(choice.video.rate) ?? 24_000 / 1001)), pgSequences: mpls.dependentVideo.map((d) => d?.pgOffsetSequences ?? []) };
+        stereo = { on: false, failed: false, baseViewIsRight: mpls.baseViewIsRight, pairs: 0, offsets: new StereoOffsets(1e6 / (frameRateOf(video.rate) ?? 24_000 / 1001)), pgSequences: mpls.dependentVideo.map((d) => d?.pgOffsetSequences ?? []) };
         if (this.stereoWanted) {
           const ids = [...new Set(dependents.flatMap((d) => (d ? [d.clipId] : [])))];
           const there = ids.filter((id) => source.exists(streamPath(id)));
@@ -4316,6 +4315,7 @@ export class Player {
         else if (this.stereoMode !== 'off') this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
       }
     }
+    // a Video CD's picture is 4:3 whatever its sequence header says of its pixels (a Super Video CD states its shape)
     const decoder = picture ? this.createVideoDecoder(video.codingType, { ...(this.disc?.format === 'vcd' ? { displayAspect: 4 / 3 } : {}), stereo: stereo?.on === true }) : null;
     const ref: { current: Session | null } = { current: null };
     const delivered = (ptsUs: number): void => {
