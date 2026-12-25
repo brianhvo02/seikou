@@ -692,6 +692,22 @@ async function showLibrary(path: string): Promise<void> {
   front({ screen: 'library', path, folders: (l.folders ?? []).map((f: any) => ({ name: f.name, path: f.path, discs: f.discs ?? 0 })),
     discs: (l.discs ?? []).map((d: any) => ({ id: d.id, name: d.name, kind: ({ dvd: 'DVD', hddvd: 'HD DVD', vcd: 'Video CD', svcd: 'Super Video CD' } as any)[d.format] ?? 'Blu-ray', gb: (d.sizeBytes ?? 0) / 1e9 })) });
 }
+/**
+ * A test's way to a disc without its id (`--ui openpath <folder>/<folder>/<disc>`): from the library's top, into the
+ * folder whose name is one of the path's parts, until a disc there has one of those names (or is its folder's only one).
+ */
+async function openByPath(path: string): Promise<void> {
+  const parts = new Set(path.split('/').filter((p) => p !== ''));
+  let at = '';
+  for (let depth = 0; depth < 8; depth++) {
+    const l: any = await nasGet('library?path=' + encodeURIComponent(at));
+    const disc = (l.discs ?? []).find((d: any) => parts.has(d.name)) ?? ((l.discs ?? []).length === 1 && at !== '' ? l.discs[0] : undefined);
+    if (disc) return openNasDisc(disc.id);
+    const folder = (l.folders ?? []).find((f: any) => parts.has(f.name));
+    if (!folder) throw new Error('openpath: nothing of that path in ' + (at === '' ? 'the library' : 'the folder reached'));
+    parts.delete(folder.name); at = folder.path;
+  }
+}
 async function pairByCode(typed: string): Promise<void> {
   const code = typed.toUpperCase().replace(/[^A-Z0-9]/g, '');
   front({ screen: 'pair', busy: true });
@@ -711,7 +727,10 @@ async function pairByCode(typed: string): Promise<void> {
 let libraryPath = '';
 async function openNasDisc(id: string): Promise<void> {
   if (shown.screen === 'library') { libraryPath = shown.path; front({ ...shown, busy: true, message: '' }); }
+  // the last disc opened is kept, so a test's `--ui reopen` can open it again without knowing its id
+  if (!id) id = storeGet('last-disc') ?? '';
   const manifest = await nasGet('discs/' + encodeURIComponent(id) + '/manifest');
+  storeSet('last-disc', id);
   say(`manifest: ${manifest.files.length} files, ${(manifest.files.reduce((n: number, f: any) => n + f.size, 0) / 1e9).toFixed(1)} GB`);
   vtClear();
   front({ screen: 'playing' });
@@ -725,7 +744,7 @@ async function play(disc: any): Promise<void> {
 }
 function command(line: string): void {
   const at = line.indexOf(' '); const verb = at < 0 ? line : line.slice(0, at); const arg = at < 0 ? '' : line.slice(at + 1);
-  const run = verb === 'pair' ? pairByCode(arg) : verb === 'list' ? showLibrary(arg) : verb === 'open' ? openNasDisc(arg) : verb === 'openfirst' ? openNasDisc(shown.discs?.find((d: any) => d.name === arg)?.id ?? shown.discs?.[0]?.id)
+  const run = verb === 'pair' ? pairByCode(arg) : verb === 'list' ? showLibrary(arg) : verb === 'open' ? openNasDisc(arg) : verb === 'reopen' ? openNasDisc('') : verb === 'openpath' ? openByPath(arg) : verb === 'openfirst' ? openNasDisc(shown.discs?.find((d: any) => d.name === arg)?.id ?? shown.discs?.[0]?.id)
     : verb === 'close' ? player.handle({ type: 'close' } as any).then(() => { vtClear(); showPaused(false); if (!active) release(); return showLibrary(libraryPath); })
     : verb === 'forget' ? Promise.resolve().then(() => { storeSet('nas', ''); session = null; front({ screen: 'pair' }); }) : Promise.resolve();
   run.catch(fail);

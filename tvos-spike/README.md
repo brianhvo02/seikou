@@ -137,7 +137,10 @@ where its NAS is (`/codes/lookup`; HTTPS only, the WebRTC route is not built her
 NAS's folders and discs (`library?path=`), back goes up a folder, a disc opens and plays; back with no disc menu up
 ends the disc and returns to its folder. `--disc real` plays the bundled disc as before; `--status` shows the
 measurement line over the picture. For tests, `--nas <API base>` pairs without the lookup and `--ui <command>` /
-`--ui-after <seconds> <command>` stand in for the remote. Checked in the simulator against a local server: the pair
+`--ui-after <seconds> <command>` stand in for the remote. `--ui-after 6 reopen` opens the disc opened last (`openpath <folder>/<disc>` one by its folders' names), and
+`--key-after <seconds> <key>` presses a key, so a fixed run through a disc's menus can be repeated and two builds
+compared on the same pages; `xcrun devicectl device capture screenshot` and `screenrecording` show what the television
+shows. Checked in the simulator against a local server: the pair
 screen, pairing by a code, the list, a disc opened from it, back to the list, a second disc. Not checked: typing a
 code with a remote, the lookup through the rendezvous service (it did not answer from the Mac at the time), and
 any of it on the Apple TV.
