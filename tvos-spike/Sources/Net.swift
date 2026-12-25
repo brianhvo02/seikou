@@ -9,6 +9,8 @@ final class Net {
     private let lock = NSLock()
     private var done: [Done] = []
     private var tasks: [Int: URLSessionDataTask] = [:]
+    /** Called (on the session's thread) when a request has finished: Java's thread is woken by it. */
+    var onDone: (() -> Void)?
     private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.httpMaximumConnectionsPerHost = 6
@@ -32,7 +34,7 @@ final class Net {
 
     func cancel(_ id: Int) { lock.lock(); let t = tasks.removeValue(forKey: id); lock.unlock(); t?.cancel() }
 
-    private func finish(_ d: Done) { lock.lock(); let live = tasks.removeValue(forKey: d.id) != nil || d.status == 0; if live { done.append(d) }; lock.unlock() }
+    private func finish(_ d: Done) { lock.lock(); let live = tasks.removeValue(forKey: d.id) != nil || d.status == 0; if live { done.append(d) }; lock.unlock(); if live { onDone?() } }
 
     /** What finished since the last call, as [id, status, bytes, retryAfter] rows; called on the script's thread. */
     func take(_ c: JSContext) -> [Any] {

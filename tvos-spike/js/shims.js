@@ -8,6 +8,8 @@ if (typeof AbortController === 'undefined') { globalThis.AbortSignal = class { c
 if (typeof DOMException === 'undefined') globalThis.DOMException = class extends Error { constructor(m, n) { super(m); this.name = n; } };
 if (typeof queueMicrotask === 'undefined') globalThis.queueMicrotask = (f) => Promise.resolve().then(f);
 if (typeof structuredClone === 'undefined') globalThis.structuredClone = (v) => JSON.parse(JSON.stringify(v));
+// With a thread for Java (JAVA_THREAD, Sources/JavaThread.swift) the player's shared buffers are the app's memory, which Java's engine sees too; else, one thread: plain buffers do
+if (globalThis.JAVA_THREAD && typeof sharedBuffer === 'function') globalThis.SharedArrayBuffer = class { constructor(n) { return sharedBuffer(n); } static [Symbol.hasInstance](v) { return v instanceof ArrayBuffer; } };
 if (typeof SharedArrayBuffer === 'undefined') globalThis.SharedArrayBuffer = ArrayBuffer; // one thread here: plain buffers do
 if (typeof atob === 'undefined') globalThis.atob = (s) => { const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'; let o = ''; let v = 0; let n = 0; for (const ch of s) { const c = A.indexOf(ch); if (c < 0) continue; v = (v << 6) | c; n += 6; if (n >= 8) { n -= 8; o += String.fromCharCode((v >> n) & 0xff); } } return o; };
 if (typeof btoa === 'undefined') globalThis.btoa = (s) => { const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'; let o = ''; for (let i = 0; i < s.length; i += 3) { const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2); o += A[a >> 2] + A[((a & 3) << 4) | (b >> 4)] + (i + 1 < s.length ? A[((b & 15) << 2) | (c >> 6)] : '=') + (i + 2 < s.length ? A[c & 63] : '='); } return o; };

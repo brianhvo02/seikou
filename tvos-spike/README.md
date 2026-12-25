@@ -161,15 +161,38 @@ engine's flush at a stream's end hands on the pictures the reordering held back 
 Replayed from the Mac on the same disc with `--key-after` (pop-up, main menu, a button): the menu's picture held at
 its still and the film played on after it. Swipes (the touch surface, the phone's remote) are arrow moves now.
 
-## A thread for Java (checked, not built)
+## A thread for Java
 
-Java and the player share one thread here, where a browser gives Java a worker. `--two-engines` checks that the app
-could do the same: two script engines, each on a thread of its own, over one piece of the app's memory. On the Apple
-TV 4K (2nd generation), JIT off: a loop that keeps to itself takes 26 ms alone and 27 and 28 ms with a second beside
-it, so the two run at once and neither slows the other; `Atomics.add` from both counted every one of 800,000 adds
-where a plain add lost a third; and `Atomics.wait` is refused, since memory the app hands in is not a shared buffer,
-so the graphics plane's lock would need its wait from the app. Loops that write the same words slow each other (34 ms
-to 57 ms), which is the cost of sharing a cache line, not of the cores.
+Java and the player shared one thread here, where a browser gives Java a worker; `--java-thread` gives it one. The
+BD-J worker then runs in a script engine of its own on its own thread (`js/java.ts`, `Sources/JavaThread.swift`), as
+the package was written to run, and nothing in the packages changes:
+
+- **Messages** go between the two engines through the app (`js/mail.ts`, `Mailbox`): JSON with the buffers beside it.
+  Each thread is woken when one arrives, so a call from Java into the player is answered then, not at the next frame.
+- **The memory a browser's workers share** is the app's own, seen by both engines (`Shared`): the player's
+  `SharedArrayBuffer` makes its buffers of it (the registers, the status block), the graphics plane and the JVM's
+  block are the mappings both engines open (`NativeLoop`), and the class library's mapped files cross by address.
+- **The plane's lock** waits with a short sleep of the app's on Java's side, since `Atomics.wait` is refused on memory
+  the app hands in, and the player's side takes it while it copies the changed rectangle to the screen. Java's engine
+  writes through its own buffer of the plane, or the module's C copy is not taken (64 ms a drawing in script).
+- It reads only a NAS disc (a bundled disc's files cannot cross between the engines), and only in native mode.
+
+`--two-engines` is the check made first: on the Apple TV 4K (2nd generation), JIT off, a loop that keeps to itself
+takes 26 ms alone and 27 and 28 ms with a second beside it; `Atomics.add` from both counted every one of 800,000 adds
+where a plain add lost a third; loops that write the same words slow each other (34 ms to 57 ms).
+
+Measured with the fixed run (`tools/fixed-run.py`, ten keys through one disc's settings pages; `TV_ARGS` passes launch
+arguments), the animated drawings a refresh apart:
+
+| | drawings a refresh apart | drawings in the run | first drawing |
+|---|---|---|---|
+| one thread (five runs) | 38 to 57% | 61 to 67 | 7.9 to 8.1 s |
+| a thread for Java (three runs) | 73% each | 78 to 84 | 6.1 to 6.2 s |
+| and both threads at the highest class (two runs) | 79 and 80% | 84 and 87 | |
+
+Java's own time a drawing is higher with the two threads (17 ms against 12, the C loop's share 12 against 8), so the
+two slow each other where the check's plain loops did not; what that is (memory, or a slower core) is not known. Not
+checked: sound and picture by ear and eye, a disc that changes title, a stop, and anything but this one disc.
 
 ## The BD-J loop in C
 

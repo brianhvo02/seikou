@@ -19,6 +19,7 @@ final class Bench: ObservableObject {
         // the JVM's interpreter recurses deeply, so the script gets a thread with a large stack
         let thread = Thread { [weak self] in self?.run() }
         thread.stackSize = 64 << 20
+        thread.qualityOfService = .userInteractive
         thread.start()
     }
 
@@ -38,6 +39,16 @@ final class Bench: ObservableObject {
         guard let ctx = JSContext() else { return say("no JSContext") }
         // --bdj-ts: BD-J on the TypeScript interpreter, the C module left out of the context
         if args.contains("--bdj-ts") { ctx.setObject("native mode off: --bdj-ts", forKeyedSubscript: "__bdjNativeStatus" as NSString) } else { NativeLoop.install(ctx) }
+        // --java-thread: BD-J's worker in a script engine of its own on its own thread (Sources/JavaThread.swift); this
+        // context sends it messages, takes its messages, and makes its shared buffers of the app's memory
+        let javaThread = args.contains("--java-thread") && !args.contains("--bdj-ts") && script == "play"
+        Shared.install(ctx)
+        if javaThread {
+            ctx.setObject(true, forKeyedSubscript: "JAVA_THREAD" as NSString)
+            JavaThread.shared.toJava.installSend(ctx)
+            JavaThread.shared.toEngine.installTake(ctx)
+            JavaThread.shared.toEngine.waker.own()
+        }
         // whether this context has a JIT, as the Mac native host checks: a counting loop's time a turn, in a function
         // called often enough to be compiled (about 4.5 ns a turn in JavaScriptCore's interpreter on an M-series Mac,
         // 0.3 with its JIT). The Apple TV has none; the simulator has one unless launched with --jit-off.
@@ -49,17 +60,7 @@ final class Bench: ObservableObject {
         ctx.exceptionHandler = { [weak self] _, e in self?.say("exception: \(e?.toString() ?? "?") \(e?.objectForKeyedSubscript("stack")?.toString() ?? "")") }
         let sayFn: @convention(block) (String) -> Void = { [weak self] s in self?.say(s) }
         let nowFn: @convention(block) () -> Double = { CACurrentMediaTime() * 1000 }
-        // a bundled file as a Uint8Array over a copy the context owns
-        let readFn: @convention(block) (String) -> JSValue? = { name in
-            let c = JSContext.current()!
-            let file = name as NSString
-            guard let url = Bundle.main.url(forResource: file.deletingPathExtension, withExtension: file.pathExtension),
-                  let data = try? Data(contentsOf: url, options: .alwaysMapped) else { return JSValue(nullIn: c) }
-            // mapped, not copied (a packed disc is hundreds of megabytes); the context reads it for the app's life
-            let held = Unmanaged.passRetained(data as NSData)
-            let ref = JSObjectMakeTypedArrayWithBytesNoCopy(c.jsGlobalContextRef, kJSTypedArrayTypeUint8Array, UnsafeMutableRawPointer(mutating: held.takeUnretainedValue().bytes), data.count, { _, _ in }, nil, nil)
-            return JSValue(jsValueRef: ref, in: c)
-        }
+        let readFn = bundledFileReader()
         let netStart: @convention(block) (Int, String, String, String, String) -> Void = { id, url, range, auth, body in Net.shared.start(id, url, range: range, auth: auth, body: body) }
         let jwkFn: @convention(block) () -> String = { Auth.jwk() }
         let signFn: @convention(block) (String) -> String = { Auth.sign($0) }
@@ -143,9 +144,10 @@ final class Bench: ObservableObject {
         let latencyFn: @convention(block) () -> Double = { AudioOut.shared.latency() }
         let routeFn: @convention(block) () -> String = { AudioOut.shared.route() }
         ctx.setObject(routeFn, forKeyedSubscript: "audioRoute" as NSString)
-        let idleWorstFn: @convention(block) () -> Double = { let w = Bench.idleWorst; Bench.idleWorst = 0; return w }
+        // Java's time: its turns on this thread, or on its own
+        let idleWorstFn: @convention(block) () -> Double = { let w = Bench.idleWorst; Bench.idleWorst = 0; return javaThread ? JavaThread.shared.takeWorstMs() : w }
         ctx.setObject(idleWorstFn, forKeyedSubscript: "idleWorst" as NSString)
-        let idleTotalFn: @convention(block) () -> Double = { Bench.idleTotal }
+        let idleTotalFn: @convention(block) () -> Double = { javaThread ? JavaThread.shared.busyMs : Bench.idleTotal }
         ctx.setObject(idleTotalFn, forKeyedSubscript: "idleTotal" as NSString)
         let audioStateFn: @convention(block) () -> String = { AudioOut.shared.failure.isEmpty ? (AudioOut.shared.started ? "on" : "off") : "FAILED " + AudioOut.shared.failure }
         ctx.setObject(pushFn, forKeyedSubscript: "audioPush" as NSString)
@@ -173,78 +175,8 @@ final class Bench: ObservableObject {
             Overlay.planes[which].updateArgb(UnsafeRawPointer(base), x: x, y: y, w: w, h: h, planeW: pw, planeH: ph)
         }
         ctx.setObject(argbFn, forKeyedSubscript: "overlayArgb" as NSString)
-        // Java's Inflater over the system's zlib (Sources/Zlib.swift)
-        let bytes = { (v: JSValue) -> UnsafeMutablePointer<UInt8>? in
-            let c = JSContext.current()!.jsGlobalContextRef
-            guard let o = v.jsValueRef, let p = JSObjectGetTypedArrayBytesPtr(c, o, nil) else { return nil }
-            return p.advanced(by: JSObjectGetTypedArrayByteOffset(c, o, nil)).assumingMemoryBound(to: UInt8.self)
-        }
-        let zInitFn: @convention(block) (Bool) -> Int = { Inflaters.shared.create(nowrap: $0) }
-        let zInflateFn: @convention(block) (Int, JSValue, Int, Int, JSValue, Int, Int) -> [Int] = { id, inp, inOff, inLen, out, outOff, outLen in
-            guard let o = bytes(out) else { return [-1, 0, 0, 0] }
-            return Inflaters.shared.inflate(id, inLen > 0 ? bytes(inp).map { $0 + inOff } : nil, inLen, o + outOff, outLen)
-        }
-        let zErrorFn: @convention(block) () -> String = { Inflaters.shared.lastError }
-        let zAdlerFn: @convention(block) (Int) -> Int = { Inflaters.shared.adler($0) }
-        let zResetFn: @convention(block) (Int) -> Void = { Inflaters.shared.reset($0) }
-        let zEndFn: @convention(block) (Int) -> Void = { Inflaters.shared.end($0) }
-        ctx.setObject(zInitFn, forKeyedSubscript: "zInit" as NSString)
-        ctx.setObject(zInflateFn, forKeyedSubscript: "zInflate" as NSString)
-        ctx.setObject(zErrorFn, forKeyedSubscript: "zError" as NSString)
-        ctx.setObject(zAdlerFn, forKeyedSubscript: "zAdler" as NSString)
-        ctx.setObject(zResetFn, forKeyedSubscript: "zReset" as NSString)
-        ctx.setObject(zEndFn, forKeyedSubscript: "zEnd" as NSString)
-        // BD-J's pixel loops (Sources/Pixels.swift)
-        let words = { (v: JSValue) -> (UnsafeMutablePointer<UInt32>, Int)? in
-            let c = JSContext.current()!.jsGlobalContextRef
-            guard let o = v.jsValueRef, let p = JSObjectGetTypedArrayBytesPtr(c, o, nil) else { return nil }
-            return (p.advanced(by: JSObjectGetTypedArrayByteOffset(c, o, nil)).assumingMemoryBound(to: UInt32.self), JSObjectGetTypedArrayByteLength(c, o, nil) / 4)
-        }
-        let spanColorFn: @convention(block) (JSValue, Int, Int, Double, Int) -> Void = { data, start, length, rgb, rule in
-            guard let (d, count) = words(data), start >= 0, length > 0, start + length <= count else { return }
-            Pixels.spanColor(d + start, length, UInt32(truncatingIfNeeded: Int64(rgb)), rule)
-        }
-        let spanPixelsFn: @convention(block) (JSValue, Int, JSValue, Int, Int, Int, Double, Bool, Double) -> Void = { data, dst, src, srcOff, length, rule, extra, flip, xor in
-            guard let (d, dc) = words(data), let (s, sc) = words(src), dst >= 0, length > 0, dst + length <= dc else { return }
-            if rule != Pixels.clear && (srcOff < 0 || srcOff + length > sc) { return }
-            Pixels.spanPixels(d + dst, UnsafePointer(s + max(0, srcOff)), length, rule, Float(extra), flip, UInt32(truncatingIfNeeded: Int64(xor)))
-        }
-        let planeDrawFn: @convention(block) (JSValue, JSValue, Int, Int, Int, Int, Int) -> Int = { plane, argb, stride, x0, y0, x1, y1 in
-            let c = JSContext.current()!.jsGlobalContextRef
-            guard let po = plane.jsValueRef, let pb = JSObjectGetArrayBufferBytesPtr(c, po, nil), JSObjectGetArrayBufferByteLength(c, po, nil) >= 64 + 1920 * 1080 * 4,
-                  let (a, count) = words(argb), x1 >= x0, y1 >= y0 else { return 0 }
-            return Pixels.planeDraw(pb.advanced(by: 64).assumingMemoryBound(to: UInt32.self), UnsafePointer(a), count, stride, x0, y0, x1, y1)
-        }
-        ctx.setObject(spanColorFn, forKeyedSubscript: "pxSpanColor" as NSString)
-        // a whole image's rows in one call: `rows` spans of `length`, `dstStep` apart in the plane and `srcStep` in the image
-        let imageRowsFn: @convention(block) (JSValue, Int, Int, JSValue, Int, Int, Int, Int, Int, Double, Bool, Double) -> Bool = { data, dst, dstStep, src, srcOff, srcStep, length, rows, rule, extra, flip, xor in
-            guard let (d, dc) = words(data), let (s, sc) = words(src), length > 0, rows > 0 else { return false }
-            let lastDst = dst + (rows - 1) * dstStep, lastSrc = srcOff + (rows - 1) * srcStep
-            guard min(dst, lastDst) >= 0, max(dst, lastDst) + length <= dc, min(srcOff, lastSrc) >= 0, max(srcOff, lastSrc) + length <= sc else { return false }
-            let e = Float(extra), x = UInt32(truncatingIfNeeded: Int64(xor))
-            for r in 0..<rows { Pixels.spanPixels(d + dst + r * dstStep, UnsafePointer(s + srcOff + r * srcStep), length, rule, e, flip, x) }
-            return true
-        }
-        ctx.setObject(imageRowsFn, forKeyedSubscript: "pxImageRows" as NSString)
-        ctx.setObject(spanPixelsFn, forKeyedSubscript: "pxSpanPixels" as NSString)
-        ctx.setObject(planeDrawFn, forKeyedSubscript: "pxPlaneDraw" as NSString)
-        let allZeroFn: @convention(block) (JSValue, Int) -> Bool = { data, n in
-            guard let (d, count) = words(data), n <= count else { return false }
-            for i in 0..<n where d[i] != 0 { return false }
-            return true
-        }
-        let crcFn: @convention(block) (Double, JSValue, Int, Int) -> Double = { crc, buf, off, len in
-            guard let p = bytes(buf) else { return crc }
-            let c = UInt32(truncatingIfNeeded: Int64(crc))
-            return Double(~UInt32(crc32(uLong(~c), p + off, uInt(len))))
-        }
-        ctx.setObject(allZeroFn, forKeyedSubscript: "pxAllZero" as NSString)
-        ctx.setObject(crcFn, forKeyedSubscript: "pxCrc" as NSString)
-        let unfilterFn: @convention(block) (JSValue, JSValue, Int, Int, Int) -> Bool = { row, prev, type, width, bpp in
-            guard let r = bytes(row) else { return false }
-            return Png.unfilter(r, prev.isNull ? nil : bytes(prev).map { UnsafePointer($0) }, type, width, bpp)
-        }
-        ctx.setObject(unfilterFn, forKeyedSubscript: "pxUnfilter" as NSString)
+        // Java's natives in the app (inflate, pixels, PNG rows): Sources/JavaNatives.swift
+        installJavaNatives(ctx)
         ctx.setObject(hideFn, forKeyedSubscript: "overlayHide" as NSString)
         ctx.setObject(keysFn, forKeyedSubscript: "keysTake" as NSString)
         let menuFn: @convention(block) (Bool, Bool) -> Void = { up, popup in Keys.shared.menuUp = up; Keys.shared.popupUp = popup }
@@ -270,6 +202,8 @@ final class Bench: ObservableObject {
         let model = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
         say("device \(model), \(ProcessInfo.processInfo.operatingSystemVersionString)")
         ctx.evaluateScript(src, withSourceURL: url)
+        if javaThread { JavaThread.shared.start { [weak self] s in self?.say(s) } }
+        let javaMail = javaThread ? ctx.objectForKeyedSubscript("javaMail").flatMap { $0.isUndefined ? nil : $0 } : nil
         // the player's frame loop: sixty times a second on this thread (promises settle as each call returns)
         guard let frame = ctx.objectForKeyedSubscript("frame"), !frame.isUndefined else {
             // a measurement: its promises (a WebAssembly module compiling, say) settle on this thread's run loop; a
@@ -316,6 +250,18 @@ final class Bench: ObservableObject {
                 }
             }
             let wait = next - CACurrentMediaTime()
+            if let javaMail = javaMail {
+                // with a thread for Java: its messages (a call into the player, a reply wanted) are answered as they
+                // come, not at the next frame
+                if wait <= 0 { next = CACurrentMediaTime() }
+                while true {
+                    if JavaThread.shared.toEngine.pending { javaMail.call(withArguments: []) }
+                    let left = next - CACurrentMediaTime()
+                    if left <= 0 { break }
+                    JavaThread.shared.toEngine.waker.wait(left)
+                }
+                continue
+            }
             // the wait runs this thread's run loop: a WebAssembly module's compilation settles its promise there
             if wait > 0 { if !RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: wait)) { Thread.sleep(forTimeInterval: max(0, next - CACurrentMediaTime())) } } else { next = CACurrentMediaTime() }
         }

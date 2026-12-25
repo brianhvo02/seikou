@@ -79,6 +79,8 @@ targets:
         buildPhase: resources
       - path: build/play.js
         buildPhase: resources
+      - path: build/java.js
+        buildPhase: resources
       - path: build/remux-hd.pack
         buildPhase: resources
       - path: build/hevc-sdr.pack

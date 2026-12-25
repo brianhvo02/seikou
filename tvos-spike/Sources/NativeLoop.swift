@@ -35,18 +35,22 @@ enum NativeLoop {
     private(set) static var base: UnsafeMutableRawPointer?
     /** What became of the reservation, for the script to report. */
     private(set) static var status = "not reserved"
-    private static var installed = false
 
     /** The block's bytes opened read-write and handed to JavaScript (once). */
     fileprivate static var opened = 0
-    fileprivate static var buffer: JSObjectRef?
+    /** The block's buffer in each context that opened it (the player's and, with a thread for Java, Java's): one memory. */
+    fileprivate static var buffers: [JSGlobalContextRef: JSObjectRef] = [:]
+    fileprivate static let buffersLock = NSLock()
 
     /** The graphics plane plane_open mapped: a header of `headerBytes`, then `width` x `height` 32-bit pixels. */
     fileprivate enum Plane {
         static var headerBytes = 0
         static var width: Int32 = 0
         static var height: Int32 = 0
-        static var buffer: JSObjectRef?
+        static var buffers: [JSGlobalContextRef: JSObjectRef] = [:]
+        /** The mapping's start and size, for a second context's buffer over it. */
+        static var start: UnsafeMutableRawPointer?
+        static var bytes = 0
         /** The first pixel, nil until plane_open: the mapping's start plus its header (page-aligned, then whole words). */
         static var pixels: UnsafeMutablePointer<UInt32>?
     }
@@ -77,14 +81,14 @@ enum NativeLoop {
 
     /**
      * Puts `__bdjNative` (main.swift's functions, and `reserved`) and `__bdjNativeStatus` on the context's global
-     * object. Only the first context to ask gets the block.
+     * object. Two contexts may have it (the player's and Java's own, each on its thread): each gets its own buffers
+     * over the one block and the one plane, and only one of them may run Java.
      */
     static func install(_ context: JSContext) {
         let c = context.jsGlobalContextRef!
         let global = JSContextGetGlobalObject(c)
-        set(c, global, "__bdjNativeStatus", JSValueMakeString(c, jsString(installed ? "the block is another context's" : status)))
-        guard base != nil, !installed else { return }
-        installed = true
+        set(c, global, "__bdjNativeStatus", JSValueMakeString(c, jsString(status)))
+        guard base != nil else { return }
         let o = JSObjectMake(c, nil, nil)
         set(c, o, "reserved", JSValueMakeNumber(c, Double(reserved)))
         for (name, f) in functions {
@@ -103,15 +107,15 @@ enum NativeLoop {
             guard want.isFinite, want >= Double(BDJ_HEAP_HEADER_BYTES), want < Double(1 << 31) else { return throwError(c, exception, "open: \(want) bytes is not a block's size") }
             let page = Int(getpagesize())
             let bytes = (Int(want) + page - 1) / page * page
-            if let buffer = NativeLoop.buffer {
-                if bytes == NativeLoop.opened { return buffer }
-                return throwError(c, exception, "open: the block is open already, at \(NativeLoop.opened) bytes")
-            }
+            let g = JSContextGetGlobalContext(c)!
+            NativeLoop.buffersLock.lock(); defer { NativeLoop.buffersLock.unlock() }
+            if NativeLoop.opened != 0 && bytes != NativeLoop.opened { return throwError(c, exception, "open: the block is open already, at \(NativeLoop.opened) bytes") }
+            if let buffer = NativeLoop.buffers[g] { return buffer }
             guard let base = NativeLoop.base else { return throwError(c, exception, "open: no block is reserved") }
-            if mprotect(base, bytes, PROT_READ | PROT_WRITE) != 0 { return throwError(c, exception, "open: opening \(bytes) bytes was refused (errno \(errno))") }
+            if NativeLoop.opened == 0, mprotect(base, bytes, PROT_READ | PROT_WRITE) != 0 { return throwError(c, exception, "open: opening \(bytes) bytes was refused (errno \(errno))") }
             guard let buffer = JSObjectMakeArrayBufferWithBytesNoCopy(c, base, bytes, nil, nil, exception) else { return JSValueMakeUndefined(c) }
             JSValueProtect(c, buffer)
-            NativeLoop.buffer = buffer
+            NativeLoop.buffers[g] = buffer
             NativeLoop.opened = bytes
             return buffer
         }),
@@ -120,21 +124,28 @@ enum NativeLoop {
             guard header.isFinite, w.isFinite, h.isFinite, header >= 0, header <= 4096, header.truncatingRemainder(dividingBy: 4) == 0,
                   w >= 1, w <= 8192, h >= 1, h <= 8192, w == w.rounded(), h == h.rounded()
             else { return throwError(c, exception, "plane_open: \(header), \(w) x \(h) is not a plane's layout") }
-            if let buffer = Plane.buffer {
-                if Int(header) == Plane.headerBytes && Int32(w) == Plane.width && Int32(h) == Plane.height { return buffer }
+            let g = JSContextGetGlobalContext(c)!
+            NativeLoop.buffersLock.lock(); defer { NativeLoop.buffersLock.unlock() }
+            let bytes = Int(header) + Int(w) * Int(h) * 4
+            if Plane.start != nil && !(Int(header) == Plane.headerBytes && Int32(w) == Plane.width && Int32(h) == Plane.height) {
                 return throwError(c, exception, "plane_open: the plane is open already, at another size")
             }
-            let bytes = Int(header) + Int(w) * Int(h) * 4
-            guard let m = mmap(nil, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), m != MAP_FAILED else {
-                return throwError(c, exception, "plane_open: mapping \(bytes) bytes was refused (errno \(errno))")
+            if let buffer = Plane.buffers[g] { return buffer }
+            if Plane.start == nil {
+                guard let m = mmap(nil, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), m != MAP_FAILED else {
+                    return throwError(c, exception, "plane_open: mapping \(bytes) bytes was refused (errno \(errno))")
+                }
+                Plane.headerBytes = Int(header)
+                Plane.width = Int32(w)
+                Plane.height = Int32(h)
+                Plane.pixels = (m + Int(header)).bindMemory(to: UInt32.self, capacity: Int(w) * Int(h))
+                Plane.start = m
+                Plane.bytes = bytes
+                Shared.register(m, bytes)
             }
-            guard let buffer = JSObjectMakeArrayBufferWithBytesNoCopy(c, m, bytes, nil, nil, exception) else { munmap(m, bytes); return JSValueMakeUndefined(c) }
+            guard let buffer = JSObjectMakeArrayBufferWithBytesNoCopy(c, Plane.start, bytes, nil, nil, exception) else { return JSValueMakeUndefined(c) }
             JSValueProtect(c, buffer)
-            Plane.headerBytes = Int(header)
-            Plane.width = Int32(w)
-            Plane.height = Int32(h)
-            Plane.pixels = (m + Int(header)).bindMemory(to: UInt32.self, capacity: Int(w) * Int(h))
-            Plane.buffer = buffer
+            Plane.buffers[g] = buffer
             return buffer
         }),
         ("plane_copy", { c, _, _, n, a, exception in

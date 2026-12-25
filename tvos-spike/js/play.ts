@@ -19,6 +19,7 @@ import { Scheduler } from '../../packages/bdj/src/jvm/threads';
 import { appDrawingIntrinsics, appPixelIntrinsics, imageStat } from './bdj-pixels';
 import { appNative, exitsLine, hostModule, javaParts, sessionPlane } from './native-module';
 import { fillIntrinsics } from './bdj-fills';
+import { sendMail, takeMail } from './mail';
 import { setBytecodeProfile } from '../../packages/bdj/src/jvm/interpreter';
 import { frameCount, frameMethod } from '../../packages/bdj/src/jvm/native/frames';
 import { arrayLength, bytes as arrayBytes } from '../../packages/bdj/src/jvm/object';
@@ -162,7 +163,7 @@ function runDueTimers(): void {
 let timersLive = false;
 /** Whether a turn is queued, asked by the app after idle()'s promise jobs have run (they queue Java's next turn). */
 g.hasWork = (): boolean => immediates.length > 0;
-g.idle = (): boolean => { if (timersLive && !(globalThis as any).TIMERS_AT_FRAME) runDueTimers(); const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
+g.idle = (): boolean => { g.javaMail(); if (timersLive && !(globalThis as any).TIMERS_AT_FRAME) runDueTimers(); const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
 /** Milliseconds to the earliest timer (-1: none, or timers are not running), for the app to wait no longer than that. */
 g.nextTimerMs = (): number => { if (!timersLive || (globalThis as any).TIMERS_AT_FRAME || !timers.length) return -1; let d = Infinity; for (const t of timers) if (t.due < d) d = t.due; return Math.max(0, d - time()); };
 /** The last key press: every drawing in the eight seconds after it is logged, to time a change of menu. */
@@ -191,6 +192,34 @@ let bdjHandle = (): any => null;
 const bdjNative = appNative();
 say(typeof bdjNative === 'string' ? `BD-J: TypeScript mode (${bdjNative})` : 'BD-J: native mode (the C loop, natives in C)');
 say(`BD-J: verifier ${verifyRequested() ?? 'on (default)'}`);
+/**
+ * A thread for Java (`--java-thread`, native mode only): the BD-J worker runs in Java's own script engine
+ * (js/java.ts), and this engine only exchanges messages with it and shares the registers, the status block and the plane.
+ */
+const JAVA_THREAD = !!g.JAVA_THREAD && typeof bdjNative !== 'string';
+if (g.JAVA_THREAD) say(JAVA_THREAD ? "BD-J: on a thread of its own" : "BD-J: --java-thread needs native mode; Java stays on this thread");
+/** The worker now running on Java's thread, by its number: an earlier session's late messages are dropped. */
+let javaCurrent: any = null; let javaWorkers = 0;
+function javaWorker(): any {
+  const id = ++javaWorkers;
+  const worker: any = {
+    id, onmessage: null,
+    postMessage: (m: any) => {
+      if (m?.type === 'boot') { bdjStat.javaAtBoot = javaNow(); if (m.disc?.kind !== 'remote') say("BD-J: a thread for Java reads only a NAS disc; this one's files cannot cross to it"); }
+      sendMail({ w: id, m });
+    },
+    terminate: () => { sendMail({ w: id, m: { type: '$terminate' } }); if (javaCurrent === worker) javaCurrent = null; },
+  };
+  javaCurrent = worker;
+  bdjStat.boots++; bdjStat.bootMs = time(); bdjStat.firstDrawMs = 0;
+  say("BD-J: a worker on Java's thread");
+  return worker;
+}
+/** Java's messages for the player, handed on as a worker's onmessage would be (the app calls this as they arrive). */
+g.javaMail = (): void => {
+  if (!JAVA_THREAD) return;
+  for (const x of takeMail() as Array<{ w: number; m: unknown }>) if (javaCurrent?.id === x.w) javaCurrent.onmessage?.({ data: x.m });
+};
 /** Whether the heap is on the app's block yet (the first BD-J boot lays it, hostModule; one heap a process). */
 let nativeHeap = false;
 /** host.c's marks (host.h HOST_MARK_): Java's slices and the time between them told apart in the exit counters. */
@@ -207,7 +236,8 @@ if (typeof bdjNative !== 'string') {
 /** The exit counters and the collections now, in native mode (null in the TypeScript mode). */
 function javaNow(): { stats: number[]; collections: number; collectMs: number } | null {
   if (typeof bdjNative === 'string') return null;
-  const h = heapStats();
+  // the heap's own figures are Java's engine's to read when it has a thread of its own
+  const h = JAVA_THREAD ? { collections: 0, collectMs: 0 } : heapStats();
   return { stats: bdjNative.stats_peek(), collections: h.collections, collectMs: h.collectMs };
 }
 /** One log line of what Java did between two readings of javaNow: the exits by kind and the collections. */
@@ -303,6 +333,7 @@ function timeNatives(table: any): void {
 }
 /** The engine's end and Java's end of one in-process BD-J worker, as the bdj-trace replay joins them. */
 function bdjWorker(): any {
+  if (JAVA_THREAD) return javaWorker();
   let closed = false; let handle: any = null;
   bdjHandle = (): any => handle;
   const port: BdjPort = { onmessage: null, postMessage: (m: any) => g.setImmediate(() => { if (!closed) worker.onmessage?.({ data: m }); }) };
@@ -350,9 +381,28 @@ function bdjWorker(): any {
  */
 declare const overlayArgb: (which: number, plane: ArrayBuffer, x: number, y: number, w: number, h: number, planeW: number, planeH: number) => void;
 let bdjPlane: any = null; let bdjShown = false;
+declare const napUs: (us: number) => void;
 function drawBdj(plane: any): void {
   const hd = new Int32Array(plane.buffer, 0, 16);
   const all = bdjPlane !== plane;
+  // with a thread for Java the plane's lock (its header's first word) is taken while the changed rectangle is read
+  // and copied to the screen, as the package's reader takes it; Java holds it only for a draw, so the wait is short,
+  // and a frame that cannot have it leaves the drawing to the next
+  if (JAVA_THREAD) {
+    const until = now() + 3;
+    while (Atomics.compareExchange(hd, 0, 0, 1) !== 0) { if (now() >= until) return; napUs(100); }
+  }
+  try { drawBdjLocked(plane, hd, all); } finally { if (JAVA_THREAD) Atomics.store(hd, 0, 0); }
+  const shown = bdjPlane === plane && plane.visible();
+  if (shown !== bdjShown) {
+    bdjShown = shown; if (!shown) overlayHide(2);
+    // Java drawing on the screen counts as a menu up: select is OK to it, and back closes the pop-up the viewer opened
+    if (!shown && !menuUp) popupAsked = false;
+    say('BD-J plane ' + (shown ? 'shown' : 'hidden'));
+    menuShown(menuUp || shown, (menuUp || shown) && popupAsked);
+  }
+}
+function drawBdjLocked(plane: any, hd: Int32Array, all: boolean): void {
   let x0 = hd[3]!, y0 = hd[4]!, x1 = hd[5]!, y1 = hd[6]!;
   if (all || x1 >= 0) {
     hd[3] = 1920; hd[4] = 1080; hd[5] = -1; hd[6] = -1;
@@ -378,14 +428,6 @@ function drawBdj(plane: any): void {
       }
       if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(`${(time() - bdjStat.lastKeyAt).toFixed(0)} (Java ${(idleTotal() - bdjStat.busyAtKey).toFixed(0)})`); bdjStat.lastKeyAt = 0; }
     }
-  }
-  const shown = bdjPlane === plane && plane.visible();
-  if (shown !== bdjShown) {
-    bdjShown = shown; if (!shown) overlayHide(2);
-    // Java drawing on the screen counts as a menu up: select is OK to it, and back closes the pop-up the viewer opened
-    if (!shown && !menuUp) popupAsked = false;
-    say('BD-J plane ' + (shown ? 'shown' : 'hidden'));
-    menuShown(menuUp || shown, (menuUp || shown) && popupAsked);
   }
 }
 const player = new Player({
@@ -542,6 +584,7 @@ function renewToken(why: string): void {
 }
 let tokens = 0;
 g.frame = (): void => {
+  g.javaMail();
   netPump();
   g.uiPump?.();
   { const th = bdjHandle()?.runtime?.jvm?.threads; if (th && th.slice !== SLICE) { th.slice = SLICE; say('BD-J: slices of ' + SLICE + ' bytecodes'); } }
