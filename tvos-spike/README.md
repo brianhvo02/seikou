@@ -163,7 +163,7 @@ its still and the film played on after it. Swipes (the touch surface, the phone'
 
 ## A thread for Java
 
-Java and the player shared one thread here, where a browser gives Java a worker; `--java-thread` gives it one. The
+Java and the player shared one thread here, where a browser gives Java a worker; now it has a thread of its own (`--one-thread` puts it back). The
 BD-J worker then runs in a script engine of its own on its own thread (`js/java.ts`, `Sources/JavaThread.swift`), as
 the package was written to run, and nothing in the packages changes:
 
@@ -175,7 +175,8 @@ the package was written to run, and nothing in the packages changes:
 - **The plane's lock** waits with a short sleep of the app's on Java's side, since `Atomics.wait` is refused on memory
   the app hands in, and the player's side takes it while it copies the changed rectangle to the screen. Java's engine
   writes through its own buffer of the plane, or the module's C copy is not taken (64 ms a drawing in script).
-- It reads only a NAS disc (a bundled disc's files cannot cross between the engines), and only in native mode.
+- Only a NAS disc's Java goes there (a bundled disc's files cannot cross between the engines, so its Java stays on
+  the player's thread), and only in native mode.
 
 `--two-engines` is the check made first: on the Apple TV 4K (2nd generation), JIT off, a loop that keeps to itself
 takes 26 ms alone and 27 and 28 ms with a second beside it; `Atomics.add` from both counted every one of 800,000 adds

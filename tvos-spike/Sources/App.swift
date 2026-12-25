@@ -39,9 +39,9 @@ final class Bench: ObservableObject {
         guard let ctx = JSContext() else { return say("no JSContext") }
         // --bdj-ts: BD-J on the TypeScript interpreter, the C module left out of the context
         if args.contains("--bdj-ts") { ctx.setObject("native mode off: --bdj-ts", forKeyedSubscript: "__bdjNativeStatus" as NSString) } else { NativeLoop.install(ctx) }
-        // --java-thread: BD-J's worker in a script engine of its own on its own thread (Sources/JavaThread.swift); this
+        // Unless --one-thread: BD-J's worker in a script engine of its own on its own thread (Sources/JavaThread.swift); this
         // context sends it messages, takes its messages, and makes its shared buffers of the app's memory
-        let javaThread = args.contains("--java-thread") && !args.contains("--bdj-ts") && script == "play"
+        let javaThread = !args.contains("--one-thread") && !args.contains("--bdj-ts") && script == "play"
         Shared.install(ctx)
         if javaThread {
             ctx.setObject(true, forKeyedSubscript: "JAVA_THREAD" as NSString)

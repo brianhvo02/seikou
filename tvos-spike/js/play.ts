@@ -193,11 +193,11 @@ const bdjNative = appNative();
 say(typeof bdjNative === 'string' ? `BD-J: TypeScript mode (${bdjNative})` : 'BD-J: native mode (the C loop, natives in C)');
 say(`BD-J: verifier ${verifyRequested() ?? 'on (default)'}`);
 /**
- * A thread for Java (`--java-thread`, native mode only): the BD-J worker runs in Java's own script engine
+ * A thread for Java (the default in native mode; `--one-thread` turns it off): the BD-J worker runs in Java's own script engine
  * (js/java.ts), and this engine only exchanges messages with it and shares the registers, the status block and the plane.
  */
 const JAVA_THREAD = !!g.JAVA_THREAD && typeof bdjNative !== 'string';
-if (g.JAVA_THREAD) say(JAVA_THREAD ? "BD-J: on a thread of its own" : "BD-J: --java-thread needs native mode; Java stays on this thread");
+if (g.JAVA_THREAD) say(JAVA_THREAD ? "BD-J: on a thread of its own" : "BD-J: a thread for Java needs native mode; Java stays on this thread");
 /** The worker now running on Java's thread, by its number: an earlier session's late messages are dropped. */
 let javaCurrent: any = null; let javaWorkers = 0;
 function javaWorker(): any {
@@ -205,7 +205,7 @@ function javaWorker(): any {
   const worker: any = {
     id, onmessage: null,
     postMessage: (m: any) => {
-      if (m?.type === 'boot') { bdjStat.javaAtBoot = javaNow(); if (m.disc?.kind !== 'remote') say("BD-J: a thread for Java reads only a NAS disc; this one's files cannot cross to it"); }
+      if (m?.type === 'boot') bdjStat.javaAtBoot = javaNow();
       sendMail({ w: id, m });
     },
     terminate: () => { sendMail({ w: id, m: { type: '$terminate' } }); if (javaCurrent === worker) javaCurrent = null; },
@@ -333,7 +333,25 @@ function timeNatives(table: any): void {
 }
 /** The engine's end and Java's end of one in-process BD-J worker, as the bdj-trace replay joins them. */
 function bdjWorker(): any {
-  if (JAVA_THREAD) return javaWorker();
+  if (!JAVA_THREAD) return localWorker();
+  // which worker is known at the boot message: a NAS disc's goes to Java's thread, a bundled disc's stays here
+  let inner: any = null;
+  const worker: any = {
+    onmessage: null,
+    postMessage: (m: any) => {
+      if (!inner) {
+        const remote = m?.type !== 'boot' || m.disc?.kind === 'remote';
+        if (!remote) say("BD-J: a bundled disc's files cannot cross to Java's thread; Java stays on this one");
+        inner = remote ? javaWorker() : localWorker();
+        inner.onmessage = (e: any) => worker.onmessage?.(e);
+      }
+      inner.postMessage(m);
+    },
+    terminate: () => inner?.terminate(),
+  };
+  return worker;
+}
+function localWorker(): any {
   let closed = false; let handle: any = null;
   bdjHandle = (): any => handle;
   const port: BdjPort = { onmessage: null, postMessage: (m: any) => g.setImmediate(() => { if (!closed) worker.onmessage?.({ data: m }); }) };

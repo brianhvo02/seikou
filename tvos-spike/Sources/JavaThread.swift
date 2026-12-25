@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// A thread for Java (--java-thread). A browser runs BD-J in a worker beside the player; here both ran on the script's
+// A thread for Java (the default; --one-thread turns it off). A browser runs BD-J in a worker beside the player; here both ran on the script's
 // one thread, so a menu's frame and the player's frame shared each sixtieth of a second. With this the BD-J worker
 // (js/java.ts) runs in a script engine of its own on its own thread, as the package was written to run: messages go
 // between the two engines through the app (Mailbox), and the memory a browser would share between the workers (the

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Java's own script engine, on its own thread (Sources/JavaThread.swift, launch argument --java-thread): the BD-J
+// Java's own script engine, on its own thread (Sources/JavaThread.swift; --one-thread turns it off): the BD-J
 // worker the player's engine would otherwise run on its thread (js/play.ts bdjWorker), with this thread's timers,
 // its own reads of the disc and the C module. The app calls turn() whenever something may be due, then waitMs().
 import { registerClassLibraryIntrinsics } from '../../packages/bdj-classlib/intrinsics/index';

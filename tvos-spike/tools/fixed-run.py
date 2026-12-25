@@ -2,7 +2,7 @@
 # TV_DISC=<library check id> [TV_DEVICE=<name>] python3 -I fixed-run.py <log> [key ...]
 # Launches the app on the Apple TV, opens the disc by its folders' names (read from the library check's private map,
 # never printed) and presses a fixed key sequence three seconds apart, so two builds meet the same pages.
-# TV_ARGS: more launch arguments (--java-thread). A launch that lands behind the home screen is made again.
+# TV_ARGS: more launch arguments (--one-thread). A launch that lands behind the home screen is made again.
 import os, subprocess, sys
 log = sys.argv[1]
 keys = sys.argv[2:] or 'right ok down down down down right ok right right'.split()
