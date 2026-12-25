@@ -381,4 +381,15 @@ colour class). On the Mac the submenu opening went from 527,000 to 301,000 instr
 3.76 ms of Java a frame, with the same pictures: the instructions saved were cheap, and what is left inside the loop
 is mostly the pixels themselves, some sixteen fills and a whole-screen copy a frame.
 
+**The pixels.** A probe of that opening's kernel calls found three things taking nearly all the pixels: whole-screen
+`BLEND_SRC` copies at an extra alpha of 1, each pixel through `applyComposite`'s float multiply and conversion for
+no change; fills of a clear colour under `SRC`; and fills of a clear colour under `SRC_OVER`, which change nothing.
+The kernels now take `alphaBlend`'s first two answers once for a fill (a clear colour is no work, an opaque one a
+plain store), and `bdj_blend` of 1,024 pixels or more works `applyComposite`'s 256 answers out once, by the same
+function, and looks each pixel's up; where every alpha keeps its value and the arrays are two, `BLEND_SRC` copies
+the row. The answers are the same by construction and by the kernel tests (every source alpha against every
+destination alpha for each extra alpha, and a buffer drawn onto itself, made large enough to take the table). The
+opening's time inside the loop went from 2.75 to 1.57 ms a frame and its Java from 3.76 to 2.55 ms, and it drew 195
+frames in the time it had drawn 134.
+
 Time inside the C loop is native code on the television too; only what leaves the loop pays the 3 to 3.5 times.

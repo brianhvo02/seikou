@@ -404,8 +404,9 @@ describe('drawing', () => {
   });
 
   it('a back buffer drawn onto itself, rows one above or below and columns one either side, every flip: as the TypeScript loop leaves it', () => {
-    const W = 24;
-    const H = 10;
+    // more than 1024 pixels a call, so that the kernel's table of composited alphas is the path taken
+    const W = 64;
+    const H = 30;
     const r = rng(0xa11a5);
     const width = W - 8;
     const height = H - 4;

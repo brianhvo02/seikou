@@ -114,10 +114,37 @@ int32_t bdj_blend(uint32_t dst, int32_t dst_at, int32_t dst_step, uint32_t src, 
   uint32_t dfirst = flip ? (uint32_t)(width - 1) * 4u : 0u;
   uint32_t dinc = flip ? (uint32_t)0u - 4u : 4u;
   uint32_t n = (uint32_t)width;
+  /*
+   * applyComposite changes a pixel's alpha alone, and by its alpha alone: for more than a few pixels the 256 answers
+   * are worked out once, by draw_composite itself, and each pixel looks its own up. Where every alpha keeps its value
+   * (an extra alpha of 1) and the arrays are two, BLEND_SRC is a copy of each row.
+   */
+  uint8_t alphas[256];
+  int mapped = kind != BDJ_BLEND_XOR && (int64_t)width * height >= 1024, same = mapped;
+  if (mapped) {
+    for (uint32_t a = 0; a < 256u; a++) {
+      alphas[a] = (uint8_t)(draw_composite(a << 24, extra) >> 24);
+      if (alphas[a] != a) same = 0;
+    }
+  }
   for (int32_t k = 0; k < height; k++) {
     uint32_t d = drow + dfirst;
     uint32_t s = srow;
-    if (kind == BDJ_BLEND_SRC) {
+    if (mapped && kind == BDJ_BLEND_SRC) {
+      if (same && !flip && src != dst) {
+        const uint32_t *from = (const uint32_t *)bdj_addr(s);
+        uint32_t *to = (uint32_t *)bdj_addr(d);
+        for (uint32_t i = 0; i < n; i++) to[i] = from[i];
+      } else {
+        for (uint32_t i = 0; i < n; i++, d += dinc, s += 4u) { uint32_t v = bdj_u32(s); bdj_set_u32(d, ((uint32_t)alphas[v >> 24] << 24) | (v & 0x00ffffffu)); }
+      }
+    } else if (mapped && kind == BDJ_BLEND_SRC_OVER) {
+      for (uint32_t i = 0; i < n; i++, d += dinc, s += 4u) {
+        uint32_t v = bdj_u32(s), as = (uint32_t)alphas[v >> 24] << 24;
+        /* alphaBlend's first answer: a clear pixel leaves the destination as it is */
+        if (as != 0) bdj_set_u32(d, draw_alpha_blend(bdj_u32(d), as | (v & 0x00ffffffu)));
+      }
+    } else if (kind == BDJ_BLEND_SRC) {
       for (uint32_t i = 0; i < n; i++, d += dinc, s += 4u) bdj_set_u32(d, draw_composite(bdj_u32(s), extra));
     } else if (kind == BDJ_BLEND_SRC_OVER) {
       for (uint32_t i = 0; i < n; i++, d += dinc, s += 4u) bdj_set_u32(d, draw_alpha_blend(bdj_u32(d), draw_composite(bdj_u32(s), extra)));
@@ -145,8 +172,11 @@ int32_t bdj_fill(uint32_t dst, int32_t at, int32_t length, uint32_t op, int32_t 
   uint32_t c = (uint32_t)colour;
   uint32_t d = dst + BDJ_OBJECT_HEADER_BYTES + (uint32_t)at * 4u;
   uint32_t end = d + (uint32_t)length * 4u;
-  if (op == BDJ_BLEND_SRC) {
-    for (; d != end; d += 4u) bdj_set_u32(d, c);
+  /* alphaBlend's own first two answers, taken once for the span: a clear colour leaves every pixel, an opaque one replaces it */
+  if (op == BDJ_BLEND_SRC_OVER && (c >> 24) == 0) return BDJ_KERNEL_OK;
+  if (op == BDJ_BLEND_SRC || (op == BDJ_BLEND_SRC_OVER && (c >> 24) == 255u)) {
+    uint32_t *q = (uint32_t *)bdj_addr(d);
+    for (int32_t i = 0; i < length; i++) q[i] = c;
   } else if (op == BDJ_BLEND_SRC_OVER) {
     for (; d != end; d += 4u) bdj_set_u32(d, draw_alpha_blend(bdj_u32(d), c));
   } else {
