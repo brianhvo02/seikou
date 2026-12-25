@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // A throwaway step: Seikou's Player plays a packed disc in real time, and the app's hardware decoder shows the video.
 // The app calls frame() sixty times a second; vtDecode, vtFlush and vtClock are the app's (Sources/Video.swift).
-import { createRing, renderQuantum, ringViews } from '../../packages/engine/src/audio/ring';
+import { Control, createRing, ringViews } from '../../packages/engine/src/audio/ring';
 import { createAudioDecoderFactory } from '../../packages/engine/src/decode/audio-decoder';
 import { loadAudioWasm } from '../../packages/engine/src/decode/wasm-audio';
 import { Player } from '../../packages/engine/src/player';
@@ -31,7 +31,8 @@ declare const vtStatus: () => string;
 declare const overlayRect: (which: number, ycrcbt: Uint8Array, x: number, y: number, w: number, h: number, planeW: number, planeH: number, bt601: boolean) => void;
 declare const keysTake: () => string;
 declare const overlayRgba: (which: number, rgba: Uint8Array, x: number, y: number, w: number, h: number, planeW: number, planeH: number) => void; declare const overlayHide: (which: number) => void;
-declare const audioPush: (l: Float32Array, r: Float32Array) => void; declare const audioPlayed: () => number; declare const audioLatency: () => number; declare const audioRoute: () => string; let lastRoute = ''; declare const audioState: () => string;
+/** Queues `frames` frames for the output: `available` of them from the stereo ring's samples starting at frame `at` (wrapping at `capacity`), silence after; the peak. */
+declare const audioPushRing: (ring: Float32Array, at: number, available: number, capacity: number, frames: number) => number; declare const audioPlayed: () => number; declare const audioLatency: () => number; declare const audioRoute: () => string; let lastRoute = ''; declare const audioState: () => string;
 
 const g = globalThis as any;
 let awayMs = 0; let awaySince = 0; let active = true;
@@ -428,6 +429,26 @@ const ring = createRing(48_000, 2); const views = ringViews(ring);
 /** Frames kept queued in the app's audio output ahead of what it has played. */
 const AHEAD = 0.35 * 48_000;
 let pushed = 0; let lead = 0; let peak = 0;
+/**
+ * Hands the output `need` frames of the ring, as the ring's own renderChannels would (heartbeat, a discard asked for,
+ * silence when not playing or short, the underrun count, the read counter), but the samples are copied by the app,
+ * not by a script loop over each one. The peak of what was handed over.
+ */
+function pushFromRing(need: number): number {
+  const { counters, control, data, capacity } = views;
+  Atomics.add(control, Control.Heartbeat, 1);
+  // the counters: frames written at 0, frames read at 1 (ring.ts)
+  if (Atomics.load(control, Control.DiscardRequest) === 1) {
+    Atomics.store(counters, 1, Atomics.load(counters, 0));
+    Atomics.store(control, Control.DiscardRequest, 0);
+  }
+  if (Atomics.load(control, Control.Playing) !== 1) return audioPushRing(data, 0, 0, capacity, need);
+  const read = Number(Atomics.load(counters, 1));
+  const available = Math.max(0, Math.min(need, Number(Atomics.load(counters, 0)) - read));
+  if (available < need && Atomics.load(control, Control.Draining) !== 1) Atomics.add(control, Control.Underruns, 1);
+  Atomics.store(counters, 1, BigInt(read + need));
+  return audioPushRing(data, read % capacity, available, capacity, need);
+}
 let state = ''; let movedAt = 0; let still = 0; let menuUp = false;
 declare const menuShown: (up: boolean, popup: boolean) => void; let popupAsked = false; declare const showPaused: (paused: boolean) => void;
 let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
@@ -535,10 +556,7 @@ g.frame = (): void => {
   const played = audioPlayed();
   const need = Math.min(24_000, Math.floor(played + AHEAD - pushed));
   if (need >= 128) {
-    const l = new Float32Array(need); const r = new Float32Array(need);
-    renderQuantum(views, l, r);
-    for (let i = 0; i < need; i += 16) peak = Math.max(peak, Math.abs(l[i]!), Math.abs(r[i]!));
-    audioPush(l, r);
+    peak = Math.max(peak, pushFromRing(need));
     pushed += need;
   }
   // what the ring has handed out is heard this much later, so the picture is held back by as much
@@ -615,10 +633,10 @@ function gapSummary(): void {
   // (the player's reading and splitting of the film), and the frame loop by part
   if (n >= 5 && change.at !== null && change.last !== null) {
     const j = javaParts(change.at.stats, change.last.stats);
-    const java = j.inside + j.call + j.otherExits + j.between + j.collecting;
     const per = (v: number): string => (v / n).toFixed(1);
     const f = split.last;
-    say(`BD-J split after ${change.key} (ms a drawing, ${n} drawings over ${change.draws[n - 1]!.toFixed(0)} ms): Java ${per(java)} (inside the loop ${per(j.inside)}, calls out ${per(j.call)}, other exits ${per(j.otherExits)}, between slices ${per(j.between)}, collecting ${per(j.collecting)}); other queued work ${per(change.javaMs - java)}; frame loop ${per(f.frame - split.key.frame)} (timers ${per(f.timers - split.key.timers)}, sound ${per(f.sound - split.key.sound)}, player ${per(f.tick - split.key.tick)}); frames ${f.frames - split.key.frames}`);
+    const fr = Math.max(1, f.frames - split.key.frames); const pf = (v: number): string => (v / fr).toFixed(1);
+    say(`BD-J split after ${change.key} (ms a drawing, ${n} drawings over ${change.draws[n - 1]!.toFixed(0)} ms): Java ${per(j.inside + j.call + j.otherExits + j.collecting)} (inside the loop ${per(j.inside)}, calls out ${per(j.call)}, other exits ${per(j.otherExits)}, collecting ${per(j.collecting)}; between slices, waiting included, ${per(j.between)}); frame loop, ms a frame over ${fr} frames: ${pf(f.frame - split.key.frame)} (timers ${pf(f.timers - split.key.timers)}, sound ${pf(f.sound - split.key.sound)}, player ${pf(f.tick - split.key.tick)})`);
   }
   gaps.gap = []; gaps.java = []; gaps.frame = [];
 }

@@ -23,6 +23,21 @@ final class AudioOut {
         } catch { failure = "\(error.localizedDescription)" }
     }
 
+    /** Queues `frames` frames: `available` from the interleaved stereo ring at frame `at` (wrapping at `capacity`), silence after. The peak. */
+    func pushRing(_ ring: UnsafePointer<Float>, at: Int, available: Int, capacity: Int, frames: Int) -> Float {
+        var l = [Float](repeating: 0, count: frames), r = [Float](repeating: 0, count: frames)
+        var peak: Float = 0
+        var f = at
+        for i in 0..<available {
+            let a = ring[f * 2], b = ring[f * 2 + 1]
+            l[i] = a; r[i] = b
+            peak = max(peak, abs(a), abs(b))
+            f += 1; if f == capacity { f = 0 }
+        }
+        l.withUnsafeBufferPointer { lp in r.withUnsafeBufferPointer { rp in push(lp.baseAddress!, rp.baseAddress!, frames) } }
+        return peak
+    }
+
     func push(_ l: UnsafePointer<Float>, _ r: UnsafePointer<Float>, _ n: Int) {
         if !started && failure.isEmpty { start() }
         guard started, n > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)), let ch = buffer.floatChannelData else { return }

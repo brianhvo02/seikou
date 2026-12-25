@@ -132,6 +132,12 @@ final class Bench: ObservableObject {
             guard let (lp, n) = floats(l), let (rp, m) = floats(r) else { return }
             AudioOut.shared.push(lp, rp, min(n, m))
         }
+        // the stereo ring's frames from `at` (wrapping at `capacity`), then silence up to `frames`, copied here and not by the script
+        let pushRingFn: @convention(block) (JSValue, Int, Int, Int, Int) -> Double = { ring, at, available, capacity, frames in
+            guard let (p, n) = floats(ring), capacity > 0, n >= capacity * 2, at >= 0, at < capacity, available >= 0, available <= frames, frames > 0, frames <= 96_000 else { return 0 }
+            return Double(AudioOut.shared.pushRing(p, at: at, available: min(available, capacity), capacity: capacity, frames: frames))
+        }
+        ctx.setObject(pushRingFn, forKeyedSubscript: "audioPushRing" as NSString)
         let playedFn: @convention(block) () -> Double = { AudioOut.shared.played() }
         let latencyFn: @convention(block) () -> Double = { AudioOut.shared.latency() }
         let routeFn: @convention(block) () -> String = { AudioOut.shared.route() }
