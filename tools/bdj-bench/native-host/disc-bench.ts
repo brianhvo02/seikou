@@ -82,6 +82,10 @@ declare const print: (s: string) => void;
 declare const scriptArgs: string[];
 declare const hostExit: (code: number) => void;
 
+// this host runs no run loop for JavaScriptCore's own tasks, and a module compiled off the thread never comes back:
+// the FreeType module is compiled and made on the spot
+WebAssembly.compile = (bytes: BufferSource): Promise<WebAssembly.Module> => Promise.resolve(new WebAssembly.Module(bytes));
+WebAssembly.instantiate = ((module: WebAssembly.Module, imports?: WebAssembly.Imports) => Promise.resolve(new WebAssembly.Instance(module, imports))) as typeof WebAssembly.instantiate;
 const [discDir = '', engine = 'ts', keyArg = '', profile = '', stillArg = '', preloadPath = '', preloadMode = 'load'] = scriptArgs;
 const keyList = keyArg.split(',').map((k) => k.trim()).filter((k) => k !== '');
 const say = (s: string): void => print(s);
@@ -207,7 +211,12 @@ const bin = (p: string): Uint8Array => new Uint8Array(readFile(p, 'binary'));
 const classes = { rt: bin('packages/bdj-classlib/rt-bdj.jar'), libbluray: bin('packages/bdj-classlib/libbluray-j2se.jar'), libblurayAwt: bin('packages/bdj-classlib/libbluray-awt-j2se.jar') };
 let freeType: Promise<FreeType> | null = null;
 const fonts = {
-  loadFreeType: () => (freeType ??= loadFreeType(bin('packages/engine/wasm/freetype/freetype.wasm'))),
+  loadFreeType: () => {
+    if (profile === 'log') say('BDJ loadFreeType asked');
+    freeType ??= loadFreeType(bin('packages/engine/wasm/freetype/freetype.wasm'));
+    if (profile === 'log') void freeType.then(() => say('BDJ loadFreeType done'), (e) => say(`BDJ loadFreeType failed: ${String(e)}`));
+    return freeType;
+  },
   loadDefaultFont: () => Promise.resolve(bin('packages/ass/src/default-font.ttf')),
 };
 
@@ -526,6 +535,8 @@ const sampleDump = (label: string): void => {
 };
 
 const onFromBdj = (m: FromBdj): void => {
+  // PROFILE=log: Java's log lines and the calls it makes of the player, as they come
+  if (profile === 'log' && m.type !== 'flush') say(`BDJ ${Math.round(performance.now() - t0)} ${JSON.stringify(m).slice(0, 400)}`);
   if (m.type === 'call' && m.name === 'selectPlaylist' && !firstPlaylist) {
     firstPlaylist = true;
     sampleDump('startup');
@@ -547,12 +558,15 @@ const onBoot = (m: Extract<ToBdj, { type: 'boot' }>): void => {
   g['process'] = { env: { ...((g['process'] as { env?: Record<string, string> } | undefined)?.env ?? {}), BDJ_NATIVE: '1' } };
   made = true;
 };
+/** Each visible flush's time and the Java time run by then, two values a flush: how evenly the menu's frames come. */
+const frameLog: number[] = [];
 const flush = GraphicsPlaneWriter.prototype.flush;
 GraphicsPlaneWriter.prototype.flush = function (this: GraphicsPlaneWriter): void {
   flush.call(this);
   if (!plane?.visible()) return;
   flushes++;
   lastFlush = snapshot(false);
+  frameLog.push(lastFlush.at, lastFlush.javaMs);
   points['drawn'] ??= lastFlush;
 };
 
@@ -620,7 +634,10 @@ for (;;) {
   const now = performance.now();
   if (now - t0 > TIMEOUT_MS) { failure = 'timed out'; break; }
   if (events.some((e) => e.type === 'notice' && e.code === 'bdj-failed')) { failure = 'BD-J failed'; break; }
-  if (events.some((e) => e.type === 'state' && e.state === 'error')) { failure = 'the player failed'; break; }
+  if (events.some((e) => e.type === 'state' && e.state === 'error')) {
+    failure = `the player failed: ${JSON.stringify(events.filter((e) => e.type === 'error' || e.type === 'notice' || (e.type === 'state' && e.state === 'error'))).slice(0, 400)}`;
+    break;
+  }
   if (wallFrom === null || clock.ms - wallFrom.clock <= now - wallFrom.at) {
     clock.ms += STEP_MS;
     for (let q = 0; q < 5; q++) renderQuantum(views, left, right);
@@ -760,8 +777,26 @@ const span = (a: Snapshot, b: Snapshot) => {
 const has = (k: string): boolean => points[k] !== undefined;
 const changeSpans = changes.map((c) => ({ key: c.key, flushes: c.flushes, ...span(c.from, c.to), ...(c.natives !== null ? { natives: c.natives } : {}) }));
 if (profile === 'classes') say(`CLASSES ${JSON.stringify((jvm?.loader.classById ?? []).filter((c) => c.loader === null && !c.name.startsWith('[')).map((c) => c.name))}`);
+/** How evenly the flushes from `from` ms to `to` ms came: the gaps between them and the Java time each took. */
+const pacing = (from: number, to: number) => {
+  const gaps: number[] = [], java: number[] = [];
+  for (let i = 2; i < frameLog.length; i += 2) {
+    if (frameLog[i - 2]! < from || frameLog[i]! > to) continue;
+    gaps.push(frameLog[i]! - frameLog[i - 2]!);
+    java.push(frameLog[i + 1]! - frameLog[i - 1]!);
+  }
+  const q = (a: number[], f: number): number => (a.length === 0 ? 0 : [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(f * a.length))]!);
+  const r = (v: number): number => Math.round(v * 10) / 10;
+  return { frames: gaps.length, gapMs: { median: r(q(gaps, 0.5)), p90: r(q(gaps, 0.9)), p99: r(q(gaps, 0.99)), max: r(q(gaps, 1)) }, javaMs: { median: r(q(java, 0.5)), p90: r(q(java, 0.9)), p99: r(q(java, 0.99)), max: r(q(java, 1)), sum: r(java.reduce((x, y) => x + y, 0)) } };
+};
 const result = {
   preload,
+  pacing: {
+    all: pacing(0, Infinity),
+    ...(has('drawn') && has('settled') ? { toSettled: pacing(points['drawn']!.at, points['settled']!.at) } : {}),
+    changes: changes.map((c) => ({ key: c.key, ...pacing(c.from.at, c.to.at) })),
+  },
+  frameLog: frameLog.map((v) => Math.round(v * 10) / 10),
   engine,
   profile: profile || null,
   failure: failure || null,

@@ -24,7 +24,7 @@ if [ "$1" = disc ]; then
   if [ ! -d "$DISC/BDMV" ]; then echo "no disc for $ALIAS in fixtures/local: skipped"; exit 0; fi
   case "${ENGINE:-ts}" in ts|c) ;; *) echo "ENGINE is ts or c" >&2; exit 2;; esac
   ENTRY=tools/bdj-bench/native-host/disc-bench.ts
-  set -- "$(cd "$DISC" && pwd)" "${ENGINE:-ts}" "${KEY:-}" "${PROFILE:-}" "${STILL:-}" "${PRELOAD:-}" "${PRELOAD_MODE:-load}"
+  set -- "$(cd "$DISC" && pwd -P)" "${ENGINE:-ts}" "${KEY:-}" "${PROFILE:-}" "${STILL:-}" "${PRELOAD:-}" "${PRELOAD_MODE:-load}"
 fi
 OUT=${TMPDIR:-/tmp}/seikou-native-host
 HERE=tools/bdj-bench/native-host
