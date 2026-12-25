@@ -677,9 +677,17 @@ for (;;) {
   }
   planeHashes[`change ${keyIndex}`] = hash;
   if (keyIndex + 1 >= keyList.length) break;
+  // the counts by method are of the last key's change alone
+  if (bytecodes && keyIndex + 2 === keyList.length) { bytecodes.bytecodes.clear(); bytecodes.calls.clear(); }
   await pressKey();
 }
 if (bytecodes) setBytecodeProfile(null);
+if (bytecodes && keyList.length > 1) {
+  const all = [...bytecodes.bytecodes.values()].reduce((x, y) => x + y, 0);
+  const top = [...bytecodes.bytecodes].sort((x, y) => y[1] - x[1]).slice(0, 40);
+  for (const [m, n] of top) print(`COUNTED ${(100 * n / all).toFixed(1)}% ${n} bytecodes, ${bytecodes.calls.get(m) ?? 0} calls: ${m.cls.fromBootJars ? `${m.cls.name}.${m.name}${m.desc}` : `disc class ${m.cls.classId} method ${m.id}`}`);
+  print(`COUNTED all ${all} bytecodes`);
+}
 points['end'] = snapshot();
 const verifyResult = profile === 'verify' ? verifyProfile() : null;
 /** With `boundary`: the counts, and TypeScript's FNV-1a 64 timed over as many bytes as C hashed (best of three). */
