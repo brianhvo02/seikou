@@ -392,4 +392,15 @@ destination alpha for each extra alpha, and a buffer drawn onto itself, made lar
 opening's time inside the loop went from 2.75 to 1.57 ms a frame and its Java from 3.76 to 2.55 ms, and it drew 195
 frames in the time it had drawn 134.
 
+**The blend itself.** On the television 73% of animated frames then came a refresh apart (50% before), and a probe
+there put the kernels at about 4.6 ms of a frame's 6 to 9 ms inside the loop: 0.6 ms of fills, 0.7 ms for the
+whole-screen copy and 3.3 ms in some thirty smaller `SRC_OVER` blends. Replaying that session's keys on the Mac
+showed why: on those pages nearly every blended pixel has a source and a destination alpha that are both partial,
+so `alphaBlend`'s three divisions run for each. They share one divisor (at most 65025) and each quotient is at most
+255, so the kernel multiplies by the divisor's reciprocal, `2^40 / divisor + 1`, kept from pixel to pixel while the
+alphas repeat; exact for every numerator the blend can make (checked at each quotient's boundary for every divisor,
+and by the kernel tests). On the Mac the over-blend went from 0.54 to 0.46 ns a pixel on those keys, with the same
+pictures at 28 points; the television's pixels cost about eight times the Mac's, more than its processor explains,
+so its gain may be bounded by memory.
+
 Time inside the C loop is native code on the television too; only what leaves the loop pays the 3 to 3.5 times.

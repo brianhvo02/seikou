@@ -66,6 +66,35 @@ static inline uint32_t draw_alpha_blend(uint32_t dest, uint32_t src) {
 }
 
 /*
+ * alphaBlend where neither alpha is 0 and the source's is not 255, for a run of pixels: its three divisions share
+ * one divisor, at most 65025, and each quotient is at most 255, so each is its numerator times the divisor's
+ * reciprocal 2^40 / divisor + 1, shifted down 40 (exact for every such numerator: 255 * divisor^2 < 2^40). The
+ * reciprocal is kept from pixel to pixel in `divisor` and `reciprocal`, since neighbours often share their alphas;
+ * the caller starts both at 0.
+ */
+static inline uint32_t draw_alpha_blend_run(uint32_t dest, uint32_t src, uint32_t *divisor, uint64_t *reciprocal) {
+  uint32_t as = src >> 24, ad = dest >> 24;
+  uint32_t r = ((src >> 16) & 255u) * as * 255u;
+  uint32_t g = ((src >> 8) & 255u) * as * 255u;
+  uint32_t b = (src & 255u) * as * 255u;
+  ad = ad * (255u - as);
+  as = as * 255u + ad;
+  if (as != *divisor) {
+    *divisor = as;
+    *reciprocal = ((uint64_t)1 << 40) / as + 1u;
+  }
+  uint64_t m = *reciprocal;
+  r = (uint32_t)(((uint64_t)(r + ((dest >> 16) & 255u) * ad) * m) >> 40);
+  g = (uint32_t)(((uint64_t)(g + ((dest >> 8) & 255u) * ad) * m) >> 40);
+  b = (uint32_t)(((uint64_t)(b + (dest & 255u) * ad) * m) >> 40);
+  r = draw_min255(r);
+  g = draw_min255(g);
+  b = draw_min255(b);
+  ad = draw_min255(as / 255u);
+  return (ad << 24) | (r << 16) | (g << 8) | b;
+}
+
+/*
  * Whether `count` elements from index `at` + k * `step` lie inside an array of `length`, for k = 0 and k = rows - 1
  * (rows at least 1), in 64 bits: the rows between start between those two, so they lie inside too.
  */
@@ -138,6 +167,21 @@ int32_t bdj_blend(uint32_t dst, int32_t dst_at, int32_t dst_step, uint32_t src, 
       } else {
         for (uint32_t i = 0; i < n; i++, d += dinc, s += 4u) { uint32_t v = bdj_u32(s); bdj_set_u32(d, ((uint32_t)alphas[v >> 24] << 24) | (v & 0x00ffffffu)); }
       }
+    } else if (mapped && kind == BDJ_BLEND_SRC_OVER && !flip && src != dst) {
+      /*
+       * Two arrays, left to right: alphaBlend's answers that need no arithmetic taken in the loop itself (a clear
+       * source pixel leaves the destination, an opaque one or a clear destination takes the source), the rest its own.
+       */
+      const uint32_t *from = (const uint32_t *)bdj_addr(s);
+      uint32_t *to = (uint32_t *)bdj_addr(d);
+      uint32_t divisor = 0;
+      uint64_t reciprocal = 0;
+      for (uint32_t i = 0; i < n; i++) {
+        uint32_t v = from[i], as = alphas[v >> 24];
+        if (as == 0) continue;
+        uint32_t px = (as << 24) | (v & 0x00ffffffu), under = to[i];
+        to[i] = as == 255u || (under >> 24) == 0 ? px : draw_alpha_blend_run(under, px, &divisor, &reciprocal);
+      }
     } else if (mapped && kind == BDJ_BLEND_SRC_OVER) {
       for (uint32_t i = 0; i < n; i++, d += dinc, s += 4u) {
         uint32_t v = bdj_u32(s), as = (uint32_t)alphas[v >> 24] << 24;
@@ -178,7 +222,11 @@ int32_t bdj_fill(uint32_t dst, int32_t at, int32_t length, uint32_t op, int32_t 
     uint32_t *q = (uint32_t *)bdj_addr(d);
     for (int32_t i = 0; i < length; i++) q[i] = c;
   } else if (op == BDJ_BLEND_SRC_OVER) {
-    for (; d != end; d += 4u) bdj_set_u32(d, draw_alpha_blend(bdj_u32(d), c));
+    /* the colour's alpha is neither 0 nor 255 here: a clear pixel takes the colour, any other the blend */
+    uint32_t *q = (uint32_t *)bdj_addr(d);
+    uint32_t divisor = 0;
+    uint64_t reciprocal = 0;
+    for (int32_t i = 0; i < length; i++) q[i] = (q[i] >> 24) == 0 ? c : draw_alpha_blend_run(q[i], c, &divisor, &reciprocal);
   } else {
     for (; d != end; d += 4u) bdj_set_u32(d, bdj_u32(d) ^ c);
   }
