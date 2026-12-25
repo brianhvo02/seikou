@@ -201,9 +201,9 @@ export interface SchedulerOptions {
   readonly collectEvery?: number;
 }
 
-/** Slices between yields to the event loop, so that I/O promises settle. */
 /** How long every thread must still wait for the scheduler to call it rest, and collect ahead of need (Scheduler.atRest). */
 const REST_MS = 100;
+/** Slices between yields to the event loop, so that I/O promises settle. */
 const YIELD_EVERY = 50;
 /** setTimeout's largest delay; a longer timed wait wakes early, which Java allows. */
 const MAX_TIMER_MS = 0x7fffffff;
