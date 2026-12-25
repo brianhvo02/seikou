@@ -43,6 +43,7 @@ final class Bench: ObservableObject {
         // 0.3 with its JIT). The Apple TV has none; the simulator has one unless launched with --jit-off.
         let loopNs = ctx.evaluateScript("(() => { const now = () => Date.now(); function f(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + i) | 0; return s; } for (let k = 0; k < 200; k++) f(1e4); const t0 = now(); const s = f(2e7); return (now() - t0) * 1e6 / 2e7 + (s & 0); })()")?.toDouble() ?? 0
         say("JavaScript: a counting loop takes \(String(format: "%.2f", loopNs)) ns a turn, so the JIT is \(loopNs > 2 ? "off" : "ON")\(args.contains("--jit-off") ? " (launched with --jit-off)" : "")")
+        if args.contains("--two-engines") { twoEnginesCheck(say) }
         // --bench-args "<arguments>": the arguments of --script interp (tools/bdj-bench/interp-bench.ts: [rounds [micro|each|count]])
         ctx.setObject(args.firstIndex(of: "--bench-args").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "", forKeyedSubscript: "BENCH_ARGS" as NSString)
         ctx.exceptionHandler = { [weak self] _, e in self?.say("exception: \(e?.toString() ?? "?") \(e?.objectForKeyedSubscript("stack")?.toString() ?? "")") }

@@ -161,6 +161,16 @@ engine's flush at a stream's end hands on the pictures the reordering held back 
 Replayed from the Mac on the same disc with `--key-after` (pop-up, main menu, a button): the menu's picture held at
 its still and the film played on after it. Swipes (the touch surface, the phone's remote) are arrow moves now.
 
+## A thread for Java (checked, not built)
+
+Java and the player share one thread here, where a browser gives Java a worker. `--two-engines` checks that the app
+could do the same: two script engines, each on a thread of its own, over one piece of the app's memory. On the Apple
+TV 4K (2nd generation), JIT off: a loop that keeps to itself takes 26 ms alone and 27 and 28 ms with a second beside
+it, so the two run at once and neither slows the other; `Atomics.add` from both counted every one of 800,000 adds
+where a plain add lost a third; and `Atomics.wait` is refused, since memory the app hands in is not a shared buffer,
+so the graphics plane's lock would need its wait from the app. Loops that write the same words slow each other (34 ms
+to 57 ms), which is the cost of sharing a cache line, not of the cores.
+
 ## The BD-J loop in C
 
 Seikou's BD-J virtual machine has an instruction loop in C (`packages/bdj/native/`) that runs over the same block of
