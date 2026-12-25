@@ -54,6 +54,7 @@ import { MemoryBdjStore } from '@seikou/bdj/store/bdj-store';
 import type { WorkerLike } from '@seikou/bdj/session';
 import type { FromBdj, ToBdj } from '@seikou/bdj/worker-protocol';
 import { Scheduler } from '@seikou/bdj/jvm/threads';
+import { codeFor } from '@seikou/bdj/jvm/native/tables';
 import { Collector } from '@seikou/bdj/jvm/collector';
 import { NativeTable } from '@seikou/bdj/jvm/natives/index';
 import { heapStats } from '@seikou/bdj/jvm/store';
@@ -80,7 +81,7 @@ declare const print: (s: string) => void;
 declare const scriptArgs: string[];
 declare const hostExit: (code: number) => void;
 
-const [discDir = '', engine = 'ts', keyArg = '', profile = '', stillArg = ''] = scriptArgs;
+const [discDir = '', engine = 'ts', keyArg = '', profile = '', stillArg = '', preloadPath = '', preloadMode = 'load'] = scriptArgs;
 const keyList = keyArg.split(',').map((k) => k.trim()).filter((k) => k !== '');
 const say = (s: string): void => print(s);
 const n = hostNative();
@@ -453,10 +454,40 @@ const points: Record<string, Snapshot> = {};
 /** The plane's hash when it was found still (`settled`, and `change` after a key): for comparing the engines' planes. */
 const planeHashes: Record<string, string | null> = {};
 let lastFlush = null as Snapshot | null;
+let preload = null as { asked: number; loaded: number; failed: number; coded: number; loadMs: number; codeMs: number } | null;
 // the counters as the JDK's own start-up ends (`jdk`) and as the BD-J library's init returns (`init`)
 const bootJdk = Jvm.prototype.boot;
 Jvm.prototype.boot = async function (this: Jvm): Promise<void> {
   await bootJdk.call(this);
+  if (preloadPath !== '' && preload === null) {
+    // the classes a start-up loads, there before it asks: what is left of the start-up's cost is not their loading
+    const names = JSON.parse(new TextDecoder().decode(new Uint8Array(readFile(preloadPath, 'binary')))) as string[];
+    const t = performance.now();
+    const before = this.loader.classById.length;
+    let failed = 0, coded = 0;
+    for (const name of names) {
+      try {
+        if (this.loader.loadBoot(name) === null) failed++;
+      } catch {
+        failed++;
+      }
+    }
+    const loadMs = performance.now() - t;
+    if (preloadMode === 'code') {
+      for (const c of this.loader.classById.slice()) {
+        if (c.loader !== null) continue;
+        for (const m of c.methods.values()) {
+          if (!m.code || m.cls !== c) continue;
+          try {
+            if (codeFor(m) !== 0) coded++;
+          } catch {
+            // a method whose code cannot be written now is written at its first call, as without the preload
+          }
+        }
+      }
+    }
+    preload = { asked: names.length, loaded: this.loader.classById.length - before, failed, coded, loadMs, codeMs: performance.now() - t - loadMs };
+  }
   points['jdk'] ??= snapshot();
 };
 const bootRuntime = BdjRuntime.prototype.boot;
@@ -719,7 +750,9 @@ const span = (a: Snapshot, b: Snapshot) => {
 };
 const has = (k: string): boolean => points[k] !== undefined;
 const changeSpans = changes.map((c) => ({ key: c.key, flushes: c.flushes, ...span(c.from, c.to), ...(c.natives !== null ? { natives: c.natives } : {}) }));
+if (profile === 'classes') say(`CLASSES ${JSON.stringify((jvm?.loader.classById ?? []).filter((c) => c.loader === null && !c.name.startsWith('[')).map((c) => c.name))}`);
 const result = {
+  preload,
   engine,
   profile: profile || null,
   failure: failure || null,

@@ -128,6 +128,28 @@ These are expectations from a count, not measurements. Stage 1 exists to replace
 Separate, and independent of all of this: the verifier's verdicts kept per class hash with the facts they relied on,
 as Android and OpenJ9 do (0.3 to 1.0 s on the TV from the second open of a disc).
 
+### Stage 1, measured 2026-12-25
+
+The bench records the class library's classes a start-up loads (`PROFILE=classes`) and loads a recorded list before the
+BD-J library's init (`PRELOAD=<file>`, `PRELOAD_MODE=code` to write the methods' code too). Mac, JIT off, Java time
+from the end of the JDK's start to the first drawing:
+
+| | Disc A | Disc B |
+|---|---|---|
+| As today | 952 ms | 1,568 ms |
+| Classes preloaded | 708 ms | 1,304 ms |
+| Classes preloaded, code written | 671 ms | 1,248 ms |
+
+- The two discs' lists hold 1,743 and 1,723 classes, 1,722 of them the same; disc B run on disc A's list gains as
+  much as on the union of both.
+- With the 80 ms of the JDK's start, an image of this much would save about 360 ms of disc A's 1,032 ms and about
+  400 ms of disc B's 1,648 ms.
+- The preloading itself takes 265 ms (242 ms loading, 23 ms writing code): the work an image must not repeat at load.
+- The plane's hash at rest is the same with and without preloading on both discs.
+- **RESOLVE exits do not fall in number** (48,300 on disc A), only in cost: 387 ms to 187 ms on A, 466 ms to 230 ms on
+  B. What is left is each site's own resolution, about 4 µs apiece, which the image's resolved code (3.1, item 3)
+  would remove: a further 190 to 230 ms. Resolving ahead of time is worth about as much as loading ahead of time.
+
 ## 6. Risks
 
 - **State missed outside the block.** The JVM keeps class, method and thread registries in TypeScript, some of them
