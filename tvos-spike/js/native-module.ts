@@ -26,6 +26,14 @@ const EXIT_KINDS = 16;
  * and the instructions it ran, then the exits of each kind with the milliseconds of JavaScript each kind's exits
  * caused, the most first; then the time charged to collections and to the time between Java's slices.
  */
+/** Java's milliseconds between two readings of the loop's statistics: inside the loop, in every kind of exit's handling, between slices and collecting. */
+export function javaParts(before: readonly number[] | null, after: readonly number[]): { inside: number; call: number; otherExits: number; between: number; collecting: number } {
+  const d = (i: number): number => (after[i]! - (before?.[i] ?? 0)) / 1e6;
+  let call = 0; let otherExits = 0;
+  for (let k = 0; k < EXIT_KINDS; k++) { if (EXIT_NAMES[k] === 'CALL') call += d(4 + EXIT_KINDS + k); else otherExits += d(4 + EXIT_KINDS + k); }
+  return { inside: d(1), call, otherExits, between: d(4 + EXIT_KINDS + 16), collecting: d(4 + EXIT_KINDS + 18) };
+}
+
 export function exitsLine(before: readonly number[] | null, after: readonly number[]): string {
   const d = (i: number): number => after[i]! - (before?.[i] ?? 0);
   const kinds: string[] = [];

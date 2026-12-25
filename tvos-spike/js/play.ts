@@ -17,7 +17,7 @@ import { runtimeHeapSizes } from '../../packages/bdj/src/runtime';
 import { heapStats } from '../../packages/bdj/src/jvm/store';
 import { Scheduler } from '../../packages/bdj/src/jvm/threads';
 import { appDrawingIntrinsics, appPixelIntrinsics, imageStat } from './bdj-pixels';
-import { appNative, exitsLine, hostModule, sessionPlane } from './native-module';
+import { appNative, exitsLine, hostModule, javaParts, sessionPlane } from './native-module';
 import { fillIntrinsics } from './bdj-fills';
 import { setBytecodeProfile } from '../../packages/bdj/src/jvm/interpreter';
 import { frameCount, frameMethod } from '../../packages/bdj/src/jvm/native/frames';
@@ -370,6 +370,7 @@ function drawBdj(plane: any): void {
       if (trail.at && time() - trail.at < 8000) {
         const gap = time() - gapAt.t; const gj = idleTotal() - gapAt.java; const gf = why.frameMs - gapAt.frame;
         gaps.gap.push(gap); gaps.java.push(gj); gaps.frame.push(gf);
+        parts.frame = why.frameMs; split.last = { ...parts };
         if (TRAIL) say(`  drawing ${(time() - trail.at).toFixed(0)} ms after the key (Java ${(idleTotal() - trail.busy).toFixed(0)} ms); gap ${gap.toFixed(0)}: Java ${gj.toFixed(0)}, frame loop ${gf.toFixed(0)}, rest ${(gap - gj - gf).toFixed(0)}`);
         gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
         change.draws.push(time() - trail.at); change.last = javaNow(); change.javaMs = idleTotal() - trail.busy;
@@ -528,6 +529,7 @@ g.frame = (): void => {
   const a = time();
   timersLive = true;
   runDueTimers();
+  const afterTimers = time(); parts.timers += afterTimers - a; parts.frames++;
   if (!open) return;
   // the audio ring is drained as the output plays: enough each frame to stay AHEAD of it
   const played = audioPlayed();
@@ -541,7 +543,9 @@ g.frame = (): void => {
   }
   // what the ring has handed out is heard this much later, so the picture is held back by as much
   lead = (pushed - played) / 48_000 + audioLatency();
+  const beforeTick = time(); parts.sound += beforeTick - afterTimers;
   player.tick();
+  parts.tick += time() - beforeTick;
   const us: number = (player as any).clock.nowUs();
   // The clock moves in steps (it counts the sound handed over, and some frames hand over none), so a frame on which it
   // has not moved is no pause: the picture's clock stops only when the engine says so, or the clock stands for 0.4 s.
@@ -607,11 +611,24 @@ function gapSummary(): void {
   const mid = (v: number[]): number => [...v].sort((x, y) => x - y)[v.length >> 1]!;
   const c = (lo: number, hi: number): number => gaps.gap.filter((g) => g > lo && g <= hi).length;
   say(`BD-J drawings after ${change.key}: ${n}; gaps up to 20 ms ${c(-1, 20)}, to 40 ms ${c(20, 40)}, to 100 ms ${c(40, 100)}, longer ${c(100, Infinity)}; the first ${gaps.gap[0]!.toFixed(0)} ms after the key; a gap's Java ${mid(gaps.java).toFixed(1)} ms and frame loop ${mid(gaps.frame).toFixed(1)} ms in the middle, Java at most ${Math.max(...gaps.java).toFixed(0)} ms`);
+  // where the thread's time went from the key to the last drawing, a drawing: Java by part, the other queued work
+  // (the player's reading and splitting of the film), and the frame loop by part
+  if (n >= 5 && change.at !== null && change.last !== null) {
+    const j = javaParts(change.at.stats, change.last.stats);
+    const java = j.inside + j.call + j.otherExits + j.between + j.collecting;
+    const per = (v: number): string => (v / n).toFixed(1);
+    const f = split.last;
+    say(`BD-J split after ${change.key} (ms a drawing, ${n} drawings over ${change.draws[n - 1]!.toFixed(0)} ms): Java ${per(java)} (inside the loop ${per(j.inside)}, calls out ${per(j.call)}, other exits ${per(j.otherExits)}, between slices ${per(j.between)}, collecting ${per(j.collecting)}); other queued work ${per(change.javaMs - java)}; frame loop ${per(f.frame - split.key.frame)} (timers ${per(f.timers - split.key.timers)}, sound ${per(f.sound - split.key.sound)}, player ${per(f.tick - split.key.tick)}); frames ${f.frames - split.key.frames}`);
+  }
   gaps.gap = []; gaps.java = []; gaps.frame = [];
 }
+/** The frame loop's time by part since the start, and its readings at the last key and at the last drawing after it. */
+const parts = { frame: 0, timers: 0, sound: 0, tick: 0, frames: 0 };
+const split = { key: { ...parts }, last: { ...parts } };
 /** The remote: play/pause pauses and plays; select opens the pop-up menu when no menu is up; back closes a menu. */
 function remote(k: string): void {
   gapSummary();
+  parts.frame = why.frameMs; split.key = { ...parts }; split.last = { ...parts };
   keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time(); bdjStat.busyAtKey = idleTotal(); trail.at = time(); trail.busy = idleTotal();
   waits.timers.clear(); waits.steps = []; waits.stepAt = time();
   why.javaAt = idleTotal(); why.on = TRAIL; why.samples = 0; why.states.clear(); why.late.clear(); gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
