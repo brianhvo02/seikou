@@ -39,7 +39,7 @@ final class ScriptHost: ObservableObject {
     static let failedMessage = "Seikō couldn't start. Close the app and open it again."
 
     /** What is said when the script has stopped taking what is asked of it. Its screen leaves Menu to the system. */
-    static let stoppedMessage = "Seikō stopped responding. Press Menu to leave, then open it again."
+    static let stoppedMessage = "Seikō stopped responding. Close the app and open it again."
 
     /** What other threads ask of the script, in order, taken by its thread. */
     private var calls: [Call] = []

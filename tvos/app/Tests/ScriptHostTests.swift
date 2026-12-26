@@ -81,7 +81,7 @@ final class ScriptHostTests: XCTestCase {
 
     // MARK: a script that stops
 
-    private let stopped = ViewState.starting(message: "Seikō stopped responding. Press Menu to leave, then open it again.")
+    private let stopped = ViewState.starting(message: "Seikō stopped responding. Close the app and open it again.")
 
     /** Says what it hears, and after a `play` the frame that follows takes `seconds`, in which nothing is taken. */
     private func stalling(_ seconds: Double, patience: Double = 0.4) async throws -> ScriptHost {

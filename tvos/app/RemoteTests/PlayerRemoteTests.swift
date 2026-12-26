@@ -48,7 +48,7 @@ final class PlayerRemoteTests: RemoteTestCase {
     /** The words of a script that has stopped leave Menu to the system. */
     func testMenuLeavesTheAppOnceTheScriptHasStopped() throws {
         let file = folder.appendingPathComponent("state.json")
-        let state: [String: Any] = ["screen": "starting", "message": "Seikō stopped responding. Press Menu to leave, then open it again."]
+        let state: [String: Any] = ["screen": "starting", "message": "Seikō stopped responding. Close the app and open it again."]
         try JSONSerialization.data(withJSONObject: state).write(to: file)
         app.launchArguments = ["--state-file", file.path]
         app.launch()
