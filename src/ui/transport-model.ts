@@ -8,7 +8,7 @@ export const MASKED_TEXT = "The disc doesn't allow this here";
 
 type Transporting = Pick<PlayerSnapshot, 'engineState' | 'stillHeld' | 'scanRate'>;
 
-/** Whether the film runs at its own speed, as the Play button shows it. */
+/** Whether the film counts as playing, as the Play button shows it: still true during a fast forward or reverse; only slow motion and a held still make it false while it plays or buffers. */
 export function isPlaying(s: Transporting): boolean {
   // a held still shows Play, which releases it; slow motion shows Play too, which returns to normal speed
   return (s.engineState === 'playing' || s.engineState === 'buffering') && !s.stillHeld && !speed(s.scanRate)?.slow;

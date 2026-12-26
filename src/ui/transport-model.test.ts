@@ -19,6 +19,9 @@ describe('Play/Pause', () => {
     expect(playOperation(at({ scanRate: 0.25 }))).toBeNull();
     expect(playOperation(at({ engineState: 'idle' }))).toBeNull();
   });
+  it('counts a fast forward or reverse as playing', () => {
+    expect(isPlaying(at({ scanRate: 8 }))).toBe(true);
+  });
   it('shows Play, not Pause, in slow motion and in a still', () => {
     expect(isPlaying(at({}))).toBe(true);
     expect(isPlaying(at({ engineState: 'buffering' }))).toBe(true);

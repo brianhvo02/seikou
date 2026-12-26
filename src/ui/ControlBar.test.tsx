@@ -22,10 +22,10 @@ function bar(over: Partial<PlayerSnapshot>) {
     setNightMode: vi.fn(),
   } as unknown as PlayerController;
   const snapshot: PlayerSnapshot = { ...INITIAL_SNAPSHOT, engineState: 'paused', currentPlaylistId: 'album', durationUs: 600e6, ...over };
-  render(
+  const element = (shown: PlayerSnapshot) => (
     <ControlBar
       controller={controller}
-      snapshot={snapshot}
+      snapshot={shown}
       shaderModel={{} as ShaderModel}
       shaderState={{} as ShaderModelState}
       visible
@@ -34,9 +34,12 @@ function bar(over: Partial<PlayerSnapshot>) {
       remoteOpen={false}
       onToggleRemote={() => undefined}
       onMenuOpenChange={() => undefined}
-    />,
+    />
   );
-  return controller;
+  const { rerender } = render(element(snapshot));
+  /** The player reports a new time. */
+  const tell = (timeUs: number): void => rerender(element({ ...snapshot, timeUs }));
+  return Object.assign(controller, { tell });
 }
 
 describe('ControlBar for an album', () => {
@@ -85,7 +88,19 @@ describe('the seek bar', () => {
     vi.useRealTimers();
   });
 
-  it('holds the thumb at a seek\u2019s target until the time gets there or 3 s have passed', () => {
+  it('lets the thumb follow the time again once the player is within a second of a seek\u2019s target', () => {
+    const controller = bar({ timeUs: 10e6 });
+    const seek = screen.getByTestId<HTMLInputElement>('seek');
+    fireEvent.change(seek, { target: { value: '60000000' } });
+    controller.tell(20e6);
+    expect(seek.value).toBe('60000000');
+    controller.tell(59.5e6);
+    expect(seek.value).toBe('59500000');
+    controller.tell(70e6);
+    expect(seek.value).toBe('70000000');
+  });
+
+  it('gives up holding the thumb at a seek\u2019s target after 3 s', () => {
     vi.useFakeTimers();
     const controller = bar({ timeUs: 10e6 });
     const seek = screen.getByTestId<HTMLInputElement>('seek');

@@ -46,6 +46,7 @@ import { chapterAction, countdownHeld, type ChapterAction } from './chapter-acti
 import { ChapterActionButton } from './ChapterActionButton';
 import { findEncodeShow, nextEpisode, untilIndexed } from './nas/encodes-model';
 import { discTitle, encodeTitle } from './player-title';
+import { isPlaying, popupOperation } from './transport-model';
 import { nameLang } from './name-lang';
 import { launchEncode, resumeFinishedPlaces } from './nas/encode-launch';
 import type { TrackNames } from './place-model';
@@ -97,7 +98,7 @@ interface PlayerScreenProps {
  */
 function uoContext(controller: PlayerController): { playing: boolean; popupShown: boolean } {
   const now = controller.getSnapshot();
-  return { playing: (now.engineState === 'playing' || now.engineState === 'buffering') && !now.stillHeld && !(now.scanRate > 0 && now.scanRate < 1), popupShown: now.menuActive && now.popupAvailable };
+  return { playing: isPlaying(now), popupShown: popupOperation(now) === 'popupOff' };
 }
 
 /** A dismissible status message over the picture, with an optional `data-testid`. */
