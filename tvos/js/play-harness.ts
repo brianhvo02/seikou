@@ -90,12 +90,24 @@ export function playHarness(disc: string, change: (files: Map<string, Uint8Array
   const inProcess = java && 'turn' in java ? java : null;
   const fake = fakeNatives(fetch, java && 'turn' in java ? java.natives : java);
   const engine = createNativeEngine(fake.natives);
+  // A sound decoder is compiled on another thread, in the machine's own time: the harness's clock waits for it, or a busy
+  // machine would run out of a test's time before the disc has its sound.
+  let decoders: Promise<unknown> = Promise.resolve();
+  const { createAudioDecoder } = engine.deps;
+  Object.assign(engine.deps, {
+    createAudioDecoder: (...args: Parameters<typeof createAudioDecoder>) => {
+      const decoder = createAudioDecoder(...args);
+      decoders = Promise.allSettled([decoders, decoder]);
+      return decoder;
+    },
+  });
   const fh = fakeHost({ fetch: engine.fetch });
   const { handle } = fh.host.keys.make();
   fh.kept.set('pairing', JSON.stringify({ base: API, deviceId: 'device-1', deviceName: 'Attic TV', personName: 'Robin', owner: false, key: { handle } }));
   const nas = makeNasClient(fh.host, undefined);
 
   const step = async (): Promise<void> => {
+    await decoders;
     fake.advance(16);
     fh.advance(16);
     inProcess?.turn(fetch);
