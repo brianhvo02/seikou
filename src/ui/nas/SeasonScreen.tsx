@@ -17,6 +17,7 @@ import { languageTag, ownerListing, seasonSubtitleTarget, shownEditionSubs, tags
 import type { PreflightDisc } from './Preflight';
 import { copiesLabel, discHeading, episodeMeta, seasonLabel } from './title-model';
 import { nameLang } from '../name-lang';
+import { seasonTabs, type SeasonTab } from './title-screen-model';
 
 /** Opens a disc's pre-flight, at an episode's playlist when one is given, and at its part of that playlist when it is one. */
 export type OpenDisc = (disc: PreflightDisc, playlistId?: string, part?: EpisodePart) => void;
@@ -151,7 +152,7 @@ interface SeasonScreenProps {
   readonly filterLine?: ReactNode;
 }
 
-type Tab = 'episodes' | 'discs';
+type Tab = SeasonTab;
 const TABS: readonly Tab[] = ['episodes', 'discs'];
 
 /**
@@ -203,7 +204,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
   const [adding, setAdding] = useState(false);
   const [uploading, setUploading] = useState(false);
   const uploadPanel = useId();
-  const [tab, setTab] = useState<Tab>(episodes ? 'episodes' : 'discs');
+  const [tab, setTab] = useState<Tab>(seasonTabs(season)[0]!);
   const ids = useId();
   const tabId = (t: Tab): string => `${ids}-tab-${t}`;
   const panelId = (t: Tab): string => `${ids}-panel-${t}`;

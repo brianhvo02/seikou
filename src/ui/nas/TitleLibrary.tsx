@@ -1,6 +1,6 @@
 import { seasonBefore } from './release-model';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import type { EditionSummary, SeasonDetail, TitleDetail, TitleKind, TitleSummary } from '@seikou/nas/nas-api';
+import type { EditionSummary, TitleDetail, TitleKind, TitleSummary } from '@seikou/nas/nas-api';
 import { EditionReloadError, pickKey as editionPickKey } from './edition-model';
 import { FormatBadges } from './DynamicRangeBadge';
 import { LanguageMarks } from './LanguageMarks';
@@ -15,7 +15,7 @@ import { HiddenScreen } from './HiddenScreen';
 import { discCountText, discTotal } from './library-model';
 import { rememberedFolder } from './LibraryScreen';
 import { MusicScreen } from './MusicScreen';
-import { NasHttpError, type NasClient } from './nas-client';
+import type { NasClient } from './nas-client';
 import { useNasRoute, type NasHistory } from './nas-history';
 import { nasRoutePath, seasonIdOf, seasonKeyOf, type NasRoute } from './nas-route';
 import { Poster } from './Poster';
@@ -35,8 +35,10 @@ import { FilterLine } from './FilterLine';
 import { FilterMarker } from './FilterMarker';
 import type { WatchScrolledPast } from './scrolled-past';
 import { detailMatches, filterTitles, filtersAvailable } from './filter-model';
-import { anyFilter, writeOfferFilters, type OfferFilters } from '@seikou/nas/offers';
+import { anyFilter, type OfferFilters } from '@seikou/nas/offers';
 import { nameLang } from '../name-lang';
+import { filterQuery, titleCacheOf } from './title-cache';
+import { extrasSeason, isGateClosed, seasonIdsOf } from './title-screen-model';
 
 interface TitleLibraryProps {
   readonly nas: NasClient;
@@ -79,12 +81,6 @@ function filtersOf(route: NasRoute | null): OfferFilters {
 function keptFilters(route: NasRoute | null): OfferFilters {
   return route?.kind === 'library' ? route.filters : filtersOf(route);
 }
-/** The filters as their query string, `''` with none set: what a title's detail is cached and compared by. */
-function filterQuery(filters: OfferFilters): string {
-  const params = new URLSearchParams();
-  writeOfferFilters(params, filters);
-  return params.toString();
-}
 const MUSIC_SHELF: NasRoute = { kind: 'library', shelf: 'music', q: '', filters: {} };
 const HEADING = '[data-focus-heading]';
 /** The search goes into the address bar this long after the last keystroke. */
@@ -120,66 +116,10 @@ const SHELVES: readonly { readonly id: Shelf; readonly label: string }[] = [
   { id: 'unsorted', label: 'Unsorted' },
 ];
 
-/** A title's seasons' ids, the same array for the same detail (a season screen's memo depends on it). */
-const seasonIdCache = new WeakMap<TitleDetail, readonly string[]>();
-function seasonIdsOf(detail: TitleDetail): readonly string[] {
-  let ids = seasonIdCache.get(detail);
-  if (!ids) seasonIdCache.set(detail, (ids = detail.seasons.map((s) => s.id)));
-  return ids;
-}
-
-/**
- * What the library fetched this session (the title list and each title's detail), per NAS client, so leaving and
- * coming back, or going back from a title, doesn't fetch again.
- */
-const sessionCache = new WeakMap<NasClient, { titles?: Promise<TitleSummary[]>; details: Map<string, Promise<TitleDetail>> }>();
-function cacheOf(nas: NasClient): { titles?: Promise<TitleSummary[]>; details: Map<string, Promise<TitleDetail>> } {
-  let cache = sessionCache.get(nas);
-  if (!cache) sessionCache.set(nas, (cache = { details: new Map() }));
-  return cache;
-}
-/** A cached request, forgotten if it fails so the next visit asks again. */
-function cached<T>(get: () => Promise<T> | undefined, set: (p: Promise<T> | undefined) => void, load: () => Promise<T>): Promise<T> {
-  const hit = get();
-  if (hit) return hit;
-  const p = load();
-  set(p);
-  p.catch(() => {
-    if (get() === p) set(undefined);
-  });
-  return p;
-}
-const loadTitles = (nas: NasClient): Promise<TitleSummary[]> => {
-  const c = cacheOf(nas);
-  return cached(() => c.titles, (p) => (c.titles = p), () => nas.titles());
-};
-/** A title's detail, asked for with `filters` (each set of filters its own entry). */
-const loadTitle = (nas: NasClient, id: string, filters: OfferFilters): Promise<TitleDetail> => {
-  const { details } = cacheOf(nas);
-  const key = `${id}?${filterQuery(filters)}`;
-  return cached(() => details.get(key), (p) => (p ? details.set(key, p) : details.delete(key)), () => nas.title(id, filters));
-};
-/** After a change to one title: its details, with any filters, are fetched again. */
-const forgetTitle = (nas: NasClient, id: string): void => {
-  const { details } = cacheOf(nas);
-  for (const key of [...details.keys()]) if (key.startsWith(`${id}?`)) details.delete(key);
-};
-/** After an owner change: the titles and their details are fetched again. */
-const forgetTitles = (nas: NasClient): void => {
-  const c = cacheOf(nas);
-  c.titles = undefined;
-  c.details.clear();
-};
-
 /** While the first matching run fills an empty library, owners see its progress refreshed this often. */
 const PROGRESS_POLL_MS = 10_000;
 
-/** Title routes answer 404 to a guest once the gate is closed. */
-const isGateClosed = (err: unknown): boolean => err instanceof NasHttpError && err.status === 404;
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-
-/** Pseudo-season holding a title's own extras, shown like a season without episodes. */
-const extrasSeason = (d: TitleDetail): SeasonDetail => ({ id: `${d.title.id}#extras`, label: 'Extras', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, seriesId: d.seriesId, discs: d.extras, episodes: null, extras: [], editions: [] });
 
 /** A title card's or row's title and what it opens. */
 interface TitleCardProps {
@@ -370,7 +310,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
 
   useEffect(() => {
     let live = true;
-    loadTitles(nas).then(
+    titleCacheOf(nas).titles().then(
       (list) => {
         if (live) {
           setTitles(list);
@@ -434,7 +374,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   const filtersSettled = !anyFilter(routeFilters) || titles !== null || error !== null;
 
   const changed = useCallback(() => {
-    forgetTitles(nas);
+    titleCacheOf(nas).forgetTitles();
     // A title that went may be back after this change.
     setGone(null);
     setVersion((v) => v + 1);
@@ -456,7 +396,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     }, PROGRESS_POLL_MS);
     return () => clearInterval(timer);
   }, [nas, owner, empty, progress?.running, changed]);
-  const loadDetail = useCallback((id: string) => loadTitle(nas, id, NO_FILTERS), [nas]);
+  const loadDetail = useCallback((id: string) => titleCacheOf(nas).title(id, NO_FILTERS), [nas]);
   /** The Music shelf as artist tiles. */
   const musicGroups = useMemo(() => (titles === null ? [] : groupArtists(shelf(titles, 'music'))), [titles]);
   const artistId = route.kind === 'artist' ? route.artistId : null;
@@ -473,7 +413,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     const route = history.route();
     const requestPath = route === null ? '' : nasRoutePath(route);
     const asked = filters;
-    loadTitle(nas, openId, asked).then(
+    titleCacheOf(nas).title(openId, asked).then(
       (d) => {
         if (!live) return;
         setLoaded({ id: openId, filters: asked, detail: d });
@@ -588,11 +528,11 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     if (loaded === null || loaded.id !== openId) return;
     const id = loaded.id;
     await nas.setEditionPick(loaded.detail.title.id, editionPickKey(edition));
-    forgetTitle(nas, id);
+    titleCacheOf(nas).forgetTitle(id);
     handPicked.current.add(id);
     let d: TitleDetail;
     try {
-      d = await loadTitle(nas, id, NO_FILTERS);
+      d = await titleCacheOf(nas).title(id, NO_FILTERS);
     } catch (err) {
       throw new EditionReloadError(err);
     }
@@ -609,7 +549,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   const openRelease = (t: TitleSummary): void => {
     if (t.discs !== 1) return openTitle(t.id);
     const from = routeKey;
-    loadTitle(nas, t.id, NO_FILTERS).then(
+    titleCacheOf(nas).title(t.id, NO_FILTERS).then(
       (d) => {
         if (history.route() === null || nasRoutePath(history.route()!) !== from) return;
         const slots = [...d.seasons.flatMap((s) => [...s.discs, ...s.extras]), ...d.extras];
