@@ -53,6 +53,8 @@ interface Scan {
   playing: boolean;
   /** Its key was let go, or something came up: it ends as soon as the engine has carried out what was sent. */
   over: boolean;
+  /** The quality began to change before the player told of the scan, which the change ends with the film paused. */
+  cut: boolean;
   /** The timer of its next speed. */
   timer: unknown;
 }
@@ -94,6 +96,10 @@ export class Transport {
   private nextUs: number | null = null;
   /** The scan under way. Nothing else moves the film until it has ended. */
   private scan: Scan | null = null;
+  /** The last snapshot with no switch of the quality under way: what the viewer sees until it is over. */
+  private before: PlayerSnapshot | null = null;
+  /** What Play/Pause asked for during such a switch, until the player has done it: it comes to that after the switch. */
+  private wish: { readonly paused: boolean } | null = null;
   /** What the last snapshot was read for, so that a menu's end and another playlist are noticed. */
   private seen = { menuUp: false, playlist: null as string | null };
   /** The view as last told of. */
@@ -114,6 +120,19 @@ export class Transport {
       aimUs: this.nextUs ?? this.sent?.targetUs ?? null,
       pressed: [...this.presses.values()].some((p) => p.held),
     };
+  }
+
+  /**
+   * What the viewer sees of the player while the quality changes: the last snapshot from before, without a scan the
+   * change ended. Null until there is one.
+   */
+  get lastSettled(): PlayerSnapshot | null {
+    return this.before;
+  }
+
+  /** Whether Play/Pause asked for a pause (true) or for the film to go on while the quality changes; null once that is so. */
+  get pauseAsked(): boolean | null {
+    return this.wish?.paused ?? null;
   }
 
   /** Takes a button of the remote: it goes down, has been held for a while, or comes up. */
@@ -210,6 +229,11 @@ export class Transport {
   /** Each snapshot of the player: a menu that comes up closes the bar and the panel, and the question stays over it. */
   observe(s: PlayerSnapshot): void {
     if (this.disposed) return;
+    if (s.levelSwitch === 'switching') this.cutScan(s);
+    else {
+      this.before = s;
+      this.playAfterCut(s);
+    }
     const { seen } = this;
     this.seen = { menuUp: menuUp(s), playlist: s.currentPlaylistId };
     if ((seen.menuUp && !this.seen.menuUp) || seen.playlist !== this.seen.playlist) this.popupAsked = false;
@@ -319,7 +343,7 @@ export class Transport {
     // the scan starts from where the skips lead, and is the last word on where the film goes
     this.hurry();
     this.dropSeek();
-    const scan: Scan = { key, playing, over: false, timer: null };
+    const scan: Scan = { key, playing, over: false, cut: false, timer: null };
     this.scan = scan;
     this.withTime(() => this.scanOn(scan));
   }
@@ -354,7 +378,10 @@ export class Transport {
     host.clearTimer(scan.timer);
     void settled().then(async () => {
       if (this.scan !== scan) return;
-      if (controller.getSnapshot().scanRate !== 0) {
+      const { scanRate } = controller.getSnapshot();
+      // what the change of the quality left of the film is known once that is over
+      if (scan.cut && scanRate === 0) return;
+      if (scanRate !== 0) {
         if (scan.playing) controller.play();
         else controller.pause(true);
         await settled();
@@ -364,6 +391,33 @@ export class Transport {
       this.follow();
       this.tell();
     });
+  }
+
+  /**
+   * The quality begins to change, for which the player ends a scan and opens the film again paused, as a scan has it.
+   * So the scan is ended first, with the film playing on if it was playing.
+   */
+  private cutScan(s: PlayerSnapshot): void {
+    const { scan } = this;
+    if (!scan || scan.cut) return;
+    const { controller, host } = this.deps;
+    if (this.before) this.before = { ...this.before, scanRate: 0, engineState: scan.playing ? 'playing' : 'paused' };
+    if (scan.over || s.scanRate === 0) {
+      scan.cut = true;
+      return this.endScan();
+    }
+    host.clearTimer(scan.timer);
+    this.scan = null;
+    if (scan.playing) controller.play();
+    else controller.pause(true);
+  }
+
+  /** The quality has changed: a film left paused by a scan nobody could end before goes on if it was playing. */
+  private playAfterCut(s: PlayerSnapshot): void {
+    const { scan } = this;
+    if (!scan?.cut) return;
+    this.scan = null;
+    if (scan.playing && this.wish === null && s.engineState === 'paused' && s.scanRate === 0) this.deps.controller.play();
   }
 
   /** Ten seconds on or back: the marker where one is up, else the film, from where it is going. */
@@ -544,27 +598,41 @@ export class Transport {
     return this.deps.engine.held || this.deps.controller.getSnapshot().engineState === 'paused';
   }
 
+  /**
+   * Pauses the film, or has it go on. While the quality changes that goes by what the viewer sees, the film as it was
+   * before and what was asked for since: the player carries the command out once it has the other version.
+   */
   private playPause(): void {
     const { controller, engine } = this.deps;
-    const s = controller.getSnapshot();
+    const live = controller.getSnapshot();
     if (this.scan) {
       // also of one that is ending: its end comes after what is sent here
       this.scan.playing = true;
-      if (!this.scan.over && s.scanRate !== 0) return this.endScan();
+      if (!this.scan.over && live.scanRate !== 0) return this.endScan();
     }
-    const still = s.stillHeld && !menuUp(s);
-    if (this.paused() || still) {
+    const switching = live.levelSwitch === 'switching';
+    const s = switching && this.before ? this.before : live;
+    const still = s.stillHeld && !menuUp(s) && this.wish === null;
+    const paused = this.wish?.paused ?? s.engineState === 'paused';
+    if (engine.held || paused || still) {
       if (engine.held) {
         engine.release();
         this.deps.changed();
       }
-      if (s.engineState === 'paused' || still) controller.play();
+      if (!paused && !still) return;
+      const wish = this.wishFor(switching, false);
+      controller.play();
+      if (wish) void this.deps.settled().then(() => this.granted(wish));
       return;
     }
     // sent later, it would end the hold a refused pause becomes
     this.hurry();
+    const wish = this.wishFor(switching, true);
     controller.pause();
     void this.deps.settled().then(() => {
+      // one asked for later has the last word
+      if (wish && this.wish !== wish) return;
+      this.granted(wish);
       if (this.disposed || engine.held) return;
       const { engineState } = controller.getSnapshot();
       if (engineState !== 'playing' && engineState !== 'buffering') return;
@@ -573,6 +641,21 @@ export class Transport {
       this.deps.hush();
       this.deps.changed();
     });
+  }
+
+  /** Keeps what Play/Pause asks for while the quality changes, or until the player has done what was asked for then. */
+  private wishFor(switching: boolean, paused: boolean): Transport['wish'] {
+    if (!switching && this.wish === null) return null;
+    this.wish = { paused };
+    this.deps.changed();
+    return this.wish;
+  }
+
+  /** The player has done what `wish` asked for, unless something else was asked for since. */
+  private granted(wish: Transport['wish']): void {
+    if (this.disposed || wish === null || this.wish !== wish) return;
+    this.wish = null;
+    this.deps.changed();
   }
 
   /** Tells of the view when it is another than before. */

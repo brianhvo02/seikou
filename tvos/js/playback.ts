@@ -110,8 +110,10 @@ interface Session {
   originalAudio: { readonly playlistId: string; readonly tracks: readonly OriginalAudioTrack[] } | null;
   /** The version of the disc last asked for, until the player has it or it is refused: the next pick is a change to it. */
   asked: LevelAt | null;
-  /** The last snapshot with no switch of the quality under way. */
-  settled: PlayerSnapshot | null;
+  /** The sound the viewer picked with that; null when none was. */
+  askedSound: number | null;
+  /** The subtitles picked while the player opens the other version, null for Off: it is given them after that. */
+  askedSubtitle: { readonly track: number | null } | null;
   /** What the last playlist that could not be played failed with, until one plays; the timer waits for that. */
   trouble: string | null;
   troubleTimer: number | null;
@@ -285,7 +287,8 @@ export class Playback {
 
   /**
    * Changes the sound, the subtitles or the quality to a row of the panel, which stays up. A row that is gone, cannot be
-   * had or is in use does nothing, and one the disc masks says so.
+   * had or is in use does nothing, and one the disc masks says so. While another version of the disc is on its way the
+   * marks are still those of the last, so a pick of the sound or the quality goes by the version asked for.
    */
   private choose(a: Choice): void {
     const { session, controller, engine } = this;
@@ -296,19 +299,30 @@ export class Playback {
     const row = this.panel(session, s, panel).tabs.flatMap((tab) => tab.groups).flatMap((group) => group.rows).find((r) => r.key === key);
     if (!row) return;
     if (row.detail === MASKED_TEXT) return void controller.allow(a.do !== 'subtitle' ? 'primaryAudioChange' : a.track === null ? 'pgEnableDisable' : 'pgChange');
-    if (row.shown || !row.available) return;
+    const moving = session.asked !== null && a.do !== 'subtitle';
+    if ((row.shown && !moving) || !row.available) return;
     const levels = this.levels.get();
     const at = session.asked ?? levels?.at;
     if (a.do === 'subtitle') {
-      controller.selectSubtitle(a.track === null ? { kind: 'off' } : { kind: 'pg', stream: a.track });
+      if (s.levelSwitch === 'switching') {
+        // the player tells of its old choice again meanwhile, and a pick that is the same as that would be lost
+        session.askedSubtitle = { track: a.track };
+        return this.changed();
+      }
+      this.selectSubtitle(a.track);
       // held, the picture stands still, and what is drawn over it would too
       if (engine.held) engine.drawHeld();
     } else if (a.do === 'level') {
       const level = levels?.levels.find((l) => l.level === a.level);
-      if (at && level) this.pickVersion(session, pickAt(at, level.level, s.selectedAudio));
+      if (at && level) this.pickVersion(session, pickAt(at, level.level, session.asked ? at.audio : s.selectedAudio));
     } else if (at && (session.asked !== null || at.level !== 'original')) {
+      if (session.asked) session.askedSound = a.track;
       this.pickVersion(session, { level: at.level, audio: a.track });
     } else session.transport.withTime(() => controller.selectAudio(a.track));
+  }
+
+  private selectSubtitle(track: number | null): void {
+    this.controller.selectSubtitle(track === null ? { kind: 'off' } : { kind: 'pg', stream: track });
   }
 
   /** The viewer's pick of a version of the disc, unless it is on its way already. */
@@ -407,7 +421,8 @@ export class Playback {
       detail: null,
       originalAudio: null,
       asked: null,
-      settled: null,
+      askedSound: null,
+      askedSubtitle: null,
       trouble: null,
       troubleTimer: null,
       troubleWaitMs: 0,
@@ -484,11 +499,14 @@ export class Playback {
 
   /**
    * What the viewer is shown of the player. While it changes the quality it lets go of the playlist and opens it again
-   * where it was, so what was shown before stays.
+   * where it was, so what was shown before stays, with the subtitles picked since.
    */
-  private drawn({ settled: before }: Session): PlayerSnapshot {
+  private drawn({ transport, askedSubtitle: asked }: Session): PlayerSnapshot {
     const s = this.controller.getSnapshot();
-    return s.levelSwitch === 'switching' && before ? { ...before, levelSwitch: s.levelSwitch } : s;
+    const before = transport.lastSettled;
+    if (s.levelSwitch !== 'switching' || !before) return s;
+    const subtitles = asked && before.subtitles ? { ...before.subtitles, selected: asked.track === null ? ('off' as const) : { pg: asked.track } } : before.subtitles;
+    return { ...before, subtitles, levelSwitch: s.levelSwitch };
   }
 
   private state(session: Session): PlayingState {
@@ -498,7 +516,7 @@ export class Playback {
     const view = session.over ? null : session.transport.view;
     const nothing = s.currentPlaylistId === null && !menuUp(s);
     // the engine calls a film that scans paused
-    const paused = this.engine.held || (s.engineState === 'paused' && s.scanRate === 0);
+    const paused = this.engine.held || (session.transport.pauseAsked ?? (s.engineState === 'paused' && s.scanRate === 0));
     return {
       screen: 'playing',
       paused,
@@ -561,14 +579,13 @@ export class Playback {
     const { session, controller, levels } = this;
     if (!session || this.stopping) return;
     const s = controller.getSnapshot();
-    if (s.levelSwitch !== 'switching') session.settled = s;
     this.places.observe(s, null);
     this.applier.observe(s);
     const { seen } = session;
     session.seen = { engineState: s.engineState, notices: s.notices, error: s.error, levelAudioWanted: s.levelAudioWanted };
-    // the panel's mark shows which sound plays
-    const listed = session.transport.view.panel !== null;
-    const fresh = seen.notices === s.notices ? [] : s.notices.filter((n) => !seen.notices.includes(n) && !(listed && n.code === 'audio-track'));
+    // the panel's mark shows which sound plays, and one picked with a refused quality comes after the refusal
+    const quiet = session.transport.view.panel !== null || session.asked !== null;
+    const fresh = seen.notices === s.notices ? [] : s.notices.filter((n) => !seen.notices.includes(n) && !(quiet && n.code === 'audio-track'));
     const notice = fresh.at(-1);
     const said = notice && words(notice);
     this.notice(session, said);
@@ -587,6 +604,11 @@ export class Playback {
     else if (s.engineState === 'ended' && !menuUp(s)) session.playedOut = true;
     session.transport.observe(s);
     if (s.levelAudioWanted && s.levelAudioWanted !== seen.levelAudioWanted) this.followAudio(s.levelAudioWanted.stream, s.currentPlaylistId);
+    if (s.levelSwitch === 'idle' && session.askedSubtitle) {
+      const { track } = session.askedSubtitle;
+      session.askedSubtitle = null;
+      this.selectSubtitle(track);
+    }
     this.changed();
   }
 
@@ -674,8 +696,14 @@ export class Playback {
       })
       .finally(() => {
         if (session.asked !== at) return;
+        const { askedSound } = session;
+        const open = this.session === session && !this.stopping;
+        const now = levels.get()?.at;
+        // the original carries every sound, so one picked with a version that could not be had is had there
+        if (open && askedSound !== null && now !== at && now?.level === 'original') controller.selectAudio(askedSound);
         session.asked = null;
-        if (this.session === session && !this.stopping) this.changed();
+        session.askedSound = null;
+        if (open) this.changed();
       });
   }
 

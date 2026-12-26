@@ -1128,6 +1128,85 @@ describe('the transport', () => {
       }
     });
 
+    it('has Play/Pause go by the film as it was before the quality changes', async () => {
+      const a = setup({ engineState: 'paused' });
+      a.byHand();
+      a.now({ ...GONE, levelSwitch: 'switching', engineState: 'loading' });
+      expect(a.t.pauseAsked).toBeNull();
+      a.tap('playPause');
+      expect([a.calls, a.t.pauseAsked]).toEqual([['play'], false]);
+      a.tap('playPause');
+      expect([a.calls, a.t.pauseAsked]).toEqual([['play', 'pause'], true]);
+      // the switch is over, and what was sent is not carried out yet
+      a.now({ ...FILM, levelSwitch: 'idle', engineState: 'buffering' });
+      expect(a.t.pauseAsked).toBe(true);
+      await a.settle({ engineState: 'paused' });
+      expect([a.t.pauseAsked, a.engine.held]).toEqual([null, false]);
+      a.tap('playPause');
+      expect(a.calls).toEqual(['play', 'pause', 'play']);
+    });
+
+    it('releases a still that was up before the quality changes, and holds a film whose disc refuses the pause', async () => {
+      const still = setup({ stillHeld: true });
+      still.now({ ...GONE, levelSwitch: 'switching', stillHeld: false });
+      still.tap('playPause');
+      expect(still.calls).toEqual(['play']);
+      const masked = setup({ uoMask: ['pauseOn'] });
+      masked.byHand();
+      masked.now({ ...GONE, levelSwitch: 'switching', engineState: 'loading' });
+      masked.tap('playPause');
+      await masked.settle({ ...FILM, levelSwitch: 'idle' });
+      expect([masked.calls, masked.engine.held, masked.t.pauseAsked]).toEqual([['pause', 'hold'], true, null]);
+    });
+
+    it('ends a hold of the app with Play/Pause, and plays a film that was paused under it', () => {
+      for (const engineState of ['playing', 'paused'] as const) {
+        const { t, calls, engine, now, tap } = setup({ engineState });
+        now({ ...GONE, levelSwitch: 'switching', engineState: 'loading' });
+        engine.held = true;
+        tap('playPause');
+        expect([calls, t.pauseAsked]).toEqual(engineState === 'paused' ? [['release', 'play'], false] : [['release'], null]);
+      }
+    });
+
+    it('ends a scan as the quality changes, the film playing on only if it was playing', async () => {
+      for (const { first, ends } of [{ first: {}, ends: 'play' }, { first: { engineState: 'paused' }, ends: 'pause system' }] as const) {
+        const { t, calls, now, settle } = setup(first);
+        t.key('right', 'down');
+        t.key('right', 'held');
+        await settle({ scanRate: 2, engineState: 'paused' });
+        now({ levelSwitch: 'switching' });
+        expect(calls).toEqual(['fastForward', ends]);
+        expect(t.lastSettled).toMatchObject({ scanRate: 0, engineState: ends === 'play' ? 'playing' : 'paused' });
+        now({ ...GONE, scanRate: 0, engineState: 'loading' });
+        now({ ...FILM, levelSwitch: 'idle', engineState: ends === 'play' ? 'buffering' : 'paused' });
+        t.key('right', 'up');
+        await settle();
+        expect(calls).toEqual(['fastForward', ends]);
+      }
+    });
+
+    it('plays on after a scan the player had not told of when the quality changed', async () => {
+      for (const first of [{}, { engineState: 'paused' }] as const) {
+        const { t, calls, now, byHand, settle } = setup(first);
+        byHand();
+        t.key('right', 'down');
+        t.key('right', 'held');
+        now({ levelSwitch: 'switching' });
+        now({ ...GONE, engineState: 'loading' });
+        t.key('right', 'up');
+        await settle();
+        expect(calls).toEqual(['fastForward']);
+        now({ ...FILM, levelSwitch: 'idle', engineState: 'paused' });
+        await settle();
+        expect(calls).toEqual('engineState' in first ? ['fastForward'] : ['fastForward', 'play']);
+        // the scan is over: the film can be moved again
+        t.key('left', 'down');
+        t.key('left', 'up');
+        expect(calls.at(-1)).toBe('seek 50');
+      }
+    });
+
     it('leaves the hold of the app as it is', () => {
       const { engine, now, tap, hold } = setup();
       engine.held = true;

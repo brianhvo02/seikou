@@ -7,6 +7,7 @@ import type { EngineEvent, NoticeCode, StartPoint } from '@seikou/engine/protoco
 import { dvdTitleId } from '@seikou/dvd/model';
 import { buildIndex } from '../../tests/helpers/bdmv-builders';
 import { asm, buildMovieObjects, imm } from '../../tests/helpers/hdmv-builders';
+import { rewriteMpls } from '../../server/src/levels/mpls-writer';
 import { PlaceSaver } from '../../src/ui/place-saver';
 import { levelSessionOf } from '../../src/ui/nas/level-session';
 import type { Launch, PreflightView } from '../../src/ui/nas/preflight-model';
@@ -1337,6 +1338,26 @@ describe('choosing in the panel', () => {
     t.playback.setActive(true);
   };
 
+  /** Has the NAS answer a level as it really is: with the one sound stream that was asked for. */
+  const oneSound = (t: Player): void => {
+    const name = Object.keys(t.manifest.inline).find((path) => path.toUpperCase() === 'BDMV/PLAYLIST/00000.MPLS')!;
+    t.served.level = (path) => {
+      const audio = Number(new URLSearchParams(path.split('?')[1]).get('audio'));
+      const bytes = rewriteMpls(new Uint8Array(Buffer.from(t.manifest.inline[name]!, 'base64')), { audioStreamNumber: audio }, { newCoding: 0x1b, newFormat: 6, newRate: 1 });
+      return Response.json({
+        ...t.manifest,
+        files: t.manifest.files.map((f) => (f.path.toUpperCase() === name.toUpperCase() ? { ...f, size: bytes.length } : f)),
+        inline: { ...t.manifest.inline, [name]: Buffer.from(bytes).toString('base64') },
+      });
+    };
+  };
+  /** Picks a quality and runs until the player has let go of the playlist for it, where it stays until `served.held` is cleared. */
+  const midSwitch = async (t: Player, level: LevelId): Promise<void> => {
+    for (const f of t.manifest.files) if (/\.m2ts$/i.test(f.path)) t.served.held.add(`GET discs/d1/files/${f.path.toUpperCase()}`);
+    t.app.act({ do: 'level', level });
+    await t.until(() => t.snapshot().levelSwitch === 'switching' && t.snapshot().currentPlaylistId === null);
+  };
+
   it('changes the sound and keeps the panel, saying nothing', async () => {
     const t = await setUp('disc-levels');
     await t.start();
@@ -1526,6 +1547,221 @@ describe('choosing in the panel', () => {
     expect(manifests(t)).toEqual([levelAsked('h264-1080'), levelAsked('h264-1080', 2), levelAsked('phone-720', 2)]);
   });
 
+  it('keeps the sound chosen at a level through Original and on to another level', async () => {
+    for (const later of [false, true]) {
+      const t = await setUp('disc-levels');
+      t.sheet.levelList = [ORIGINAL, FULL, SMALL];
+      oneSound(t);
+      await t.start({ level: FULL });
+      await openPanel(t, 'quality');
+      const pickSound = async (): Promise<void> => t.app.act({ do: 'sound', track: 2 });
+      if (!later) {
+        await pickSound();
+        await switchedTo(t, 'h264-1080', 2);
+        // the level's one stream is its first, whichever of the original's it is
+        await t.until(() => t.snapshot().selectedAudio === 1 && t.playing().busy === null);
+      }
+      t.app.act({ do: 'level', level: 'original' });
+      if (later) await pickSound();
+      t.app.act({ do: 'level', level: 'phone-720' });
+      await switchedTo(t, 'phone-720', 2);
+      expect(manifests(t).at(-1)).toBe(levelAsked('phone-720', 2));
+      expect(manifests(t)).not.toContain(levelAsked('phone-720'));
+      await t.until(() => t.playing().busy === null);
+      expect(inUse(t, 'sound')).toEqual(['sound:2']);
+      restore();
+    }
+  });
+
+  it('takes a pick of a quality or a sound back before the NAS has answered', async () => {
+    for (const from of [ORIGINAL, FULL]) {
+      const t = await setUp('disc-levels');
+      t.sheet.levelList = [ORIGINAL, FULL, SMALL];
+      oneSound(t);
+      await t.start({ level: from });
+      await openPanel(t, 'quality');
+      t.served.held.add('GET discs/d1/manifest');
+      t.app.act({ do: 'level', level: 'phone-720' });
+      await t.run(100);
+      t.app.act({ do: 'sound', track: 2 });
+      t.app.act({ do: 'sound', track: 1 });
+      t.app.act({ do: 'level', level: from.level });
+      t.served.held.clear();
+      await t.until(() => t.playing().busy === null);
+      await t.run(300);
+      expect(levelAt(t)).toEqual({ level: from.level, audio: 1 });
+      expect(inUse(t, 'quality')).toEqual([`level:${from.level}`]);
+      expect(inUse(t, 'sound')).toEqual(['sound:1']);
+      restore();
+    }
+  });
+
+  it('changes the sound of the original when the quality it was picked with is refused', async () => {
+    const t = await setUp('disc-levels');
+    t.served.level = () => Response.json({ error: 'busy', message: 'The NAS is busy.' }, { status: 503 });
+    await t.start();
+    await openPanel(t, 'quality');
+    t.app.act({ do: 'level', level: 'h264-1080' });
+    t.app.act({ do: 'sound', track: 2 });
+    // with the panel closed a change of the sound is said, but not in place of the refusal
+    t.app.act({ do: 'back' });
+    await t.until(() => t.snapshot().selectedAudio === 2);
+    await t.run(500);
+    expect(t.snapshot()).toMatchObject({ selectedAudio: 2, engineState: 'playing' });
+    expect(t.playing()).toMatchObject({ busy: null, message: 'The NAS is busy.' });
+    expect(manifests(t)).toEqual([levelAsked('h264-1080'), levelAsked('h264-1080', 2)]);
+    await openPanel(t, 'sound');
+    expect(inUse(t, 'sound')).toEqual(['sound:2']);
+  });
+
+  it('leaves the sound alone when a quality is refused and none was picked with it', async () => {
+    const t = await setUp('disc-levels');
+    t.served.level = () => new Response(null, { status: 500 });
+    await t.start();
+    await openPanel(t, 'quality');
+    const select = vi.spyOn(t.controller, 'selectAudio');
+    t.app.act({ do: 'level', level: 'h264-1080' });
+    await t.until(() => t.playing().message !== null && t.playing().busy === null);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('keeps the subtitles that were chosen through a change of the quality', async () => {
+    for (const track of [2, null]) {
+      const t = await setUp('disc-levels');
+      oneSound(t);
+      await t.start();
+      await openPanel(t, 'subtitles');
+      // on first, so that Off is a pick too
+      for (const pick of track === null ? [1, null] : [track]) {
+        t.app.act({ do: 'subtitle', track: pick });
+        await t.run(200);
+      }
+      const key = `subtitle:${track ?? 'off'}`;
+      expect(inUse(t, 'subtitles')).toEqual([key]);
+      t.app.act({ do: 'level', level: 'h264-1080' });
+      await switchedTo(t, 'h264-1080');
+      await t.run(500);
+      expect(t.snapshot().subtitles!.selected).toEqual(track === null ? 'off' : { pg: track });
+      expect(inUse(t, 'subtitles')).toEqual([key]);
+      restore();
+    }
+  });
+
+  it('goes by the subtitles last picked while the quality changes', async () => {
+    for (const picks of [[null], [null, 1], [2], [2, null, 1]]) {
+      const t = await setUp('disc-levels');
+      await t.start();
+      await openPanel(t, 'subtitles');
+      t.app.act({ do: 'subtitle', track: 1 });
+      await t.run(200);
+      await midSwitch(t, 'h264-1080');
+      for (const track of picks) {
+        t.app.act({ do: 'subtitle', track });
+        await t.run(32);
+        expect(inUse(t, 'subtitles')).toEqual([`subtitle:${track ?? 'off'}`]);
+      }
+      expect(t.snapshot().levelSwitch).toBe('switching');
+      t.served.held.clear();
+      await switchedTo(t, 'h264-1080');
+      await t.run(500);
+      const last = picks.at(-1) ?? null;
+      expect(t.snapshot().subtitles!.selected).toEqual(last === null ? 'off' : { pg: last });
+      expect(inUse(t, 'subtitles')).toEqual([`subtitle:${last ?? 'off'}`]);
+      restore();
+    }
+  });
+
+  it('plays or pauses what the viewer sees once the quality has changed', async () => {
+    for (const { paused, presses } of [{ paused: true, presses: 1 }, { paused: false, presses: 1 }, { paused: true, presses: 2 }, { paused: false, presses: 2 }]) {
+      const t = await setUp('disc-levels');
+      await t.start({ start: { timeUs: 3e6 } });
+      if (paused) {
+        t.tap('playPause');
+        await t.until(() => t.playing().paused);
+      }
+      await openPanel(t, 'quality');
+      await midSwitch(t, 'h264-1080');
+      let seen = paused;
+      for (let i = 0; i < presses; i++) {
+        t.tap('playPause');
+        seen = !seen;
+        await t.run(32);
+        expect(t.playing().paused).toBe(seen);
+      }
+      const after = t.fh.shown.length;
+      expect(t.snapshot().levelSwitch).toBe('switching');
+      t.served.held.clear();
+      await switchedTo(t, 'h264-1080');
+      await t.until(() => t.playing().busy === null && t.snapshot().engineState === (seen ? 'paused' : 'playing'));
+      const at = t.snapshot().timeUs;
+      await t.run(1000);
+      expect(t.snapshot().engineState).toBe(seen ? 'paused' : 'playing');
+      if (seen) expect(t.snapshot().timeUs).toBe(at);
+      else expect(t.snapshot().timeUs).toBeGreaterThan(at + 500_000);
+      expect(t.engine.held).toBe(false);
+      // it never looks otherwise on the way
+      expect((t.fh.shown.slice(after) as Playing[]).every((s) => s.paused === seen)).toBe(true);
+      restore();
+    }
+  });
+
+  it('goes on as before a scan that was running when the quality changed', async () => {
+    for (const { paused, late } of [{ paused: false, late: false }, { paused: true, late: false }, { paused: false, late: true }, { paused: true, late: true }]) {
+      const t = await setUp('disc-levels');
+      await t.start({ start: { timeUs: 3e6 } });
+      if (paused) {
+        t.tap('playPause');
+        await t.until(() => t.playing().paused);
+      }
+      await openPanel(t, 'quality');
+      t.served.held.add('GET discs/d1/manifest');
+      t.app.act({ do: 'level', level: 'h264-1080' });
+      t.app.act({ do: 'back' });
+      await t.run(100);
+      t.press('right', 'down');
+      t.press('right', 'held');
+      await t.until(() => t.snapshot().scanRate !== 0);
+      const at = t.fh.shown.length;
+      t.served.held.clear();
+      if (!late) {
+        await t.until(() => t.snapshot().levelSwitch === 'switching');
+        t.press('right', 'up');
+      }
+      await switchedTo(t, 'h264-1080');
+      if (late) await t.run(200);
+      t.press('right', 'up');
+      await t.run(1500);
+      expect(t.snapshot()).toMatchObject({ engineState: paused ? 'paused' : 'playing', scanRate: 0 });
+      expect(t.playing()).toMatchObject({ paused, busy: null, bar: { scan: null } });
+      expect((t.fh.shown.slice(at) as Playing[]).every((s) => s.bar?.scan != null || s.paused === paused)).toBe(true);
+      restore();
+    }
+  });
+
+  it('leaves a paused film paused when Left or Right is held while the quality changes', async () => {
+    const t = await setUp('disc-levels');
+    await t.start({ start: { timeUs: 3e6 } });
+    t.tap('playPause');
+    await t.until(() => t.playing().paused);
+    await openPanel(t, 'quality');
+    await midSwitch(t, 'h264-1080');
+    t.app.act({ do: 'back' });
+    const at = t.fh.shown.length;
+    for (const key of ['left', 'right'] as const) {
+      t.press(key, 'down');
+      t.press(key, 'held');
+      await t.run(32);
+      t.press(key, 'up');
+    }
+    expect(t.snapshot().levelSwitch).toBe('switching');
+    t.served.held.clear();
+    await switchedTo(t, 'h264-1080');
+    await t.run(1000);
+    expect(t.snapshot()).toMatchObject({ engineState: 'paused', scanRate: 0 });
+    expect(Math.abs(t.snapshot().timeUs - 3e6)).toBeLessThan(1e6);
+    expect((t.fh.shown.slice(at) as Playing[]).every((s) => s.paused)).toBe(true);
+  });
+
   it('follows the disc’s sound at the quality a pick is changing to', async () => {
     const t = await setUp('disc-levels');
     t.sheet.levelList = [ORIGINAL, FULL, SMALL];
@@ -1561,6 +1797,8 @@ describe('choosing in the panel', () => {
     for (const time of ['first', 'second']) {
       t.app.act({ do: 'level', level: 'h264-1080' });
       await t.until(() => t.playing().message === 'The NAS is busy.');
+      await t.until(() => t.playing().busy === null, 200);
+      expect(t.playing().message, time).toBe('The NAS is busy.');
       expect(inUse(t, 'quality'), time).toEqual(['level:original']);
       expect(t.snapshot(), time).toMatchObject({ engineState: 'playing', levelSwitch: 'idle' });
       if (time === 'first') await t.until(() => t.playing().message === null, 10_000);
