@@ -21,8 +21,11 @@ final class VideoOut {
     private var format: CMVideoFormatDescription?
     private var params: [[UInt8]] = []
     private(set) var about = ""
-    /** The units since the last key picture, and before it from the one that a picture still awaited needs. */
-    private var gop: [(sample: CMSampleBuffer, us: Double, key: Bool, keep: Bool)] = []
+    /**
+     * The units since the last key picture, and before it from the one that a picture still awaited needs. Of units that
+     * are kept, those since the entry before the one needed (`forgetUnits`).
+     */
+    private var gop: [(sample: CMSampleBuffer, us: Double, entry: Bool, keep: Bool)] = []
     private var lastPts = 0.0
     private var lastDts = 0.0
     private var parked = false
@@ -222,14 +225,26 @@ final class VideoOut {
         if !keep { askRate(ptsUs, fmt) }
         lastPts = ptsUs
         if parked, let tb = timebase { parked = false; CMTimebaseSetRate(tb, rate: 0); CMTimebaseSetTime(tb, time: CMTime(value: CMTimeValue(ptsUs), timescale: 1_000_000)) }
-        if key {
-            let awaited = gop.firstIndex { $0.keep && kept?.awaits($0.us) == true }
-            gop.removeFirst(awaited.map { at in gop[...at].lastIndex { $0.key } ?? 0 } ?? gop.count)
-        }
-        if gop.count < 600 { gop.append((sb, ptsUs, key, keep)) }
+        // the engine calls only an IDR or a sequence's first unit a key, and a disc of open groups may never send another
+        let entry = key || (keep && kinds.contains(7))
+        if entry { forgetUnits(before: keep) }
+        if gop.count < 600 { gop.append((sb, ptsUs, entry, keep)) }
         enqueued += 1
         decoder.layer = layer
         decoder.submit(sb, fmt, ptsUs: ptsUs, route: keep ? .keep : .show)
+    }
+
+    /**
+     * Decoding can begin at the unit that comes next, which is kept or shown: the units no picture needs any more go. For
+     * a kept one the group before the one needed stays, as an open group's first pictures refer to it.
+     */
+    private func forgetUnits(before keep: Bool) {
+        let awaited = gop.firstIndex { $0.keep && kept?.awaits($0.us) == true }
+        let needed = awaited.map { at in gop[...at].lastIndex { $0.entry } ?? 0 } ?? gop.count
+        guard keep else { return gop.removeFirst(needed) }
+        // units shown before the stream was kept are another decoder's
+        let from = gop.firstIndex { $0.keep } ?? gop.count
+        gop.removeFirst(max(from, gop[..<needed].lastIndex { $0.entry } ?? 0))
     }
 
     /** Puts the picture's layer and the planes over it into `view`, filling its bounds. On the main thread, at each layout. */

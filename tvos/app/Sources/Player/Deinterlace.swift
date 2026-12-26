@@ -69,6 +69,8 @@ final class Deinterlace {
     private var stopped = false
     private var onScreen = true
     private var leaves = 0
+    /** What `leaves` was when the queue's present work was let through. Of the queue. */
+    private var leavesSeen = 0
     private var spare: [MTLBuffer] = []
 
     /** The first two kernels' sums, of the size measured last. Of the queue. The GPU does its work one after another, so one of each is enough. */
@@ -76,7 +78,7 @@ final class Deinterlace {
 
     init?(device: MTLDevice, slots: Int = 10) {
         guard let commands = device.makeCommandQueue(), let library = Self.library("Deinterlace", device) else { return nil }
-        let kernel = { (name: String) in library.makeFunction(name: name).flatMap { try? device.makeComputePipelineState(function: $0) } }
+        let kernel = { (name: String) in Self.pipeline(name) { try library.makeFunction(name: name).map { try device.makeComputePipelineState(function: $0) } } }
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
         guard let cache, let blocks = kernel("measureBlocks"), let cells = kernel("measureCells"), let final = kernel("measureFinal") else { return nil }
@@ -101,6 +103,15 @@ final class Deinterlace {
         }
     }
 
+    /** What `make` gives, or nil with a line in the log: a device's own trouble with a shader shows here first. */
+    private static func pipeline<T>(_ name: String, _ make: () throws -> T?) -> T? {
+        do {
+            if let made = try make() { return made }
+            say("deinterlace: there is no shader \(name)")
+        } catch { say("deinterlace: the shader \(name) does not work here: \(error.localizedDescription)") }
+        return nil
+    }
+
     private func locked<T>(_ body: () -> T) -> T {
         state.lock()
         defer { state.unlock() }
@@ -119,6 +130,7 @@ final class Deinterlace {
     private func goesOn(_ asked: Int) -> Bool {
         locked {
             while !onScreen, !stopped, asked == generation { state.wait() }
+            leavesSeen = leaves
             return !stopped && asked == generation
         }
     }
@@ -147,7 +159,7 @@ final class Deinterlace {
      * refused because the app had left the screen is given to it again once the app is back. Of the queue.
      */
     private func onGPU(_ asked: Int, _ encode: @escaping (MTLCommandBuffer) -> Bool, done: @escaping (Bool) -> Void) {
-        let left = locked { leaves }
+        let left = leavesSeen
         guard let work = commands.makeCommandBuffer(), encode(work) else { return fail("the GPU takes no work", asked) }
         group.enter()
         work.addCompletedHandler { [self] work in
@@ -194,6 +206,8 @@ final class Deinterlace {
             return fail("a picture in \(name), not 420v", asked)
         }
         guard slots.indices.contains(slot) else { return fail("no slot \(slot)", asked) }
+        // it holds on to pictures the decoder would use again, and a film may play for hours without a reset
+        CVMetalTextureCacheFlush(textures, 0)
         guard let luma = texture(of: picture, plane: 0), let chroma = texture(of: picture, plane: 1) else { return fail("no texture of a picture", asked) }
         locked {
             if asked == generation { slots[slot] = Slot(picture, luma, chroma, textures) }

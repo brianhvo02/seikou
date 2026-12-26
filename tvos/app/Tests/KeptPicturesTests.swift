@@ -209,6 +209,26 @@ final class KeptPicturesTests: XCTestCase {
         XCTAssertEqual(kept.count, 0)
     }
 
+    /** An open group of pictures starts with parameter sets and no key unit, and a film may have nothing else after its first. */
+    func testComingBackLateInAStreamWithOneKeyUnit() throws {
+        let units = try InterlacedUnit.all(), kept = KeptPictures(), video = VideoOut()
+        let times = units.map(\.us), length = times.max()! - times.min()! + 1_001_000 / 30
+        video.kept = kept
+        var last: [Double] = []
+        for round in 0..<14 {
+            let again = units.enumerated().map { InterlacedUnit(data: $1.data, us: $1.us + Double(round) * length, key: round == 0 && $0 == 0) }
+            decode(again, into: video, keep: true)
+            for unit in again { XCTAssertNotNil(kept.take(unit.us), "no picture for \(unit.us)") }
+            last = again.map(\.us)
+        }
+        // more units than are ever remembered have gone by, and the newest pictures are lost with the decoder
+        let lost = last.suffix(8)
+        lost.forEach(kept.want)
+        video.resume()
+        for us in lost { XCTAssertNotNil(kept.take(us), "no picture for \(us)") }
+        XCTAssertEqual(kept.count, 0)
+    }
+
     func testAShownStreamsSessionIsMadeAsBefore() {
         let shown = OwnDecoder.attributes(keeping: false)
         XCTAssertEqual(shown as NSDictionary, [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as [CFString: Any] as NSDictionary)

@@ -5,7 +5,7 @@
 // words of the last must equal what packages/engine/src/deinterlace/metrics-cpu.ts counts in the same frames, in the
 // order metricsFromCounts reads them. Nothing here decides anything.
 //
-// The app compiles this file as it starts (Deinterlace.swift), so building the app needs no Metal compiler.
+// The app compiles this file at its first use (Deinterlace.swift), so building the app needs no Metal compiler.
 
 #include <metal_stdlib>
 using namespace metal;
