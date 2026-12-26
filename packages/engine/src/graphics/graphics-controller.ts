@@ -70,7 +70,9 @@ export interface GraphicsControllerDeps {
    * Time button animations as libbluray does where a Blu-ray player differs, for comparisons with libbluray's output:
    * its table of frame intervals (2136 ticks for a 23.976 fps frame of 3753.75, the 50 and 59.94 fps entries one code
    * early) multiplied by the page's animation frame rate code plus one, so code 0 animates at every frame. Off by
-   * default. It also hands a button's commands over at the key press, where a player first shows the activated state.
+   * default. It also hands a button's commands over at the key press, where a player first shows the activated state,
+   * and marks a selected button that was replaced in PSR10 itself (0x10000 and the new button's id), where a disc's
+   * commands can read the mark.
    */
   readonly libbluray?: boolean;
   /** How long menu sound `id` lasts, in 90 kHz ticks (0 for none): an activated button's commands wait for its sound, up to two seconds. */
@@ -161,6 +163,11 @@ export class GraphicsController {
   private popupVisible = false;
   private validMousePosition = false;
   private autoActionTriggered = false;
+  /**
+   * A button's commands enabled another button in the selected one's place: PSR10 already holds the new button, which is
+   * selected when the commands end (`updateSelectedButton`). Never set with `deps.libbluray`, which marks PSR10.
+   */
+  private selectionReplaced = false;
   private bogData: BogData[] = GraphicsController.newBogs();
   private savedBogData: BogData[] | null = null;
   private pageUoMask: UoMask = EMPTY_UO_MASK;
@@ -490,6 +497,7 @@ export class GraphicsController {
 
     // select page
     this.regs.psrWrite(PSR.SELECTED_BUTTON_ID, buttonId);
+    this.selectionReplaced = false;
     this.autoActionTriggered = false;
   }
 
@@ -529,6 +537,7 @@ export class GraphicsController {
     if (this.igOpen) this.closeOsd();
     this.activating = null;
     this.redrawAfterCommands = false;
+    this.selectionReplaced = false;
 
     this.popupVisible = false;
     this.validMousePosition = false;
@@ -972,7 +981,16 @@ export class GraphicsController {
     if (enable) {
       if (bog.enabledButton === curBtnId) {
         // selected button goes to disabled state
-        this.regs.psrWrite(PSR.SELECTED_BUTTON_ID, 0x10000 | buttonId);
+        if (this.deps.libbluray) {
+          this.regs.psrWrite(PSR.SELECTED_BUTTON_ID, 0x10000 | buttonId);
+        } else {
+          // enabling the button that is already enabled and selected changes nothing
+          if (buttonId === curBtnId) return;
+          // The commands that follow may read PSR10 to work out which buttons to enable, and on a player it always holds
+          // a button id: libbluray's mark would send them to buttons the page lacks.
+          this.regs.psrWrite(PSR.SELECTED_BUTTON_ID, buttonId);
+          this.selectionReplaced = true;
+        }
       }
       bog.enabledButton = buttonId;
       bog.animateIndx = 0;
@@ -989,6 +1007,10 @@ export class GraphicsController {
     let buttonId = this.regs.psrRead(PSR.SELECTED_BUTTON_ID);
 
     // special case: triggered only after enable button disables selected button
+    if (this.selectionReplaced && buttonId !== 0xffff) {
+      this.selectButton(buttonId);
+      return;
+    }
     if (buttonId & 0x10000) {
       buttonId &= 0xffff;
       this.selectButton(buttonId);

@@ -66,7 +66,7 @@ function displaySet(spec: IcsSpec): IgDisplaySet {
   return set!;
 }
 
-/** `libbluray` picks libbluray's animation timing, which most tests here were written against; false is the player's. */
+/** `libbluray` picks libbluray's behaviour where a player differs (animation timing above all), which most tests here were written against; false is the player's. */
 function setup(spec: IcsSpec = menuSpec(), libbluray = true) {
   const regs = new RegisterFile();
   const ops: OverlayOp[] = [];
@@ -187,6 +187,62 @@ describe('GraphicsController', () => {
     expect(regs.psrRead(10)).toBe(0x10002);
     gc.run('igEnd');
     expect(regs.psrRead(10)).toBe(2);
+  });
+
+  describe('enabling buttons in the selected button’s group, as on a player', () => {
+    /** Page 0: buttons 1 (selected; an auto action when asked) and 4 in one group, button 2 in another. */
+    const shared = (autoAction = false): ReturnType<typeof setup> => {
+      const spec = menuSpec({}, { autoAction });
+      spec.pages[0]!.bogs[0]!.buttons.push(button(4, 100, 100));
+      const t = setup(spec, false);
+      t.gc.run('initMenu');
+      t.take();
+      return t;
+    };
+
+    it('the button already enabled and selected stays as it is, and its auto action does not run again', () => {
+      const { gc, regs, take } = shared(true);
+      gc.run('enableButton', 1);
+      expect(regs.psrRead(10)).toBe(1);
+      expect(gc.run('igEnd').cmds.navCmds).toBeNull();
+      expect(regs.psrRead(10)).toBe(1);
+      expect(draws(take())).toEqual([[100, 100, 11]]); // from its activated state to its selected one
+    });
+
+    it('another button takes the selection: PSR10 holds its id at once and it is drawn selected at the end', () => {
+      const { gc, regs, take } = shared();
+      gc.run('enableButton', 4);
+      expect(regs.psrRead(10)).toBe(4);
+      gc.run('igEnd');
+      expect(regs.psrRead(10)).toBe(4);
+      expect(draws(take())).toEqual([[100, 100, 41]]);
+    });
+
+    it('a replacing button with an auto action runs it when the commands end', () => {
+      const { gc, take } = shared(true);
+      gc.run('enableButton', 4);
+      gc.run('igEnd');
+      gc.run('enableButton', 1);
+      expect(gc.run('igEnd').cmds.navCmds).toHaveLength(2);
+      expect(draws(take()).at(-1)).toEqual([100, 100, 12]);
+    });
+
+    it('the last of several buttons enabled in turn is the one selected', () => {
+      const { gc, regs } = shared();
+      gc.run('enableButton', 4);
+      gc.run('enableButton', 1);
+      gc.run('igEnd');
+      expect(regs.psrRead(10)).toBe(1);
+    });
+
+    it('a replacing button that is disabled again leaves the selection to the page', () => {
+      const { gc, regs } = shared();
+      gc.run('enableButton', 4);
+      gc.run('disableButton', 4);
+      expect(regs.psrRead(10)).toBe(0xffff);
+      gc.run('igEnd');
+      expect(regs.psrRead(10)).toBe(2); // the first button still enabled
+    });
   });
 
   it('setButtonPage with the page flag shows page 1 with its default button', () => {

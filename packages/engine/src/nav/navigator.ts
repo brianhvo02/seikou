@@ -177,8 +177,9 @@ export interface NavigatorDeps {
    */
   readonly streamRules?: StreamRules;
   /**
-   * Time menu button animations as libbluray does (`GraphicsControllerDeps.libbluray`). Off in the player, on in
-   * every libbluray comparison.
+   * Run menus as libbluray does where a player differs: button animation timing, updates within an epoch, and the
+   * selected button's register while a button's commands run (`GraphicsControllerDeps.libbluray`). Off in the player,
+   * on in every libbluray comparison.
    */
   readonly igAsLibbluray?: boolean;
   /** A link from a button ends the button's program (`HdmvVmOptions.linkEnds`); off in every libbluray comparison. */

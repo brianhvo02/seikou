@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildIndex, buildMpls, type IndexObjectSpec, type MarkSpec, type PlayItemSpec, type SubPathSpec } from '../../../../tests/helpers/bdmv-builders';
-import { asm, buildMovieObjects, imm, reg } from '../../../../tests/helpers/hdmv-builders';
+import { asm, buildMovieObjects, imm, psr, reg } from '../../../../tests/helpers/hdmv-builders';
 import { endSegment, icsSegment, odsSegment, pdsSegment, simpleMenuSegments } from '../../../../tests/helpers/ig-builders';
 import type { Clpi } from '@seikou/bdmv/clpi-parser';
 import { parseIndex } from '@seikou/bdmv/index-parser';
@@ -58,6 +58,7 @@ function setup(opts: {
   preloadSubPathIg?: NavigatorDeps['preloadSubPathIg'];
   navTimer?: boolean;
   menuFallback?: boolean;
+  igAsLibbluray?: boolean;
   sounds?: DiscModel['sounds'];
 }) {
   const index = parseIndex(buildIndex({
@@ -81,7 +82,7 @@ function setup(opts: {
   const regs = new RegisterFile();
   const events: NavigatorEvent[] = [];
   const clock = { scr: 0 };
-  const nav = new Navigator({ disc, regs, port, emit: (e) => events.push(e), nowScr: () => clock.scr, seed: 1, preloadSubPathIg: opts.preloadSubPathIg, navTimer: opts.navTimer, menuFallback: opts.menuFallback });
+  const nav = new Navigator({ disc, regs, port, emit: (e) => events.push(e), nowScr: () => clock.scr, seed: 1, preloadSubPathIg: opts.preloadSubPathIg, navTimer: opts.navTimer, menuFallback: opts.menuFallback, igAsLibbluray: opts.igAsLibbluray });
   return { nav, port, regs, events, clock };
 }
 
@@ -1544,6 +1545,138 @@ describe('Navigator user input', () => {
     const t = setup({ objects: [idle] });
     expect(t.nav.userInput(BdVk.ENTER)).toBe(-1);
     expect(t.nav.mouseSelect(10, 10)).toBe(-1);
+  });
+});
+
+describe('Navigator: a menu page whose buttons’ commands read the selected button', () => {
+  const IG = { pid: 0x1400, codingType: 0x91 };
+  const CHAPTERS = [0, 1, 2];
+  const PICTURE_X = 1000;
+  const chapterX = (c: number): number => 100 + 200 * c;
+  // object ids, each drawn in a palette entry whose alpha is the id
+  const plain = (c: number): number => 10 * (c + 1);
+  const highlighted = (c: number): number => 10 * (c + 1) + 1;
+  const activated = (c: number): number => 10 * (c + 1) + 2;
+  const picture = (id: number): number => 100 + id;
+
+  /** The commands of every auto-action button: all chapters back to plain, then the picture and highlight of the selected one. */
+  const showChapter = [
+    asm.goto(16), asm.nop(),
+    asm.set('move', reg(12), psr(PSR.SELECTED_BUTTON_ID)), asm.set('move', reg(13), psr(PSR.SELECTED_BUTTON_ID)), asm.set('move', reg(14), psr(PSR.SELECTED_BUTTON_ID)),
+    asm.nop(), asm.nop(),
+    asm.set('add', reg(13), imm(2)), asm.set('div', reg(13), imm(2)), asm.set('add', reg(13), imm(22)), asm.enableButton(reg(13)),
+    asm.nop(),
+    asm.set('add', reg(12), imm(1)), asm.enableButton(reg(12)), asm.setButtonPage(psr(12), imm(0)), // register 12 with the button flag
+    asm.nop(), asm.nop(),
+    ...CHAPTERS.map((c) => asm.enableButton(imm(2 * c))),
+    asm.goto(1),
+  ];
+
+  /** Chapter c: auto-action button 2c and highlight button 2c + 1 in one overlap group; pictures 22 (at first) to 25 in another. */
+  function chapterMenu(): Uint8Array[] {
+    const none: [number, number] = [0xffff, 0xffff];
+    const one = (id: number): [number, number] => [id, id];
+    const around = (c: number): [number, number, number, number] => [2 * c, 2 * c, 2 * ((c + 2) % 3), 2 * ((c + 1) % 3)];
+    const pictures = [22, 23, 24, 25];
+    const objects = [...CHAPTERS.flatMap((c) => [plain(c), highlighted(c), activated(c)]), ...pictures.map(picture)];
+    return [
+      ...icsSegment({
+        compositionState: 'epochStart', uiModel: 'alwaysOn',
+        pages: [{
+          id: 0, defaultSelected: 0, paletteId: 0,
+          bogs: [
+            ...CHAPTERS.map((c) => ({
+              defaultValid: 2 * c,
+              buttons: [
+                { id: 2 * c, x: chapterX(c), y: 100, normal: one(plain(c)), selected: one(plain(c)), activated: one(plain(c)), autoAction: true, cmds: showChapter },
+                { id: 2 * c + 1, x: chapterX(c), y: 100, neighbours: around(c), normal: one(plain(c)), selected: one(highlighted(c)), activated: one(activated(c)), cmds: [asm.set('move', reg(5), imm(c + 1))] },
+              ],
+            })),
+            { defaultValid: 22, buttons: pictures.map((id) => ({ id, x: PICTURE_X, y: 100, normal: one(picture(id)), selected: none, activated: none, cmds: [] })) },
+          ],
+        }],
+      }),
+      pdsSegment(0, 0, objects.map((id): [number, number, number, number, number] => [id, 128, 128, 128, id])),
+      ...objects.flatMap((id) => {
+        const [w, h] = CHAPTERS.some((c) => id === highlighted(c)) ? [12, 6] : [8, 4]; // a highlight is a little larger
+        return odsSegment(id, 0, w, h, Array.from({ length: h }, () => new Array<number>(w).fill(id)));
+      }),
+      endSegment(),
+    ];
+  }
+
+  async function open(igAsLibbluray: boolean) {
+    const t = setup({ objects: [{ cmds: [asm.playPl(imm(0))] }, idle], playlists: { '00000': { items: [item({ ig: [IG] })] } }, igAsLibbluray });
+    t.port.onOpen = (id, at) => t.nav.playlistStarted(id, at.item ?? 0);
+    t.nav.start();
+    await flush();
+    for (const data of chapterMenu()) t.nav.pushIg({ data, ptsUs: 0 });
+    const run = async (): Promise<void> => {
+      for (let i = 0; i < 4; i++) {
+        t.nav.tick(0);
+        await flush();
+        t.clock.scr += FRAME;
+      }
+    };
+    await run();
+    const at = (x: number, y: number): number => t.nav.igPlane!.rgba({ x, y, w: 1, h: 1 })[3]!;
+    /** The object on the plane at each chapter's place and at the picture's. */
+    const drawn = (): number[] => [...CHAPTERS.map(chapterX), PICTURE_X].map((x) => at(x, 100));
+    /** The chapters whose highlight shows past the edge of the plain button. */
+    const outlined = (): number[] => CHAPTERS.filter((c) => at(chapterX(c) + 10, 105) !== 0);
+    const selected = (): number => t.regs.psrRead(PSR.SELECTED_BUTTON_ID);
+    return { ...t, run, drawn, outlined, selected };
+  }
+
+  it('shows the picture and highlights the button of the chapter selected when the page opens', async () => {
+    const t = await open(false);
+    expect(t.regs.gprRead(14)).toBe(0); // what the commands read from PSR10
+    expect(t.selected()).toBe(1);
+    expect(t.drawn()).toEqual([highlighted(0), plain(1), plain(2), picture(23)]);
+    expect(t.outlined()).toEqual([0]);
+  });
+
+  it('moving to another chapter swaps the picture and the highlight, there and back', async () => {
+    const t = await open(false);
+    t.nav.userInput(BdVk.RIGHT);
+    await t.run();
+    expect(t.regs.gprRead(14)).toBe(2);
+    expect(t.selected()).toBe(3);
+    expect(t.drawn()).toEqual([plain(0), highlighted(1), plain(2), picture(24)]);
+    expect(t.outlined()).toEqual([1]);
+    t.nav.userInput(BdVk.LEFT);
+    await t.run();
+    expect(t.selected()).toBe(1);
+    expect(t.drawn()).toEqual([highlighted(0), plain(1), plain(2), picture(23)]);
+    expect(t.outlined()).toEqual([0]);
+  });
+
+  it('OK on a chapter runs its highlight button’s commands', async () => {
+    const t = await open(false);
+    t.nav.userInput(BdVk.ENTER);
+    await t.run();
+    expect(t.regs.gprRead(5)).toBe(1);
+    t.nav.userInput(BdVk.RIGHT);
+    await t.run();
+    t.nav.userInput(BdVk.ENTER);
+    await t.run();
+    expect(t.regs.gprRead(5)).toBe(2);
+    expect(t.events.filter((e) => e.type === 'error')).toEqual([]);
+  });
+
+  it('as libbluray: the commands read its mark in PSR10, so the picture never changes though the highlight and OK work', async () => {
+    const t = await open(true);
+    expect(t.regs.gprRead(14)).toBe(0x10000);
+    expect(t.selected()).toBe(1); // SET_BUTTON_PAGE takes the low 16 bits only
+    expect(t.drawn()).toEqual([highlighted(0), plain(1), plain(2), picture(22)]);
+    t.nav.userInput(BdVk.RIGHT);
+    await t.run();
+    expect(t.regs.gprRead(14)).toBe(0x10002);
+    expect(t.drawn()).toEqual([plain(0), highlighted(1), plain(2), picture(22)]);
+    expect(t.outlined()).toEqual([1]);
+    t.nav.userInput(BdVk.ENTER);
+    await t.run();
+    expect(t.regs.gprRead(5)).toBe(2);
   });
 });
 
