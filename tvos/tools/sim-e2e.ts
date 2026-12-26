@@ -63,23 +63,27 @@ function simulator(): { readonly id: string; readonly booted: boolean } {
 }
 
 /**
- * The screens the app logged during a test, in order, from the test's results. A line that shows a token, or one of
+ * The app's own lines during a run of tests, in order, from the run's results. A line that shows a token, or one of
  * the app's own that shows the code, fails the run: the test's runtime writes what the code's field holds in there too,
  * in lines that start with the date or a space.
  */
-function screensOf(results: string, code: string): string[] {
+function ownLines(results: string, code: string): string[] {
   const folder = join(out, 'diagnostics');
   rmSync(folder, { recursive: true, force: true });
   execFileSync('xcrun', ['xcresulttool', 'export', 'diagnostics', '--path', results, '--output-path', folder], { stdio: 'ignore' });
-  const file = readdirSync(folder, { recursive: true, encoding: 'utf8' }).find((name) => name.endsWith(`StandardOutputAndStandardError-${BUNDLE}.txt`));
-  if (file === undefined) throw new Error("the test's results hold no log of the app");
-  const log = readFileSync(join(folder, file), 'utf8');
-  const own = log.split('\n').filter((line) => !/^(\s|\d{4}-\d\d-\d\d )/.test(line));
+  const files = readdirSync(folder, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith(`StandardOutputAndStandardError-${BUNDLE}.txt`));
+  if (files.length === 0) throw new Error("the test's results hold no log of the app");
+  const log = files.map((name) => readFileSync(join(folder, name), 'utf8')).join('\n');
+  // the runtime's line may come before the end of the app's, and then stands behind it
+  const own = log.split('\n').filter((line) => !/^(\s|\d{4}-\d\d-\d\d )/.test(line)).map((line) => line.replace(/\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\..*$/, ''));
   // a token is two runs of base64url, the second a SHA-256 (server/src/auth.ts)
   check(!/[\w-]{16,}\.[\w-]{43}(?![\w-])|[?&]t=(?!<)|bearer (?!<)/i.test(log), "the app's log shows no token");
   check(!own.some((line) => line.replaceAll('-', '').includes(code.replaceAll('-', ''))), "the app's own lines show no code");
-  return own.flatMap((line) => /^screen (\w+)$/.exec(line)?.[1] ?? []);
+  return own;
 }
+
+/** The screens the app logged during a run of tests, in order. */
+const screensOf = (results: string, code: string): string[] => ownLines(results, code).flatMap((line) => /^screen (\w+)$/.exec(line)?.[1] ?? []);
 
 /** A second device of the person the app is paired as, to ask the NAS what it holds. */
 async function checker(): Promise<NasClient> {
@@ -124,16 +128,34 @@ async function remote(id: string, name: string, tests: readonly string[], env: N
 /** Runs one test of EndToEndRemoteTests. */
 const endToEnd = (id: string, test: string, env: NodeJS.ProcessEnv): Promise<string> => remote(id, test, [`EndToEndRemoteTests/${test}`], env);
 
-/** The remote's other tests that need the NAS and skip without it: all of ControlsRemoteTests, and three by name. */
+/** The remote's other tests that need the NAS and skip without it: all of ControlsRemoteTests and DeinterlaceRemoteTests, and three by name. */
 const NAS_TESTS = [
   'ControlsRemoteTests',
+  'DeinterlaceRemoteTests',
   'PlayerRemoteTests/testPlaysAnEpisodeAndGoesOnWhereItStopped',
   'PlayerRemoteTests/testADiscsMenuAndLeavingTheApp',
   'TitleRemoteTests/testOpensATitleOfTheLibraryAndComesBackToIt',
 ];
 
 /** How many tests those are: one that was renamed would not run, and nothing else would tell. */
-const NAS_TEST_COUNT = 8;
+const NAS_TEST_COUNT = 10;
+
+/** Whether the simulator's own decoder takes interlaced H.264. A Mac whose simulator does not can prove nothing of the deinterlacer here. */
+const SIMULATOR_DECODES_INTERLACED: boolean = true;
+
+/** What the script logged of the interlaced discs that were played (DeinterlaceRemoteTests). */
+function checkDeinterlacing(lines: readonly string[]): void {
+  if (!SIMULATOR_DECODES_INTERLACED) return say('  skipped: the simulator does not decode interlaced video; the television is the proof');
+  const told = lines.filter((line) => line.startsWith('deinterlace: '));
+  const modes = told.filter((line) => /^deinterlace: (video|film|progressive), /.test(line));
+  check(modes.length > 0, 'the interlaced discs went through the deinterlacer');
+  check(modes.includes('deinterlace: video, top field first'), `live video was taken for video: ${[...new Set(modes)].join('; ')}`);
+  check(modes.includes('deinterlace: film, top field first'), 'film in 3:2 pulldown was taken for film');
+  // the app's own lines of that name tell of a shader that is missing or does not work
+  check(told.length === modes.length, `no trouble with a shader${told.filter((line) => !modes.includes(line)).map((line) => `: ${line}`).join('')}`);
+  const stopped = lines.find((line) => line.startsWith('Deinterlacing off'));
+  check(stopped === undefined, `the deinterlacer did not stop${stopped === undefined ? '' : `: ${stopped}`}`);
+}
 
 /** How many tests of a run ended with each result. */
 function results(path: string): { readonly passedTests: number; readonly failedTests: number; readonly skippedTests: number } {
@@ -143,8 +165,8 @@ function results(path: string): { readonly passedTests: number; readonly failedT
 /** The title played: its first episode, on Vol.1, lasts four seconds, and the film on Vol.2 twelve. */
 const TITLE = 'Starfall Wanderer';
 
-/** The pictures the two runs take. */
-const SHOTS = ['e2e-refused', 'e2e-library', 'e2e-playing', 'e2e-disc-playing', 'e2e-bar', 'e2e-panel', 'e2e-ask', 'e2e-title', 'e2e-sheet', 'e2e-sheet-disc', 'e2e-resumed', 'e2e-title-again'].map((name) => join(out, `${name}.png`));
+/** The pictures the runs take. */
+const SHOTS = ['e2e-refused', 'e2e-library', 'e2e-playing', 'e2e-disc-playing', 'e2e-bar', 'e2e-panel', 'e2e-ask', 'e2e-title', 'e2e-sheet', 'e2e-sheet-disc', 'e2e-resumed', 'e2e-title-again', 'e2e-interlaced', 'e2e-interlaced-film'].map((name) => join(out, `${name}.png`));
 
 const same = (a: readonly string[], b: readonly string[]): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -216,8 +238,11 @@ try {
   check(then > at + 2 && then < 12, `the disc went on from there (to ${then.toFixed(1)} s)`);
 
   // the app stays paired, so the code is only what the tests ask for
-  const more = results(await remote(sim.id, 'nas-tests', NAS_TESTS, { TEST_RUNNER_NAS: STANDIN_BASE, TEST_RUNNER_CODE: newCode() }));
+  const invite = newCode();
+  const nasTests = await remote(sim.id, 'nas-tests', NAS_TESTS, { TEST_RUNNER_NAS: STANDIN_BASE, TEST_RUNNER_CODE: invite });
+  const more = results(nasTests);
   check(more.passedTests === NAS_TEST_COUNT && more.failedTests === 0 && more.skippedTests === 0, `the other tests on the NAS: ${more.passedTests} of ${NAS_TEST_COUNT} passed, ${more.failedTests} failed, ${more.skippedTests} skipped`);
+  checkDeinterlacing(ownLines(nasTests, invite));
 
   check(SHOTS.every((shot) => existsSync(shot)), 'every screenshot was taken');
   say('passed');

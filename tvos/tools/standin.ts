@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NAS_ENV, NAS_PORT, RENDEZVOUS_PORT, SERVER } from '../../tests/e2e/nas-server';
+import { interlacedDiscs } from './interlaced-discs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -19,6 +20,7 @@ export const STANDIN_BASE = `http://127.0.0.1:${NAS_PORT}/api/`;
 /**
  * What the app's tests need besides the browser tests' titles: an episode with two sound tracks, two subtitles and
  * levels the stand-in makes. Its title is in the browser tests' recorded metadata (tests/e2e/fixtures/nas-metadata.json).
+ * Beside it, interlaced discs that play by themselves (interlaced-discs.ts), the first in place of the browser tests' one.
  */
 const DISCS: Readonly<Record<string, string>> = { 'Anime/Amber Signal/Amber Signal Vol.1': 'disc-levels' };
 
@@ -50,7 +52,7 @@ export async function startStandin(): Promise<Standin> {
   const folder = mkdtempSync(join(tmpdir(), 'seikou-standin-'));
   const server = spawn(process.execPath, ['--import', 'tsx', 'tests/e2e/nas-server.ts'], {
     cwd: root,
-    env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} ${posters}`.trim(), STANDIN_POSTERS: folder, STANDIN_DISCS: JSON.stringify(DISCS) },
+    env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} ${posters}`.trim(), STANDIN_POSTERS: folder, STANDIN_DISCS: JSON.stringify({ ...DISCS, ...interlacedDiscs(folder) }) },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
   let gone = false;
