@@ -7,6 +7,7 @@ import type { EngineEvent, NoticeCode, StartPoint } from '@seikou/engine/protoco
 import { dvdTitleId } from '@seikou/dvd/model';
 import { buildIndex } from '../../tests/helpers/bdmv-builders';
 import { asm, buildMovieObjects, imm } from '../../tests/helpers/hdmv-builders';
+import { PlaceSaver } from '../../src/ui/place-saver';
 import { levelSessionOf } from '../../src/ui/nas/level-session';
 import type { Launch } from '../../src/ui/nas/preflight-model';
 import type { PreflightRun } from '../../src/ui/nas/preflight-run';
@@ -118,6 +119,23 @@ describe('opening and stopping', () => {
     await t.run(200);
     expect(t.results).toHaveLength(1);
     expect(t.asked.filter((a) => a === VIEWING)).toHaveLength(1);
+    expect(t.last()).toEqual(under);
+  });
+
+  it('leaves the player and gives the viewing back when closing fails, and plays and stops again after', async () => {
+    const t = await setUp();
+    await t.start({ level: FULL });
+    vi.spyOn(PlaceSaver.prototype, 'flushNow').mockRejectedValueOnce(new Error('the outbox is broken'));
+    t.playback.key('back');
+    await t.until(() => t.results.length > 0);
+    expect(t.last()).toEqual(under);
+    expect(t.fh.logged).toContain('closing the disc failed: the outbox is broken');
+    expect(t.asked.filter((a) => a === VIEWING)).toHaveLength(1);
+    expect(t.snapshot().currentPlaylistId).toBeNull();
+    t.app.push({ state: () => ({ screen: 'pair', busy: false, error: 'sheet' }), act: () => {} });
+    await t.start();
+    t.playback.key('back');
+    await t.until(() => t.results.length > 1);
     expect(t.last()).toEqual(under);
   });
 

@@ -119,6 +119,7 @@ export class Playback {
   private readonly places: PlaceSaver;
   private readonly texts: KeptTexts;
   private readonly applier: LaunchSettingsApplier;
+  private readonly log: (message: string, err: unknown) => void;
   private session: Session | null = null;
   /** The stop under way. */
   private stopping: Promise<void> | null = null;
@@ -135,7 +136,7 @@ export class Playback {
     private readonly app: Navigator,
   ) {
     this.levels = levelSessionOf(nas);
-    const log = (message: string, err: unknown): void => host.log(`${message}: ${nasErrorText(err)}`);
+    const log = (this.log = (message: string, err: unknown): void => host.log(`${message}: ${nasErrorText(err)}`));
     this.texts = new KeptTexts(nas);
     this.places = new PlaceSaver({
       store: keepPlaceStore(host),
@@ -331,18 +332,25 @@ export class Playback {
     if (!this.stopping) void this.close(session);
   }
 
-  /** Closes the disc: its place is saved first, and the viewing goes back once the NAS has had a moment to take that. */
+  /**
+   * Closes the disc: its place is saved first, and the viewing goes back once the NAS has had a moment to take that. It
+   * never rejects: what fails is logged, as the viewer leaves the player all the same.
+   */
   private async close(session: Session): Promise<void> {
     const { places, engine, controller } = this;
-    session.leave();
-    // a disc's shutdown needs its timers
-    engine.release();
-    const saved = places.flushNow({ keepalive: false });
-    places.end();
-    controller.closeDisc();
-    await saved;
+    try {
+      session.leave();
+      // a disc's shutdown needs its timers
+      engine.release();
+      const saved = places.flushNow({ keepalive: false });
+      places.end();
+      controller.closeDisc();
+      await saved;
+      await this.within(places.drainOutbox(), PLACE_WAIT_MS);
+    } catch (err) {
+      this.log('closing the disc failed', err);
+    }
     // the place carries the level's audio, so the level ends after it
-    await this.within(places.drainOutbox(), PLACE_WAIT_MS);
     this.levels.end();
   }
 
