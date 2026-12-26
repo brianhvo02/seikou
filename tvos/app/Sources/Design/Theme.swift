@@ -73,7 +73,22 @@ extension Color {
     }
 }
 
+/** Whether a name has kana or CJK ideographs: the site's rule (src/ui/name-lang.ts). */
+func isJapanese(_ name: String) -> Bool {
+    name.unicodeScalars.contains { scalar in
+        switch scalar.value {
+        case 0x3040...0x30ff, 0x3400...0x4dbf, 0x4e00...0x9fff, 0xf900...0xfaff, 0xff66...0xff9f: true
+        default: false
+        }
+    }
+}
+
 extension View {
+    /** A name that may be Japanese (`isJapanese`), for wherever a title's or anyone's name is drawn. */
+    func japanese(ifIn name: String) -> some View {
+        typesettingLanguage(.init(languageCode: .japanese), isEnabled: isJapanese(name))
+    }
+
     /** A name that is Japanese: its Han characters take their Japanese forms. */
     func japanese() -> some View {
         typesettingLanguage(.init(languageCode: .japanese))

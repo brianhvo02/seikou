@@ -23,6 +23,7 @@ interface Script {
   frame(): void;
   idle(): boolean;
   act(action: string): void;
+  groupCode(typed: string): string;
 }
 
 /** The built script in a context with the language alone and the app's functions, over a network that answers `routes` by address. */
@@ -88,6 +89,14 @@ describe('the built script', () => {
     await app.until(() => app.last()?.screen === 'pair');
     expect(app.said).toContain('screen pair');
     expect(app.forgotten).toEqual(['left-over']);
+  });
+
+  it('groups what is typed into the code field as the site does', async () => {
+    const app = launch();
+    expect(app.script.groupCode('k7qm4xp2')).toBe('K7QM-4XP2');
+    expect(app.script.groupCode(' k7qm-4xp2 r9td!!extra')).toBe('K7QM-4XP2-R9TD');
+    expect(app.script.groupCode('K7QM-')).toBe('K7QM');
+    expect(app.script.groupCode('?.')).toBe('');
   });
 
   it('looks a code up at the address the build was given, and logs nothing of it', async () => {

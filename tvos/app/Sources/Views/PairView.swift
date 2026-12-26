@@ -2,13 +2,14 @@
 import SwiftUI
 
 /**
- * Pairing with a NAS: the code is typed with the system's keyboard (which a nearby iPhone can type into as well) and
- * sent as it is; the script reads it and says what was wrong with it.
+ * Pairing with a NAS: the code is typed with the system's keyboard (which a nearby iPhone can type into as well), shown
+ * grouped as the site groups it (`group`, the script's answer) and sent; the script judges it and says what was wrong.
  */
 struct PairView: View {
     let busy: Bool
     let error: String?
     let send: (Action) -> Void
+    var group: (String) async -> String = { $0 }
 
     private enum Field { case code, pair }
 
@@ -30,13 +31,20 @@ struct PairView: View {
                     .font(Theme.font(Theme.body))
                     .foregroundStyle(Theme.mist)
                     .padding(.top, 54)
-                TextField("XXXX-XXXX-XXXX", text: $code)
+                TextField("XXXX-XXXX-XXXX", text: $code, prompt: Text(verbatim: "XXXX-XXXX-XXXX").foregroundStyle(Theme.placeholder))
                     .font(Theme.font(Theme.heading, weight: 600))
                     .keyboardType(.asciiCapable)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .focused($focus, equals: .code)
                     .onSubmit(pair)
+                    .onChange(of: code) { _, typed in
+                        Task {
+                            let grouped = await group(typed)
+                            // an answer about what the field no longer holds is dropped
+                            if code == typed, grouped != typed { code = grouped }
+                        }
+                    }
                     .disabled(busy)
                     .frame(width: 760)
                     // the system draws its own field, a capsule; the light goes round it as round anything else
@@ -67,8 +75,12 @@ struct PairView: View {
         .defaultFocus($focus, .code)
     }
 
+    /** What asking to pair sends, or nil when there is nothing to send now. */
+    static func action(code: String, busy: Bool) -> Action? {
+        busy || code.isEmpty ? nil : .pair(code: code)
+    }
+
     private func pair() {
-        guard !busy, !code.isEmpty else { return }
-        send(.pair(code: code))
+        if let action = Self.action(code: code, busy: busy) { send(action) }
     }
 }

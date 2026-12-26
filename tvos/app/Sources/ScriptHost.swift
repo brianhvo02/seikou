@@ -93,6 +93,16 @@ final class ScriptHost: ObservableObject {
     var callsWaiting: Int { lock.withLock { calls.count } }
     #endif
 
+    /** What the pairing code field shows for `typed` (the site's grouping, by the script). Never logged. */
+    func groupedCode(_ typed: String) async -> String {
+        await withCheckedContinuation { answered in
+            call {
+                let grouped = $0.objectForKeyedSubscript("groupCode").call(withArguments: [typed])
+                answered.resume(returning: grouped?.isString == true ? grouped!.toString() : typed)
+            }
+        }
+    }
+
     private func call(_ f: @escaping (JSContext) -> Void) {
         lock.lock()
         calls.append(f)

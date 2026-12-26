@@ -40,7 +40,7 @@ struct ArtImage: View {
 
     private var placeholder: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: name).font(Theme.font(Theme.body, weight: 600)).foregroundStyle(Theme.ice)
+            Text(verbatim: name).font(Theme.font(Theme.body, weight: 600)).foregroundStyle(Theme.ice).japanese(ifIn: name)
             if let nameJa {
                 Text(verbatim: nameJa).font(Theme.font(Theme.body)).foregroundStyle(Theme.mist).japanese()
             }
