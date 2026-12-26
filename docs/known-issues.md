@@ -1755,8 +1755,9 @@ Fill in from `probe.html` on each device.
 
 ## Apple TV app (first stage)
 
-What the app does and what it leaves out is in [tvos/README.md](../tvos/README.md); the design is
-`docs/superpowers/specs/2026-12-25-apple-tv-app-design.md`.
+What the app does and what it leaves out is in [tvos/README.md](../tvos/README.md); the designs are
+`docs/superpowers/specs/2026-12-25-apple-tv-app-design.md` and, for the controls while something plays,
+`2026-12-26-apple-tv-playback-controls-design.md` beside it.
 
 - **Little has been measured on a real Apple TV since the screens were built.** The owner has used the app on one
   (2026-12-26): resume, HDR and Java menus work. The rest was checked in the simulator, which has a JIT, no HDR display
@@ -1777,7 +1778,9 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   decoder (`Jpeg.swift`, through `java.ts`). Each half is tested, but no test disc loads a JPEG, so the whole path from
   Java to the screen has not run on a disc known to use it.
 - **VoiceOver and Reduce Motion were never switched on in the running app**, only tested through the code that reads
-  them. *Revisit with* the owner's check.
+  them; for what slides, Reduce Motion is tested only at the function that chooses the animation. VoiceOver reads a row
+  of the panel that the focus can't reach yet as dimmed, though it can be chosen once the focus is in the list. *Revisit
+  with* the owner's check.
 - **The pairing code is typed on the television's own keyboard**, and that is checked in the simulator by pressing the
   remote's keys: the code is grouped as it is typed, a deletion crosses the dashes, and the keyboard's Done sends it,
   so Pair is needed only to try the same code again. Typing from an iPhone nearby and dictating were not tried.
@@ -1789,8 +1792,8 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   without any, and the NAS takes a disc's defaults from its newest place: the next episode opened on the site then
   starts without the text subtitles. *Revisit if* it happens to someone, or when the app draws text.
 - **An episode may stay on its last picture for up to 300 seconds.** The app goes back to the title when a disc's
-  program has nothing more to do, and a program that set the navigation timer, or holds a still, is waited for. Menu
-  leaves at once. *Revisit if* it is seen on real discs.
+  program has nothing more to do, and a program that set the navigation timer, or holds a still, is waited for. Back
+  asks whether to stop, and Stop leaves at once. *Revisit if* it is seen on real discs.
 - **The navigation timer runs on while the app is paused or off the screen.** It counts the clock on the wall, as on
   the site ("Menus (HDMV)" above), so a disc can move on right after Play.
 - **If the app's script hangs, Menu does nothing for 5 seconds, then the screen says to close the app.** Menu leaves
@@ -1815,6 +1818,51 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   to say that the NAS is gone.
 - **A poster waits for as long as the script is stuck.** Asking the script for a picture's address has no timeout; the
   card shows its placeholder meanwhile.
+- **A disc's Java program that leaves something drawn keeps the bar and the arrows away.** Whether a Java menu is up is
+  whether the program has drawn anything, and a menu has the arrows and Select. Back and Play/Pause still work. Whether
+  discs do this during the film is not known. *Revisit with* a disc that does.
+- **Arrows no longer reach a Java program that shows nothing.** They are the player's then, so a program that listens for
+  them during the film without drawing anything doesn't hear them. *Revisit if* a disc needs it.
+- **An older Siri Remote, without arrows at the pad's edge, can't skip by ten seconds or scan.** It scrubs by swiping and
+  reaches everything else.
+- **A playlist can start with a text subtitle track (TextST), which the app can't draw.** The Subtitles tab lists such
+  tracks as not playable, the one in use too, and nothing is shown until another is chosen. *Revisit when* the app draws
+  text.
+- **The times and the swipe distances are untuned**: half a second for a hold, 2 seconds a scan step, 5 seconds until the
+  bar hides, 40 points before a movement is a swipe, a twentieth of the film for a slow swipe across the pad and a quarter
+  for a quick one. *Revisit with* the owner's check.
+- **Swipes are tested only through the code that reads them.** The simulator's tests press the remote's keys and can't
+  touch its surface.
+- **An episode opened from the library shows no button dimmed.** The engine ignores what a disc forbids while a playlist
+  that was opened directly plays (`updateUoMask` in `packages/engine/src/nav/navigator.ts`), and that is how an episode
+  starts. The disc's rules hold again once its own program goes on.
+- **Quick skips on a paused film can each start a read from the NAS.** While the film plays, one skip waits for the read
+  of the one before; paused, the engine doesn't tell that it is still reading.
+- **A scan that a Java program starts after the key is up goes on until Play/Pause.** Letting go ends only a scan that has
+  begun by then.
+- **A Java program may hear Play twice** when Play/Pause is pressed just as a scan ends: the scan's own end sends one too.
+- **A skip at the moment a playlist opens again where its video changes can land near its start.** The player counts its
+  time from 0 again for that moment, and the skip counts from there. The controls wait during a change of quality, which
+  opens the playlist again too, but don't know of this case. *Revisit if* it is seen on a real disc.
+- **Two quick skips just before a change of quality can lose the second**, which is still waiting for the first when the
+  playlist goes.
+- **Taking a quality pick back can open the same version again.** When the first pick is then refused by the NAS, the one
+  that takes it back still opens the version that is playing, with a short break.
+- **A sound or a quality picked while the app itself holds the film, during a change of quality, shows the film as playing
+  until the change is over.** The app holds it after it was left, or where a disc refuses a pause.
+- **The timeline and the panel's rows don't grow when in focus**, as buttons do. The timeline would pass the
+  television's safe area, and a wide row's words would move sideways.
+- **Holding Back for about a second goes to the Home Screen.** That is the system's, and the app does not fight it: it
+  holds the film and saves the place as it is left.
+- **The panel opened from the bar leaves the bar up**, which covers the lower part of the picture, where subtitles are
+  while they are being chosen. Opened from the film, by Down or a swipe, it leaves them in sight. *Owner's call:* the bar
+  could go while the panel is up.
+- **Play/Pause pressed within about a tenth of a second of returning to the app was lost in the simulator.** The next press
+  works. Whether the simulator or the app drops it is not known.
+- **After a sound is chosen in the panel, the simulator's tests find no element in focus**, though the row is drawn in
+  focus and takes the keys. The cause is not known, and what VoiceOver does there is unchecked.
+- **The simulator shows the 1080p quality level in wrong colours.** The same kind of stream is right on a Mac's decoder.
+  The tests check what the player says, not that picture.
 - **The Swift side is tested only on a developer's Mac.** CI runs the script's tests; it has no macOS runner for the
   simulator's.
 - **The app carries the BD-J class library**, which is fine on a developer's own device and not for giving the app to

@@ -133,7 +133,7 @@ interface PlayerBar {
   /** Null for a playlist without chapters. */
   readonly chapter: { readonly name: string; readonly back: boolean; readonly forward: boolean } | null;
   /** What the marker under the thumb stands on. */
-  readonly scrub: { readonly time: string; readonly chapter: string | null } | null;
+  readonly scrub: { readonly timeUs: number; readonly time: string; readonly chapter: string | null } | null;
   readonly scan: { readonly forward: boolean; readonly rate: string } | null;
   readonly buttons: readonly { readonly key: string; readonly label: string; readonly available: boolean; readonly action: Action }[];
   /** The bar may hide by itself now. */
@@ -238,7 +238,8 @@ nothing of screens. The lists are pure functions of the snapshot, the level stat
   Up shows the bar, the one key left over.
 - *Proposed: Select on the timeline plays or pauses.* The bar opens there, so Select twice pauses.
 - **Before anything plays** ("Opening…", and "Loading…" with no playlist yet) only Back does anything. *Proposed: it
-  leaves at once, as there is no playback to stop yet.*
+  leaves at once, as there is no playback to stop yet.* Play/Pause then only ends the app's own hold, on a disc that was
+  left while it opened.
 - **A paused film.** Everything works. A skip, a scrub or a chapter stays paused at the new picture, as `seek` does. The
   pop-up menu does not open on an HDMV disc: the engine answers "Disc menus don't respond while paused. Press Play
   first.", and that is said.
@@ -307,7 +308,8 @@ Starfall Wanderer
 
 The app's look, all from `Theme.swift` and `FocusLight.swift`: `glassStrong` grounds, `ice` words, `mist` for what is
 secondary, `laser` for the played part, `track` for the rest, Instrument Sans at the sizes there are. Focus is the blue
-light with a small lift (1.03), as in the sheet. No colour is added.
+light with a small lift (1.03), as in the sheet, but the timeline and the panel's rows do not lift: the timeline would
+reach into the screen's margins, and a wide row's words would move sideways. No colour is added.
 
 ### 7.1 The bar
 
@@ -322,7 +324,8 @@ Season 2, Episode 5: The Long Tunnel
 ```
 
 - It stands at the bottom, on a fade from clear to `nightDeep`, inside the screen's margins. Notices ("The disc doesn't
-  allow this here.") move above it; the wait ("Loading…") stays in the middle.
+  allow this here.") move above it; the wait ("Loading…") stands over the middle of the picture, a
+  little higher with the bar up, and beside the tabs with the panel up.
 - **The timeline** is one place for the focus and has it when the bar opens. Chapters are ticks on it. While scanning,
   the speed stands beside the time with the system's forward or backward symbol.
 - **The chapter line** is where chapters are skipped: Up from the timeline, then Left and Right send `prevChapter` and
@@ -366,8 +369,7 @@ Season 2, Episode 5: The Long Tunnel
 - After a choice of sound, subtitles or quality the panel stays, the mark on the new row. *Proposed: a track is chosen by
   trying it.* The controller's "Audio: …" notice is not said while the panel is open.
 - A tab with nothing in it says so: "No chapters here.", "No sound tracks here.". Subtitles without tracks has only Off.
-- TextST subtitles are listed as the engine lists them. Whether the television draws them has not been looked at; if it
-  does not, they are shown as not playable until text subtitles are built.
+- TextST subtitles are listed as not playable until text subtitles are built: the television does not draw them.
 
 ### 7.3 Quality while playing
 
@@ -376,6 +378,7 @@ As the site's menu: `pickAt` keeps the sound that plays, and `LevelSession.switc
 program untouched, so the place is kept.
 
 - While it changes, the wait says "Switching quality…", the site's words. A second pick waits for the first.
+  Skips, scrubs, chapters and scans do nothing meanwhile, as the film has no place until the playlist is open again.
 - A busy NAS leaves the level as it was and is said (`LevelState.notice`). A request that fails is "Couldn't switch
   quality: …", as `followAudio` says today. A switch that fails half way closes the disc, and the title screen says why.
 - **Original in MPEG-2 or VC-1 cannot be chosen**: the app has no decoder for it, though the NAS may list it as
@@ -387,11 +390,12 @@ program untouched, so the place is kept.
 ### 7.4 Focus
 
 - With nothing up, or a disc menu, the picture has the focus and every key goes to the script, as now. With the bar, the
-  panel or the question up, the picture cannot be focused, and the controls have it.
-- The timeline is a UIKit view, because it needs a key's press and release. It shares its key handling with the picture,
-  so both send the same actions.
-- Closing the panel returns the focus to the button that opened it, or to the timeline. When the thing in focus becomes
-  unavailable the focus goes to the timeline, never to nothing.
+  panel or the question up, the picture cannot be focused, and the controls have it. While a key is down or a finger
+  scrubs, what has the focus keeps it, as the system may end a press whose view loses it.
+- The timeline is a UIKit view, because it needs a key's press and release, and so is the chapter line. The timeline
+  shares its key handling with the picture, so both send the same actions.
+- Closing the panel returns the focus to the button of the tab it opened at, or to the picture with no bar up. When the
+  thing in focus becomes unavailable the focus goes to the timeline, never to nothing.
 - Back on the bar, the panel and the question is SwiftUI's exit command, as in the sheet; on the picture it stays a
   press.
 
@@ -417,8 +421,8 @@ program untouched, so the place is kept.
 ### 8.1 Masks
 
 The site disables a masked control and says why in a tooltip. A television has no tooltip, and a disabled button takes
-no focus. *Proposed:* a masked **button** is dimmed and passed over; a masked **row** is dimmed and gives "The disc
-doesn't allow this here" as its detail; a masked **key** says so over the film, through `controller.allow`. The engine
+no focus. *Proposed:* a masked **button** is dimmed and passed over; a masked **row** is dimmed, passed over and gives "The
+disc doesn't allow this here" as its detail; a masked **key** says so over the film, through `controller.allow`. The engine
 checks every command again.
 
 | Control | Operation |
@@ -476,8 +480,10 @@ formats come with their own steps. An encode's chapter names would show as they 
   actions, and that every button and row is reached. `testEveryButtonReachesThePlayer` changes to the phases, and
   `RemoteTestCase.leave` and the disc menu test answer the question. These tests press the remote's buttons and do not
   swipe, so a swipe is tested only by calling its handler.
-- **`sim-e2e.ts`:** on the twelve-second film: Select, Right once, then the panel, a chapter, Back until the question,
-  Keep playing, and Back and Stop. The time on the bar shows the skip and the chapter; the NAS holds the place after.
+- **`sim-e2e.ts`:** on the twelve-second film: Select twice to pause, Left and Right once, then the panel, a chapter, Back
+  until the question, Keep playing, and Back and Stop. The time on the bar shows the skips and the chapter; the NAS holds
+  the place after. A third run has the remote's other tests that need a NAS, `ControlsRemoteTests` among them: the bar
+  hiding, a scan, the panel's choices, a pop-up menu, and leaving the app.
 
 CI runs the Vitest parts, as before.
 

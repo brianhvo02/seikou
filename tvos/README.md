@@ -14,17 +14,56 @@ system. It is a first stage, installed from Xcode on a developer's own Apple TV;
   says what it does: resume, the next episode, or the first one.
 - **Before it plays.** A sheet offers Resume and Start from beginning, and the quality levels the NAS can make, with the
   one that suits the connection picked. With nothing to ask, playing starts at once.
-- **Playing.** Blu-rays with H.264 or HEVC video, PG subtitles, and the disc's own menus, HDMV and BD-J: the arrows and
-  Select go to the menu, and Select opens the pop-up menu when none is up. Play/Pause pauses, Menu closes a pop-up or
-  stops. Leaving the app pauses, and it stays paused. Places are saved on the NAS and are the same as the site's.
+- **Playing.** Blu-rays with H.264 or HEVC video, PG subtitles, and the disc's own menus, HDMV and BD-J. The remote
+  skips, scans and scrubs, and brings up a bar and a panel ([below](#the-remote-while-something-plays)). Leaving the app
+  pauses, and it stays paused. Places are saved on the NAS and are the same as the site's.
 - **A Blu-ray in MPEG-2 or VC-1** plays only at a level the NAS re-encodes, as the app has no decoder for those. DVDs,
   HD DVDs, Video CDs and Super Audio CDs are listed with "Not playable on Apple TV yet".
 - **Settings** holds who the Apple TV is paired as, Unpair and the version.
 
+### The remote while something plays
+
+Nothing covers the film until the viewer asks for it. A menu of the disc has the arrows and Select to itself. Without
+one they are the player's:
+
+| | Over the film | On the bar's timeline |
+|---|---|---|
+| **Select** | shows the bar | plays or pauses |
+| **Hold Select** | opens the disc's pop-up menu | the same |
+| **Left, Right** | show the bar and skip 10 seconds | skip 10 seconds |
+| **Hold Left, Right** | show the bar and scan | scan |
+| **Up** | shows the bar | goes to the chapter's name |
+| **Down** | opens the panel | goes to the buttons |
+| **Swipe left, right** | shows the bar and scrubs | scrubs |
+| **Swipe up, down** | shows the bar, opens the panel | moves the focus |
+| **Play/Pause** | plays or pauses, and shows the bar | plays or pauses |
+| **Back** | asks before it stops | closes the bar |
+
+- **The bar** has the title and the episode, the chapter's name, the timeline with a tick for each chapter, and buttons:
+  Pop-up menu (when the disc has one, and always while its Java runs), Chapters, Sound, Subtitles, Quality, and Top menu
+  (when the disc has one). It hides 5 seconds after the last key, touch or move of the focus, and stays while the film is
+  paused, scans or loads, and with VoiceOver on.
+- **Skipping.** Quick taps add up. On the chapter's name, Left and Right skip a chapter and Select opens the list of
+  them. A paused film stays paused.
+- **Scanning.** A key held for half a second scans at twice the speed, and twice as fast again every 2 seconds, up to
+  32 times. Letting go ends it.
+- **Scrubbing.** A swipe moves a marker, with its time and chapter over it, while the film plays on. Select or Play/Pause
+  goes there; Back, or 5 seconds without a touch, gives it up. Left and Right move the marker by 10 seconds.
+- **The panel** comes from the top, with the tabs Chapters, Sound, Subtitles and Quality. A chapter closes it; after any
+  other choice it stays. What can't be chosen is dimmed, passed over, and says why. Left and Right go from tab to tab.
+- **Back** takes away one thing at a time: the marker, the panel, the bar, a pop-up menu the viewer opened. With none of
+  those it asks "Stop playing?", with Stop in focus; Back again keeps playing. Before anything has played it leaves at once.
+- **A disc can forbid** most of this. A key then says "The disc doesn't allow this here", and a button is dimmed. A pause
+  it refuses still pauses, as the app then holds the film itself.
+
 ## What is not built
 
-- Seeking, chapters and fast forward; sound and subtitle menus; changing the quality while playing.
-- Text subtitles: uploads, fansubs and a viewer's own files (PG subtitles are drawn).
+- Text subtitles: a disc's own (TextST, listed as not playable), uploads, fansubs and a viewer's own files, with their
+  timing and size. PG subtitles are drawn.
+- Slow motion, frame step, a disc's other angles and its second sound track. Pictures while scrubbing. A volume control:
+  the television's remote has one.
+- Holding a key to repeat it in a disc's menu, and telling the menu of a key's press and release apart.
+- The system's own controls: Now Playing, the iPhone's lock screen, and Siri ("skip back 30 seconds").
 - Disc preferences: a disc is told the player's defaults for language and country.
 - The sounds of a disc's menus.
 - A title list for a disc whose menus cannot run: it says so and goes back.
@@ -109,7 +148,8 @@ npx tsx tvos/tools/standin.ts
 xcrun simctl launch --console booted dev.seikou.tv --nas http://127.0.0.1:4192/api/ --code <code>
 ```
 
-Its titles have posters drawn by `tools/standin-posters.ts`, which the browser tests' own stand-in does not.
+Its titles have posters drawn by `tools/standin-posters.ts`, which the browser tests' own stand-in does not. It also
+holds one title more than theirs, Amber Signal, with two sounds, two subtitles and quality levels for the panel.
 
 It uses the ports of the browser tests, so only one checkout can run either at a time. Its titles appear a few seconds
 after it starts. Only a debug build takes `--nas` and `--code`, and only it reaches the stand-in, as only that allows plain HTTP, and
@@ -149,7 +189,10 @@ ffmpeg and the stand-in's ports (4191, 4192 and UDP 47990) free, and leaves the 
 ### Tests
 
 `npx vitest run --project tvos` runs the script's tests, among them the built `main.js` in a bare context. One holds
-`Theme.swift`'s colours to the dark values of `src/ui/tokens.css`. The Swift tests run in a simulator:
+`Theme.swift`'s colours to the dark values of `src/ui/tokens.css`. The player's controls are in `transport.test.ts` (what
+each key means, skips, scans and scrubs, on a made-up player), `player-bar.test.ts` and `player-panel.test.ts` (what the
+bar and the panel hold), and `playback.test.ts` (all of it on the real engine and the repository's discs). The Swift
+tests run in a simulator:
 
 ```sh
 xcodebuild test -project tvos/app/Seikou.xcodeproj -scheme Seikou -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation) (at 1080p)' -parallel-testing-enabled NO
@@ -169,6 +212,10 @@ beside the test's temporary files, and the failure names it.
 `Snapshot.assert(…, focused: true)` draws a view in the key window, with the focus where the screen puts it; that needs a
 test that is not `async`, as the screen's own tasks would otherwise wait for it to end.
 
+`RemoteReaderTests` has what a press, a hold and a swipe tell the script, `PlayerBarTests` and `PlayerPanelTests` the bar,
+the panel and the question: their pictures, their focus, the hiding and VoiceOver's words. No test swipes on a remote:
+the swipes are tested by handing their movements to the code that reads them.
+
 `LibraryTests` also scrolls 1,500 titles from end to end and prints what the frames and the memory did (`LIBRARY SCROLL`).
 
 The scheme `SeikouRemoteTests` presses the remote's keys in the running app, on a state from a file. It is not part of
@@ -185,6 +232,23 @@ says, not at the picture:
 ```sh
 TEST_RUNNER_STATE_FILE=/tmp/library.json TEST_RUNNER_SHOTS=/tmp/shots xcodebuild test -project tvos/app/Seikou.xcodeproj -scheme SeikouRemoteTests -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation) (at 1080p)' -parallel-testing-enabled NO
 ```
+
+### What only a television can show
+
+The simulator has a JIT, no touch surface and no HDR, so these wait for someone with the remote in hand:
+
+- **Swiping.** How far a slow and a quick swipe go; whether 40 points is too little movement to count as a swipe; whether
+  the first swipe goes on moving the marker once the bar has come up; what a diagonal swipe does; whether picking the
+  remote up shows the bar too often; whether a resting thumb keeps the bar up, or the bar hides under it.
+- **Times.** Whether half a second for a hold, 2 seconds a scan step and 5 seconds until the bar hides are right.
+- **Speed.** How soon the bar comes after Select, how long a skip takes over the NAS, how many pictures a second a scan
+  shows, and how a list of 50 chapters or more scrolls while the film plays.
+- **Focus.** Which button Down reaches first from the timeline; Back while Right is held there; whether one Back ever
+  counts twice as the question comes up; what a double Select on Stop does on the screen behind.
+- **Looks.** The bar and the panel over an HDR film; dimmed names and "Loading…" over a bright one.
+- **Real discs.** Whether a Java program leaves something drawn during the film, which keeps the bar away; how Fast
+  forward and Pause behave where a program takes them; a quality change, up and down.
+- **VoiceOver**, by ear, the question before stopping included, and Reduce Motion, both switched on.
 
 ## Fonts
 
