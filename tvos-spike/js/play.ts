@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // A throwaway step: Seikou's Player plays a packed disc in real time, and the app's hardware decoder shows the video.
 // The app calls frame() sixty times a second; vtDecode, vtFlush and vtClock are the app's (Sources/Video.swift).
-import { Control, createRing, ringViews } from '../../packages/engine/src/audio/ring';
+import { createRing, ringViews } from '../../packages/engine/src/audio/ring';
 import { createAudioDecoderFactory } from '../../packages/engine/src/decode/audio-decoder';
 import { loadAudioWasm } from '../../packages/engine/src/decode/wasm-audio';
 import { Player } from '../../packages/engine/src/player';
@@ -19,7 +19,9 @@ import { Scheduler } from '../../packages/bdj/src/jvm/threads';
 import { appDrawingIntrinsics, appPixelIntrinsics, imageStat } from './bdj-pixels';
 import { appNative, exitsLine, hostModule, javaParts, sessionPlane } from './native-module';
 import { fillIntrinsics } from './bdj-fills';
-import { sendMail, takeMail } from './mail';
+import {
+  BdjPlaneView, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, patientBdj, pushFromRing, HELD_PICTURES,
+} from '../../tvos/js/engine-parts';
 import { setBytecodeProfile } from '../../packages/bdj/src/jvm/interpreter';
 import { frameCount, frameMethod } from '../../packages/bdj/src/jvm/native/frames';
 import { arrayLength, bytes as arrayBytes } from '../../packages/bdj/src/jvm/object';
@@ -40,8 +42,9 @@ let awayMs = 0; let awaySince = 0; let active = true;
 /** The time the engine lives by: the host's, less the time the app spent off screen. */
 const time = (): number => now() - awayMs;
 declare const vtResume: () => void; declare const vtDrain: () => void; declare const vtClear: () => void;
-interface Timer { id: number; due: number; fn: () => void }
-let timers: Timer[] = []; let nextTimer = 1;
+// The parts of the player's engine on the app's natives live in tvos/js/engine-parts.ts, shared with the Apple TV app;
+// tvos/js/engine-host.ts is the frame loop, the hold and the PlayerDeps joined there without this script's measurements.
+const timers = new EngineTimers(time);
 /** What the 8 s after a key waited on: the lengths of the timers set, and the steps of the playback clock (ms). */
 const waits = { timers: new Map<number, number>(), steps: [] as number[], stepAt: 0 };
 /**
@@ -65,7 +68,7 @@ g.setTimeout = (fn: () => void, ms = 0): number => {
     const site = `${setter()} ${r} ms`;
     run = () => { const l = time() - due; const e = why.late.get(site) ?? { n: 0, total: 0, worst: 0 }; e.n++; e.total += l; e.worst = Math.max(e.worst, l); why.late.set(site, e); fn(); };
   }
-  timers.push({ id: nextTimer, due, fn: run }); return nextTimer++;
+  return timers.set(run, ms);
 };
 const LIBRARY = /^(java|javax|org\/havi|org\/dvb|org\/bluray|org\/davic|org\/videolan|sun|com\/sun|jdk)\//;
 /** A thread's innermost frames, up to three, class-library methods by name and the disc's runs as "disc code". */
@@ -107,8 +110,8 @@ function sampleThreads(): void {
     why.states.set(k, (why.states.get(k) ?? 0) + 1);
   }
 }
-g.clearTimeout = (id: number): void => { timers = timers.filter((t) => t.id !== id); };
-g.setInterval = (fn: () => void, ms = 0): number => { const id = nextTimer++; const again = (): void => { timers.push({ id, due: time() + ms, fn: () => { again(); fn(); } }); }; again(); return id; };
+g.clearTimeout = (id: number): void => timers.clear(id);
+g.setInterval = (fn: () => void, ms = 0): number => timers.every(fn, ms);
 g.clearInterval = g.clearTimeout;
 
 function blob(bytes: Uint8Array, size: number): Blob {
@@ -127,23 +130,13 @@ function unpack(pack: Uint8Array): Array<readonly [string, Blob]> {
   return index.map((f) => { const b = blob(pack.subarray(at, at + f.kept), f.size); at += f.kept; return [f.path, b] as const; });
 }
 
-const HELD: number = (globalThis as any).HELD > 0 ? (globalThis as any).HELD : 12;
+const HELD: number = (globalThis as any).HELD > 0 ? (globalThis as any).HELD : HELD_PICTURES;
 const events: EngineEvent[] = [];
 const drawn = [0, 0]; let keys = 0;
+const layers = { overlayRect: (...a: Parameters<typeof overlayRect>) => overlayRect(...a), overlayArgb: (...a: Parameters<typeof overlayArgb>) => overlayArgb(...a), overlayHide: (which: number) => overlayHide(which) };
 /** A plane's changed rectangle goes to the app's layer for it (0 subtitles, 1 the menu), as the real compositor uploads it. */
 function overlay(which: number, plane: any): void {
-  const d = plane.takeDirty();
-  if (!d) return;
-  const x = Math.max(0, d.x); const y = Math.max(0, d.y);
-  const w = Math.min(plane.width, d.x + d.w) - x; const h = Math.min(plane.height, d.y + d.h) - y;
-  if (w <= 0 || h <= 0) return;
-  // the plane's own bytes (Y, Cr, Cb, T a pixel) for the rectangle: the app turns them into colours, which took the
-  // script a third of a second for a whole screen
-  const px: Uint8Array = plane.px; const row = w * 4;
-  const raw = new Uint8Array(row * h);
-  for (let j = 0; j < h; j++) { const at = ((y + j) * plane.width + x) * 4; raw.set(px.subarray(at, at + row), j * row); }
-  overlayRect(which, raw, x, y, w, h, plane.width, plane.height, plane.matrix === 'bt601');
-  drawn[which]!++;
+  if (copyOverlay(layers, which, plane)) drawn[which]!++;
 }
 const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
 
@@ -151,21 +144,14 @@ const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
 // A macrotask queue: the JVM yields to it every few dozen time slices, and messages between the engine and Java go
 // through it. The app calls idle() again and again for the rest of each frame while it holds work; each call returns
 // before the next, so the promises a turn settles run in between.
-const immediates: Array<() => void> = [];
-g.setImmediate = (fn: () => void): number => { immediates.push(fn); return 0; };
+g.setImmediate = (fn: () => void): number => { timers.soon(fn); return 0; };
 declare const idleWorst: () => number; declare const idleTotal: () => number;
-/** Runs the timers that are due now (frame() and idle() both do, so a sleep ends when it is due, not at the next frame). */
-function runDueTimers(): void {
-  const a = time();
-  const due = timers.filter((t) => t.due <= a);
-  if (due.length) { timers = timers.filter((t) => t.due > a); for (const t of due) t.fn(); }
-}
 let timersLive = false;
 /** Whether a turn is queued, asked by the app after idle()'s promise jobs have run (they queue Java's next turn). */
-g.hasWork = (): boolean => immediates.length > 0;
-g.idle = (): boolean => { g.javaMail(); if (timersLive && !(globalThis as any).TIMERS_AT_FRAME) runDueTimers(); const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
+g.hasWork = (): boolean => timers.waiting;
+g.idle = (): boolean => { g.javaMail(); if (timersLive && !(globalThis as any).TIMERS_AT_FRAME) timers.runDue(); return timers.turn(); };
 /** Milliseconds to the earliest timer (-1: none, or timers are not running), for the app to wait no longer than that. */
-g.nextTimerMs = (): number => { if (!timersLive || (globalThis as any).TIMERS_AT_FRAME || !timers.length) return -1; let d = Infinity; for (const t of timers) if (t.due < d) d = t.due; return Math.max(0, d - time()); };
+g.nextTimerMs = (): number => (!timersLive || (globalThis as any).TIMERS_AT_FRAME ? -1 : timers.nextMs());
 /** The last key press: every drawing in the eight seconds after it is logged, to time a change of menu. */
 const trail = { at: 0, busy: 0 };
 /** `--trail`: the lines and samples after each key (they cost time in the very frames they describe); else a summary. */
@@ -198,28 +184,21 @@ say(`BD-J: verifier ${verifyRequested() ?? 'on (default)'}`);
  */
 const JAVA_THREAD = !!g.JAVA_THREAD && typeof bdjNative !== 'string';
 if (g.JAVA_THREAD) say(JAVA_THREAD ? "BD-J: on a thread of its own" : "BD-J: a thread for Java needs native mode; Java stays on this thread");
-/** The worker now running on Java's thread, by its number: an earlier session's late messages are dropped. */
-let javaCurrent: any = null; let javaWorkers = 0;
+declare const mailSend: (json: string, buffers: ArrayBufferLike[]) => void; declare const mailTake: () => Array<[string, ArrayBuffer[]]>;
+const javaWorkers = new JavaWorkers({ mailSend: (json, buffers) => mailSend(json, buffers), mailTake: () => mailTake() });
 function javaWorker(): any {
-  const id = ++javaWorkers;
-  const worker: any = {
-    id, onmessage: null,
-    postMessage: (m: any) => {
-      if (m?.type === 'boot') bdjStat.javaAtBoot = javaNow();
-      sendMail({ w: id, m });
-    },
-    terminate: () => { sendMail({ w: id, m: { type: '$terminate' } }); if (javaCurrent === worker) javaCurrent = null; },
+  const worker: any = javaWorkers.createWorker();
+  const post = worker.postMessage;
+  worker.postMessage = (m: any) => {
+    if (m?.type === 'boot') bdjStat.javaAtBoot = javaNow();
+    post(m);
   };
-  javaCurrent = worker;
   bdjStat.boots++; bdjStat.bootMs = time(); bdjStat.firstDrawMs = 0;
   say("BD-J: a worker on Java's thread");
   return worker;
 }
 /** Java's messages for the player, handed on as a worker's onmessage would be (the app calls this as they arrive). */
-g.javaMail = (): void => {
-  if (!JAVA_THREAD) return;
-  for (const x of takeMail() as Array<{ w: number; m: unknown }>) if (javaCurrent?.id === x.w) javaCurrent.onmessage?.({ data: x.m });
-};
+g.javaMail = (): void => { if (JAVA_THREAD) javaWorkers.deliver(); };
 /** Whether the heap is on the app's block yet (the first BD-J boot lays it, hostModule; one heap a process). */
 let nativeHeap = false;
 /** host.c's marks (host.h HOST_MARK_): Java's slices and the time between them told apart in the exit counters. */
@@ -308,13 +287,6 @@ function reportProfile(): void {
   const top = [...profile.bytecodes].sort((a, b) => b[1] - a[1]).slice(0, 40);
   for (const [m, n] of top) say(`  ${(100 * n / total).toFixed(1)}% ${m.cls.name.split('/').pop()}.${m.name}${m.desc ?? m.descriptor ?? ''} (${profile.calls.get(m) ?? 0} calls)`);
 }
-/**
- * Java runs several times slower here than in a browser with a JIT, so a disc gets 60 s, not 20, to show something or
- * pick a playlist before the player falls back to its title list (the session's selectTimeoutMs).
- */
-function slowerStart(p: any): any {
-  return { ...p, createSession: (deps: any) => p.createSession({ ...deps, selectTimeoutMs: 60_000 }) };
-}
 /** Time spent in each native method (its synchronous part), for the log: where Java's long turns go. */
 const nativeMs = new Map<string, { ms: number; n: number }>();
 function timeNatives(table: any): void {
@@ -392,86 +364,56 @@ function localWorker(): any {
   say('BD-J: a worker on this thread');
   return worker;
 }
-/**
- * The BD-J plane's changed rectangle goes to the app as the plane holds it (ARGB words, read natively): converting the
- * pixels here took a quarter of a second for a whole screen without a JIT. One thread, so the writer never holds the
- * plane's lock while this runs; the dirty rectangle is taken and cleared as the reader's copyDirtyInto does.
- */
 declare const overlayArgb: (which: number, plane: ArrayBuffer, x: number, y: number, w: number, h: number, planeW: number, planeH: number) => void;
-let bdjPlane: any = null; let bdjShown = false;
 declare const napUs: (us: number) => void;
-function drawBdj(plane: any): void {
-  const hd = new Int32Array(plane.buffer, 0, 16);
-  const all = bdjPlane !== plane;
-  // with a thread for Java the plane's lock (its header's first word) is taken while the changed rectangle is read
-  // and copied to the screen, as the package's reader takes it; Java holds it only for a draw, so the wait is short,
-  // and a frame that cannot have it leaves the drawing to the next
-  if (JAVA_THREAD) {
-    const until = now() + 3;
-    while (Atomics.compareExchange(hd, 0, 0, 1) !== 0) { if (now() >= until) return; napUs(100); }
-  }
-  try { drawBdjLocked(plane, hd, all); } finally { if (JAVA_THREAD) Atomics.store(hd, 0, 0); }
-  const shown = bdjPlane === plane && plane.visible();
-  if (shown !== bdjShown) {
-    bdjShown = shown; if (!shown) overlayHide(2);
+/** Java's plane on the app's layer 2, with a line for the log at each change of what it shows and the times of its drawings. */
+const bdjView = new BdjPlaneView(layers, JAVA_THREAD ? { now, napUs: (us) => napUs(us) } : null, {
+  shown: (shown) => {
     // Java drawing on the screen counts as a menu up: select is OK to it, and back closes the pop-up the viewer opened
     if (!shown && !menuUp) popupAsked = false;
     say('BD-J plane ' + (shown ? 'shown' : 'hidden'));
     menuShown(menuUp || shown, (menuUp || shown) && popupAsked);
-  }
-}
-function drawBdjLocked(plane: any, hd: Int32Array, all: boolean): void {
-  let x0 = hd[3]!, y0 = hd[4]!, x1 = hd[5]!, y1 = hd[6]!;
-  if (all || x1 >= 0) {
-    hd[3] = 1920; hd[4] = 1080; hd[5] = -1; hd[6] = -1;
-    if (all) { x0 = 0; y0 = 0; x1 = 1919; y1 = 1079; }
-    if (x1 >= x0 && y1 >= y0) {
-      plane.copied = hd[9]; // what copiedVersion() reports to the player
-      bdjPlane = plane;
-      const width = hd[1]!, height = hd[2]!;
-      overlayArgb(2, plane.buffer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, width || 1920, height || 1080);
-      bdjStat.draws++;
-      if (!bdjStat.firstDrawMs) {
-        bdjStat.firstDrawMs = time(); if (!profileKeys) reportProfile();
-        say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start (Java busy ${(idleTotal() / 1000).toFixed(1)} s of it), plane ${width}x${height}`);
-        say(`BD-J start-up: ${javaLine(bdjStat.javaAtBoot, javaNow())}`);
-      }
-      if (trail.at && time() - trail.at < 8000) {
-        const gap = time() - gapAt.t; const gj = idleTotal() - gapAt.java; const gf = why.frameMs - gapAt.frame;
-        gaps.gap.push(gap); gaps.java.push(gj); gaps.frame.push(gf);
-        parts.frame = why.frameMs; split.last = { ...parts };
-        if (TRAIL) say(`  drawing ${(time() - trail.at).toFixed(0)} ms after the key (Java ${(idleTotal() - trail.busy).toFixed(0)} ms); gap ${gap.toFixed(0)}: Java ${gj.toFixed(0)}, frame loop ${gf.toFixed(0)}, rest ${(gap - gj - gf).toFixed(0)}`);
-        gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
-        change.draws.push(time() - trail.at); change.last = javaNow(); change.javaMs = idleTotal() - trail.busy;
-      }
-      if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(`${(time() - bdjStat.lastKeyAt).toFixed(0)} (Java ${(idleTotal() - bdjStat.busyAtKey).toFixed(0)})`); bdjStat.lastKeyAt = 0; }
+  },
+  drawn: (width, height) => {
+    bdjStat.draws++;
+    if (!bdjStat.firstDrawMs) {
+      bdjStat.firstDrawMs = time(); if (!profileKeys) reportProfile();
+      say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start (Java busy ${(idleTotal() / 1000).toFixed(1)} s of it), plane ${width}x${height}`);
+      say(`BD-J start-up: ${javaLine(bdjStat.javaAtBoot, javaNow())}`);
     }
-  }
+    if (trail.at && time() - trail.at < 8000) {
+      const gap = time() - gapAt.t; const gj = idleTotal() - gapAt.java; const gf = why.frameMs - gapAt.frame;
+      gaps.gap.push(gap); gaps.java.push(gj); gaps.frame.push(gf);
+      parts.frame = why.frameMs; split.last = { ...parts };
+      if (TRAIL) say(`  drawing ${(time() - trail.at).toFixed(0)} ms after the key (Java ${(idleTotal() - trail.busy).toFixed(0)} ms); gap ${gap.toFixed(0)}: Java ${gj.toFixed(0)}, frame loop ${gf.toFixed(0)}, rest ${(gap - gj - gf).toFixed(0)}`);
+      gapAt.t = time(); gapAt.java = idleTotal(); gapAt.frame = why.frameMs;
+      change.draws.push(time() - trail.at); change.last = javaNow(); change.javaMs = idleTotal() - trail.busy;
+    }
+    if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(`${(time() - bdjStat.lastKeyAt).toFixed(0)} (Java ${(idleTotal() - bdjStat.busyAtKey).toFixed(0)})`); bdjStat.lastKeyAt = 0; }
+  },
+});
+const video = hardwareVideo({
+  vtDecode: (data, us, key, hevc) => { vtDecode(data, us, key, hevc); sent.units++; sent.bytes += data.length; if (key) sent.keys++; },
+  vtFlush: () => { vtFlush(); sent.flushes++; },
+  vtDrain: () => vtDrain(),
+}, HELD);
+/** The app's decoder, with a line for the log at each codec it is set to. */
+function loggedDecoder(init: any): any {
+  const decoder = video.create(init);
+  const configure = decoder.configure.bind(decoder);
+  decoder.configure = (config: any) => { configure(config); say('video ' + config?.codec); };
+  return decoder;
 }
 const player = new Player({
   emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'remoteTokenNeeded') renewToken('the NAS asked'); if ((e as any).type === 'audioDecoding') say('sound: ' + (e as any).description + ' (' + (e as any).part + ')'); if ((e as any).type === 'error' || (e as any).type === 'unsupported') say('engine: ' + JSON.stringify(e).slice(0, 300)); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'menuActive') { menuUp = (e as any).active; say('menu ' + (menuUp ? 'up' : 'down') + (popupAsked ? ' (pop-up asked)' : '')); if (!menuUp) popupAsked = false; menuShown(menuUp, menuUp && popupAsked); } if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
-  videoCodecApi: {
-    // the hardware decoder shows each picture itself at its time; the engine is told at once that it came out
-    // It also holds back word of the last HELD pictures, as a decoder with pictures still inside it would: the engine
-    // keeps eight decoded pictures ahead, a third of a second, and a busy moment in the script longer than that showed
-    // as a stutter. With these the hardware has most of a second in hand.
-    // a new decoder is a new stream (a seek or another playlist): the pictures the screen still holds from the last one
-    // go first, or they keep their later times ahead of the new ones and the picture freezes on the old stream
-    // The first picture of a stream is told at once: the player starts its clock only when one has come out, and a
-    // clip shorter than HELD pictures (a menu's third-of-a-second transition) would otherwise never start.
-    create: (init: any) => { vtFlush(); sent.flushes++; const held: any[] = []; let first = true; const out = (c: any): void => init.output({ timestamp: c.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined }); return { state: 'unconfigured', decodeQueueSize: 0, hevc: false, configure(config: any) { this.state = 'configured'; this.hevc = /^(hvc|hev)/.test(config?.codec ?? ''); say('video ' + config?.codec); },
-      decode(chunk: any) { vtDecode(chunk.data, chunk.timestamp, chunk.type === 'key', this.hevc); sent.units++; sent.bytes += chunk.data.length; if (chunk.type === 'key') sent.keys++; if (first) { first = false; out(chunk); } else { held.push(chunk); if (held.length > HELD) out(held.shift()); } }, // not a Java object
-      async flush() { while (held.length) out(held.shift()); vtDrain(); }, reset() { held.length = 0; first = true; this.state = 'unconfigured'; vtFlush(); sent.flushes++; }, close() { this.state = 'closed'; } }; },
-    isConfigSupported: async (config: any) => ({ supported: true, config }),
-    makeChunk: (init: any) => init,
-  },
+  videoCodecApi: { ...video, create: loggedDecoder },
   nowMs: () => time(),
   fetch: g.fetch,
   requestFrame: () => undefined,
   createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(readBin('audio.wasm'))),
   createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined, drawPg: (p: any) => overlay(0, p), drawIg: (p: any) => overlay(1, p),
-    drawBdj, clearBdj: () => { bdjPlane = null; bdjShown = false; overlayHide(2); } }),
-  bdj: slowerStart({
+    drawBdj: (p: any) => bdjView.draw(p), clearBdj: () => bdjView.clear() }),
+  bdj: patientBdj({
     ...seikouBdjProvider({
       missing: [],
       createWorker: bdjWorker,
@@ -489,49 +431,29 @@ const ring = createRing(48_000, 2); const views = ringViews(ring);
 /** Frames kept queued in the app's audio output ahead of what it has played. */
 const AHEAD = 0.35 * 48_000;
 let pushed = 0; let lead = 0; let peak = 0;
-/**
- * Hands the output `need` frames of the ring, as the ring's own renderChannels would (heartbeat, a discard asked for,
- * silence when not playing or short, the underrun count, the read counter), but the samples are copied by the app,
- * not by a script loop over each one. The peak of what was handed over.
- */
-function pushFromRing(need: number): number {
-  const { counters, control, data, capacity } = views;
-  Atomics.add(control, Control.Heartbeat, 1);
-  // the counters: frames written at 0, frames read at 1 (ring.ts)
-  if (Atomics.load(control, Control.DiscardRequest) === 1) {
-    Atomics.store(counters, 1, Atomics.load(counters, 0));
-    Atomics.store(control, Control.DiscardRequest, 0);
-  }
-  if (Atomics.load(control, Control.Playing) !== 1) return audioPushRing(data, 0, 0, capacity, need);
-  const read = Number(Atomics.load(counters, 1));
-  const available = Math.max(0, Math.min(need, Number(Atomics.load(counters, 0)) - read));
-  if (available < need && Atomics.load(control, Control.Draining) !== 1) Atomics.add(control, Control.Underruns, 1);
-  Atomics.store(counters, 1, BigInt(read + need));
-  return audioPushRing(data, read % capacity, available, capacity, need);
-}
 let state = ''; let movedAt = 0; let still = 0; let menuUp = false;
 declare const menuShown: (up: boolean, popup: boolean) => void; let popupAsked = false; declare const showPaused: (paused: boolean) => void;
 let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
 // fetch over the app's HTTP: what the engine's NAS reader needs of it (a Range, a signal, status, headers, bytes)
 declare const netStart: (id: number, url: string, range: string, auth: string, body: string) => void; declare const authJwk: () => string; declare const authSign: (text: string) => string; declare const storeGet: (k: string) => string; declare const storeSet: (k: string, v: string) => void; declare const netCancel: (id: number) => void; declare const netTake: () => Array<[number, number, Uint8Array, string]>;
-const waiting = new Map<number, { res: (v: any) => void; rej: (e: any) => void }>(); let netId = 1;
 const net = { requests: 0, bytes: 0 };
-g.fetch = (url: any, init: any = {}): Promise<any> => new Promise((res, rej) => {
-  const id = netId++;
-  if (init.signal?.aborted) { rej(init.signal.reason ?? new DOMException('aborted', 'AbortError')); return; }
+const http = new HttpBridge({
+  netStart: (id, url, range, auth, body) => netStart(id, url, range, auth, body),
+  netCancel: (id) => netCancel(id),
+  netTake: () => { const answers = netTake(); for (const [, status, bytes] of answers) if (status !== 0) { net.requests++; net.bytes += bytes.length; } return answers as never; },
+});
+g.fetch = (url: any, init: any = {}): Promise<any> => {
+  const answer = http.fetch(url, init);
   if (why.on) {
     // after a key: each read's kind of file (its extension only, never a path), its size and how long it took
     const at = time(); const k = (time() - trail.at).toFixed(0);
     const seg = decodeURIComponent(String(url).split('?')[0]!.split('/').pop() ?? ''); const ext = /\.([A-Za-z0-9]{1,5})$/.exec(seg)?.[1]?.toLowerCase() ?? '-';
     const m = /bytes=(\d+)-(\d*)/.exec(init.headers?.Range ?? ''); const size = m ? (m[2] ? `${Number(m[2]) - Number(m[1]) + 1} B` : 'to the end') : 'whole';
     const done = (how: string): void => { if (why.on) say(`  net ${k}: ${ext} ${size}, ${how} after ${(time() - at).toFixed(0)} ms`); };
-    const r0 = res; const j0 = rej;
-    res = ((v: any) => { done('answered ' + (v?.status ?? '')); r0(v); }) as any; rej = ((e: any) => { done('failed'); j0(e); }) as any;
+    answer.then((v) => done('answered ' + v.status), () => done('failed'));
   }
-  waiting.set(id, { res, rej });
-  netStart(id, String(url), init.headers?.Range ?? '', init.headers?.Authorization ?? '', typeof init.body === 'string' ? init.body : '');
-  init.signal?.addEventListener('abort', () => { if (waiting.delete(id)) { netCancel(id); rej(init.signal.reason ?? new DOMException('aborted', 'AbortError')); } });
-});
+  return answer;
+};
 // Java's calls into the player and the player's word back to Java, logged in the 8 s after a key (not the frequent
 // position reports): the name, the arguments (playlist ids and numbers), and when a call's promise settles
 {
@@ -561,16 +483,6 @@ g.fetch = (url: any, init: any = {}): Promise<any> => new Promise((res, rej) => 
     }
     return port;
   };
-}
-function netPump(): void {
-  for (const [id, status, bytes, retryAfter] of netTake()) {
-    const w = waiting.get(id); if (!w) continue; waiting.delete(id);
-    if (status === 0) { w.rej(new TypeError('network failed')); continue; }
-    net.requests++; net.bytes += bytes.length;
-    const text = (): string => new TextDecoder().decode(bytes);
-    w.res({ status, ok: status >= 200 && status < 300, headers: { get: (k: string) => (k.toLowerCase() === 'retry-after' && retryAfter ? retryAfter : null), has: (k: string) => k.toLowerCase() === 'retry-after' && !!retryAfter },
-      arrayBuffer: async () => bytes.buffer, text: async () => text(), json: async () => JSON.parse(text()) });
-  }
 }
 // The device's own pairing with a NAS: its key is the app's (the keychain), the pairing (base and device id) is kept
 // in the app's settings, and a session token comes from signing the NAS's challenge, as the web app does.
@@ -603,21 +515,21 @@ function renewToken(why: string): void {
 let tokens = 0;
 g.frame = (): void => {
   g.javaMail();
-  netPump();
+  http.pump();
   g.uiPump?.();
   { const th = bdjHandle()?.runtime?.jvm?.threads; if (th && th.slice !== SLICE) { th.slice = SLICE; say('BD-J: slices of ' + SLICE + ' bytecodes'); } }
   for (const k of keysTake().split(',')) if (k) remote(k);
   if (!active) { timersLive = false; return; }
   const a = time();
   timersLive = true;
-  runDueTimers();
+  timers.runDue();
   const afterTimers = time(); parts.timers += afterTimers - a; parts.frames++;
   if (!open) return;
   // the audio ring is drained as the output plays: enough each frame to stay AHEAD of it
   const played = audioPlayed();
   const need = Math.min(24_000, Math.floor(played + AHEAD - pushed));
   if (need >= 128) {
-    peak = Math.max(peak, pushFromRing(need));
+    peak = Math.max(peak, pushFromRing(views, audioPushRing, need));
     pushed += need;
   }
   // what the ring has handed out is heard this much later, so the picture is held back by as much
@@ -720,7 +632,7 @@ function remote(k: string): void {
     return;
   }
   if (!active) return;
-  const up = menuUp || bdjShown;
+  const up = menuUp || bdjView.shown;
   const key = k === 'back' ? 'popup' : k === 'ok' && !up ? 'popup' : k;
   if (k === 'ok' && !up) popupAsked = true; // the menu that comes up next is the pop-up menu
   void player.handle({ type: 'menuKey', key } as any).catch((e) => say('key failed ' + e));
