@@ -1,6 +1,6 @@
 import { type ReactElement } from 'react';
 import type { AudioTrack } from '@seikou/engine/protocol';
-import { trackLabel } from '@seikou/engine/controller/language';
+import { audioChoices, levelAudioChoices } from './audio-choices';
 import type { OriginalAudioTrack } from './nas/level-session';
 import { useMenu } from './use-menu';
 
@@ -44,41 +44,41 @@ export function AudioMenu({ tracks, selected, disabledReason, levelAudio = null,
       </button>
       {open && (
         <ul ref={listRef} role="menu" className="audio-menu-list" onKeyDown={moveFocus}>
-          {levelAudio?.tracks.map((t) => (
-            <li key={t.number} role="none">
+          {levelAudio && levelAudioChoices(levelAudio.tracks, levelAudio.current).map((c) => (
+            <li key={c.track} role="none">
               <button
                 type="button"
                 role="menuitemradio"
-                aria-checked={t.number === levelAudio.current}
-                data-testid={`audio-track-${t.number}`}
+                aria-checked={c.checked}
+                data-testid={`audio-track-${c.track}`}
                 onClick={() => {
                   close(true);
-                  if (t.number !== levelAudio.current) levelAudio.onPick(t.number);
+                  if (!c.checked) levelAudio.onPick(c.track);
                 }}
               >
-                {t.label}
+                {c.label}
               </button>
             </li>
           ))}
-          {!levelAudio && tracks.map((t) => (
-            <li key={t.index} role="none">
+          {!levelAudio && audioChoices(tracks, selected, decoding).map((c) => (
+            <li key={c.track} role="none">
               <button
                 type="button"
                 role="menuitemradio"
-                aria-checked={t.index === selected}
-                disabled={!t.playable}
-                title={t.playable ? undefined : `${t.codec} isn't supported`}
-                data-testid={`audio-track-${t.index}`}
-                data-codec={t.codec}
+                aria-checked={c.checked}
+                disabled={!c.playable}
+                title={c.why}
+                data-testid={`audio-track-${c.track}`}
+                data-codec={tracks.find((t) => t.index === c.track)?.codec}
                 onClick={() => {
                   close(true);
-                  onSelect(t.index);
+                  onSelect(c.track);
                 }}
               >
-                {trackLabel(t)}
-                {t.index === selected && decodingMark(decoding) && (
+                {c.label}
+                {c.mark && (
                   <span className="audio-decoding" data-testid="audio-decoding" title={decoding?.description}>
-                    {decodingMark(decoding)}
+                    {c.mark}
                   </span>
                 )}
               </button>
@@ -88,12 +88,4 @@ export function AudioMenu({ tracks, selected, disabledReason, levelAudio = null,
       )}
     </div>
   );
-}
-
-/** The mark on the playing track: "lossless" when TrueHD or DTS-HD is decoded whole (High Resolution isn't lossless: no mark), "core" for a core. */
-function decodingMark(decoding: AudioMenuProps['decoding']): string | null {
-  if (!decoding) return null;
-  if (decoding.part === 'core') return 'core';
-  if (decoding.part === 'full' && decoding.description.includes('lossless')) return 'lossless';
-  return null;
 }
