@@ -33,7 +33,7 @@ function fake(state: () => ViewState, act: (a: Action) => void | Promise<void> =
 }
 
 /** Factories for the screens these tests never open. */
-const unused = { title: () => fake(() => titleState), continue: () => fake(() => titleState) };
+const unused = { title: () => fake(() => titleState), continue: () => fake(() => titleState), preflight: () => fake(() => titleState) };
 
 const pairState: ViewState = { screen: 'pair', busy: false, error: null };
 

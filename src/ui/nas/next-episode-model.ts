@@ -12,7 +12,7 @@ export type MainAction =
   | { readonly kind: 'film'; readonly label: 'Play' | 'Resume' };
 
 /** Watched to the end: its playlist's place is finished or, for one part of a play-all, is past that part. */
-function watched(e: EpisodeRef, progress: Record<string, Record<string, PlaylistProgress>> | null): boolean {
+export function watched(e: EpisodeRef, progress: Record<string, Record<string, PlaylistProgress>> | null): boolean {
   const place = episodePlace(progress, e.discId, e.playlistId);
   if (!place) return false;
   const part = episodePart(e);

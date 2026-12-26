@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { useState, type ReactElement } from 'react';
 import type { EditionSummary, SeasonDetail } from '@seikou/nas/nas-api';
-import { EditionReloadError, editionError, editionLanguages, hasEditions, originalLanguage } from './edition-model';
+import { editionLanguages, editionPickFailure, hasEditions, originalLanguage } from './edition-model';
 import { nameLang } from '../name-lang';
 
 interface EditionSwitchProps {
@@ -33,7 +33,7 @@ export function EditionSwitch({ titleId, season, onPick }: EditionSwitchProps): 
       () => setBusy(null),
       (err: unknown) => {
         setBusy(null);
-        setError(err instanceof EditionReloadError ? err.message : `The edition couldn’t be changed. ${editionError(err)}`);
+        setError(editionPickFailure(err));
       },
     );
   };

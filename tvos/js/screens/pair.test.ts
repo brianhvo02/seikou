@@ -48,6 +48,7 @@ function setUp({ redeem, hold }: { redeem?: () => Response; hold?: Promise<void>
   const app: AppModel = new AppModel(fh.host, nas, {
     title: library,
     continue: library,
+    preflight: library,
     pair: (nav) => new PairScreen(fh.host, nas, nav, library),
     library,
   });

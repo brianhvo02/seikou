@@ -129,23 +129,29 @@ export function episodeDisc(s: SeasonDetail, e: EpisodeRef): DiscSlot | null {
   return s.discs.find((d) => d.copies.some((c) => c.discId === e.discId)) ?? null;
 }
 
+/** An episode's length, '24 min'; null when it isn't known. */
+export function runtimeText(e: EpisodeRef): string | null {
+  return e.runtimeMin !== null && e.runtimeMin > 0 ? `${e.runtimeMin} min` : null;
+}
+
 /** An episode row's detail: '24 min · Disc 1', leaving out what isn't known. */
 export function episodeMeta(s: SeasonDetail, e: EpisodeRef): string {
-  const parts: string[] = [];
-  if (e.runtimeMin !== null && e.runtimeMin > 0) parts.push(`${e.runtimeMin} min`);
-  const disc = episodeDisc(s, e);
-  if (disc) parts.push(disc.label);
-  return parts.join(' · ');
+  return [runtimeText(e), episodeDisc(s, e)?.label].filter((p) => p !== null && p !== undefined).join(' · ');
 }
 
 /**
- * A disc card's title: 'Disc 1 · Episodes 1–3', 'Disc 4 · Episode 10', or the label alone; the range is the NAS's
- * (`DiscSlot.episodes`), else read from the season's episode list.
+ * The first and last episode numbers a disc holds: the NAS's (`DiscSlot.episodes`), else read from the season's
+ * episode list; null when neither says.
  */
-export function discHeading(s: SeasonDetail, d: DiscSlot): string {
+export function discEpisodes(s: SeasonDetail, d: DiscSlot): { readonly first: number; readonly last: number } | null {
   const ids = new Set(d.copies.map((c) => c.discId));
   const numbers = (s.episodes ?? []).filter((e) => ids.has(e.discId)).map((e) => e.number);
-  const range = d.episodes ?? (numbers.length > 0 ? { first: Math.min(...numbers), last: Math.max(...numbers) } : null);
+  return d.episodes ?? (numbers.length > 0 ? { first: Math.min(...numbers), last: Math.max(...numbers) } : null);
+}
+
+/** A disc card's title: 'Disc 1 · Episodes 1–3', 'Disc 4 · Episode 10', or the label alone (`discEpisodes`). */
+export function discHeading(s: SeasonDetail, d: DiscSlot): string {
+  const range = discEpisodes(s, d);
   if (range === null) return d.label;
   return `${d.label} · ${range.first === range.last ? `Episode ${range.first}` : `Episodes ${range.first}–${range.last}`}`;
 }

@@ -22,7 +22,7 @@ import { Poster } from './Poster';
 import type { PlayingRoute } from './playing-route';
 import type { PlaceSaver } from '../place-saver';
 import { Preflight, type PreflightDisc } from './Preflight';
-import { preflightDisc, SeasonScreen } from './SeasonScreen';
+import { SeasonScreen } from './SeasonScreen';
 import type { EpisodePart } from './resume-model';
 import { SeriesScreen } from './SeriesScreen';
 import { ENGLISH_KEYS, englishKey, firstOfEach, japaneseOrder, KANA_ROWS, kanaRow } from './title-index';
@@ -38,7 +38,7 @@ import { detailMatches, filterTitles, filtersAvailable } from './filter-model';
 import { anyFilter, type OfferFilters } from '@seikou/nas/offers';
 import { nameLang } from '../name-lang';
 import { filterQuery, titleCacheOf } from './title-cache';
-import { extrasSeason, isGateClosed, seasonIdsOf } from './title-screen-model';
+import { extrasSeason, isGateClosed, preflightDisc, seasonIdsOf } from './title-screen-model';
 
 interface TitleLibraryProps {
   readonly nas: NasClient;

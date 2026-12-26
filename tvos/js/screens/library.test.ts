@@ -77,6 +77,7 @@ async function setUp(over: Partial<Nas> = {}) {
       continued.push(item);
       return pushed('continue');
     },
+    preflight: () => pushed('preflight'),
   };
   const app: AppModel = new AppModel(fh.host, nas, make);
   await app.start();

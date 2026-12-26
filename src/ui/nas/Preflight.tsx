@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
-import type { DiscEntry, LevelAt } from '@seikou/nas/nas-api';
+import type { LevelAt } from '@seikou/nas/nas-api';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
 import { BUFFER_FAILED_COPY, readAheadCacheBytes, storageRoom, tooBigCopy, waitCopy, watchBufferFailure } from './buffer-model';
 import { discBadges, formatSize, mainPlaylistId, openFailed, type DiscFacts } from './library-model';
@@ -19,9 +19,9 @@ import { ResumePrompt } from './ResumePrompt';
 import { planOpening, playLaunch, resumeLaunch, waitOpening, type Launch, type Opening } from './preflight-model';
 import { PreflightRun, preflightError } from './preflight-run';
 import { GLOBAL_TIMERS, type EpisodePart } from './resume-model';
+import type { PreflightDisc } from './title-screen-model';
 
-/** The disc to open: a folder listing's row, or a title's disc, whose size is only known from its manifest. */
-export type PreflightDisc = Pick<DiscEntry, 'id' | 'name' | 'kind'> & { readonly sizeBytes: number | null };
+export type { PreflightDisc };
 
 interface PreflightProps {
   readonly nas: NasClient;

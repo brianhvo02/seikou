@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
 import type { EditionSummary } from '@seikou/nas/nas-api';
-import { EditionReloadError, editionError, editionLanguages, hasEditions, languageName, originalLanguage, pickKey } from './edition-model';
+import { EditionReloadError, editionError, editionLanguages, editionPickFailure, hasEditions, languageName, originalLanguage, pickKey } from './edition-model';
 import { NasHttpError } from './nas-client';
 
 describe('editionLanguages', () => {
@@ -69,5 +69,12 @@ describe('hasEditions and EditionReloadError', () => {
   });
   it('says the title did not reload', () => {
     expect(new EditionReloadError(new Error('offline')).message).toBe('Your edition is saved, but the title couldn’t reload. offline');
+  });
+});
+
+describe('editionPickFailure', () => {
+  it('says a saved pick did not reload, and else that the edition could not be changed', () => {
+    expect(editionPickFailure(new EditionReloadError(new Error('Lost.')))).toBe('Your edition is saved, but the title couldn’t reload. Lost.');
+    expect(editionPickFailure(new Error('No.'))).toBe('The edition couldn’t be changed. No.');
   });
 });

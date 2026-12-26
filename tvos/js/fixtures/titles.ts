@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { ContinueItem, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
+import type { ContinueItem, DiscRef, DiscSlot, EditionSummary, EpisodeRef, SeasonDetail, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
 
 // Made-up titles for tests.
 
@@ -56,6 +56,37 @@ export function continueItem(over: Partial<ContinueItem> = {}): ContinueItem {
     deviceName: 'Bedroom TV',
     settings: null,
     ...over,
+  };
+}
+
+/** A Blu-ray copy with disc id `discId`, with what `over` replaces. */
+export function discRef(discId: string, over: Partial<DiscRef> = {}): DiscRef {
+  return { discId, root: 'media', folder: `Starfall Wanderer/${discId}`, displayName: null, ...over };
+}
+
+/** Disc `number` of a season, one Blu-ray copy named `discId`, with what `over` replaces. */
+export function discSlot(number: number, discId: string, over: Partial<DiscSlot> = {}): DiscSlot {
+  return { number, label: `Disc ${number}`, copies: [discRef(discId)], rereadReason: null, episodes: null, ...over };
+}
+
+/** Episode `number`, the whole of playlist `playlistId` on `discId`, with what `over` replaces. */
+export function episodeRef(number: number, discId: string, playlistId: string, over: Partial<EpisodeRef> = {}): EpisodeRef {
+  return { number, name: `Signal ${number}`, runtimeMin: 24, discId, playlistId, ...over };
+}
+
+/** Season `number` with id `id`, no discs and no known episodes, with what `over` replaces. */
+export function seasonDetail(id: string, number: number, over: Partial<SeasonDetail> = {}): SeasonDetail {
+  return {
+    id, label: `Season ${number}`, number, seasonNumber: number, part: null, joins: null, prequelId: null, seriesId: 'anilist:1',
+    discs: [], episodes: null, extras: [], editions: [], ...over,
+  };
+}
+
+/** An edition with key `key`, with what `over` replaces. */
+export function editionSummary(key: string, over: Partial<EditionSummary> = {}): EditionSummary {
+  return {
+    key, label: key, region: null, publisher: null, catalogueNumbers: [], languages: { audio: ['jpn'], subtitles: ['eng'] },
+    discCount: 1, preferred: false, shown: false, ...over,
   };
 }
 

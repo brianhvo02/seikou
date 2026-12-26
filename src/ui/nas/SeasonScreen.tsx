@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
-import type { DiscRef, DiscSlot, EditionSummary, EpisodeRef, FansubTitleState, PlaylistProgress, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
+import type { DiscSlot, EditionSummary, EpisodeRef, FansubTitleState, PlaylistProgress, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
 import { FormatBadges } from './DynamicRangeBadge';
 import { LanguageMarks } from './LanguageMarks';
 import { EditionSwitch } from './EditionSwitch';
@@ -14,20 +14,14 @@ import { episodePart, episodeProgress, type EpisodePart } from './resume-model';
 import { SubtitleList, useDiscKeys, useManifests, useStoredSubtitles } from './SubtitleList';
 import { SubtitleUpload } from './SubtitleUpload';
 import { languageTag, ownerListing, seasonSubtitleTarget, shownEditionSubs, tagsByEpisode } from './subtitle-model';
-import type { PreflightDisc } from './Preflight';
 import { copiesLabel, discHeading, episodeMeta, seasonLabel } from './title-model';
 import { nameLang } from '../name-lang';
-import { seasonTabs, type SeasonTab } from './title-screen-model';
+import { episodePreflightDisc, preflightDisc, seasonTabs, type PreflightDisc, type SeasonTab } from './title-screen-model';
 
 /** Opens a disc's pre-flight, at an episode's playlist when one is given, and at its part of that playlist when it is one. */
 export type OpenDisc = (disc: PreflightDisc, playlistId?: string, part?: EpisodePart) => void;
 
 const lastSegment = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
-
-/** A title's disc as the pre-flight shows it: its display name or folder name; its size comes from the manifest. */
-export function preflightDisc(ref: DiscRef): PreflightDisc {
-  return { id: ref.discId, name: ref.displayName ?? lastSegment(ref.folder), kind: ref.folder.toLowerCase().endsWith('.iso') ? 'iso' : 'folder', sizeBytes: null };
-}
 
 interface DiscListProps {
   readonly season: SeasonDetail;
@@ -219,11 +213,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
     tabRefs.current[tabs[next]!]?.focus();
   };
 
-  const playEpisode = (e: EpisodeRef): void => {
-    const copy = season.discs.flatMap((d) => d.copies).find((c) => c.discId === e.discId);
-    const disc = copy ? preflightDisc(copy) : { id: e.discId, name: '', kind: 'folder' as const, sizeBytes: null };
-    onOpen({ ...disc, name: disc.name ? `Episode ${e.number} · ${disc.name}` : `Episode ${e.number}` }, e.playlistId, episodePart(e));
-  };
+  const playEpisode = (e: EpisodeRef): void => onOpen(episodePreflightDisc(season, e), e.playlistId, episodePart(e));
 
   return (
     <section className="titles season-screen" data-testid="season-screen">

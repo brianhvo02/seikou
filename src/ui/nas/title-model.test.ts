@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DiscSlot, SeasonDetail, TitleDetail, TitleKind, TitleNames, TitleSummary } from '@seikou/nas/nas-api';
-import { copiesLabel, discHeading, displayName, emptyLibraryText, episodeMeta, initials, recentlyAdded, searchTitles, watchable, watchableLabel, seasonCounts, seasonCountText, seasonLabel, secondaryName, seasonGroups, shelf, titleMeta } from './title-model';
+import { copiesLabel, discEpisodes, discHeading, runtimeText, displayName, emptyLibraryText, episodeMeta, initials, recentlyAdded, searchTitles, watchable, watchableLabel, seasonCounts, seasonCountText, seasonLabel, secondaryName, seasonGroups, shelf, titleMeta } from './title-model';
 
 // Every title here is made up (ruling R4).
 
@@ -200,5 +200,23 @@ describe('seasonCountText', () => {
   it('counts one season and several', () => {
     expect(seasonCountText(1)).toBe('1 season');
     expect(seasonCountText(5)).toBe('5 seasons');
+  });
+});
+
+describe('the parts of a disc’s and an episode’s lines', () => {
+  const slot: DiscSlot = { number: 1, label: 'Disc 1', copies: [{ discId: 'a1', root: 'media', folder: 'Vol 1', displayName: null }], rereadReason: null, episodes: null };
+  const e = { number: 3, name: null, runtimeMin: 24, discId: 'a1', playlistId: '00001' };
+  const season = { episodes: [e, { ...e, number: 5 }] } as unknown as SeasonDetail;
+
+  it('gives the range a disc holds, the NAS’s first', () => {
+    expect(discEpisodes(season, slot)).toEqual({ first: 3, last: 5 });
+    expect(discEpisodes(season, { ...slot, episodes: { first: 1, last: 2 } })).toEqual({ first: 1, last: 2 });
+    expect(discEpisodes({ ...season, episodes: null }, slot)).toBeNull();
+  });
+
+  it('gives an episode’s length, or nothing', () => {
+    expect(runtimeText(e)).toBe('24 min');
+    expect(runtimeText({ ...e, runtimeMin: 0 })).toBeNull();
+    expect(runtimeText({ ...e, runtimeMin: null })).toBeNull();
   });
 });

@@ -93,3 +93,8 @@ export function editionError(err: unknown, merge?: { readonly from: string; read
   }
   return err instanceof Error ? err.message : String(err);
 }
+
+/** What the switch says after a pick that failed: a saved pick whose title didn't reload has its own words. */
+export function editionPickFailure(err: unknown): string {
+  return err instanceof EditionReloadError ? err.message : `The edition couldn’t be changed. ${editionError(err)}`;
+}

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { ContinueItem } from '@seikou/nas/nas-api';
 import type { NasClient } from '../../src/ui/nas/nas-client';
+import type { PreflightTarget } from '../../src/ui/nas/preflight-run';
+import type { PreflightDisc } from '../../src/ui/nas/title-screen-model';
 import type { Host } from './host';
 import type { Action, ViewState } from './view-state';
 
@@ -18,6 +20,18 @@ export interface Screen {
 /** What a screen is given to move between screens and to have itself shown again. */
 export type Navigator = Pick<AppModel, 'push' | 'pop' | 'replaceAll' | 'refresh'>;
 
+/** Something a viewer asked to play, as the sheet before it is given it. */
+export interface PlayTarget extends PreflightTarget {
+  readonly disc: PreflightDisc;
+  /** What the sheet is headed with, and the line under that. */
+  readonly heading: string;
+  readonly sub: string;
+  /** The catalogue title it belongs to, when the library names one. */
+  readonly title?: { readonly id: string; readonly name: string };
+  /** What has the focus on the screen this was opened from. */
+  readonly returnFocus: string;
+}
+
 /** Makes the screens the app can start at. */
 export interface ScreenFactories {
   /** The pairing screen, saying `error` when there is a reason the viewer is at it again. */
@@ -27,6 +41,8 @@ export interface ScreenFactories {
   title(app: Navigator, titleId: string): Screen;
   /** What a Continue watching card opens: its place, or the next episode. */
   continue(app: Navigator, item: ContinueItem): Screen;
+  /** The sheet before `target` plays, drawn over what `under` shows. */
+  preflight(app: Navigator, target: PlayTarget, under: () => ViewState): Screen;
 }
 
 /** A screen on the stack, with the message of its failed action, if one is to be shown. */
