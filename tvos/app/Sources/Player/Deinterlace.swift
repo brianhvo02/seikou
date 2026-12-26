@@ -154,9 +154,9 @@ final class Deinterlace {
         guard let cache, let blocks = kernel("measureBlocks"), let cells = kernel("measureCells"), let final = kernel("measureFinal") else { return nil }
         let pass = { (name: String, format: MTLPixelFormat) -> MTLRenderPipelineState? in
             Self.pipeline(name) {
-                guard let fragment = library.makeFunction(name: name) else { return nil }
+                guard let fragment = library.makeFunction(name: name), let whole = library.makeFunction(name: "whole") else { return nil }
                 let how = MTLRenderPipelineDescriptor()
-                how.vertexFunction = library.makeFunction(name: "whole")
+                how.vertexFunction = whole
                 how.fragmentFunction = fragment
                 how.colorAttachments[0].pixelFormat = format
                 return try device.makeRenderPipelineState(descriptor: how)
