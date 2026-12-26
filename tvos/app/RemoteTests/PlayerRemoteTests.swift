@@ -12,10 +12,6 @@ final class PlayerRemoteTests: RemoteTestCase {
 
     private func kinds() throws -> [String] { try sent().map { ($0["key"] ?? $0["level"] ?? $0["do"]) as? String ?? "?" } }
 
-    private func isInFocus(_ start: String, line: UInt = #line) {
-        XCTAssertTrue(focused.label.hasPrefix(start), "\(focused.label) is in focus, not \(start)", line: line)
-    }
-
     func testTheSheetsChoicesAndQualitiesAreReachedAndChosen() throws {
         try start("sheet", "resume")
         shot("sheet")
@@ -71,48 +67,6 @@ final class PlayerRemoteTests: RemoteTestCase {
     }
 
     // MARK: with the script running
-
-    /** Pairs with the made-up NAS that `NAS` and `CODE` name, as tvos/tools/standin.ts prints them, and shows its library. */
-    private func pair() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let nas = environment["NAS"], let code = environment["CODE"] else { throw XCTSkip("no NAS and CODE") }
-        app.launchArguments = ["--nas", nas, "--code", code]
-        app.launch()
-        XCTAssertTrue(app.staticTexts["All titles"].waitForExistence(timeout: 40))
-        sleep(3)
-    }
-
-    /** Opens the title `name` from the library's titles, past what an earlier run left to continue. */
-    private func open(_ name: String) {
-        if app.staticTexts["Continue watching"].exists { press(.down) }
-        for _ in 0..<4 where !focused.label.hasPrefix(name) {
-            for _ in 0..<6 where !focused.label.hasPrefix(name) { press(.right) }
-            if focused.label.hasPrefix(name) { break }
-            press(.left, 6)
-            press(.down)
-        }
-        isInFocus(name)
-        press(.select)
-        sleep(4)
-    }
-
-    /** Chooses what is in focus, passes the sheet from the beginning, and waits for the player. */
-    private func play() {
-        press(.select)
-        let start = NSPredicate(format: "label BEGINSWITH 'Play' OR label BEGINSWITH 'Start from beginning'")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Original'")).firstMatch.waitForExistence(timeout: 20))
-        sleep(1)
-        if focused.label.hasPrefix("Resume") { press(.down) }
-        XCTAssertTrue(start.evaluate(with: ["label": focused.label]), "\(focused.label) is in focus")
-        remote.press(.select)
-        XCTAssertTrue(app.otherElements["player"].waitForExistence(timeout: 20))
-    }
-
-    private func leave() {
-        press(.menu)
-        XCTAssertTrue(app.otherElements["player"].waitForNonExistence(timeout: 15), "Menu leaves the player")
-        sleep(3)
-    }
 
     /** From the library to a picture and back, then on from there, with the script and the player running. */
     func testPlaysAnEpisodeAndGoesOnWhereItStopped() throws {

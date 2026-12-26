@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Runs the app in the tvOS simulator from pairing to a disc that goes on where it stopped, on the made-up NAS of
+// standin.ts: builds everything, removes the app from the simulator with what it kept, then has the remote's keys
+// pressed (app/RemoteTests/EndToEndRemoteTests.swift). The first run types a pairing code and plays; the second starts
+// the app again and resumes. After each it checks the screens the app logged and the places the NAS holds. It needs
+// Xcode with the simulator SIMULATOR, xcodegen and ffmpeg, and the stand-in's ports (4191, 4192, UDP 47990) free.
+//
+//   npx tsx tvos/tools/sim-e2e.ts [folder for the screenshots and logs]
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { formatTime } from '../../src/ui/format';
+import { NasClient } from '../../src/ui/nas/nas-client';
+import type { NasPairing } from '../../src/ui/nas/nas-store';
+import { RENDEZVOUS_URL } from '../../tests/e2e/nas-server';
+import { newCode, STANDIN_BASE, startStandin, type Standin } from './standin';
+
+const SIMULATOR = 'Apple TV 4K (4th generation) (at 1080p)';
+const BUNDLE = 'dev.seikou.tv';
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const app = join(root, 'tvos/app');
+const out = process.argv[2] === undefined ? mkdtempSync(join(tmpdir(), 'seikou-tv-e2e-')) : resolve(process.argv[2]);
+
+const say = (line: string): void => console.log(line);
+const pause = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
+function check(ok: boolean, what: string): void {
+  if (!ok) throw new Error(what);
+  say(`  ok: ${what}`);
+}
+
+/** The command `run` waits for, for a stop to end it. */
+let running: ChildProcess | undefined;
+
+/** Runs a command with its output in `<out>/<log>`; its environment may hold a pairing code, which is never printed. */
+async function run(what: string, log: string, command: string, args: readonly string[], env: NodeJS.ProcessEnv = {}, cwd = root): Promise<void> {
+  say(what);
+  const file = openSync(join(out, log), 'w');
+  const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', file, file] });
+  running = child;
+  const status = await new Promise<number | null>((done) => {
+    child.on('exit', done);
+    child.on('error', () => done(null));
+  });
+  running = undefined;
+  closeSync(file);
+  if (status === 0) return;
+  const errors = readFileSync(join(out, log), 'utf8').split('\n').filter((line) => /\berror: /.test(line) && !line.includes('XPC error'));
+  throw new Error([`${what}: failed, see ${join(out, log)}`, ...errors.slice(0, 5)].join('\n'));
+}
+
+const simctl = (...args: string[]): string => execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+/** The simulator's id, and whether it already ran. */
+function simulator(): { readonly id: string; readonly booted: boolean } {
+  const { devices } = JSON.parse(simctl('list', 'devices', 'available', '--json')) as { devices: Record<string, { name: string; udid: string; state: string }[]> };
+  const found = Object.entries(devices).filter(([runtime]) => runtime.includes('tvOS')).flatMap(([, list]) => list).find((d) => d.name === SIMULATOR);
+  if (!found) throw new Error(`there is no simulator "${SIMULATOR}": add it in Xcode`);
+  return { id: found.udid, booted: found.state === 'Booted' };
+}
+
+/**
+ * The screens the app logged during a test, in order, from the test's results. A line that shows a token, or one of
+ * the app's own that shows the code, fails the run: the test's runtime writes what the code's field holds in there too,
+ * in lines that start with the date or a space.
+ */
+function screensOf(results: string, code: string): string[] {
+  const folder = join(out, 'diagnostics');
+  rmSync(folder, { recursive: true, force: true });
+  execFileSync('xcrun', ['xcresulttool', 'export', 'diagnostics', '--path', results, '--output-path', folder], { stdio: 'ignore' });
+  const file = readdirSync(folder, { recursive: true, encoding: 'utf8' }).find((name) => name.endsWith(`StandardOutputAndStandardError-${BUNDLE}.txt`));
+  if (file === undefined) throw new Error("the test's results hold no log of the app");
+  const log = readFileSync(join(folder, file), 'utf8');
+  const own = log.split('\n').filter((line) => !/^(\s|\d{4}-\d\d-\d\d )/.test(line));
+  // a token is two runs of base64url, the second a SHA-256 (server/src/auth.ts)
+  check(!/[\w-]{16,}\.[\w-]{43}(?![\w-])|[?&]t=(?!<)|bearer (?!<)/i.test(log), "the app's log shows no token");
+  check(!own.some((line) => line.replaceAll('-', '').includes(code.replaceAll('-', ''))), "the app's own lines show no code");
+  return own.flatMap((line) => /^screen (\w+)$/.exec(line)?.[1] ?? []);
+}
+
+/** A second device of the person the app is paired as, to ask the NAS what it holds. */
+async function checker(): Promise<NasClient> {
+  let kept: NasPairing | null = null;
+  const nas = new NasClient({
+    fetch: (...args) => fetch(...args),
+    subtle: crypto.subtle,
+    store: {
+      get: () => Promise.resolve(kept),
+      put: async (pairing) => void (kept = pairing),
+      clear: async () => void (kept = null),
+    },
+    now: Date.now,
+    rendezvousUrl: undefined,
+  });
+  await nas.pair(newCode(), 'End-to-end check', { nas: STANDIN_BASE });
+  return nas;
+}
+
+/** The one place the NAS holds for the title's disc `label`, in seconds. */
+async function placeOn(nas: NasClient, label: string): Promise<number> {
+  const title = (await nas.titles()).find((t) => t.names.english === TITLE);
+  if (!title) throw new Error(`the NAS does not list ${TITLE}`);
+  const discs = (await nas.title(title.id)).seasons.flatMap((s) => s.discs).filter((d) => d.label === label).flatMap((d) => d.copies.map((c) => c.discId));
+  const progress = (await nas.titleProgress(title.id)) ?? {};
+  const places = discs.flatMap((id) => Object.values(progress[id] ?? {}));
+  if (places.length !== 1) throw new Error(`the NAS holds ${places.length} places for ${label}, not one`);
+  return places[0]!.timeUs / 1e6;
+}
+
+/** Runs one test of EndToEndRemoteTests and gives the path of its results. */
+async function remote(id: string, test: string, env: NodeJS.ProcessEnv): Promise<string> {
+  const results = join(out, `${test}.xcresult`);
+  rmSync(results, { recursive: true, force: true });
+  await run(`pressing the remote's keys: ${test}`, `${test}.log`, 'xcodebuild', [
+    'test-without-building', '-project', 'Seikou.xcodeproj', '-scheme', 'SeikouRemoteTests', '-destination', `platform=tvOS Simulator,id=${id}`,
+    '-derivedDataPath', 'build/dd', '-parallel-testing-enabled', 'NO', '-resultBundlePath', results, `-only-testing:SeikouRemoteTests/EndToEndRemoteTests/${test}`,
+  ], { TEST_RUNNER_SHOTS: out, ...env }, app);
+  return results;
+}
+
+/** The title played: its first episode, on Vol.1, lasts four seconds, and the film on Vol.2 twelve. */
+const TITLE = 'Starfall Wanderer';
+
+const same = (a: readonly string[], b: readonly string[]): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+mkdirSync(out, { recursive: true });
+let standin: Standin | undefined;
+let sim: ReturnType<typeof simulator> | undefined;
+let bundled = false;
+let cleaned = false;
+
+/** Stops what was started, and leaves the scripts as a build for a television needs them. */
+function clean(): void {
+  if (cleaned) return;
+  cleaned = true;
+  running?.kill();
+  standin?.stop();
+  if (sim && !sim.booted) spawnSync('xcrun', ['simctl', 'shutdown', sim.id], { stdio: 'ignore' });
+  if (bundled) spawnSync('sh', ['tvos/build-js.sh'], { cwd: root, stdio: 'ignore' });
+}
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, () => {
+    clean();
+    process.exit(130);
+  });
+}
+
+try {
+  say(`screenshots and logs: ${out}`);
+  sim = simulator();
+  await run('building the NAS server', 'server-build.log', 'npm', ['run', 'server:build']);
+  // before the scripts are built with its address: it refuses when its ports are taken
+  standin = await startStandin();
+  bundled = true;
+  await run("bundling the app's scripts", 'bundle.log', 'sh', ['tvos/build-js.sh'], { VITE_RENDEZVOUS_URL: RENDEZVOUS_URL });
+  await run('generating the Xcode project', 'generate.log', 'xcodegen', ['generate'], {}, app);
+  if (!sim.booted) simctl('boot', sim.id);
+  simctl('bootstatus', sim.id);
+  await run('building the app', 'build.log', 'xcodebuild', [
+    'build-for-testing', '-project', 'Seikou.xcodeproj', '-scheme', 'SeikouRemoteTests', '-destination', `platform=tvOS Simulator,id=${sim.id}`, '-derivedDataPath', 'build/dd',
+  ], {}, app);
+  simctl('uninstall', sim.id, BUNDLE);
+
+  const nas = await checker();
+  for (const deadline = Date.now() + 60_000; (await nas.titles()).length < 8; await pause(500)) {
+    if (Date.now() > deadline) throw new Error('the stand-in did not list its titles within a minute');
+  }
+  check((await nas.continueWatching()).length === 0, 'the NAS holds no place yet');
+
+  const code = newCode();
+  const first = await remote(sim.id, 'testPairsByTypingACodeAndPlays', { TEST_RUNNER_TYPED_CODE: code });
+  const played = ['preflight', 'playing', 'title'];
+  let screens = screensOf(first, code);
+  check(same(screens, ['pair', 'library', 'title', ...played, ...played]), `the first run's screens: ${screens.join(', ')}`);
+  const episode = await placeOn(nas, 'Vol.1');
+  check(episode > 0.5 && episode < 4, `the NAS holds the episode's place (${episode.toFixed(1)} s)`);
+  const at = await placeOn(nas, 'Vol.2');
+  check(at > 3 && at < 8, `the NAS holds the disc's place (${at.toFixed(1)} s)`);
+
+  screens = screensOf(await remote(sim.id, 'testGoesOnFromTheSavedPlace', { TEST_RUNNER_RESUME_AT: formatTime(at * 1e6) }), code);
+  check(same(screens, ['library', 'title', 'preflight', 'title', ...played]), `the second run's screens: ${screens.join(', ')}`);
+  // it plays for three seconds or a little more: from the beginning it would be back at about where it was
+  const then = await placeOn(nas, 'Vol.2');
+  check(then > at + 2 && then < 12, `the disc went on from there (to ${then.toFixed(1)} s)`);
+
+  const shots = ['e2e-refused', 'e2e-library', 'e2e-playing', 'e2e-disc-playing', 'e2e-title', 'e2e-sheet', 'e2e-sheet-disc', 'e2e-resumed', 'e2e-title-again'];
+  check(shots.every((name) => existsSync(join(out, `${name}.png`))), 'every screenshot was taken');
+  say('passed');
+} catch (err) {
+  console.error(`FAILED: ${err instanceof Error ? err.message : String(err)}`);
+  process.exitCode = 1;
+} finally {
+  clean();
+}
+process.exit();

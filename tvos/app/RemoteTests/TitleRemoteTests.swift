@@ -20,10 +20,6 @@ final class TitleRemoteTests: RemoteTestCase {
         return last
     }
 
-    private func isInFocus(_ start: String, line: UInt = #line) {
-        XCTAssertTrue(focused.label.hasPrefix(start), "\(focused.label) is in focus, not \(start)", line: line)
-    }
-
     func testStartsAtTheEpisodeToWatchNextFarDownTheList() throws {
         try start("long")
         shot("title-long")
@@ -246,12 +242,7 @@ final class TitleRemoteTests: RemoteTestCase {
      * and `CODE` (a pairing code) name, as tvos/tools/standin.ts prints them.
      */
     func testOpensATitleOfTheLibraryAndComesBackToIt() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let nas = environment["NAS"], let code = environment["CODE"] else { throw XCTSkip("no NAS and CODE") }
-        app.launchArguments = ["--nas", nas, "--code", code]
-        app.launch()
-        XCTAssertTrue(app.staticTexts["All titles"].waitForExistence(timeout: 40))
-        sleep(3)
+        try pair()
         let title = "Starfall Wanderer"
         // what other tests played is in Continue watching, where choosing it plays on
         if app.staticTexts["Continue watching"].exists { press(.down) }
