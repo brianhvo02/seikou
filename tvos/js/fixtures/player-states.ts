@@ -168,9 +168,9 @@ interface Stage {
   open(timeUs: number | null): Promise<void>;
 }
 
-/** Has `record` use the player on `disc`, which plays an episode of `detail` where that is given, and stops it. */
-async function onStage(disc: string, detail: TitleDetail | null, record: (stage: Stage) => Promise<void>): Promise<void> {
-  const h = playHarness(disc);
+/** Has `record` use the player on `disc`, its files changed by `change` first, which plays an episode of `detail` where that is given, and stops it. */
+async function onStage(disc: string, detail: TitleDetail | null, record: (stage: Stage) => Promise<void>, change?: Parameters<typeof playHarness>[1]): Promise<void> {
+  const h = playHarness(disc, change);
   const restore = h.installTimers();
   try {
     const controller = makeController(h.engine, h.engine.audio, 'constrained');
@@ -316,6 +316,28 @@ async function maskedStates(): Promise<Readonly<Record<string, ViewState>>> {
   return states;
 }
 
+/** Has disc-angle's first playlist forbid the call of the top menu, in the mask its file carries. */
+const noTopMenu = (files: Map<string, Uint8Array<ArrayBuffer>>): void => {
+  files.get('BDMV/PLAYLIST/00000.mpls')![48]! |= 0x80;
+};
+
+/** The bar and the panel over a playlist without chapters, whose top menu the disc masks while its own program plays it. */
+async function chapterlessStates(): Promise<Readonly<Record<string, ViewState>>> {
+  const states: Record<string, ViewState> = {};
+  await onStage('disc-angle', null, async ({ h, controller, shown, until, act, key, open }) => {
+    const opening = open(null);
+    await h.until(() => controller.getSnapshot().engineState === 'playing');
+    await opening;
+    key('select', 'down', 'up');
+    await until((s) => s.bar?.mayHide === true && s.bar.time === '0:03');
+    states['barPlain'] = shown();
+    act({ do: 'panel', tab: 'chapters' });
+    await until((s) => s.panel !== null);
+    states['panelEmpty'] = shown();
+  }, noTopMenu);
+  return states;
+}
+
 /**
  * Every one of `SHEET_CASES`, and the player's screen while a disc opens, plays, is paused and has its menu up, and with
  * each of the player's controls up.
@@ -323,5 +345,5 @@ async function maskedStates(): Promise<Readonly<Record<string, ViewState>>> {
 export async function recordedPlayers(): Promise<Readonly<Record<'sheet' | 'player', Readonly<Record<string, ViewState>>>>> {
   const sheet: Record<string, ViewState> = {};
   for (const [name, state] of Object.entries(SHEET_CASES)) sheet[name] = await state();
-  return { sheet, player: { ...(await plainStates()), ...(await controlStates()), ...(await maskedStates()) } };
+  return { sheet, player: { ...(await plainStates()), ...(await controlStates()), ...(await maskedStates()), ...(await chapterlessStates()) } };
 }

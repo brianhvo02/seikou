@@ -21,11 +21,13 @@ describe('the screen contract', () => {
   it('records the player with each of its controls up, the same every time', async () => {
     const { player } = await recordedPlayers();
     expect(Object.keys(player).sort()).toEqual([
-      'ask', 'bar', 'barMasked', 'barPaused', 'barScanning', 'barScrubbing', 'menu', 'message', 'opening', 'panelChapters', 'panelMasked',
+      'ask', 'bar', 'barMasked', 'barPaused', 'barPlain', 'barScanning', 'barScrubbing', 'menu', 'message', 'opening', 'panelChapters', 'panelEmpty', 'panelMasked',
       'panelQuality', 'panelSound', 'panelSubtitles', 'paused', 'pausedMenu', 'playing', 'switching',
     ]);
     expect(player['paused']).toMatchObject({ paused: true, bar: null });
     expect(player['barPaused']).toMatchObject({ paused: true, bar: { scrub: null, scan: null } });
+    expect(player['barPlain']).toMatchObject({ bar: { chapter: null, chapterStarts: [], buttons: expect.arrayContaining([expect.objectContaining({ key: 'topMenu', available: false })]) } });
+    expect(player['panelEmpty']).toMatchObject({ panel: { tab: 'chapters', tabs: expect.arrayContaining([{ tab: 'chapters', label: 'Chapters', empty: 'No chapters here.', groups: [] }]) } });
     expect(JSON.stringify((await recordedPlayers()).player)).toBe(JSON.stringify(player));
   });
 

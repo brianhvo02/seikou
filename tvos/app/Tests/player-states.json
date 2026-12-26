@@ -4589,6 +4589,224 @@
     ]
    },
    "ask": null
+  },
+  "barPlain": {
+   "screen": "playing",
+   "paused": false,
+   "menuUp": false,
+   "busy": null,
+   "message": null,
+   "bar": {
+    "title": "Lantern Road",
+    "line": null,
+    "timeUs": 3000000,
+    "time": "0:03",
+    "durationUs": 10000000,
+    "length": "0:10",
+    "chapterStarts": [],
+    "canSeek": true,
+    "chapter": null,
+    "scrub": null,
+    "scan": null,
+    "buttons": [
+     {
+      "key": "chapters",
+      "label": "Chapters",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "chapters"
+      }
+     },
+     {
+      "key": "sound",
+      "label": "Sound",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "sound"
+      }
+     },
+     {
+      "key": "subtitles",
+      "label": "Subtitles",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "subtitles"
+      }
+     },
+     {
+      "key": "quality",
+      "label": "Quality",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "quality"
+      }
+     },
+     {
+      "key": "topMenu",
+      "label": "Top menu",
+      "available": false,
+      "action": {
+       "do": "topMenu"
+      }
+     }
+    ],
+    "mayHide": true
+   },
+   "panel": null,
+   "ask": null
+  },
+  "panelEmpty": {
+   "screen": "playing",
+   "paused": false,
+   "menuUp": false,
+   "busy": null,
+   "message": null,
+   "bar": {
+    "title": "Lantern Road",
+    "line": null,
+    "timeUs": 3000000,
+    "time": "0:03",
+    "durationUs": 10000000,
+    "length": "0:10",
+    "chapterStarts": [],
+    "canSeek": true,
+    "chapter": null,
+    "scrub": null,
+    "scan": null,
+    "buttons": [
+     {
+      "key": "chapters",
+      "label": "Chapters",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "chapters"
+      }
+     },
+     {
+      "key": "sound",
+      "label": "Sound",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "sound"
+      }
+     },
+     {
+      "key": "subtitles",
+      "label": "Subtitles",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "subtitles"
+      }
+     },
+     {
+      "key": "quality",
+      "label": "Quality",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "quality"
+      }
+     },
+     {
+      "key": "topMenu",
+      "label": "Top menu",
+      "available": false,
+      "action": {
+       "do": "topMenu"
+      }
+     }
+    ],
+    "mayHide": false
+   },
+   "panel": {
+    "tab": "chapters",
+    "inList": true,
+    "tabs": [
+     {
+      "tab": "chapters",
+      "label": "Chapters",
+      "empty": "No chapters here.",
+      "groups": []
+     },
+     {
+      "tab": "sound",
+      "label": "Sound",
+      "empty": null,
+      "groups": [
+       {
+        "heading": null,
+        "rows": [
+         {
+          "key": "sound:1",
+          "label": "1. English · LPCM (stereo)",
+          "detail": null,
+          "shown": true,
+          "available": true,
+          "action": {
+           "do": "sound",
+           "track": 1
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "tab": "subtitles",
+      "label": "Subtitles",
+      "empty": null,
+      "groups": [
+       {
+        "heading": null,
+        "rows": [
+         {
+          "key": "subtitle:off",
+          "label": "Off",
+          "detail": null,
+          "shown": true,
+          "available": true,
+          "action": {
+           "do": "subtitle",
+           "track": null
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "tab": "quality",
+      "label": "Quality",
+      "empty": null,
+      "groups": [
+       {
+        "heading": null,
+        "rows": [
+         {
+          "key": "level:original",
+          "label": "Original",
+          "detail": null,
+          "shown": true,
+          "available": true,
+          "action": {
+           "do": "level",
+           "level": "original"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "ask": null
   }
  }
 }
