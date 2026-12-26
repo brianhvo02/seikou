@@ -119,7 +119,7 @@ targets:
     sources:
       - path: Tests
         # Snapshots are read from the source folder, not the test bundle
-        excludes: ["*.json", "Snapshots"]
+        excludes: ["*.json", "*.bin", "Snapshots"]
       - path: Tests/view-states.json
         buildPhase: resources
       - path: Tests/library-states.json
@@ -127,6 +127,11 @@ targets:
       - path: Tests/title-states.json
         buildPhase: resources
       - path: Tests/player-states.json
+        buildPhase: resources
+      # frames, counts and pictures for the deinterlacer, written by ../tools/make-deinterlace-fixture.ts
+      - path: Tests/deinterlace-fixture.json
+        buildPhase: resources
+      - path: Tests/deinterlace-fixture.bin
         buildPhase: resources
     settings:
       base:

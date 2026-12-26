@@ -130,15 +130,16 @@ The steps name these by the word in bold.
 
 ## Findings
 
-Task 2 fills this in and commits it. Later tasks read it.
+Task 2 fills this in and commits it. Later tasks read it. Found by `DeinterlaceProbeTests` in the simulator
+"Apple TV 4K (4th generation) (at 1080p)", tvOS 27.2, Xcode 27.3, with 48 units of playlist 00000. No way round is needed.
 
 | | Question | Found | Then |
 |---|---|---|---|
-| F1 | Does the simulator's VideoToolbox decode the fixture's 1080i units? | | no: Task 11's check is skipped with a line saying so, and the documents leave the end-to-end proof to the television |
-| F2 | Which pixel format, with and without asking for `420v`? | | not `420v` even when asked: the app reports a failure for the stream and it plays as today |
-| F3 | Do `.r8Unorm` and `.rg8Unorm` textures of a `420v` buffer's planes read right through the texture cache? | | no: in the simulator only (`#if targetEnvironment(simulator)`), slots copy the planes into textures through a shared `MTLBuffer` and a blit; the documents say the television's path is then not tested |
-| F4 | Can those plane textures be render targets, the result read by locking the buffer? | | no: in the simulator only, draw into private textures and copy to the buffer through a blit to a shared `MTLBuffer` |
-| F5 | Does a compute kernel's write to a shared `MTLBuffer` read back in the completed handler? | | no: stop and say so; nothing here works without it |
+| F1 | Does the simulator's VideoToolbox decode the fixture's 1080i units? | Yes: 48 pictures of 48 units, 1920x1080, none failed; the one looked at holds both fields, woven. `kCVImageBufferFieldCountKey` says 1, and there is no field detail, so the attachment does not tell an interlaced picture here. | no: Task 11's check is skipped with a line saying so, and the documents leave the end-to-end proof to the television |
+| F2 | Which pixel format, with and without asking for `420v`? | `420v` both times, asked for or not. The planes of a decoded picture are seen as textures too, also of the session that asked only for an IOSurface. | not `420v` even when asked: the app reports a failure for the stream and it plays as today |
+| F3 | Do `.r8Unorm` and `.rg8Unorm` textures of a `420v` buffer's planes read right through the texture cache? | Yes: 0 of 14688 bytes wrong (made picture, 136x72, read by a compute kernel). | no: in the simulator only (`#if targetEnvironment(simulator)`), slots copy the planes into textures through a shared `MTLBuffer` and a blit; the documents say the television's path is then not tested |
+| F4 | Can those plane textures be render targets, the result read by locking the buffer? | Yes: 0 of 14688 bytes wrong (render passes into both planes, read by locking the buffer). | no: in the simulator only, draw into private textures and copy to the buffer through a blit to a shared `MTLBuffer` |
+| F5 | Does a compute kernel's write to a shared `MTLBuffer` read back in the completed handler? | Yes: ten words counted with atomics by a kernel, right in the completed handler. | no: stop and say so; nothing here works without it |
 
 ## Review Focus
 

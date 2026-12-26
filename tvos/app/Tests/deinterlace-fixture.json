@@ -1,0 +1,239 @@
+{
+  "width": 136,
+  "height": 72,
+  "frames": 5,
+  "measures": [
+    {
+      "prev": 0,
+      "cur": 0,
+      "next": 1,
+      "counts": [
+        294,
+        294,
+        294,
+        874,
+        219,
+        294,
+        294,
+        1099,
+        219,
+        0
+      ]
+    },
+    {
+      "prev": 0,
+      "cur": 1,
+      "next": 2,
+      "counts": [
+        294,
+        219,
+        874,
+        994,
+        295,
+        219,
+        1099,
+        1180,
+        295,
+        132137
+      ]
+    },
+    {
+      "prev": 1,
+      "cur": 2,
+      "next": 3,
+      "counts": [
+        149,
+        295,
+        994,
+        872,
+        220,
+        295,
+        1180,
+        1096,
+        220,
+        132008
+      ]
+    },
+    {
+      "prev": 3,
+      "cur": 4,
+      "next": 4,
+      "counts": [
+        290,
+        297,
+        1171,
+        290,
+        290,
+        297,
+        1171,
+        290,
+        290,
+        131222
+      ]
+    }
+  ],
+  "pictures": [
+    {
+      "name": "weave",
+      "plan": {
+        "kind": "rows",
+        "even": 2,
+        "odd": 2
+      },
+      "cheap": false,
+      "offset": 73440
+    },
+    {
+      "name": "match-prev-tff",
+      "plan": {
+        "kind": "rows",
+        "even": 2,
+        "odd": 1
+      },
+      "cheap": false,
+      "offset": 88128
+    },
+    {
+      "name": "match-next-tff",
+      "plan": {
+        "kind": "rows",
+        "even": 3,
+        "odd": 2
+      },
+      "cheap": false,
+      "offset": 102816
+    },
+    {
+      "name": "match-prev-bff",
+      "plan": {
+        "kind": "rows",
+        "even": 1,
+        "odd": 2
+      },
+      "cheap": false,
+      "offset": 117504
+    },
+    {
+      "name": "match-next-bff",
+      "plan": {
+        "kind": "rows",
+        "even": 2,
+        "odd": 3
+      },
+      "cheap": false,
+      "offset": 132192
+    },
+    {
+      "name": "top-first",
+      "plan": {
+        "kind": "field",
+        "prev": 0,
+        "cur": 0,
+        "next": 1,
+        "parity": 0,
+        "dspParity": 1,
+        "intra": true
+      },
+      "cheap": false,
+      "offset": 146880
+    },
+    {
+      "name": "bottom-first",
+      "plan": {
+        "kind": "field",
+        "prev": 0,
+        "cur": 0,
+        "next": 1,
+        "parity": 1,
+        "dspParity": 0,
+        "intra": false
+      },
+      "cheap": false,
+      "offset": 161568
+    },
+    {
+      "name": "top-mid",
+      "plan": {
+        "kind": "field",
+        "prev": 1,
+        "cur": 2,
+        "next": 3,
+        "parity": 0,
+        "dspParity": 1,
+        "intra": false
+      },
+      "cheap": false,
+      "offset": 176256
+    },
+    {
+      "name": "bottom-mid",
+      "plan": {
+        "kind": "field",
+        "prev": 1,
+        "cur": 2,
+        "next": 3,
+        "parity": 1,
+        "dspParity": 0,
+        "intra": false
+      },
+      "cheap": false,
+      "offset": 190944
+    },
+    {
+      "name": "bottom-mid-bff",
+      "plan": {
+        "kind": "field",
+        "prev": 1,
+        "cur": 2,
+        "next": 3,
+        "parity": 1,
+        "dspParity": 1,
+        "intra": false
+      },
+      "cheap": false,
+      "offset": 205632
+    },
+    {
+      "name": "bottom-last",
+      "plan": {
+        "kind": "field",
+        "prev": 3,
+        "cur": 4,
+        "next": 4,
+        "parity": 1,
+        "dspParity": 0,
+        "intra": false
+      },
+      "cheap": false,
+      "offset": 220320
+    },
+    {
+      "name": "top-mid-cheap",
+      "plan": {
+        "kind": "field",
+        "prev": 1,
+        "cur": 2,
+        "next": 3,
+        "parity": 0,
+        "dspParity": 1,
+        "intra": false
+      },
+      "cheap": true,
+      "offset": 235008
+    },
+    {
+      "name": "bottom-mid-cheap",
+      "plan": {
+        "kind": "field",
+        "prev": 1,
+        "cur": 2,
+        "next": 3,
+        "parity": 1,
+        "dspParity": 0,
+        "intra": false
+      },
+      "cheap": true,
+      "offset": 249696
+    }
+  ]
+}
