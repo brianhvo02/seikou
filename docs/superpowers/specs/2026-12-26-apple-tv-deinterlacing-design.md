@@ -168,8 +168,9 @@ plan's.
 The app notes how late each drawn picture reached the layer. Each frame the script hands the worst of them to the
 engine's `PacingMonitor`, as one display tick's observation, and does with its verdict what `InterlacedVideo` does
 on the site (`restartPacing`, or `notePacing`), so the `Deinterlacer` steps down as there: the cheap interpolation
-first, then one picture a frame. Where even that is too slow, the engine is held to the deinterlacer's pace (5.2) and
-the film stops to fill its buffers. `returnToFieldRate` follows the viewer's seek and chapter skip (the commands `seek`,
+first, then one picture a frame. Where even that is too slow, the engine is held to the deinterlacer's pace (5.2), which
+bounds the memory and no more: the clock runs on, the pictures fall further behind it, and the sound runs out once the
+reader waits for the video (known issues). `returnToFieldRate` follows the viewer's seek and chapter skip (the commands `seek`,
 `nextChapter` and `prevChapter`), not a disc's own jumps, as on the site. The thresholds are the engine's.
 
 ## 7. What can go wrong

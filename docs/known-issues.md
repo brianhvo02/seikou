@@ -1796,9 +1796,12 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   the failure, and no other follows. *Revisit if* a menu on an interlaced disc comes up without its background.
 - **A television that can't keep up gets simpler pictures.** When pictures come late, the missing lines are drawn the
   cheap way, for the rest of the playlist; if that is not enough, live video is shown at one picture a frame, until the
-  viewer seeks or skips a chapter. A seek the disc then refuses counts as well. If that is still not enough, the player
-  feeds no more video than is drawn, so the film stops to fill its buffers; more than thirty pictures waiting to be
-  measured would end the deinterlacing for the stream.
+  viewer seeks or skips a chapter. A seek the disc then refuses counts as well.
+- **A television too slow even for the simpler pictures loses the film's picture and then its sound.** The player feeds
+  no more video than is drawn, so the memory stays bounded, but it doesn't stop to wait: the pictures fall further and
+  further behind, and after some seconds the sound runs out, as it is read together with the video. Seen in the script's
+  tests with a deinterlacer at half the speed needed (silence after about ten seconds), on no television. *Revisit if*
+  a television can't keep up: the stream could then go on with both fields in one picture.
 - **The television is asked for another rate only after ten seconds of it.** Film whose credits are live video stays at
   24 pictures a second for their first ten seconds. In an interlaced stream whose pictures are progressive, the first
   change of the television's rate waits ten seconds too, because a film that opens on black looks like that until
