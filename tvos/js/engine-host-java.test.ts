@@ -121,7 +121,6 @@ describe('a disc with Java menus', () => {
     controller.openRemote(nas.spec);
     await until(() => drawn.at(-1) === PLAY_FOCUSED, 'the menu');
     expect(controller.getSnapshot()).toMatchObject({ bdjActive: true, bdjMenuVisible: true, error: null });
-    expect(engine.programRuns).toBe(true);
     controller.menuKey('down');
     await until(() => drawn.at(-1) === CHAPTERS_FOCUSED, 'the next button');
     controller.menuKey('up');

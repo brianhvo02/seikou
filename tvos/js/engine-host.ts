@@ -86,8 +86,6 @@ export interface NativeEngine {
   shown(): void;
   /** `player` is what `frame` drives. */
   attach(player: Player): void;
-  /** Whether a program of the disc's (its menus or its Java) runs: it goes on after a playlist it could not play. */
-  readonly programRuns: boolean;
   /** Whether the display shows HDR now. */
   displayHdr(): boolean;
   log(line: string): void;
@@ -257,10 +255,6 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     shown: () => native.vtResume(),
     attach(p) {
       player = p;
-    },
-    get programRuns() {
-      const { navigator, bdj } = player as unknown as { navigator: unknown; bdj: unknown };
-      return Boolean(navigator ?? bdj);
     },
     displayHdr: () => native.displayHdr(),
     log: (line) => native.log(line),

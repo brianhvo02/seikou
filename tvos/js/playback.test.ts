@@ -4,6 +4,8 @@ import type { DiscPlaces, LevelInfo, PlaceSettings, PlaybackPlace } from '@seiko
 import { NAS_LOST_MESSAGE } from '@seikou/engine/disc/http-transport';
 import type { PlayerDeps } from '@seikou/engine/player';
 import type { EngineEvent, StartPoint } from '@seikou/engine/protocol';
+import { dvdTitleId } from '@seikou/dvd/model';
+import { asm, buildMovieObjects, imm } from '../../tests/helpers/hdmv-builders';
 import { levelSessionOf } from '../../src/ui/nas/level-session';
 import type { Launch } from '../../src/ui/nas/preflight-model';
 import type { PreflightRun } from '../../src/ui/nas/preflight-run';
@@ -17,6 +19,8 @@ const ORIGINAL: LevelInfo = { level: 'original', label: 'Original', budgetMbps: 
 const FULL: LevelInfo = { level: 'h264-1080', label: '1080p', budgetMbps: 10, available: true };
 /** So little read ahead that playing on needs the NAS every second. */
 const SHORT = { chunkBytes: 65_536, readAheadBytes: 131_072 };
+/** The clip of disc-menu's title 1. */
+const MENU_DISC_FEATURE = '00001';
 const WANTED = { stream: 2, seq: 1 };
 const VIEWING = 'DELETE discs/d1/viewing?level=h264-1080&audio=1';
 
@@ -26,13 +30,15 @@ const under: ViewState = { screen: 'pair', busy: false, error: 'title' };
 let restore = (): void => {};
 
 /** The player over a stand-in for a title's screen, itself over another, with the sheet that launches on top. */
-async function setUp(disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimits'] = undefined, stored: DiscPlaces | null = null) {
-  const h = playHarness(disc);
+async function setUp(
+  disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimits'] = undefined, stored: DiscPlaces | null = null, change?: Parameters<typeof playHarness>[1],
+) {
+  const h = playHarness(disc, change);
   restore = h.installTimers();
   const engine = remoteLimits ? (Object.create(h.engine, { deps: { value: { ...h.engine.deps, remoteLimits } } }) as NativeEngine) : h.engine;
   const attach = vi.spyOn(h.engine, 'attach');
   const controller = makeController(engine, h.engine.audio, 'constrained');
-  const player = attach.mock.calls[0]![0] as unknown as { deps: PlayerDeps; onNavigatorEvent(e: { type: 'error'; message: string }): void };
+  const player = attach.mock.calls[0]![0] as unknown as { deps: PlayerDeps };
   attach.mockRestore();
   const results: Result[] = [];
   const app = new AppModel(h.fh.host, h.nas, {} as ScreenFactories);
@@ -331,39 +337,102 @@ describe('text subtitles chosen elsewhere', () => {
     const { textFiles, textOn, textScale } = place.settings;
     expect(t.saved.at(-1)!.settings).toMatchObject({ textFiles, textOn, textScale });
   });
+
+  it('stay when the sheet had no answer about the disc’s places: they are asked for before the first save is sent', async () => {
+    const place = placeWithText(false);
+    const t = await setUp();
+    t.served.places = { defaults: place.settings, places: { '00000': place } };
+    const read = 'GET me/playback/f.lantern';
+    t.served.held.add(read);
+    await t.start();
+    await t.run(12_000);
+    const reads = () => t.asked.filter((a) => a.startsWith(`${read}?`));
+    expect(reads()).toHaveLength(1);
+    expect(t.saved).toEqual([]);
+    expect(t.fh.kept.has('place-outbox')).toBe(true);
+    t.served.held.clear();
+    await t.until(() => t.saved.length > 0);
+    const { textFiles, textOn, textScale } = place.settings;
+    expect(t.saved[0]!.settings).toMatchObject({ textFiles, textOn, textScale });
+    await t.run(12_000);
+    expect(t.saved.length).toBeGreaterThan(1);
+    expect(reads()).toHaveLength(1);
+  });
+
+  it('are left alone while the NAS does not say what they are: the place waits', async () => {
+    const t = await setUp();
+    t.served.other = (path) => (path.startsWith('me/playback/f.lantern?') ? new Response(null, { status: 503 }) : undefined);
+    await t.start();
+    await t.run(12_000);
+    expect(t.saved).toEqual([]);
+    expect(t.fh.kept.has('place-outbox')).toBe(true);
+    t.served.other = () => undefined;
+    void t.playback.stop();
+    await t.until(() => t.saved.length > 0);
+    expect(t.saved[0]!.settings).toMatchObject({ textFiles: [], textOn: false });
+  });
 });
 
 describe('trouble on the way', () => {
-  const failure = (t: Awaited<ReturnType<typeof setUp>>, ...events: EngineEvent[]) => {
-    for (const e of events) t.player.deps.emit(e);
+  /** Takes the disc's stream files away, whose clips then cannot be read; `program`, when given, is title 1's. */
+  const unreadable = (clips: readonly string[], program?: Parameters<typeof buildMovieObjects>[0][number]) => (files: Map<string, Uint8Array<ArrayBuffer>>) => {
+    for (const clip of clips) files.delete(`BDMV/STREAM/${clip}.m2ts`);
+    if (program) files.set('BDMV/MovieObject.bdmv', new Uint8Array(buildMovieObjects([{ cmds: [asm.playPl(imm(1)), asm.goto(0)] }, program])));
   };
-  const unreadable: EngineEvent = { type: 'error', code: 'corrupt-disc', message: 'The disc data is damaged.', paths: [] };
 
-  it('says an error the disc’s program goes on after, and stays', async () => {
-    const t = await setUp('disc-menu');
-    await t.start();
-    failure(t, unreadable);
-    await t.until(() => t.playing().message === unreadable.message);
-    await t.run(1000);
-    expect(t.results).toEqual([]);
-    expect(t.snapshot().engineState).toBe('playing');
-  });
-
-  it('stays when that leaves nothing playing while the program still runs', async () => {
-    const t = await setUp('disc-menu');
-    await t.start();
-    failure(t, unreadable, { type: 'state', state: 'idle' });
-    await t.until(() => t.playing().message === unreadable.message);
-    await t.run(1000);
-    expect(t.results).toEqual([]);
-  });
-
-  it('comes back when the program itself has gone', async () => {
-    const t = await setUp('disc-menu');
-    await t.start();
-    t.player.onNavigatorEvent({ type: 'error', message: unreadable.message });
+  it('comes back with the reason when the clip cannot be read and the disc’s program ends after it', async () => {
+    const t = await setUp('disc-textst', undefined, null, unreadable(['00000']));
+    void t.open({ level: FULL });
     await t.until(() => t.results.length > 0);
-    expect(t.results).toEqual([{ message: unreadable.message }]);
+    expect(t.results[0]!.message).toMatch(/00000/);
+    expect(t.last()).toEqual({ ...under, error: t.results[0]!.message });
+    expect(t.asked).toContain(VIEWING);
+  });
+
+  it('comes back when the NAS is lost while the clip opens', async () => {
+    const t = await setUp('disc-textst', SHORT);
+    const opening = t.open({ level: FULL });
+    await t.until(() => t.last().screen === 'playing');
+    t.served.lost = true;
+    await opening;
+    await t.until(() => t.results.length > 0, 120_000);
+    expect(t.results[0]!.message).toBe(NAS_LOST_MESSAGE);
+  });
+
+  it('says it and stays when the program goes on to something that plays', async () => {
+    const t = await setUp('disc-menu', undefined, null, unreadable([MENU_DISC_FEATURE], { cmds: [asm.playPl(imm(0)), asm.jumpObject(imm(0))] }));
+    void t.open();
+    await t.until(() => t.snapshot().currentPlaylistId === '00001' && t.snapshot().engineState === 'playing');
+    expect(t.playing().message).toMatch(new RegExp(MENU_DISC_FEATURE));
+    await t.run(15_000);
+    expect(t.results).toEqual([]);
+    expect(t.last().screen).toBe('playing');
+  });
+
+  it('comes back when the program keeps asking for what cannot be read', async () => {
+    const t = await setUp('disc-menu', undefined, null, unreadable(['00001', '00002']));
+    void t.open();
+    await t.until(() => t.results.length > 0);
+    expect(t.results[0]!.message).toMatch(/0000[12]/);
+  });
+
+  it('comes back when a title of a DVD cannot be read', async () => {
+    const t = await setUp('disc-dvd', undefined, null, (files) => void files.delete('VIDEO_TS/VTS_01_1.VOB'));
+    void t.open({ start: { playlistId: dvdTitleId(1) } });
+    await t.until(() => t.results.length > 0);
+    expect(t.results[0]!.message).toMatch(/T01/);
+  });
+
+  it('gives a disc’s Java longer to go on, and then comes back', async () => {
+    const t = await setUp();
+    await t.start();
+    const message = 'The disc data is damaged.';
+    for (const e of [{ type: 'bdjActive', active: true }, { type: 'error', code: 'corrupt-disc', message, paths: [] }, { type: 'state', state: 'idle' }] satisfies EngineEvent[]) t.player.deps.emit(e);
+    await t.run(5000);
+    expect(t.results).toEqual([]);
+    expect(t.playing().message).toBe(message);
+    await t.until(() => t.results.length > 0, 10_000);
+    expect(t.results).toEqual([{ message }]);
   });
 
   it('comes back with the reason when the NAS is lost, keeping the place for when it is there again', async () => {

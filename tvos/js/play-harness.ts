@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { fakeNas } from '../../tests/helpers/fake-nas';
 import { fixtureDiscFiles } from '../../tests/helpers/fixture-disc';
-import type { DiscManifest, PlaybackPlace } from '@seikou/nas/nas-api';
+import type { DiscManifest, DiscPlaces, PlaybackPlace } from '@seikou/nas/nas-api';
 import type { NasClient } from '../../src/ui/nas/nas-client';
 import { createNativeEngine, type NativeEngine } from './engine-host';
 import { fakeHost, type FakeHost } from './fake-host';
@@ -18,6 +18,8 @@ export interface ServedDisc {
   token: string;
   /** Requests whose name (`GET discs/d1/manifest`) is here are answered when it is let go. */
   readonly held: Set<string>;
+  /** The person's places of the disc, as the NAS holds them; null for none. */
+  places: DiscPlaces | null;
   /** Answers other than the disc's own, by the path after the API's base; undefined for a 404. */
   other(path: string, method: string): Response | undefined;
 }
@@ -44,14 +46,15 @@ export interface PlayHarness {
 
 const nextTurn = globalThis.setImmediate;
 
-/** Sets the harness up on `fixtures/synthetic/<disc>`. */
-export function playHarness(disc: string): PlayHarness {
+/** Sets the harness up on `fixtures/synthetic/<disc>`, its files (by path) changed by `change` first. */
+export function playHarness(disc: string, change: (files: Map<string, Uint8Array<ArrayBuffer>>) => void = () => {}): PlayHarness {
   const files = fixtureDiscFiles(disc);
+  change(files);
   const { manifest } = fakeNas(files).spec;
   const asked: string[] = [];
   const saved: PlaybackPlace[] = [];
   let signIns = 0;
-  const served: ServedDisc = { lost: false, token: 'tok-0', held: new Set(), other: () => undefined };
+  const served: ServedDisc = { lost: false, token: 'tok-0', held: new Set(), places: null, other: () => undefined };
 
   const answer = async (url: string, init?: RequestInit): Promise<Response> => {
     const method = init?.method ?? 'GET';
@@ -74,6 +77,7 @@ export function playHarness(disc: string): PlayHarness {
       saved.push(JSON.parse(String(init?.body)) as PlaybackPlace);
       return Response.json({});
     }
+    if (name === 'GET me/playback/f.lantern' && served.places) return Response.json(served.places);
     if (method === 'DELETE') return new Response('{}');
     return served.other(path, method) ?? new Response(null, { status: 404 });
   };
