@@ -12,11 +12,11 @@ import { startChoices, startLabel } from './subtitle-starts';
 import { ToshoSearchView, type ToshoSearch } from './ToshoSearch';
 import { batchFailures, batchSummary } from './nas/fansub-batch-model';
 import { offMasked, subtitleChoices, UNPLAYABLE_SUBTITLE } from './subtitle-choices';
+import { MASKED_TEXT } from './transport-model';
 import { useMenu } from './use-menu';
 
 const OFFSET_STEP_MS = 100;
 const SCALE_STEP = 0.1;
-const MASKED_TOOLTIP = "The disc doesn't allow this here";
 const PICK_ACCEPT = [...SUBTITLE_EXTENSIONS, ...FONT_EXTENSIONS].join(',');
 
 /** The subtitles stored on the NAS for the playing playlist, and the one picked (null: none, or a local pick since). */
@@ -194,7 +194,7 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
                 aria-checked={c.checked}
                 data-testid={c.track === null ? 'subtitle-off' : `subtitle-pg-${c.track}`}
                 disabled={c.masked || !c.playable}
-                title={!c.playable ? UNPLAYABLE_SUBTITLE : c.masked ? MASKED_TOOLTIP : undefined}
+                title={!c.playable ? UNPLAYABLE_SUBTITLE : c.masked ? MASKED_TEXT : undefined}
                 onClick={() => choose(c.track === null ? { kind: 'off' } : { kind: 'pg', stream: c.track })}
               >
                 {c.label}
@@ -222,7 +222,7 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
           ))}
           {text && (
             <li role="none">
-              <button type="button" role="menuitemradio" aria-checked={selected === 'text'} data-testid="subtitle-text" disabled={noOff} title={noOff ? MASKED_TOOLTIP : `${text.files.reduce((n, f) => n + f.cues, 0)} subtitles`} onClick={() => choose({ kind: 'text' })}>
+              <button type="button" role="menuitemradio" aria-checked={selected === 'text'} data-testid="subtitle-text" disabled={noOff} title={noOff ? MASKED_TEXT : `${text.files.reduce((n, f) => n + f.cues, 0)} subtitles`} onClick={() => choose({ kind: 'text' })}>
                 {text.files.length === 1 ? text.files[0]!.name : `${text.files.length} subtitle files`}
               </button>
             </li>
@@ -264,7 +264,7 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
                 data-testid="mkv-track"
                 data-track={t.track.number}
                 disabled={noOff || t.current}
-                title={noOff ? MASKED_TOOLTIP : t.source}
+                title={noOff ? MASKED_TEXT : t.source}
                 onClick={() => {
                   close(true);
                   onPickMkvTrack?.(t);
@@ -319,7 +319,7 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
                 aria-checked={stored.activeId === s.id}
                 data-testid={`subtitle-stored-${s.id}`}
                 disabled={noOff}
-                title={noOff ? MASKED_TOOLTIP : undefined}
+                title={noOff ? MASKED_TEXT : undefined}
                 onClick={() => {
                   close(true);
                   stored.onPick(s);

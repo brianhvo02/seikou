@@ -20,6 +20,7 @@ import type { MkvListedTrack } from './mkv-pick';
 import { SubtitleMenu, type StoredSubtitles, type SubtitleBatch } from './SubtitleMenu';
 import type { ToshoSearch } from './ToshoSearch';
 import { formatTime } from './format';
+import { MASKED_TEXT, isPlaying, playOperation, popupOperation, speed } from './transport-model';
 
 /**
  * Runs a transport button's action and, after a mouse or touch click, gives the focus back to the page, so Space
@@ -29,8 +30,6 @@ function afterPointer(e: MouseEvent<HTMLButtonElement>, action: () => void): voi
   action();
   if (e.detail > 0) e.currentTarget.blur();
 }
-
-const MASKED_TOOLTIP = "The disc doesn't allow this here";
 
 interface SeekBarProps {
   readonly durationUs: number;
@@ -100,7 +99,7 @@ function SeekBar({ durationUs, timeUs, chapters, disabled, onSeek }: SeekBarProp
         aria-label="Seek"
         data-testid="seek"
         disabled={disabled}
-        title={disabled ? MASKED_TOOLTIP : undefined}
+        title={disabled ? MASKED_TEXT : undefined}
         min={0}
         max={max}
         step={100_000}
@@ -190,18 +189,16 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
     },
   };
   const visualizerMode = useSyncExternalStore(visualizerSetting().subscribe, visualizerSetting().get);
-  // a held still shows Play, which releases it
-  // slow motion shows Play too, which returns to normal speed
-  const slow = snapshot.scanRate > 0 && snapshot.scanRate < 1;
-  const playing = (snapshot.engineState === 'playing' || snapshot.engineState === 'buffering') && !snapshot.stillHeld && !slow;
+  const rate = speed(snapshot.scanRate);
+  const slow = rate?.slow ?? false;
+  const playing = isPlaying(snapshot);
   const silent = snapshot.muted || snapshot.volume === 0;
   const masked = (op: UoOp): boolean => snapshot.uoMask.includes(op);
-  const tip = (op: UoOp): string | undefined => (masked(op) ? MASKED_TOOLTIP : undefined);
-  // Play during a fast forward or reverse only ends it: no disc operation
-  const scanning = snapshot.scanRate !== 0;
-  const playOp: UoOp | null = scanning ? null : playing ? 'pauseOn' : snapshot.engineState === 'paused' ? 'pauseOff' : snapshot.stillHeld ? 'stillOff' : null;
+  const tip = (op: UoOp): string | undefined => (masked(op) ? MASKED_TEXT : undefined);
+  const scanning = rate !== null;
+  const playOp = playOperation(snapshot);
   const pauseMasked = playOp !== null && masked(playOp);
-  const popupOp: UoOp = snapshot.menuActive && snapshot.popupAvailable ? 'popupOff' : 'popupOn';
+  const popupOp = popupOperation(snapshot);
   const hdmv = snapshot.indexTitles !== null;
   return (
     <div className={`control-bar${visible ? '' : ' hidden'}`} data-testid="control-bar">
@@ -223,9 +220,9 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
               Slow
             </button>
           )}
-          {scanning && (
+          {rate && (
             <span className="scan-rate" data-testid="scan-rate" role="status">
-              {slow ? `▶ ×1/${Math.round(1 / snapshot.scanRate)}` : `${snapshot.scanRate > 0 ? '⏩' : '⏪'} ×${Math.abs(snapshot.scanRate)}`}
+              {`${rate.slow ? '▶' : rate.forward ? '⏩' : '⏪'} ${rate.rate}`}
             </span>
           )}
         </div>
@@ -244,7 +241,7 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
           aria-label={playing ? 'Pause' : 'Play'}
           data-testid="play-toggle"
           disabled={pauseMasked}
-          title={pauseMasked ? MASKED_TOOLTIP : undefined}
+          title={pauseMasked ? MASKED_TEXT : undefined}
           onClick={() => controller.togglePlay()}
         >
           {playing ? '⏸' : '▶'}

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/** What the transport controls say and do, pure: whether the film plays, which disc operation a press needs, and the speed. */
+import type { UoOp } from '@seikou/engine/hdmv/uo-mask';
+import type { PlayerSnapshot } from '@seikou/engine/controller/player-controller';
+
+/** Why a control the disc masks is greyed. */
+export const MASKED_TEXT = "The disc doesn't allow this here";
+
+type Transporting = Pick<PlayerSnapshot, 'engineState' | 'stillHeld' | 'scanRate'>;
+
+/** Whether the film runs at its own speed, as the Play button shows it. */
+export function isPlaying(s: Transporting): boolean {
+  // a held still shows Play, which releases it; slow motion shows Play too, which returns to normal speed
+  return (s.engineState === 'playing' || s.engineState === 'buffering') && !s.stillHeld && !speed(s.scanRate)?.slow;
+}
+
+/** The disc operation a press of Play/Pause needs now; null for none. */
+export function playOperation(s: Transporting): UoOp | null {
+  // Play during a fast forward or reverse only ends it
+  if (s.scanRate !== 0) return null;
+  if (isPlaying(s)) return 'pauseOn';
+  if (s.engineState === 'paused') return 'pauseOff';
+  return s.stillHeld ? 'stillOff' : null;
+}
+
+/** The disc operation the Pop-up button needs: closing a pop-up that is up, or opening one. */
+export function popupOperation(s: Pick<PlayerSnapshot, 'menuActive' | 'popupAvailable'>): UoOp {
+  return s.menuActive && s.popupAvailable ? 'popupOff' : 'popupOn';
+}
+
+/** A rate other than normal, in words: `×8`, or `×1/4` in slow motion; null at no such rate (`scanRate` 0). */
+export function speed(scanRate: number): { readonly forward: boolean; readonly slow: boolean; readonly rate: string } | null {
+  if (scanRate === 0) return null;
+  const slow = scanRate > 0 && scanRate < 1;
+  return { forward: scanRate > 0, slow, rate: slow ? `×1/${Math.round(1 / scanRate)}` : `×${Math.abs(scanRate)}` };
+}
