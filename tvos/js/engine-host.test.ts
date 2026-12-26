@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackgroundStill } from '@seikou/bdj/background';
 import { Player } from '@seikou/engine/player';
@@ -7,8 +9,10 @@ import type { EngineCommand } from '@seikou/engine/protocol';
 import { simMetrics, telecine, videoFrames, type SimFrame } from '@seikou/engine/deinterlace/metric-sequences';
 import { fixtureDiscFiles } from '../../tests/helpers/fixture-disc';
 import { fakeNas } from '../../tests/helpers/fake-nas';
+import { interlacedDiscs } from '../tools/interlaced-discs';
 import { InterlacedFeed, REORDER } from './deinterlace';
 import { createNativeEngine, makeController, settled, type JavaNatives, type NativeEngine } from './engine-host';
+import type { MeasureAnswer } from './engine-parts';
 import { countsFor, fakeNatives, FAKE_PIXELS, type FakeNatives } from './fake-natives';
 import { javaInProcess } from './java-harness';
 
@@ -322,6 +326,43 @@ describe('makeController', () => {
     await run(fake, engine, 500);
     expect(d.shown.length).toBeGreaterThan(shown + 20);
     expect(fake.logged.join()).not.toContain('Deinterlacing off');
+  });
+
+  it.each([2, 6])('goes on with the pictures as decoded, and its sound with them, where the app draws %i times too slowly', async (slower) => {
+    const folder = mkdtempSync(join(tmpdir(), 'interlaced-'));
+    try {
+      const { nas, fake, engine, controller } = await setUp(Object.values(interlacedDiscs(folder))[0]!);
+      const d = fake.deinterlace;
+      measures(fake, videoFrames(0, 1300));
+      const { vtShow, vtDeinterlaceTake, now } = fake.natives;
+      // the app answers one measurement at a time, and says how late the pictures are
+      const answers: MeasureAnswer[] = [];
+      let next = 0;
+      fake.natives.vtDeinterlaceTake = () => {
+        const [measured, failure, shown, lateUs] = vtDeinterlaceTake();
+        answers.push(...measured);
+        const due = answers.length > 0 && now() >= next;
+        if (due) next = now() + (slower * 1001) / 30;
+        return [due ? answers.splice(0, 1) : [], failure, shown, lateUs];
+      };
+      fake.natives.vtShow = (us, durationUs) => {
+        d.lateUs = fake.clock.playing ? Math.max(0, fake.clock.us - us) : 0;
+        vtShow(us, durationUs);
+      };
+      controller.openRemote(nas.spec, undefined, undefined, undefined, start);
+      await run(fake, engine, 5000);
+      expect(fake.logged.filter((l) => l.startsWith('Deinterlacing off'))).toEqual(['Deinterlacing off for this stream: the pictures are too late, and do not catch up']);
+      expect(d.shown.length).toBeGreaterThan(10);
+      for (let s = 0; s < 6; s++) {
+        const heard = fake.heard();
+        await run(fake, engine, 1000);
+        expect(fake.heard() - heard).toBeGreaterThan(47_000);
+        expect(d.decoded.at(-1)).toBeGreaterThan(fake.clock.us);
+      }
+      expect(controller.getSnapshot().engineState).toBe('playing');
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
   });
 
   it('plays its film at 24', async () => {

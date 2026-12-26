@@ -382,9 +382,12 @@ describe('InterlacedFeed', () => {
       d.counts = () => video;
       let ms = 0;
       let units = 0;
-      const run = async (seconds: number, isPlaying = true): Promise<void> => {
+      /** `late` says how late the pictures are so many seconds into the run, in microseconds; without it they stay as they are. */
+      const run = async (seconds: number, isPlaying = true, late?: (s: number) => number): Promise<void> => {
+        const from = ms;
         for (const until = ms + seconds * 1000; ms < until; ms += 16) {
           fake.advance(16);
+          if (late) d.lateUs = late((ms - from) / 1000);
           while (units * NTSC_FRAME_US <= ms * 1000) unit(Math.round(units++ * NTSC_FRAME_US));
           f.pump();
           await turns();
@@ -429,6 +432,50 @@ describe('InterlacedFeed', () => {
       paused.d.lateUs = 100_000;
       await paused.run(20, false);
       expect(paused.f.stats.fallback).toBe(false);
+    });
+
+    it('gives up when the pictures are seconds behind and stay so, whatever they were drawn like', async () => {
+      const { fake, d, f, run } = playing();
+      await run(2);
+      // drawn at half the speed they come at: two seconds late after four
+      const falling = (s: number): number => s * 500_000;
+      await run(4.5, true, falling);
+      expect(f.failure).toBeNull();
+      await run(1, true, (s) => falling(4.5 + s));
+      expect(f.failure).toBe('the pictures are too late, and do not catch up');
+      expect(f.stats.frameRate).toBe(false);
+      expect(fake.logged.at(-1)).toBe('Deinterlacing off for this stream: the pictures are too late, and do not catch up');
+      expect(d.calls).toContain('vtDeinterlaceReset');
+      const steady = playing();
+      await steady.run(1.5, true, () => 2_500_000);
+      expect(steady.f.failure).not.toBeNull();
+    });
+
+    it('waits for pictures that catch up, as those before a seek’s target do', async () => {
+      const { f, run } = playing();
+      await run(2);
+      f.reset();
+      await run(8, true, (s) => Math.max(0, 6e6 - s * 1e6));
+      expect(f.failure).toBeNull();
+    });
+
+    it('is not put off by a few late pictures, a pause, or a script that stood still', async () => {
+      const { fake, d, f, run } = playing();
+      await run(20, true, (s) => (s % 2 < 0.8 ? 3e6 : 0));
+      expect(f.failure).toBeNull();
+      for (let i = 0; i < 4; i++) {
+        await run(0.8, true, () => 3e6);
+        await run(0.1, false);
+      }
+      expect(f.failure).toBeNull();
+      await run(0.5, true, () => 3e6);
+      fake.advance(5000);
+      await run(0.2, true, () => 8e6);
+      expect(f.failure).toBeNull();
+      // it has caught up
+      await run(1, true, () => 0);
+      expect(f.failure).toBeNull();
+      expect(d.shown.length).toBeGreaterThan(100);
     });
 
     it('starts counting again after a seek', async () => {

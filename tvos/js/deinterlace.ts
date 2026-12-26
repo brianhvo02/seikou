@@ -8,7 +8,7 @@ import { Deinterlacer, type DeinterlaceBackend, type DeinterlaceStats, type Pict
 import { drawPlan } from '@seikou/engine/deinterlace/draw-plan';
 import type { FieldFlags, PlaneMatrix, YuvPlanes } from '@seikou/engine/deinterlace/field-input';
 import { metricsFromCounts } from '@seikou/engine/deinterlace/gl-backend';
-import { PacingMonitor } from '@seikou/engine/deinterlace/pacing-monitor';
+import { PACING_GAP_MS, PacingMonitor } from '@seikou/engine/deinterlace/pacing-monitor';
 import type { DeinterlaceNatives, MeasureAnswer } from './engine-parts';
 
 /** Units held back so that a later one with an earlier time can still pass them: what the app's decoder holds. */
@@ -26,6 +26,10 @@ export const DEINTERLACE_DELAY = REORDER + LOOKAHEAD + 1;
 export const RATE_PICTURES = 30;
 /** How long another rate must last before the television is asked for it, in microseconds. */
 export const RATE_HOLD_US = 10_000_000;
+/** Pictures later than this, in microseconds, that do not become less late for `BEHIND_MS` are too slow to go on with. */
+export const BEHIND_US = 2_000_000;
+/** How long pictures may stay more than `BEHIND_US` late with none less late than those before, in milliseconds. */
+export const BEHIND_MS = 1000;
 /** A step between pictures' times within this much of a rate's own is of that rate, in microseconds. */
 const SAME_STEP_US = 500;
 /** How long a film picture lasts, 23.976 a second, in microseconds. */
@@ -126,6 +130,14 @@ interface EvenRun {
   steps: number;
 }
 
+/** Pictures more than `BEHIND_US` late. */
+interface Behind {
+  /** The least late of them so far. */
+  leastUs: number;
+  /** How long there has been none less late. */
+  forMs: number;
+}
+
 /** One interlaced stream's way from units to pictures on the screen. */
 export class InterlacedFeed {
   private readonly native: DeinterlaceNatives;
@@ -138,6 +150,9 @@ export class InterlacedFeed {
   /** The pictures the app has shown since the last tick, and how late the one furthest behind was. */
   private shown = 0;
   private lateUs = 0;
+  private behind: Behind | null = null;
+  /** When the last tick was. */
+  private tickedMs: number | null = null;
   /** How long the picture shown last lasts. */
   private durationUs: number;
   /** Units a later one may still pass, by time. */
@@ -234,9 +249,31 @@ export class InterlacedFeed {
     const { shown, lateUs, durationUs, deinterlacer } = this;
     this.shown = 0;
     this.lateUs = 0;
-    const verdict = this.pacing.observe({ nowMs: this.nowMs(), playing, shownLateUs: shown > 0 ? lateUs : null, durationUs, dropped: 0 });
+    const nowMs = this.nowMs();
+    if (this.fallenBehind(nowMs, playing, shown > 0 ? lateUs : null)) {
+      this.fail('the pictures are too late, and do not catch up');
+      return;
+    }
+    const verdict = this.pacing.observe({ nowMs, playing, shownLateUs: shown > 0 ? lateUs : null, durationUs, dropped: 0 });
     if (verdict === 'restart') deinterlacer.restartPacing();
     else if (verdict !== 'skip') deinterlacer.notePacing(verdict === 'late');
+  }
+
+  /**
+   * Whether the pictures are so late, and stay so, that the stream must go on without the deinterlacer. The engine feeds
+   * no more units than are drawn and reads the sound with them, so the sound would run out next. Pictures that catch up,
+   * as those before a seek's target do, are waited for. `lateUs` is null when none was shown since the last tick.
+   */
+  private fallenBehind(nowMs: number, playing: boolean, lateUs: number | null): boolean {
+    // a script that stood still says little of the drawing
+    const passed = Math.min(nowMs - (this.tickedMs ?? nowMs), PACING_GAP_MS);
+    this.tickedMs = nowMs;
+    if (!playing || (lateUs !== null && lateUs <= BEHIND_US)) this.behind = null;
+    if (!playing) return false;
+    if (this.behind) this.behind.forMs += passed;
+    if (lateUs === null || lateUs <= BEHIND_US) return false;
+    if (!this.behind || lateUs < this.behind.leastUs) this.behind = { leastUs: lateUs, forMs: 0 };
+    return this.behind.forMs >= BEHIND_MS;
   }
 
   /** The viewer seeked or skipped a chapter: video goes back to a picture a field. */
@@ -346,6 +383,7 @@ export class InterlacedFeed {
     this.run = null;
     this.shown = 0;
     this.lateUs = 0;
+    this.behind = null;
     this.pacing.settle();
     this.deinterlacer.reset();
     this.backend.abandon(reason);

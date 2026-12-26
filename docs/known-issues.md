@@ -1799,11 +1799,12 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
 - **A television that can't keep up gets simpler pictures.** When pictures come late, the missing lines are drawn the
   cheap way, for the rest of the playlist; if that is not enough, live video is shown at one picture a frame, until the
   viewer seeks or skips a chapter. A seek the disc then refuses counts as well.
-- **A television too slow even for the simpler pictures loses the film's picture and then its sound.** The player feeds
-  no more video than is drawn, so the memory stays bounded, but it doesn't stop to wait: the pictures fall further and
-  further behind, and after some seconds the sound runs out, as it is read together with the video. Seen in a trial of
-  the script with a deinterlacer at half the speed needed (silence after about ten seconds), on no television. *Revisit if*
-  a television can't keep up: the stream could then go on with both fields in one picture.
+- **A television too slow even for that shows both fields in one picture, combed, and the sound goes on.** Once pictures
+  are more than two seconds late and none has been less late for a second, deinterlacing stops for the stream as after a
+  failure, and the log says `Deinterlacing off for this stream: the pictures are too late, and do not catch up`. It doesn't
+  wait for the simpler pictures to be tried first. Until then the pictures fall behind the sound, and one much too slow
+  can lose the sound for a moment. Tried in the script's tests with drawing two and six times too slow (about half a
+  second of silence at six), on no television.
 - **The television is asked for another rate only after ten seconds of it.** Film whose credits are live video stays at
   24 pictures a second for their first ten seconds. It is only ever asked for film's rate or the stream's field rate, and
   pictures that come one a frame count as the field rate. So film that opens on a second or more of black, which looks

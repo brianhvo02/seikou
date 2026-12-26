@@ -111,7 +111,12 @@ decoder stand-in uses it when a stream is interlaced.
   it, so the script never waits on the decoder.
 - When the ring has no free slot the entry waits in the script, as `InterlacedVideo` parks frames. The stand-in's
   `decodeQueueSize` is the number of entries that wait, so the engine feeds no more at eight and goes on as slots come
-  free. Should more than thirty wait all the same, the feed fails (below), so that kept pictures can't pile up.
+  free. Should more than thirty wait all the same, the feed fails (below), so that kept pictures can't pile up. Playback
+  doesn't reach that bound, as the engine stops at eight: it is a guard, not the answer to a slow television.
+- A television that draws too slowly is found by how late its pictures are. When, while playing, they are more than two
+  seconds late and none has been less late for a second, the feed fails (below): the engine feeds no more than is drawn
+  and reads the sound with the video, so the sound would run out next. Pictures that catch up, as those between a key
+  picture and a seek's target do, are waited for. It doesn't wait for the step-downs (section 6).
 - Only the decoder made last deinterlaces. When another is made, the stream of the one before it is no longer kept: its
   units go to `vtDecode`.
 - A decoder reset (a seek) resets the deinterlacer and tells the app to drop every kept picture and slot; a flush
@@ -171,10 +176,10 @@ plan's.
 The app notes how late each drawn picture reached the layer. Each frame the script hands the worst of them to the
 engine's `PacingMonitor`, as one display tick's observation, and does with its verdict what `InterlacedVideo` does
 on the site (`restartPacing`, or `notePacing`), so the `Deinterlacer` steps down as there: the cheap interpolation
-first, then one picture a frame. Where even that is too slow, the engine is held to the deinterlacer's pace (5.2), which
-bounds the memory and no more: the clock runs on, the pictures fall further behind it, and the sound runs out once the
-reader waits for the video (known issues). `returnToFieldRate` follows the viewer's seek and chapter skip (the commands `seek`,
-`nextChapter` and `prevChapter`), not a disc's own jumps, as on the site. The thresholds are the engine's.
+first, then one picture a frame. Where that is too slow, or the pictures are two seconds late before it is tried, the
+stream goes on with both fields in one picture, combed, and with its sound (5.2), and the log says so.
+`returnToFieldRate` follows the viewer's seek and chapter skip (the commands `seek`, `nextChapter` and `prevChapter`),
+not a disc's own jumps, as on the site. The step-downs' thresholds are the engine's.
 
 ## 7. What can go wrong
 
