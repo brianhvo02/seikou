@@ -11,7 +11,7 @@ import { Player, type PlayerDeps } from '@seikou/engine/player';
 import type { EngineCommand, EngineEvent } from '@seikou/engine/protocol';
 import {
   BdjPlaneView, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, patientBdj, pushFromRing,
-  type DeinterlaceNatives, type NetNatives, type OverlayNatives, type VideoNatives,
+  type DeinterlaceNatives, type NetNatives, type OverlayNatives, type StillNatives, type VideoNatives,
 } from './engine-parts';
 import type { MailNatives } from './mail';
 
@@ -42,7 +42,7 @@ export interface JavaNatives extends MailNatives {
  * Everything the app installs for the player, called from the script's own thread. Names and arguments are the native
  * side's contract. A function called every frame must not wait.
  */
-export interface PlayerNatives extends NetNatives, VideoNatives, DeinterlaceNatives, OverlayNatives, AudioNatives {
+export interface PlayerNatives extends NetNatives, VideoNatives, DeinterlaceNatives, OverlayNatives, StillNatives, AudioNatives {
   /** A monotonic clock in milliseconds. */
   now(): number;
   log(line: string): void;

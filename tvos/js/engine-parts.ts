@@ -83,6 +83,26 @@ export interface OverlayNatives {
   overlayHide(which: number): void;
 }
 
+/**
+ * The app's side of the still a disc's Java puts behind its menu, and of where Java has the video. A kept picture is
+ * named by a whole number from 1. Rectangles are parts of the 16:9 screen, 0 to 1. `stillDecode` answers at once; the
+ * others set a layer and never wait.
+ */
+export interface StillNatives {
+  /** Decodes a PNG, JPEG or GIF file and keeps its picture: its id, width and height, or null when it is none of them, cannot be decoded or is too large. */
+  stillDecode(file: Uint8Array): readonly [id: number, width: number, height: number] | null;
+  /** The kept picture `id` is not wanted. One that is on the screen stays there until another is shown or it is hidden. */
+  stillFree(id: number): void;
+  /** Shows the kept picture `id` under the video, stretched to this rectangle, in place of any other. */
+  stillShow(id: number, x: number, y: number, width: number, height: number): void;
+  /** No still is shown. */
+  stillHide(): void;
+  /** The video is fitted, whole, into this rectangle. */
+  videoPlace(x: number, y: number, width: number, height: number): void;
+  /** The video fills the view again. */
+  videoWhole(): void;
+}
+
 interface Timer {
   readonly due: number;
   readonly fn: () => void;

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { readFileSync } from 'node:fs';
+import { encodedImageSize } from '@seikou/bdj/background';
+import type { ScreenRect } from '@seikou/engine/bdj-types';
 import type { FrameMetrics } from '@seikou/engine/deinterlace/cadence';
 import { COMB_CELL } from '@seikou/engine/deinterlace/metrics-cpu';
 import type { JavaNatives, PlayerNatives } from './engine-host';
-import type { DeinterlaceNatives, MeasureAnswer, NetAnswer } from './engine-parts';
+import type { DeinterlaceNatives, MeasureAnswer, NetAnswer, StillNatives } from './engine-parts';
 
 /** The app's deinterlacer in memory, with what a test sets and looks at. */
 export interface FakeDeinterlace {
@@ -143,6 +145,62 @@ function fakeDeinterlace(): { readonly natives: DeinterlaceNatives; readonly dei
   return { natives, deinterlace, drop };
 }
 
+/** The app's stills in memory, with what a test sets and looks at. */
+export interface FakeStills {
+  /** The size `stillDecode` answers for a file, null to refuse it; the size in the file's header by default (`encodedImageSize`). */
+  sizeOf: (file: Uint8Array) => { readonly width: number; readonly height: number } | null;
+  /** The files given to `stillDecode`, oldest first. */
+  readonly files: Uint8Array[];
+  /** The kept pictures' sizes, by id. */
+  readonly kept: Map<number, { readonly width: number; readonly height: number }>;
+  /** The still on the screen and its rectangle; null for none. */
+  shown: { readonly id: number; readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+  /** Where the video was placed; null for the whole view. */
+  area: ScreenRect | null;
+}
+
+/** The still calls in memory, and what `FakeNatives` gives a test of them. Those that change the screen or free a picture go to `calls`. */
+function fakeStills(calls: string[]): { readonly natives: StillNatives; readonly stills: FakeStills } {
+  const stills: FakeStills = { sizeOf: encodedImageSize, files: [], kept: new Map(), shown: null, area: null };
+  let last = 0;
+  const call = (name: string, ...args: number[]): void => void calls.push([name, ...args].join(' '));
+  const mustKeep = (id: number): void => {
+    if (!stills.kept.has(id)) throw new Error(`no still ${id}`);
+  };
+  const natives: StillNatives = {
+    stillDecode(file) {
+      stills.files.push(file);
+      const size = stills.sizeOf(file);
+      if (!size) return null;
+      stills.kept.set(++last, { width: size.width, height: size.height });
+      return [last, size.width, size.height];
+    },
+    stillFree(id) {
+      call('stillFree', id);
+      mustKeep(id);
+      stills.kept.delete(id);
+    },
+    stillShow(id, x, y, width, height) {
+      call('stillShow', id, x, y, width, height);
+      mustKeep(id);
+      stills.shown = { id, x, y, width, height };
+    },
+    stillHide() {
+      call('stillHide');
+      stills.shown = null;
+    },
+    videoPlace(x, y, width, height) {
+      call('videoPlace', x, y, width, height);
+      stills.area = { x, y, width, height };
+    },
+    videoWhole() {
+      call('videoWhole');
+      stills.area = null;
+    },
+  };
+  return { natives, stills };
+}
+
 /** What stands in for the app's native side of the player in tests, with what a test looks at. */
 export interface FakeNatives {
   readonly natives: PlayerNatives;
@@ -160,6 +218,8 @@ export interface FakeNatives {
   readonly display: { hdr: boolean };
   /** What the app was told of deinterlacing, and what it answers. */
   readonly deinterlace: FakeDeinterlace;
+  /** The stills the app keeps and shows, and where the video is. */
+  readonly stills: FakeStills;
   /** Moves the clock on. The output plays what it was given. */
   readonly advance: (ms: number) => void;
 }
@@ -179,6 +239,7 @@ export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | 
   let heard = 0;
   const call = (name: string) => () => void calls.push(name);
   const { natives: deinterlacing, deinterlace, drop } = fakeDeinterlace();
+  const { natives: stillCalls, stills } = fakeStills(calls);
   const natives: PlayerNatives = {
     now: () => now,
     log: (line) => void logged.push(line),
@@ -201,6 +262,7 @@ export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | 
     netTake: () => answers.splice(0),
     vtDecode: (_, us) => void deinterlace.decoded.push(us),
     ...deinterlacing,
+    ...stillCalls,
     vtFlush: drop,
     vtDrain: () => {},
     vtClear() {
@@ -231,6 +293,7 @@ export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | 
     logged,
     display,
     deinterlace,
+    stills,
     clock,
     heard: () => heard,
     advance(ms) {
