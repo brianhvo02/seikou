@@ -19,6 +19,11 @@ func uint32Array(_ words: [UInt32], in c: JSContext) -> JSValue? {
 
 /** The player's picture, planes and sound for its script: `PlayerNatives` in js/engine-host.ts, name for name. */
 func installPlayerNatives(_ ctx: JSContext) {
+    // a script that starts again finds nothing of the last one's. The video's layer is made where layers are changed,
+    // should this be the first to ask for it
+    StillOut.shared.reset()
+    onMain { VideoOut.shared.setArea(nil) }
+
     let set = { (name: String, f: Any) in ctx.setObject(f, forKeyedSubscript: name as NSString) }
 
     let decode: @convention(block) (JSValue, Double, Bool, Bool) -> Void = { data, us, key, hevc in
@@ -92,6 +97,23 @@ func installPlayerNatives(_ ctx: JSContext) {
     set("overlayRect", rect)
     set("overlayArgb", argb)
     set("overlayHide", hide)
+
+    // `StillNatives` in js/engine-parts.ts
+    let stillDecode: @convention(block) (JSValue) -> Any = { file in
+        guard let b = typedArrayBytes(file), let made = StillOut.shared.decode(Data(b)) else { return NSNull() }
+        return [made.id, made.width, made.height]
+    }
+    let stillFree: @convention(block) (Int) -> Void = { StillOut.shared.free($0) }
+    let stillShow: @convention(block) (Int, Double, Double, Double, Double) -> Void = { id, x, y, w, h in StillOut.shared.show(id, in: CGRect(x: x, y: y, width: w, height: h)) }
+    let stillHide: @convention(block) () -> Void = { StillOut.shared.hide() }
+    let videoPlace: @convention(block) (Double, Double, Double, Double) -> Void = { x, y, w, h in VideoOut.shared.setArea(CGRect(x: x, y: y, width: w, height: h)) }
+    let videoWhole: @convention(block) () -> Void = { VideoOut.shared.setArea(nil) }
+    set("stillDecode", stillDecode)
+    set("stillFree", stillFree)
+    set("stillShow", stillShow)
+    set("stillHide", stillHide)
+    set("videoPlace", videoPlace)
+    set("videoWhole", videoWhole)
 
     let push: @convention(block) (JSValue, Int, Int, Int, Int) -> Double = { ring, at, available, capacity, frames in
         guard let b = typedArrayBytes(ring), capacity > 0, b.count >= capacity * 8, at >= 0, at < capacity, available >= 0, available <= frames,

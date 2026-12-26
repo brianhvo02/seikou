@@ -187,7 +187,7 @@ final class VideoOut {
         let tb = timebase.map { String(format: "picture clock %.1f s at rate %.2f", CMTimeGetSeconds(CMTimebaseGetTime($0)), CMTimebaseGetRate($0)) } ?? "no picture clock"
         let more = "\(decoder.status()); \(metrics); screen \(UIScreen.main.maximumFramesPerSecond) Hz; \(tb), last picture \(String(format: "%.1f", lastPts / 1e6)) s, \(layer.isReadyForMoreMediaData ? "wants more" : "full"), \(switches) mode changes; "
         return more + "\(about), \(String(format: "%.3f", modeAsked)) pictures a second; decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections, \(slews) frames spent catching up"
-            + (deinterlace.map { "; \($0.status())" } ?? "")
+            + (deinterlace.map { "; \($0.status())" } ?? "") + ", \(StillOut.shared.kept) stills kept"
     }
 
     /** One access unit: its parameter sets make the format, the rest goes on as length-prefixed NAL units. With `keep` its picture goes to `kept`, not to the screen. */
@@ -283,19 +283,33 @@ final class VideoOut {
         gop.removeFirst(max(from, gop[..<needed].lastIndex { $0.entry } ?? 0))
     }
 
-    /** Puts the picture's layer and the planes over it into `view`, filling its bounds. On the main thread, at each layout. */
+    /** Where in the 16:9 screen rectangle (0 to 1) the picture goes; nil for the whole view. On the main thread only. */
+    private var area: CGRect?
+
+    /** Where the picture goes: `area` (0 to 1) of the 16:9 screen rectangle, the picture fitted into it; nil for the whole view. */
+    func setArea(_ area: CGRect?) {
+        onMain { [self] in
+            self.area = area
+            if let view { place(in: view) }
+        }
+    }
+
+    /** Puts the picture's layer, the still under it and the planes over it into `view`. On the main thread, at each layout. */
     func place(in view: UIView) {
         self.view = view
         let bounds = view.bounds
         if layer.superlayer !== view.layer {
             view.layer.addSublayer(layer)
+            view.layer.insertSublayer(StillOut.shared.layer, below: layer)
             for o in Overlay.planes { view.layer.addSublayer(o.layer) }
         }
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        layer.frame = bounds
-        // the planes cover the 16:9 picture
+        // the planes cover the 16:9 picture, and a disc places its still and its picture in the same rectangle
         let w = min(bounds.width, bounds.height * 16 / 9), h = w * 9 / 16
-        for o in Overlay.planes { o.layer.frame = CGRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h) }
+        let screen = CGRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer.frame = area.map { part($0, of: screen) } ?? bounds
+        StillOut.shared.place(in: screen)
+        for o in Overlay.planes { o.layer.frame = screen }
         CATransaction.commit()
     }
 }

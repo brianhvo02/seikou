@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import JavaScriptCore
+import UIKit
 import XCTest
 @testable import Seikou
 
@@ -51,6 +52,29 @@ final class NativesTests: XCTestCase {
         ctx.evaluateScript("vtMeasure(8, 0, 1, 2)")
         d.settle()
         XCTAssertEqual(ctx.evaluateScript(told)?.toString(), "[[[8,null,\(136 * 72)]],\"\",0,0]")
+        XCTAssertNil(ctx.exception)
+    }
+
+    /** Every function of `StillNatives` in js/engine-parts.ts is there, and a file's bytes reach the app. */
+    func testTheStillsFunctions() throws {
+        let ctx = try script()
+        defer { installPlayerNatives(ctx) }
+        for name in ["stillDecode", "stillFree", "stillShow", "stillHide", "videoPlace", "videoWhole"] {
+            XCTAssertEqual(ctx.evaluateScript("typeof \(name)")?.toString(), "function", name)
+        }
+        XCTAssertEqual(ctx.evaluateScript("stillDecode(new Uint8Array(4)) === null")?.toBool(), true)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 36), format: format).pngData { $0.fill(CGRect(x: 0, y: 0, width: 64, height: 36)) }
+        // a view into the middle of a buffer, as a message's bytes may be
+        ctx.setObject(uint8Array(Data([1, 2, 3]) + png + Data([4]), in: ctx), forKeyedSubscript: "whole" as NSString)
+        XCTAssertEqual(ctx.evaluateScript("const still = stillDecode(whole.subarray(3, whole.length - 1)); Array.isArray(still) && still.length === 3 && still.slice(1).join()")?.toString(), "64,36")
+        XCTAssertEqual(StillOut.shared.kept, 1)
+        ctx.evaluateScript("stillShow(still[0], 0, 0, 0.5, 1)")
+        XCTAssertNotNil(StillOut.shared.layer.contents)
+        ctx.evaluateScript("stillHide(); stillFree(still[0]); videoPlace(0, 0, 0.5, 1); videoWhole()")
+        XCTAssertNil(StillOut.shared.layer.contents)
+        XCTAssertEqual(StillOut.shared.kept, 0)
         XCTAssertNil(ctx.exception)
     }
 }

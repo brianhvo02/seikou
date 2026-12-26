@@ -110,13 +110,15 @@ Found by name on `tvos-deinterlace`, 2026-12-26.
 
 ## Findings
 
-Task 3 fills this in and commits it.
+Found on 2026-12-26 in the simulator "Apple TV 4K (4th generation) (at 1080p)", tvOS 27.2 (24K150), Xcode 27.3 (27C47): a plain
+green 640×480 picture on the video's layer over a red layer, drawn with `drawHierarchy`, a pixel read in the middle and
+one in the left bar. No way round is needed; `testTheStillIsSeenBesideThePictureAndOnceItIsGone` keeps all three.
 
 | | Question | Found | Then |
 |---|---|---|---|
-| S1 | Does a snapshot of the test window (`Snapshot.swift`'s `drawHierarchy`) show a picture given to the video's layer? | | no: S2 and S3 cannot be seen in the simulator; they join the owner's list in Task 5, and Task 3 goes on |
-| S2 | Under a 4:3 picture, do the layer's bars show a red layer beneath it? | | no (black bars): `VideoOut` sets the layer's frame to the picture's own fitted rectangle inside its box, from the format's presentation dimensions, each time the format or the box changes; `testTheBarsShowTheStill` pins it |
-| S3 | After `flushAndRemoveImage()`, does the layer show the red layer beneath it? | | no: `clear()` also hides the layer until the next picture is given; `testAClearedPictureShowsTheStill` pins it |
+| S1 | Does a snapshot of the test window (`Snapshot.swift`'s `drawHierarchy`) show a picture given to the video's layer? | yes: the middle is green | no: S2 and S3 cannot be seen in the simulator; they join the owner's list in Task 5, and Task 3 goes on |
+| S2 | Under a 4:3 picture, do the layer's bars show a red layer beneath it? | yes: the bar is red | no (black bars): `VideoOut` sets the layer's frame to the picture's own fitted rectangle inside its box, from the format's presentation dimensions, each time the format or the box changes; `testTheBarsShowTheStill` pins it |
+| S3 | After `flushAndRemoveImage()`, does the layer show the red layer beneath it? | yes: the middle is red | no: `clear()` also hides the layer until the next picture is given; `testAClearedPictureShowsTheStill` pins it |
 
 ## Review Focus
 

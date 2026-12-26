@@ -86,8 +86,7 @@ final class PlayerTests: PlayerCase {
         XCTAssertEqual(surface.convert(surface.bounds, to: window), CGRect(x: 0, y: 0, width: 1920, height: 1080))
         XCTAssertTrue(surface.isFocused)
         let layers = try XCTUnwrap(surface.layer.sublayers)
-        XCTAssertTrue(layers.first === VideoOut.shared.layer)
-        XCTAssertEqual(layers.dropFirst().map(ObjectIdentifier.init), Overlay.planes.map { ObjectIdentifier($0.layer) })
+        XCTAssertEqual(layers.map(ObjectIdentifier.init), ([StillOut.shared.layer, VideoOut.shared.layer] + Overlay.planes.map(\.layer)).map(ObjectIdentifier.init))
         XCTAssertTrue(layers.allSatisfy { $0.frame == surface.bounds })
     }
 
@@ -96,12 +95,12 @@ final class PlayerTests: PlayerCase {
         let first = try put(PlayerView(state: try playing("playing")) { _ in })
         run(0.3)
         let old = try XCTUnwrap(surfaces(first).first)
-        XCTAssertEqual(old.layer.sublayers?.count, 4)
+        XCTAssertEqual(old.layer.sublayers?.count, 5)
         let second = try put(PlayerView(state: try playing("playing")) { _ in })
         run(0.3)
         let new = try XCTUnwrap(surfaces(second).first)
         XCTAssertFalse(old === new)
-        XCTAssertEqual(new.layer.sublayers?.map(ObjectIdentifier.init), ([VideoOut.shared.layer] + Overlay.planes.map(\.layer)).map(ObjectIdentifier.init))
+        XCTAssertEqual(new.layer.sublayers?.map(ObjectIdentifier.init), ([StillOut.shared.layer, VideoOut.shared.layer] + Overlay.planes.map(\.layer)).map(ObjectIdentifier.init))
         XCTAssertEqual(old.layer.sublayers?.count ?? 0, 0)
     }
 
