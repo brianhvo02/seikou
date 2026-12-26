@@ -53,6 +53,7 @@ struct PlayerPanelView: View {
     /** Where the focus is being put; where the system has it on the way counts for nothing. */
     @State private var aim: PanelPlace?
     @State private var placing: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         panel: PlayerPanel, send: @escaping (Action) -> Void, open: Bool = true,
@@ -191,7 +192,8 @@ struct PlayerPanelView: View {
     }
 
     private var list: some View {
-        ScrollViewReader { scroll in
+        let landing = tab?.landing
+        return ScrollViewReader { scroll in
             ScrollView(.vertical) {
                 // not a lazy stack: a row out of sight has to exist for the focus to be given to it or move on to it
                 VStack(alignment: .leading, spacing: Self.gap) {
@@ -209,7 +211,7 @@ struct PlayerPanelView: View {
                                 .frame(height: Self.headingHeight, alignment: .bottom)
                                 .accessibilityAddTraits(.isHeader)
                         }
-                        ForEach(group.rows, id: \.key, content: row)
+                        ForEach(group.rows, id: \.key) { row($0, landing: landing) }
                     }
                 }
                 .frame(width: 1300, alignment: .leading)
@@ -232,6 +234,7 @@ struct PlayerPanelView: View {
             .id(shown)
             .onAppear { bringIn(scroll) }
             .onChange(of: shown) { bringIn(scroll) }
+            .onChange(of: focus) { _, now in bringInBeyond(now, scroll) }
         }
         .focusSection()
         .onMoveCommand(perform: turn)
@@ -243,13 +246,29 @@ struct PlayerPanelView: View {
         scroll.scrollTo(key, anchor: .center)
     }
 
-    private func row(_ row: PanelRow) -> some View {
+    /**
+     * The list scrolls with the focus, which never comes to a row that can't be had. So the first and the last that can
+     * bring those beyond them into sight, as many as fit beside the row in focus.
+     */
+    private func bringInBeyond(_ now: PanelPlace?, _ scroll: ScrollViewProxy) {
+        guard case let .row(key) = now, let rows = tab?.rows, let at = rows.firstIndex(where: { $0.key == key }) else { return }
+        let fit = Int(Self.tallest / (Self.rowHeight + Self.gap)) - 1
+        let slide = PlayerControls.slide(reduceMotion: reduceMotion)
+        if at < rows.count - 1, at == rows.lastIndex(where: \.available) {
+            withAnimation(slide) { scroll.scrollTo(rows[min(rows.count - 1, at + fit)].key, anchor: .bottom) }
+        } else if at > 0, at == rows.firstIndex(where: \.available) {
+            withAnimation(slide) { scroll.scrollTo(rows[max(0, at - fit)].key, anchor: .top) }
+        }
+    }
+
+    /** `landing` is the row the focus comes to from the tab. */
+    private func row(_ row: PanelRow, landing: String?) -> some View {
         Button { send(row.action) } label: { PanelRowLabel(row: row) }
             .buttonStyle(PanelRowStyle())
             .frame(height: Self.rowHeight)
             .focused($focus, equals: .row(row.key))
             // coming down from the tabs lands on the row in use
-            .disabled(!open || !row.available || !(inList || row.key == tab?.landing))
+            .disabled(!open || !row.available || !(inList || row.key == landing))
             .accessibilityLabel(spoken([row.label, row.detail]))
             .accessibilityAddTraits(row.shown ? .isSelected : [])
             .id(row.key)

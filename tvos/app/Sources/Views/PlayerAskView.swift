@@ -4,6 +4,8 @@ import SwiftUI
 /** The question before what plays is stopped, over everything else, with its first choice in focus. What Back answers is the script's to say. */
 struct PlayerAskView: View {
     let ask: PlayerAsk
+    /** The film stands still under it, which Play/Pause changes here too. */
+    let paused: Bool
     let send: (Action) -> Void
     /** No press is under way elsewhere, so that it can have the focus. */
     let open: Bool
@@ -16,10 +18,10 @@ struct PlayerAskView: View {
     @State private var placing: Task<Void, Never>?
 
     init(
-        ask: PlayerAsk, send: @escaping (Action) -> Void, open: Bool = true,
+        ask: PlayerAsk, paused: Bool = false, send: @escaping (Action) -> Void, open: Bool = true,
         announce: @escaping (String) -> Void = { AccessibilityNotification.Announcement($0).post() }, onFocus: @escaping (String?) -> Void = { _ in }
     ) {
-        (self.ask, self.send, self.open, self.announce, self.onFocus) = (ask, send, open, announce, onFocus)
+        (self.ask, self.paused, self.send, self.open, self.announce, self.onFocus) = (ask, paused, send, open, announce, onFocus)
     }
 
     var body: some View {
@@ -32,8 +34,8 @@ struct PlayerAskView: View {
         .accessibilityAddTraits(.isModal)
         .playPauseKey(send)
         .onExitCommand(perform: open ? { send(.back) } : nil)
-        // the choice in focus says itself
-        .onAppear { announce(spoken([ask.heading, ask.line])) }
+        // the choice in focus says itself, and nothing else would tell of the other
+        .onAppear { announce(spoken([ask.heading, ask.line] + ask.choices.map(\.label))) }
         .onChange(of: open, initial: true) { settle() }
         .onChange(of: focus) { _, now in
             onFocus(now)
@@ -44,11 +46,15 @@ struct PlayerAskView: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(verbatim: ask.heading)
-                .font(Theme.font(Theme.title, weight: 700))
-                .foregroundStyle(Theme.ice)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 24) {
+                Text(verbatim: ask.heading)
+                    .font(Theme.font(Theme.title, weight: 700))
+                    .foregroundStyle(Theme.ice)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if paused { PauseSign(size: 30) }
+            }
             if let line = ask.line {
                 Text(verbatim: line)
                     .font(Theme.font(Theme.body))

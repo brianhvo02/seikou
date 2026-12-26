@@ -139,7 +139,7 @@ struct PlayerControls: View {
             .frame(maxHeight: .infinity, alignment: .top)
             .animation(Self.slide(reduceMotion: reduceMotion), value: state.panel != nil)
             if let ask = state.ask {
-                PlayerAskView(ask: ask, send: send, open: !reader.keepsFocus, announce: announce, onFocus: onAsk)
+                PlayerAskView(ask: ask, paused: state.paused, send: send, open: !reader.keepsFocus, announce: announce, onFocus: onAsk)
             }
             PlayerWords(state: state).allowsHitTesting(false)
         }
@@ -189,6 +189,18 @@ struct PlayerControls: View {
     }
 }
 
+/** The film stands still. */
+struct PauseSign: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: "pause.fill")
+            .font(.system(size: size))
+            .foregroundStyle(Theme.ice.opacity(0.9))
+            .accessibilityLabel("Paused")
+    }
+}
+
 /** What is waited for: in the middle of the picture, or beside the panel's tabs and above the question, which it must not cover. */
 private struct PlayerWait: View {
     let state: PlayingState
@@ -204,7 +216,8 @@ private struct PlayerWait: View {
                 // clear of a notice, which stands right above the bar
                 .offset(y: aside || state.bar == nil ? 0 : -120)
                 .padding(.top, aside ? PlayerPanelView.waitTop : 0)
-                .padding(.trailing, aside ? Theme.margin : 0)
+                // left of the sign that stands beside the tabs of a paused film with no bar
+                .padding(.trailing, aside ? Theme.margin + (state.paused && state.panel != nil && state.bar == nil ? 30 : 0) : 0)
                 .frame(width: LibraryLayout.screen.width, height: LibraryLayout.screen.height, alignment: aside ? .topTrailing : .center)
         }
     }
@@ -217,16 +230,20 @@ struct PlayerWords: View {
     var body: some View {
         ZStack {
             PlayerWait(state: state)
-            // with the bar up it says so itself, and the panel and the question have the middle of the screen
+            // the bar and the question have a sign of their own
             if state.paused, !state.covered {
                 // out of the way of a menu, whose buttons may be anywhere
-                Image(systemName: "pause.fill")
-                    .font(.system(size: state.menuUp ? 40 : 90))
-                    .foregroundStyle(Theme.ice.opacity(0.9))
+                PauseSign(size: state.menuUp ? 40 : 90)
                     .shadow(color: .black.opacity(0.6), radius: 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: state.menuUp ? .topTrailing : .center)
                     .padding(state.menuUp ? 60 : 0)
-                    .accessibilityLabel("Paused")
+            } else if state.paused, state.panel != nil, state.bar == nil, state.ask == nil {
+                // beside the tabs, at the far end from them, where a wait stands left of it
+                PauseSign(size: 30)
+                    .frame(height: 76)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, PlayerPanelView.waitTop)
+                    .padding(.trailing, Theme.margin)
             }
             if state.bar == nil, let message = state.message {
                 PlayerNotice(text: message)

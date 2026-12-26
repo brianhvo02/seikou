@@ -30,6 +30,36 @@ final class PlayerPanelTests: PlayerScreenCase {
     /** More chapters than show, the one that plays among them. */
     func testALongList() throws { try draw("panelChapters", as: "panelLong", Self.long) }
 
+    /** The focus is on the last row that can be had, and those after it are in sight. */
+    func testWhatCannotBeHadAtTheEndOfAListIsSeen() throws {
+        try draw("panelUnplayable", as: "panelUnplayableEnd") { state in
+            Self.panel(&state) { $0["tab"] = "subtitles" }
+            Self.rows(&state, of: "subtitles") { $0.map { $0.merging(["shown": $0["key"] as? String == "subtitle:2"]) { $1 } } }
+        }
+    }
+
+    /** Play/Pause works in the panel and in the question, and with no bar in sight each shows what it did. */
+    func testAPausedFilmIsMarkedInThePanelAndTheQuestion() throws {
+        try draw("panelChapters", as: "panelPaused") { ($0["paused"], $0["bar"]) = (true, NSNull()) }
+        try draw("switching", as: "panelPausedSwitching") { ($0["paused"], $0["bar"]) = (true, NSNull()) }
+        try draw("ask", as: "askPaused") { $0["paused"] = true }
+    }
+
+    /** A long name is cut before the reason, and a long title has two lines. */
+    func testLongWords() throws {
+        let long = "The Glass Orchard and the Lantern Keepers of the Northern Road"
+        try draw("panelSound", as: "panelLongLabel") { state in
+            Self.rows(&state, of: "sound") { rows in
+                rows.enumerated().map { at, row in
+                    row.merging(["label": "\(at + 1). English · TrueHD (multichannel), commentary: \(long)"].merging(at == 0 ? [:] : ["available": false, "detail": "Not playable on Apple TV yet"]) { $1 }) { $1 }
+                }
+            }
+        }
+        try draw("ask", as: "askLong") { state in
+            state["ask"] = (state["ask"] as? [String: Any])?.merging(["line": "\(long), and What They Found There"]) { $1 }
+        }
+    }
+
     private func draw(_ name: String, as picture: String? = nil, line: UInt = #line, _ change: (inout [String: Any]) -> Void = { _ in }) throws {
         UIView.setAnimationsEnabled(false)
         defer { UIView.setAnimationsEnabled(true) }
@@ -78,6 +108,52 @@ final class PlayerPanelTests: PlayerScreenCase {
             let height = UIHostingController(rootView: PlayerPanelView(panel: panel, send: { _ in })).sizeThatFits(in: CGSize(width: 1920, height: 1080)).height
             XCTAssertLessThanOrEqual(height, 540)
             XCTAssertGreaterThan(height, 200)
+        }
+    }
+
+    // MARK: what is in sight
+
+    /** Whether the row `at` of the tab that is shown is whole inside the list. */
+    private func inSight(_ at: Int, _ stage: Stage) throws -> Bool {
+        let list = try XCTUnwrap(all(UIScrollView.self, in: stage.window).first)
+        // rows are 54 points high and 4 apart
+        let (top, seen) = (CGFloat(at) * 58, list.bounds)
+        return top >= seen.minY && top + 54 <= seen.maxY
+    }
+
+    /** With the focus on the tab nothing but the list itself brings the chapter that plays into sight. */
+    func testTheChapterThatPlaysIsInSightFromTheTabs() throws {
+        func state(at tab: String, inList: Bool) throws -> PlayingState {
+            try playing("panelChapters") { state in
+                Self.long(&state)
+                Self.panel(&state) { ($0["inList"], $0["tab"]) = (inList, tab) }
+            }
+        }
+        let stage = try show(state(at: "chapters", inList: false))
+        XCTAssertEqual(stage.panel, .tab(.chapters))
+        XCTAssertTrue(try inSight(20, stage))
+        XCTAssertFalse(try inSight(0, stage))
+        for inList in [false, true] {
+            stage.go(to: try state(at: "sound", inList: inList))
+            XCTAssertTrue(try inSight(0, stage))
+            stage.go(to: try state(at: "chapters", inList: inList))
+            XCTAssertEqual(stage.panel, inList ? .row("chapter:20") : .tab(.chapters))
+            XCTAssertTrue(try inSight(20, stage))
+        }
+    }
+
+    /** Rows that can't be had are passed over, so the ones at both ends come into sight with their neighbour. */
+    func testTheEndsOfALongListComeIntoSight() throws {
+        for (shown, end) in [(3, 0), (26, 29)] {
+            let stage = try show(playing("panelChapters") { state in
+                Self.long(&state)
+                Self.rows(&state, of: "chapters") { rows in
+                    rows.enumerated().map { at, row in row.merging(["shown": at == shown, "available": (3...26).contains(at)]) { $1 } }
+                }
+            })
+            XCTAssertEqual(stage.panel, .row("chapter:\(shown)"))
+            XCTAssertTrue(try inSight(shown, stage))
+            XCTAssertTrue(try inSight(end, stage))
         }
     }
 
@@ -256,6 +332,6 @@ final class PlayerPanelTests: PlayerScreenCase {
         let ask = try XCTUnwrap(playing("ask").ask)
         _ = try put(PlayerAskView(ask: ask, send: { _ in }, announce: { said.append($0) }))
         run(0.5)
-        XCTAssertEqual(said, ["Sound", "Stop playing?, Starfall Wanderer"])
+        XCTAssertEqual(said, ["Sound", "Stop playing?, Starfall Wanderer, Stop, Keep playing"])
     }
 }
