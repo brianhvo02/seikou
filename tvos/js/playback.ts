@@ -42,9 +42,11 @@ export interface PlaybackOpen {
 const NOTICE_MS = 6000;
 /** What is said of a disc whose menu cannot run: the player's own words send the viewer to a list there is none of here. */
 export const MENU_MESSAGE = 'This disc\'s menu can\'t run on Apple TV yet.';
+/** What is said of a disc that ended with nothing played, no menu shown and no reason given. */
+export const NOTHING_MESSAGE = 'Nothing on this disc could be played.';
 /** The player's notices that say so, or that the disc has no menu it can run: with nothing playing, only a list would go on. */
 const MENU_NOTICES: ReadonlySet<string> = new Set<NoticeCode>(['bdj', 'bdj-failed', 'dvd-menu', 'hddvd-menu', 'vcd-menu']);
-/** A disc that stands idle for this long (ms) after a playlist it could not play has nothing more to show. */
+/** A disc that stands idle for this long (ms) with no menu up, its program waiting for nothing, has nothing more to show. */
 const SETTLE_MS = 2000;
 /** The same for a disc's Java once it has shown something: it takes its time over what comes next. Before that it is JAVA_START_MS. */
 const JAVA_SETTLE_MS = 10_000;
@@ -73,6 +75,8 @@ interface Session {
   javaShown: boolean;
   /** Something has played or a menu has been up since the disc opened. */
   anyShown: boolean;
+  /** A playlist played to its end with no menu up, and nothing has played since: the disc's program was waiting then. */
+  playedOut: boolean;
   /** What the last snapshot was read for, so that only a change is acted on. */
   seen: Pick<PlayerSnapshot, 'engineState' | 'notices' | 'error' | 'levelAudioWanted' | 'currentPlaylistId'> & { readonly menuUp: boolean };
   /** What is said over the picture, and the timer that takes it away. */
@@ -281,6 +285,7 @@ export class Playback {
       troubleWaitMs: 0,
       javaShown: false,
       anyShown: false,
+      playedOut: false,
       seen: { engineState: 'idle', notices: [], error: null, levelAudioWanted: null, currentPlaylistId: null, menuUp: false },
       notice: null,
       noticeTimer: null,
@@ -353,16 +358,26 @@ export class Playback {
     // a notice that follows an error is what came of it: the error is the reason
     this.settle(session, s, error ?? (notice && (said === MENU_MESSAGE || notice.code.startsWith('unsupported')) ? (session.trouble ?? said) : undefined), seen.engineState !== 'playing');
     if (s.engineState === 'error') return void this.stop({ message: s.error?.message ?? 'This disc cannot be played.' });
-    if (s.engineState === 'ended' && !menuUp(s)) return void this.stop({ ended: true });
+    if (s.engineState === 'playing') session.playedOut = false;
+    if (s.engineState === 'ended' && !menuUp(s)) {
+      // a program that waits goes on by itself: the disc is over only if it then plays nothing
+      if (!s.programWaiting) return void this.stop({ ended: true });
+      session.playedOut = true;
+    }
     if (s.levelAudioWanted && s.levelAudioWanted !== seen.levelAudioWanted) this.followAudio(session, s.levelAudioWanted.stream, s.currentPlaylistId);
     this.changed();
   }
 
   /**
-   * A disc is over once the player has stood idle for a while with no menu up: its program ended, or cannot run, and
-   * the player does not tell which. A program goes on after a playlist it could not play (`trouble`, when that or
-   * another failure has just happened), and Java may be busy however long it shows nothing, so Java is waited for only
-   * after trouble. The time is the engine's, which stands still while the app is held.
+   * A disc is over once the player has stood idle for a while with no menu up and its program waits for nothing: the
+   * program ended, or cannot run, and the player does not tell which. A program that holds a still or has set a
+   * navigation timer (`programWaiting`) is waited for however long that takes; the viewer leaves with Back. A program
+   * goes on after a playlist it could not play (`trouble`, when that or another failure has just happened), and Java
+   * may be busy however long it shows nothing, so Java is waited for only after trouble. The time is the engine's,
+   * which stands still while the app is held.
+   *
+   * The reason given is the trouble. Without any, a disc that showed something just ended; one that showed nothing
+   * gives the last thing said of it, or that nothing could be played.
    */
   private settle(session: Session, s: PlayerSnapshot, trouble: string | undefined, started: boolean): void {
     if (trouble !== undefined) session.trouble = trouble;
@@ -371,15 +386,15 @@ export class Playback {
     session.anyShown ||= shown;
     session.javaShown = s.bdjActive && (session.javaShown || shown);
     const opened = s.playlists.length > 0;
-    const over = s.engineState === 'idle' && !menuUp(s) && (session.trouble !== null || (opened && !s.bdjActive));
+    const over = s.engineState === 'idle' && !menuUp(s) && !s.programWaiting && (session.trouble !== null || (opened && !s.bdjActive));
     const waitMs = !s.bdjActive ? SETTLE_MS : session.javaShown ? JAVA_SETTLE_MS : JAVA_START_MS;
     if (over && trouble === undefined && session.troubleTimer !== null && waitMs === session.troubleWaitMs) return;
     this.stopWaiting(session);
     if (!over) return;
     session.troubleWaitMs = waitMs;
     session.troubleTimer = this.engine.timers.set(() => {
-      const message = session.trouble ?? (session.anyShown ? undefined : MENU_MESSAGE);
-      void this.stop(message === undefined ? {} : { message });
+      const message = session.trouble ?? (session.anyShown ? undefined : (session.notice ?? NOTHING_MESSAGE));
+      void this.stop(message !== undefined ? { message } : session.playedOut ? { ended: true } : {});
     }, waitMs);
   }
 

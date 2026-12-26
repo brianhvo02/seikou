@@ -13,7 +13,8 @@ import { AppModel, type Result, type Screen, type ScreenFactories } from './app-
 import { createGraphicsPlane } from '@seikou/bdj/graphics-plane';
 import { makeController, type JavaNatives, type NativeEngine } from './engine-host';
 import { playHarness } from './play-harness';
-import { MENU_MESSAGE, Playback } from './playback';
+import { EPISODE_MISSING_NOTICE } from '../../src/ui/nas/missing-start-notice';
+import { MENU_MESSAGE, NOTHING_MESSAGE, Playback } from './playback';
 import { JAVA_START_MS } from './engine-parts';
 import type { ViewState } from './view-state';
 
@@ -74,7 +75,10 @@ async function setUp(
   return { ...h, player, controller, app, playback, results, stop, open, start, last, playing, snapshot };
 }
 
-afterEach(() => restore());
+afterEach(() => {
+  restore();
+  vi.restoreAllMocks();
+});
 
 describe('opening and stopping', () => {
   it('begins where it is told to, and saves the place it stops at before it gives the viewing back', async () => {
@@ -468,7 +472,8 @@ describe('trouble on the way', () => {
     for (const e of [{ type: 'error', code: 'corrupt-disc', message: 'x', paths: [] }, { type: 'state', state: 'idle' }] satisfies EngineEvent[]) t.player.deps.emit(e);
     await t.run(500);
     t.engine.hold();
-    await t.run(1900);
+    // the hold ends before a clock that ran through it would be due, 2 s after the error
+    await t.run(1000);
     t.engine.release();
     await t.run(1000);
     expect(t.results).toEqual([]);
@@ -516,12 +521,28 @@ describe('trouble on the way', () => {
     expect(t.results[0]!.message).toMatch(/VOB files/);
   });
 
-  it.each(['disc-hddvd', 'disc-vcd', 'disc-svcd'])('comes back from %s, whose menu cannot run and whose titles nothing lists', async (disc) => {
-    const t = await setUp(disc);
+  it('comes back from an HD DVD, whose menu cannot run and whose titles nothing lists', async () => {
+    const t = await setUp('disc-hddvd');
     void t.open({ start: null, level: FULL });
     await t.until(() => t.results.length > 0);
     expect(t.results).toEqual([{ message: MENU_MESSAGE }]);
     expect(t.asked).toContain(VIEWING);
+  });
+
+  it.each(['disc-vcd', 'disc-svcd'])('says that nothing could be played of %s, which has no menu at all and whose tracks nothing lists', async (disc) => {
+    const t = await setUp(disc);
+    void t.open({ start: null, level: FULL });
+    await t.until(() => t.results.length > 0);
+    expect(t.snapshot().notices).toEqual([]);
+    expect(t.results).toEqual([{ message: NOTHING_MESSAGE }]);
+    expect(t.asked).toContain(VIEWING);
+  });
+
+  it('gives the missing playlist as the reason when a disc with no menu has not the one asked for', async () => {
+    const t = await setUp('disc-vcd');
+    void t.open({ start: { playlistId: '99999' } });
+    await t.until(() => t.results.length > 0);
+    expect(t.results).toEqual([{ message: EPISODE_MISSING_NOTICE }]);
   });
 
   it('comes back when Java cannot boot, or is not there at all', async () => {
@@ -592,6 +613,109 @@ describe('trouble on the way', () => {
     void t.playback.stop();
     await t.until(() => t.results.length > 0);
     expect(JSON.stringify([t.fh.shown, t.fh.logged, t.fh.kept.get('place-outbox') ?? ''])).not.toMatch(/tok-/);
+  });
+});
+
+describe('a program that waits', () => {
+  /** The wall clock the disc's navigation timer reads goes by the engine's time, as the harness steps it. */
+  const engineWallClock = (t: Awaited<ReturnType<typeof setUp>>): void => {
+    vi.spyOn(Date, 'now').mockImplementation(() => 1_700_000_000_000 + t.engine.deps.nowMs());
+  };
+  /** The disc's program: First Play is `first`, and movie object 1 plays playlist 00000. */
+  const program = (first: Uint8Array[]) => (files: Map<string, Uint8Array<ArrayBuffer>>): void => {
+    files.set('BDMV/MovieObject.bdmv', new Uint8Array(buildMovieObjects([{ cmds: first }, { cmds: [asm.playPl(imm(0))] }])));
+  };
+  /** The PGC at `pgc` of an IFO file holds its last picture for `seconds` once its cells ran out. */
+  const stillAfter = (view: DataView, pgc: number, seconds: number): void => view.setUint8(pgc + 0xa2, seconds);
+  /** The DVD's first-play program, at its first command. */
+  const firstPlay = (files: Map<string, Uint8Array<ArrayBuffer>>): { view: DataView; ifo: Uint8Array; pgc: number; command: number } => {
+    const ifo = files.get('VIDEO_TS/VIDEO_TS.IFO')!;
+    const view = new DataView(ifo.buffer, ifo.byteOffset);
+    const pgc = view.getUint32(0x84);
+    const commands = pgc + view.getUint16(pgc + 0xe4);
+    expect([view.getUint8(pgc + 3), view.getUint16(commands)]).toEqual([0, 1]); // no cells, one command before them
+    return { view, ifo, pgc, command: commands + 8 };
+  };
+
+  it('waits for a navigation timer the program set before it ended, and plays what the timer starts', async () => {
+    const t = await setUp('disc-textst', undefined, null, program([asm.setNvTimer(imm(1), imm(6))]));
+    engineWallClock(t);
+    void t.open({ start: null, level: FULL });
+    await t.until(() => t.snapshot().programWaiting);
+    await t.run(4500);
+    expect(t.snapshot()).toMatchObject({ engineState: 'idle', currentPlaylistId: null, menuActive: false });
+    expect(t.results).toEqual([]);
+    expect(t.last().screen).toBe('playing');
+    await t.until(() => t.snapshot().engineState === 'playing', 4000);
+    expect(t.snapshot()).toMatchObject({ currentPlaylistId: '00000', programWaiting: false });
+    await t.run(3000);
+    expect(t.results).toEqual([]);
+  });
+
+  it('comes back when the timer has run out and its program plays nothing either', async () => {
+    const t = await setUp('disc-textst', undefined, null, (files) => {
+      files.set('BDMV/MovieObject.bdmv', new Uint8Array(buildMovieObjects([{ cmds: [asm.setNvTimer(imm(1), imm(4))] }, { cmds: [] }])));
+    });
+    engineWallClock(t);
+    void t.open({ start: null, level: FULL });
+    await t.until(() => t.snapshot().programWaiting);
+    await t.run(3000);
+    expect(t.results).toEqual([]);
+    await t.until(() => t.results.length > 0, 6000);
+    expect(t.results).toEqual([{ message: NOTHING_MESSAGE }]);
+    expect(t.asked).toContain(VIEWING);
+  });
+
+  it('waits at a playlist’s end while a navigation timer runs, and goes on with what it starts', async () => {
+    const t = await setUp('disc-textst', undefined, null, program([asm.setNvTimer(imm(1), imm(14)), asm.playPlPm(imm(0), imm(2))]));
+    // the playlist's last mark is 10 s before its end: the timer has 4 s left then
+    engineWallClock(t);
+    void t.open({ start: null });
+    await t.until(() => t.snapshot().engineState === 'ended');
+    expect(t.snapshot()).toMatchObject({ programWaiting: true, menuActive: false });
+    await t.run(2500);
+    expect(t.results).toEqual([]);
+    await t.until(() => t.snapshot().engineState === 'playing', 4000);
+    expect(t.results).toEqual([]);
+    expect(t.last().screen).toBe('playing');
+  });
+
+  it('waits through a still a DVD’s first-play program holds with nothing to play, and plays what follows', async () => {
+    const t = await setUp('disc-dvd', undefined, null, (files) => {
+      const { view, ifo, pgc, command } = firstPlay(files);
+      ifo.fill(0, command, command + 8); // no jump: the program's cells, of which it has none, run out
+      stillAfter(view, pgc, 5);
+    });
+    void t.open({ start: null, level: FULL });
+    await t.until(() => t.snapshot().stillHeld);
+    expect(t.snapshot()).toMatchObject({ programWaiting: true, engineState: 'idle', menuActive: false });
+    await t.run(4000);
+    expect(t.results).toEqual([]);
+    expect(t.last().screen).toBe('playing');
+    // after the first-play program a player goes to title 1
+    await t.until(() => t.snapshot().engineState === 'playing', 4000);
+    expect(t.snapshot()).toMatchObject({ currentPlaylistId: dvdTitleId(1), programWaiting: false });
+    expect(t.results).toEqual([]);
+  });
+
+  it('waits through a still a DVD holds after a title’s last cell, and goes on to the menu that follows', async () => {
+    const t = await setUp('disc-dvd', undefined, null, (files) => {
+      const { ifo, command } = firstPlay(files);
+      ifo.set([0x30, 0x02, 0, 0, 0, 2, 0, 0], command); // straight to title 2, the short one
+      const vts = files.get('VIDEO_TS/VTS_02_0.IFO')!;
+      const view = new DataView(vts.buffer, vts.byteOffset);
+      const table = view.getUint32(0xcc) * 2048;
+      stillAfter(view, table + view.getUint32(table + 12), 4);
+    });
+    void t.open({ start: null });
+    await t.until(() => t.snapshot().engineState === 'ended');
+    expect(t.snapshot()).toMatchObject({ stillHeld: true, programWaiting: true, menuActive: false });
+    await t.run(3000);
+    expect(t.results).toEqual([]);
+    // the title's post command calls the menu
+    await t.until(() => t.snapshot().menuActive, 4000);
+    expect(t.results).toEqual([]);
+    expect(t.last().screen).toBe('playing');
   });
 });
 
