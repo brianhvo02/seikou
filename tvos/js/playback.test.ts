@@ -67,9 +67,9 @@ async function setUp(
     view: () => ({ discKey: 'f.lantern', levelList: [ORIGINAL, FULL], levelAudio: 1, originalMbps: 20, wasmCoding: null }),
   } as unknown as PreflightRun;
   const stop = new AbortController();
-  const open = (at: { start?: Partial<StartPoint> | null; level?: LevelInfo; launch?: Partial<Launch>; title?: PlaybackOpen['title'] } = {}): Promise<void> =>
+  const open = (at: { start?: Partial<StartPoint> | null; level?: LevelInfo; launch?: Partial<Launch>; title?: PlaybackOpen['title']; name?: string } = {}): Promise<void> =>
     playback.open({
-      disc: { id: 'd1', name: 'Lantern Road', kind: 'folder', sizeBytes: null },
+      disc: { id: 'd1', name: at.name ?? 'Lantern Road', kind: 'folder', sizeBytes: null },
       title: at.title ?? null,
       launch: { settings: undefined, ...at.launch, start: at.start === null ? undefined : { playlistId: '00000', timeUs: 0, hdmv: null, playback: null, ...at.start } },
       level: at.level ?? ORIGINAL,
@@ -590,6 +590,14 @@ describe('the controls over the film', () => {
     expect(t.fh.logged).toContain('the title of what plays did not come: no such title');
   });
 
+  it('calls a disc with neither a title nor a name untitled', async () => {
+    const t = await setUp();
+    await t.start({ name: '' });
+    t.tap('select');
+    await t.until(() => t.playing().bar !== null);
+    expect(t.playing().bar).toMatchObject({ title: 'Untitled disc', line: null });
+  });
+
   it('keeps the bar away from a Java menu', async () => {
     vi.stubGlobal('SharedArrayBuffer', ArrayBuffer);
     java = javaInProcess();
@@ -672,14 +680,54 @@ describe('the question before stopping', () => {
     for (const failed of [false, true]) {
       const t = await setUp();
       await t.start({ start: { timeUs: 28e6 } });
+      t.tap('select');
+      t.app.act({ do: 'panel', tab: 'sound' });
+      await t.until(() => t.playing().panel !== null);
+      t.app.act({ do: 'back' });
+      t.app.act({ do: 'back' });
       t.app.act({ do: 'back' });
       await t.until(() => t.playing().ask !== null);
+      // the place is slow to be saved, and the player's screen stays up for that long
+      t.served.held.add('PUT me/playback/f.lantern/00000');
       if (failed) for (const e of [{ type: 'error', code: 'corrupt-disc', message: 'The disc data is damaged.', paths: [] }, { type: 'state', state: 'error' }] satisfies EngineEvent[]) t.player.deps.emit(e);
+      await t.until(() => t.playing().ask === null, 10_000);
+      expect(t.results).toEqual([]);
+      expect(t.playing()).toMatchObject({ screen: 'playing', bar: null, panel: null, ask: null });
+      t.served.held.clear();
       await t.until(() => t.results.length > 0, 10_000);
       expect(t.results).toEqual([failed ? { message: 'The disc data is damaged.' } : { ended: true }]);
       expect(t.last()).toEqual(failed ? { ...under, error: 'The disc data is damaged.' } : under);
       restore();
     }
+  });
+});
+
+describe('the controls at the end', () => {
+  it('takes the bar and the panel away as soon as the film has ended, though its place is still to be saved', async () => {
+    const t = await setUp();
+    await t.start({ start: { timeUs: 28e6 } });
+    t.tap('select');
+    t.app.act({ do: 'panel', tab: 'sound' });
+    await t.until(() => t.playing().panel !== null);
+    t.served.held.add('PUT me/playback/f.lantern/00000');
+    await t.until(() => t.playing().bar === null, 10_000);
+    expect(t.results).toEqual([]);
+    expect(t.playing()).toMatchObject({ screen: 'playing', bar: null, panel: null, ask: null });
+    t.served.held.clear();
+    await t.until(() => t.results.length > 0);
+  });
+
+  it('keeps the question up until its Stop has taken the player away', async () => {
+    const t = await setUp();
+    await t.start();
+    t.app.act({ do: 'back' });
+    t.served.held.add('PUT me/playback/f.lantern/00000');
+    t.app.act({ do: 'stop' });
+    await t.until(() => t.asked.some((a) => a.startsWith('PUT me/playback/')));
+    expect(t.playing().ask).not.toBeNull();
+    t.served.held.clear();
+    await t.until(() => t.results.length > 0);
+    expect(t.last()).toEqual(under);
   });
 });
 
@@ -1130,9 +1178,17 @@ describe('trouble on the way', () => {
   it('never puts a token or a code in a state, the log or what it keeps', async () => {
     const t = await setUp();
     await t.start({ level: FULL });
-    void t.playback.stop();
+    t.tap('select');
+    t.app.act({ do: 'panel', tab: 'quality' });
+    await t.until(() => t.playing().panel !== null);
+    expect(t.playing().bar).not.toBeNull();
+    for (let i = 0; i < 3; i++) t.app.act({ do: 'back' });
+    await t.until(() => t.playing().ask !== null);
+    t.app.act({ do: 'stop' });
     await t.until(() => t.results.length > 0);
-    expect(JSON.stringify([t.fh.shown, t.fh.logged, t.fh.kept.get('place-outbox') ?? ''])).not.toMatch(/tok-/);
+    const said = JSON.stringify([t.fh.shown, t.fh.logged, t.fh.kept.get('place-outbox') ?? '']);
+    expect(said).not.toMatch(/tok-/);
+    expect(JSON.stringify(t.fh.shown)).not.toContain('nas.example');
   });
 });
 

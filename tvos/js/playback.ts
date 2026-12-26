@@ -13,6 +13,7 @@ import { pairingKey } from '../../src/ui/nas/nas-store';
 import type { Launch, PreflightView } from '../../src/ui/nas/preflight-model';
 import type { PreflightRun } from '../../src/ui/nas/preflight-run';
 import type { TitleCache } from '../../src/ui/nas/title-cache';
+import { UNTITLED_DISC } from '../../src/ui/nas/resume-model';
 import type { PreflightDisc } from '../../src/ui/nas/title-screen-model';
 import { discTitle, type PlayerTitle } from '../../src/ui/player-title';
 import { JAVA_START_MS } from './engine-parts';
@@ -124,6 +125,8 @@ interface Session {
   busyTimer: { readonly handle: unknown } | null;
   /** Whether the wait has lasted long enough to be said. */
   busyShown: boolean;
+  /** It ended without the viewer's Stop: what was up over the film goes with it, while its place is still being saved. */
+  over: boolean;
   /** The playing state as last shown. */
   shown: string;
 }
@@ -242,13 +245,18 @@ export class Playback {
 
   /**
    * Stops what plays, or gives up what is opening: the place is saved, then the viewing given back, and the screen
-   * below comes back with `result`. One stop at a time: a second is the first.
+   * below comes back with `result`. One stop at a time: a second is the first. `answered`: it is the viewer's answer to
+   * the question, which stays up until the player leaves; any other stop takes what is up over the film away at once.
    */
-  stop(result: Result = {}): Promise<void> {
+  stop(result: Result = {}, answered = false): Promise<void> {
     if (this.stopping) return this.stopping;
     this.attempts++;
     const { session } = this;
     if (!session) return Promise.resolve();
+    if (!answered) {
+      session.over = true;
+      this.changed();
+    }
     this.stopping = this.close(session).then(() => {
       this.stopping = null;
       // unpairing may have taken every screen away meanwhile
@@ -340,7 +348,7 @@ export class Playback {
           this.changed();
         },
         hush: () => (session.noticeOver = true),
-        stop: () => void this.stop(),
+        stop: () => void this.stop({}, true),
       }),
       opened,
       detail: null,
@@ -358,6 +366,7 @@ export class Playback {
       noticeOver: true,
       busyTimer: null,
       busyShown: false,
+      over: false,
       shown: '',
     };
     this.session = session;
@@ -421,7 +430,7 @@ export class Playback {
   private state(session: Session): PlayingState {
     const { notice, noticeOver, busyShown } = session;
     const s = this.controller.getSnapshot();
-    const { view } = session.transport;
+    const view = session.over ? null : session.transport.view;
     const nothing = s.currentPlaylistId === null && !menuUp(s);
     // the engine calls a film that scans paused
     const paused = this.engine.held || (s.engineState === 'paused' && s.scanRate === 0);
@@ -431,16 +440,16 @@ export class Playback {
       menuUp: menuUp(s),
       busy: busyShown ? this.waitedFor(session, s) : null,
       message: noticeOver && !nothing ? null : notice,
-      bar: view.bar ? playerBar({ s, view, paused, title: this.title(session, s) }) : null,
-      panel: view.panel && this.panel(session, s, view.panel),
-      ask: view.ask ? askFor(this.title(session, s).title) : null,
+      bar: view?.bar ? playerBar({ s, view, paused, title: this.title(session, s) }) : null,
+      panel: view?.panel ? this.panel(session, s, view.panel) : null,
+      ask: view?.ask ? askFor(this.title(session, s).title) : null,
     };
   }
 
-  /** What the bar says plays: the title and its episode, or the disc's name. */
+  /** What the bar says plays: the title and its episode, or the disc's name where it has one. */
   private title({ opened: { disc, title }, detail }: Session, s: PlayerSnapshot): PlayerTitle {
     const at = { playlistId: s.currentPlaylistId, timeS: s.timeUs / 1e6 };
-    return discTitle({ discName: disc.name, discId: disc.id, title }, detail, at) ?? { title: disc.name, line: null };
+    return discTitle({ discName: disc.name, discId: disc.id, title }, detail, at) ?? { title: UNTITLED_DISC, line: null };
   }
 
   private panel(session: Session, s: PlayerSnapshot, view: NonNullable<TransportView['panel']>): PlayerPanel {
