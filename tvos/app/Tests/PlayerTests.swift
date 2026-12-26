@@ -200,6 +200,12 @@ final class PlayerTests: PlayerCase {
         XCTAssertFalse(controller.keepsFocus(from: UIButton()))
         controller.pressesEnded([Press(.rightArrow)], with: nil)
         XCTAssertFalse(controller.keepsFocus(from: picture))
+        for end in [controller.pressesEnded, controller.pressesCancelled] {
+            controller.pressesBegan([Press(.menu)], with: nil)
+            XCTAssertTrue(controller.keepsFocus(from: picture))
+            end([Press(.menu)], nil)
+            XCTAssertFalse(controller.keepsFocus(from: picture))
+        }
     }
 
     /** The reader knows the bar and the menu the script has put up. */

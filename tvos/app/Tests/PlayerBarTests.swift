@@ -113,7 +113,7 @@ final class PlayerBarTests: PlayerScreenCase {
             state["bar"] = bar
         })
         XCTAssertFalse(try masked.pad("Chapter 1").canBecomeFocused)
-        XCTAssertEqual(try masked.pad("Chapter 1").accessibilityHint, PlayerBarView.masked)
+        XCTAssertEqual(try masked.pad("Chapter 1").accessibilityHint, try playing("barMasked").bar?.masked)
     }
 
     /** A press whose view loses the focus may be cancelled, and the scan it began would end. */
@@ -324,13 +324,14 @@ final class PlayerBarTests: PlayerScreenCase {
             XCTAssertTrue(pad.isAccessibilityElement)
             XCTAssertTrue(pad.accessibilityTraits.contains(.adjustable))
         }
-        XCTAssertEqual(try show("barMasked").pad("Timeline").accessibilityHint, PlayerBarView.masked)
+        XCTAssertEqual(try show("barMasked").pad("Timeline").accessibilityHint, try playing("barMasked").bar?.masked)
     }
 
-    /** The words are the script's, which says them of a row. */
+    /** The bar's words are those of the panel's rows. */
     func testTheReasonOfAMaskIsInTheScriptsWords() throws {
         let rows = try XCTUnwrap(playing("panelMasked").panel).tabs.flatMap(\.groups).flatMap(\.rows)
-        XCTAssertTrue(rows.contains { !$0.available && $0.detail == PlayerBarView.masked })
+        let masked = try XCTUnwrap(playing("barMasked").bar?.masked)
+        XCTAssertTrue(rows.contains { !$0.available && $0.detail == masked })
     }
 
     func testTheBarIsAnnouncedOnceAsItComes() throws {

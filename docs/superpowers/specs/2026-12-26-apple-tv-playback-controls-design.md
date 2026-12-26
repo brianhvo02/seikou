@@ -136,6 +136,8 @@ interface PlayerBar {
   readonly scrub: { readonly timeUs: number; readonly time: string; readonly chapter: string | null } | null;
   readonly scan: { readonly forward: boolean; readonly rate: string } | null;
   readonly buttons: readonly { readonly key: string; readonly label: string; readonly available: boolean; readonly action: Action }[];
+  /** Why a part of the bar that is dimmed can't be used, for VoiceOver to say. */
+  readonly masked: string;
   /** The bar may hide by itself now. */
   readonly mayHide: boolean;
 }
@@ -325,7 +327,7 @@ Season 2, Episode 5: The Long Tunnel
 
 - It stands at the bottom, on a fade from clear to `nightDeep`, inside the screen's margins. Notices ("The disc doesn't
   allow this here.") move above it; the wait ("Loading…") stands over the middle of the picture, a
-  little higher with the bar up, and beside the tabs with the panel up.
+  little higher with the bar up, beside the tabs with the panel up, and in the same corner with the question up.
 - **The timeline** is one place for the focus and has it when the bar opens. Chapters are ticks on it. While scanning,
   the speed stands beside the time with the system's forward or backward symbol.
 - **The chapter line** is where chapters are skipped: Up from the timeline, then Left and Right send `prevChapter` and

@@ -37,9 +37,6 @@ struct PlayerBarView: View {
     let inFront: Bool
     let send: (Action) -> Void
 
-    /** Why something is masked, in the words the script has for it. A television shows it nowhere, so VoiceOver says it. */
-    static let masked = "The disc doesn't allow this here"
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             words
@@ -99,7 +96,7 @@ struct PlayerBarView: View {
         .modifier(FocusLight(focused: focused, cornerRadius: 12, lift: 1.03))
         .accessibilityHidden(true)
         .overlay {
-            Pad(reader: reader, swipes: false, open: inFront && chapter.usable, label: chapter.name, value: nil, hint: chapter.usable ? nil : Self.masked, keys: chapterKeys) {
+            Pad(reader: reader, swipes: false, open: inFront && chapter.usable, label: chapter.name, value: nil, hint: chapter.usable ? nil : bar.masked, keys: chapterKeys) {
                 send(.skipChapter(forward: $0))
             }
             .focused(focus, equals: .chapter)
@@ -145,7 +142,7 @@ struct PlayerBarView: View {
         .modifier(FocusLight(focused: focused, cornerRadius: 16, lift: 1))
         .accessibilityHidden(true)
         .overlay {
-            Pad(reader: reader, swipes: true, open: inFront, label: "Timeline", value: spokenTime(bar, paused: paused), hint: bar.canSeek ? nil : Self.masked, keys: timelineKeys) {
+            Pad(reader: reader, swipes: true, open: inFront, label: "Timeline", value: spokenTime(bar, paused: paused), hint: bar.canSeek ? nil : bar.masked, keys: timelineKeys) {
                 let key = $0 ? ActionKey.right : .left
                 reader.pressed(key)
                 reader.released(key)
@@ -182,7 +179,7 @@ struct PlayerBarView: View {
                     .focused(focus, equals: .button(button.key))
                     // out of reach also while a key is down, whose press would end if the focus came here
                     .disabled(!button.available || !inFront || reader.keepsFocus)
-                    .accessibilityHint(button.available ? "" : Self.masked)
+                    .accessibilityHint(button.available ? "" : bar.masked)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

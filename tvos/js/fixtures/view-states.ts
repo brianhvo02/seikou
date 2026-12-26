@@ -101,6 +101,7 @@ export const sampleStates: States = {
         { key: 'quality', label: 'Quality', available: true, action: { do: 'panel', tab: 'quality' } },
         { key: 'topMenu', label: 'Top menu', available: false, action: { do: 'topMenu' } },
       ],
+      masked: "The disc doesn't allow this here",
       mayHide: true,
     },
     panel: {

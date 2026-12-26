@@ -75,6 +75,8 @@ export interface PlayerBar {
    * the middle are the tabs they open.
    */
   readonly buttons: readonly { readonly key: string; readonly label: string; readonly available: boolean; readonly action: Action }[];
+  /** Why a part of the bar that is dimmed can't be used, for VoiceOver to say. */
+  readonly masked: string;
   /** The bar may hide by itself now. */
   readonly mayHide: boolean;
 }

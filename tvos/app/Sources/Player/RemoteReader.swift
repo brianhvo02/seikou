@@ -39,13 +39,15 @@ final class RemoteReader {
     @ObservationIgnored private let clock: CycleClock
     @ObservationIgnored private let send: (Action) -> Void
     @ObservationIgnored private var down: [ActionKey: Press] = [:] {
-        didSet { if pressing == down.isEmpty { pressing.toggle() } }
+        didSet { count() }
     }
+    /** Menu is down. It is Back as it goes down, and has no hold and no end the script hears of. */
+    @ObservationIgnored private var menuDown = false { didSet { count() } }
     @ObservationIgnored private var touch: Touch? {
         didSet { if scrubbing != (touch?.use == .scrub) { scrubbing.toggle() } }
     }
 
-    /** Whether a key is down. */
+    /** Whether a key is down, Menu among them. */
     private(set) var pressing = false
     /** Whether the finger that is down moves the marker, or is about to: the bar may only be coming up. */
     private(set) var scrubbing = false
@@ -75,6 +77,11 @@ final class RemoteReader {
     }
 
     // MARK: presses
+
+    private func count() {
+        let now = menuDown || !down.isEmpty
+        if pressing != now { pressing = now }
+    }
 
     /** A key went down. One whose end never came is replaced. */
     func pressed(_ key: ActionKey) {
@@ -129,6 +136,7 @@ final class RemoteReader {
     /** The view with the keys has gone, or the app is leaving: the end of what is under way may never come. */
     func letGo() {
         for key in Array(down.keys) { cancelled(key) }
+        menuDown = false
         touch = nil
     }
 
@@ -141,6 +149,18 @@ final class RemoteReader {
         if marker != nil { drop() }
         send(.back)
     }
+
+    /**
+     * Menu went down on the picture. Until it comes up the question it may bring takes no focus: the rest of the press
+     * would be the question's, and close it.
+     */
+    func menuPressed() {
+        menuDown = true
+        back()
+    }
+
+    /** Menu came up, or the system took the press away. */
+    func menuReleased() { menuDown = false }
 
     // MARK: touches
 

@@ -65,6 +65,7 @@ struct PlayerBar: Codable {
     let scrub: PlayerBarScrub?
     let scan: PlayerBarScan?
     let buttons: [PlayerBarButton]
+    let masked: String
     let mayHide: Bool
 }
 

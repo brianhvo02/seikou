@@ -159,7 +159,7 @@ final class PlayerController: UIViewController {
      */
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         for press in presses {
-            if press.type == .menu { reader.back() }
+            if press.type == .menu { reader.menuPressed() }
             if let key = Remote.key(for: press.type) { reader.pressed(key) }
         }
         let left = systems(presses)
@@ -173,13 +173,19 @@ final class PlayerController: UIViewController {
 
     // the system would act on the end of a Menu press it saw no beginning of
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        for press in presses { Remote.key(for: press.type).map(reader.released) }
+        for press in presses {
+            if press.type == .menu { reader.menuReleased() }
+            Remote.key(for: press.type).map(reader.released)
+        }
         let left = systems(presses)
         if !left.isEmpty { super.pressesEnded(left, with: event) }
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        for press in presses { Remote.key(for: press.type).map(reader.cancelled) }
+        for press in presses {
+            if press.type == .menu { reader.menuReleased() }
+            Remote.key(for: press.type).map(reader.cancelled)
+        }
         let left = systems(presses)
         if !left.isEmpty { super.pressesCancelled(left, with: event) }
     }

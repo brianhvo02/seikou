@@ -287,6 +287,7 @@
             }
           }
         ],
+        "masked": "The disc doesn't allow this here",
         "mayHide": true
       },
       "panel": {

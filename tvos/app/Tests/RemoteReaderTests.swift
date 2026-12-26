@@ -372,6 +372,26 @@ final class RemoteReaderTests: XCTestCase {
         XCTAssertEqual(sent, ["right down", "right held", "back", "right up"])
     }
 
+    /** The question that Back brings up may take the focus only once Menu is up again. */
+    func testMenuIsAKeyThatIsDownUntilItsEnd() {
+        reader.menuPressed()
+        XCTAssertEqual(sent, ["back"])
+        XCTAssertTrue(reader.keepsFocus)
+        // beside another key either may come up first
+        reader.pressed(.right)
+        reader.menuReleased()
+        XCTAssertTrue(reader.keepsFocus)
+        reader.released(.right)
+        XCTAssertFalse(reader.keepsFocus)
+        reader.menuPressed()
+        reader.pressed(.right)
+        reader.released(.right)
+        XCTAssertTrue(reader.keepsFocus)
+        reader.letGo()
+        XCTAssertFalse(reader.keepsFocus, "its end may never come")
+        XCTAssertEqual(sent, ["back", "right down", "right up", "back", "right down", "right up"])
+    }
+
     /** What the thumb still does as Back goes down, and what of its movement was not said yet, brings no marker back. */
     func testBackDuringASwipe() {
         reader.bar = bar(at: 500)
@@ -557,7 +577,7 @@ final class RemoteReaderTests: XCTestCase {
         PlayerBar(
             title: "Starfall Wanderer", line: nil, timeUs: at * 1e6, time: "", durationUs: Self.film, length: "", chapterStarts: [],
             canSeek: canSeek, chapter: nil, scrub: scrub.map { PlayerBarScrub(timeUs: $0 * 1e6, time: "", chapter: nil) }, scan: nil,
-            buttons: [], mayHide: false
+            buttons: [], masked: "", mayHide: false
         )
     }
 

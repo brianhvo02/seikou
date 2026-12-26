@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
 import { INITIAL_SNAPSHOT, type PlayerSnapshot } from '@seikou/engine/controller/player-controller';
+import { MASKED_TEXT } from '../../src/ui/transport-model';
 import { playerBar, type TransportView } from './player-bar';
 
 const CHAPTERS = [0, 240e6, 492e6, 725e6, 1000e6].map((startUs, index) => ({ index, startUs }));
@@ -73,6 +74,10 @@ describe("the player's bar", () => {
       const top = bar({ ...s, uoMask: ['menuCall'] });
       expect([button(top, 'popup')?.available, button(top, 'topMenu')?.available]).toEqual([true, false]);
     });
+  });
+
+  it('carries the words for what the disc masks', () => {
+    expect(bar().masked).toBe(MASKED_TEXT);
   });
 
   it('cannot seek where the disc masks a time search', () => {

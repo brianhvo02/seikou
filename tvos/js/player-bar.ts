@@ -5,7 +5,7 @@ import { chapterAt, chapterName } from '../../src/ui/chapter-actions';
 import { formatTime } from '../../src/ui/format';
 import type { PlayerTitle } from '../../src/ui/player-title';
 import { controlsMayIdle } from '../../src/ui/touch';
-import { popupOperation, speed } from '../../src/ui/transport-model';
+import { MASKED_TEXT, popupOperation, speed } from '../../src/ui/transport-model';
 import type { PanelTab, PlayerBar } from './view-state';
 
 /** What the viewer has up, and what the player was told and has not done yet. */
@@ -79,6 +79,7 @@ export function playerBar({ s, view, paused, title }: { readonly s: PlayerSnapsh
     scrub: view.markUs === null ? null : { timeUs: view.markUs, time: formatTime(view.markUs), chapter: nameAt(s.chapters, view.markUs) },
     scan: rate === null ? null : { forward: rate.forward, rate: rate.rate },
     buttons,
+    masked: MASKED_TEXT,
     mayHide: barMayHide(s, view, paused),
   };
 }
