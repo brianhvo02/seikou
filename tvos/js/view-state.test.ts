@@ -12,7 +12,7 @@ const lead: Lead = {
   nameJa: '星降る旅人',
   facts: ['2021', '2 seasons'],
   badges: ['HDR10'],
-  left: { line: '11 minutes left', percent: 52.5 },
+  left: { line: 'Up next', percent: null },
   art: { id: 'a1' },
 };
 const open: Action = { do: 'openTitle', id: 't1' };
@@ -39,6 +39,7 @@ const states: { readonly [S in ViewState['screen']]: Extract<ViewState, { screen
     second: null,
     notPlayable: null,
     seasons: [{ id: 's1', label: 'Season 1', shown: true }],
+    related: [{ id: 't2', name: 'Lantern Road', what: 'Movie · 2023', action: { do: 'openTitle', id: 't2' } }],
     tabs: ['episodes', 'discs'],
     tab: 'episodes',
     episodes: [{ key: 'e1', number: '1', name: 'The Long Tunnel', length: '24 min', percent: null, seen: true, note: null, action: { do: 'episode', key: 'e1' } }],
@@ -52,7 +53,8 @@ const states: { readonly [S in ViewState['screen']]: Extract<ViewState, { screen
     under: { screen: 'starting' },
     heading: 'Lantern Road',
     sub: 'Episode 1',
-    choices: [{ label: 'Play', detail: null, action: { do: 'play' } }],
+    choices: [{ key: 'play', label: 'Play', detail: null, action: { do: 'play' } }],
+    focus: 'play',
     quality: [{ level: 'original', label: 'Original', detail: '38 Mbps', shown: true, available: true }],
     status: 'ready',
     message: null,

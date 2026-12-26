@@ -56,6 +56,7 @@ const titleState: ViewState = {
   second: null,
   notPlayable: null,
   seasons: [],
+  related: [],
   tabs: [],
   tab: 'episodes',
   episodes: [],

@@ -13,7 +13,7 @@ import { SeasonLinkMenu } from './SeasonLinkMenu';
 import { SubtitleList, useDiscKeys, useManifests, useStoredSubtitles } from './SubtitleList';
 import { SubtitleUpload } from './SubtitleUpload';
 import { ownerListing, subtitleTarget } from './subtitle-model';
-import { displayName, seasonCounts, seasonGroups, seasonLabel, secondaryName, titleMeta } from './title-model';
+import { displayName, relatedLine, seasonCounts, seasonGroups, seasonLabel, secondaryName, titleMeta } from './title-model';
 import { JoinTitlePanel } from './JoinTitlePanel';
 import { nameLang } from '../name-lang';
 
@@ -290,7 +290,7 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
                   <span className="title-row-name" lang={nameLang(displayName(r))}>
                     {displayName(r)}
                   </span>
-                  <span className="title-muted">{[r.kind === 'movie' ? 'Movie' : r.kind === 'music' ? 'Music' : 'Series', r.year].filter((x) => x !== null).join(' · ')}</span>
+                  <span className="title-muted">{relatedLine(r)}</span>
                   <FormatBadges range={r.dynamicRange} threeD={r.threeD} dvd={r.dvd} />
                 </span>
               </>

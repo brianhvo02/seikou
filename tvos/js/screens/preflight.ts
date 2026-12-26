@@ -41,6 +41,9 @@ export type DeviceCaps = () => Promise<VideoCaps>;
 /** A Blu-ray whose video is MPEG-2 or VC-1 has no picture at Original here: the television has no decoder for it. */
 const noPicture = (view: PreflightView): boolean => view.wasmCoding !== null && view.selected.level === 'original';
 
+/** The key of the choice to focus first: the level suggested, where one is, else the first, which is Resume or Play. */
+const firstFocus = (choices: readonly Choice[]): string | null => (choices.find((c) => c.action.do === 'level') ?? choices[0])?.key ?? null;
+
 /** The level list's rows for a device that keeps no read-ahead cache. */
 function qualityRows(view: PreflightView, connectionMbps: number | null | undefined): SheetState['quality'] {
   const rows = levelRows(view.levelList, {
@@ -95,12 +98,14 @@ export class PreflightScreen implements Screen {
     const settled = this.settled();
     const error = this.run.error();
     const listed = settled && error === null;
+    const choices = listed ? this.choices(view) : [];
     return {
       screen: 'preflight',
       under,
       heading: this.target.heading,
       sub: this.target.sub,
-      choices: listed ? this.choices(view) : [],
+      choices,
+      focus: firstFocus(choices),
       quality: listed ? qualityRows(view, this.run.inputs().mbps) : [],
       status: this.opening ? 'opening' : settled ? 'ready' : 'checking',
       message: this.failure ?? (error !== null ? nasErrorText(error) : settled ? this.warning(view) : null),
@@ -177,24 +182,28 @@ export class PreflightScreen implements Screen {
   }
 
   /**
-   * The buttons, the one in focus first: on a connection too slow for the level, the next one down; then Play, or
-   * Resume and Start from beginning.
+   * The buttons: Play, or Resume and Start from beginning; then, on a connection too slow for the level, the next one
+   * down as a suggestion.
    */
   private choices(view: PreflightView): Choice[] {
     if (!view.levelsKnown || noPicture(view)) return [];
+    const { offer } = view;
     const choices: Choice[] = [];
+    if (view.playButton) {
+      choices.push({ key: 'play', label: playLabel(view.playsWithPauses), detail: null, action: { do: 'play' } });
+    } else {
+      if (offer.kind === 'ask') {
+        const lines = promptLines(offer.place, this.host.now());
+        choices.push({ key: 'resume', label: lines.resumeLabel, detail: lines.line, action: { do: 'resume' } });
+      }
+      choices.push({ key: 'startOver', label: START_OVER_LABEL, detail: null, action: { do: 'startOver' } });
+    }
     if (view.cannotBuffer) {
       const at = view.levelList.findIndex((l) => l.level === view.selected.level);
       const lower = qualityRows(view, this.run.inputs().mbps).slice(at + 1).find((row) => row.available);
-      if (lower) choices.push({ label: lower.label, detail: lower.detail, action: { do: 'level', level: lower.level } });
+      if (lower) choices.push({ key: 'level', label: lower.label, detail: lower.detail, action: { do: 'level', level: lower.level } });
     }
-    const { offer } = view;
-    if (view.playButton) return [...choices, { label: playLabel(view.playsWithPauses), detail: null, action: { do: 'play' } }];
-    if (offer.kind === 'ask') {
-      const lines = promptLines(offer.place, this.host.now());
-      choices.push({ label: lines.resumeLabel, detail: lines.line, action: { do: 'resume' } });
-    }
-    return [...choices, { label: START_OVER_LABEL, detail: null, action: { do: 'startOver' } }];
+    return choices;
   }
 
   /** Draws the sheet once there is something to ask or say, and launches when there is nothing. */

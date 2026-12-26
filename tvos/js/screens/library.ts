@@ -26,10 +26,10 @@ function sizeOf(t: TitleSummary): string {
   return t.seasons > 0 ? seasonCountText(t.seasons) : discCountText(t.discs);
 }
 
-/** Where a started title was left, worded as its Continue watching card; an Up next episode has no progress yet. */
+/** Where a started title was left, worded as its Continue watching card. */
 function leftOf(item: ContinueItem): NonNullable<Lead['left']> {
   const { line, percent } = continueCard(item, null);
-  return { line, percent: percent ?? 0 };
+  return { line, percent };
 }
 
 /** What the top of the library says about `t`, with where it was `left` if it was started. */

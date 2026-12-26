@@ -280,9 +280,10 @@ describe('a stored place', () => {
       heading: 'Signal 2',
       sub: 'Lantern Road, episode 2',
       choices: [
-        { label: 'Resume at 13:04', detail: 'Stopped at 13:04 of 24:00 on Living room iPad, yesterday.', action: { do: 'resume' } },
-        { label: 'Start from beginning', detail: null, action: { do: 'startOver' } },
+        { key: 'resume', label: 'Resume at 13:04', detail: 'Stopped at 13:04 of 24:00 on Living room iPad, yesterday.', action: { do: 'resume' } },
+        { key: 'startOver', label: 'Start from beginning', detail: null, action: { do: 'startOver' } },
       ],
+      focus: 'resume',
       quality: [{ level: 'original', label: 'Original', detail: 'plays now', shown: true, available: true }],
       status: 'ready',
       message: null,
@@ -292,7 +293,7 @@ describe('a stored place', () => {
 
   it('says it is checking once the place is known and the levels are still out', async () => {
     const t = await setUp({ places: places(place()), held: new Set(['levels']) });
-    expect(t.sheet()).toMatchObject({ status: 'checking', choices: [], quality: [], message: null });
+    expect(t.sheet()).toMatchObject({ status: 'checking', choices: [], focus: null, quality: [], message: null });
     await t.release('levels');
     expect(t.sheet().status).toBe('ready');
     expect(t.sheet().choices).toHaveLength(2);
@@ -328,9 +329,19 @@ describe('a stored place', () => {
   it('says a disc has changed since, and offers only the beginning', async () => {
     const t = await setUp({ places: places(place({ timeUs: 2000e6 })) });
     expect(t.sheet().message).toBe(DISC_CHANGED_COPY);
-    expect(t.sheet().choices).toEqual([{ label: 'Start from beginning', detail: null, action: { do: 'startOver' } }]);
+    expect(t.sheet().choices).toEqual([{ key: 'startOver', label: 'Start from beginning', detail: null, action: { do: 'startOver' } }]);
+    expect(t.sheet().focus).toBe('startOver');
     await t.act({ do: 'resume' });
     expect(t.launches).toHaveLength(0);
+  });
+
+  it('keeps Resume first on a connection too slow for the level, with the next level down after and in focus', async () => {
+    const t = await setUp({ places: places(place()), probeMs: 400, levels: [ORIGINAL, FULL, PHONE] });
+    expect([t.sheet().choices.map((c) => c.key), t.sheet().focus]).toEqual([['resume', 'startOver'], 'resume']);
+    await t.act({ do: 'level', level: 'original' });
+    expect([t.sheet().choices.map((c) => c.key), t.sheet().focus]).toEqual([['resume', 'startOver', 'level'], 'level']);
+    await t.act({ do: 'resume' });
+    expect(t.launches[0]!.level).toEqual(ORIGINAL);
   });
 });
 
@@ -357,7 +368,7 @@ describe('quality', () => {
     expect(t.sheet().message).toBe(BUSY_COPY);
   });
 
-  it('says a slow connection is too slow and offers the next level down first', async () => {
+  it('says a slow connection is too slow and suggests the next level down', async () => {
     // 1 MB in 400 ms is 20 Mb/s; the special needs about 31
     const t = await setUp({ probeMs: 400, levels: [ORIGINAL, FULL, PHONE] });
     // the automatic choice is one that fits
@@ -365,12 +376,14 @@ describe('quality', () => {
     await t.act({ do: 'level', level: 'original' });
     expect(t.sheet().message).toBe('This connection is too slow for Original.');
     expect(t.sheet().choices).toEqual([
-      { label: '1080p', detail: 'plays now', action: { do: 'level', level: 'h264-1080' } },
-      { label: 'Play now with pauses', detail: null, action: { do: 'play' } },
+      { key: 'play', label: 'Play now with pauses', detail: null, action: { do: 'play' } },
+      { key: 'level', label: '1080p', detail: 'plays now', action: { do: 'level', level: 'h264-1080' } },
     ]);
+    expect(t.sheet().focus).toBe('level');
     expect(t.sheet().quality[0]!.detail).toBe('plays with pauses');
-    await t.act(t.sheet().choices[0]!.action);
+    await t.act(t.sheet().choices[1]!.action);
     expect(t.sheet().message).toBeNull();
+    expect(t.sheet().focus).toBe('play');
     expect(labels(t.sheet())).toEqual(['Play']);
   });
 
@@ -379,6 +392,7 @@ describe('quality', () => {
     expect(t.launches).toHaveLength(0);
     expect(t.sheet().message).toBe('This connection is too slow for Original.');
     expect(labels(t.sheet())).toEqual(['Play now with pauses']);
+    expect(t.sheet().focus).toBe('play');
     await t.act({ do: 'play' });
     expect(t.launches[0]!.level).toEqual(ORIGINAL);
   });

@@ -202,9 +202,15 @@ describe('a series', () => {
   it('opens a related film as its own title', async () => {
     const related = [namedTitle('t9', 'Salt Road', null, { kind: 'movie' }), namedTitle('t10', 'Signal Fires', null, { discs: 0 })];
     const { last, act, titlesOpened } = await setUp({ detail: series({ related }) });
-    expect(last().seasons.map((s) => s.label)).toEqual(['Season 1', 'Season 2', 'Salt Road', 'Extras']);
-    await act({ do: 'season', id: 't9' });
+    expect(last().seasons.map((s) => s.label)).toEqual(['Season 1', 'Season 2', 'Extras']);
+    expect(last().related).toEqual([{ id: 't9', name: 'Salt Road', what: 'Movie · 2021', action: { do: 'openTitle', id: 't9' } }]);
+    await act({ do: 'openTitle', id: 't10' });
+    await act({ do: 'openTitle', id: 'elsewhere' });
+    expect(titlesOpened).toEqual(['anilist:1']);
+    await act(last().related[0]!.action);
     expect(titlesOpened).toEqual(['anilist:1', 't9']);
+    await act({ do: 'back' });
+    expect(last().focus).toBe('t9');
   });
 });
 
@@ -280,6 +286,15 @@ describe('a film', () => {
     expect(last().second).toBeNull();
     await act({ do: 'play' });
     expect(opened()).toMatchObject({ discId: 'film-1', heading: 'Starfall Wanderer', returnFocus: 'film-1' });
+  });
+
+  it('lists its related titles, as a series does', async () => {
+    const detail = { ...film(discRef('film-1')), related: [namedTitle('t9', 'Lantern Road', null, { year: null })] };
+    const { last, act, titlesOpened } = await setUp({ detail });
+    expect(last().seasons).toEqual([]);
+    expect(last().related).toEqual([{ id: 't9', name: 'Lantern Road', what: 'Series', action: { do: 'openTitle', id: 't9' } }]);
+    await act(last().related[0]!.action);
+    expect(titlesOpened).toEqual(['anilist:1', 't9']);
   });
 
   it('lists its discs when there is more than one', async () => {

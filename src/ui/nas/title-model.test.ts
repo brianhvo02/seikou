@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DiscSlot, SeasonDetail, TitleDetail, TitleKind, TitleNames, TitleSummary } from '@seikou/nas/nas-api';
-import { copiesLabel, discEpisodes, discHeading, runtimeText, displayName, emptyLibraryText, episodeMeta, initials, recentlyAdded, searchTitles, watchable, watchableLabel, seasonCounts, seasonCountText, seasonLabel, secondaryName, seasonGroups, shelf, titleMeta } from './title-model';
+import { copiesLabel, discEpisodes, discHeading, runtimeText, displayName, emptyLibraryText, episodeMeta, initials, recentlyAdded, relatedLine, searchTitles, watchable, watchableLabel, seasonCounts, seasonCountText, seasonLabel, secondaryName, seasonGroups, shelf, titleMeta } from './title-model';
 
 // Every title here is made up (ruling R4).
 
@@ -193,6 +193,15 @@ describe('emptyLibraryText', () => {
     expect(emptyLibraryText(true, { running: false, groupsDone: 0, groupsTotal: 0 })).toBe('No titles yet. The NAS files discs under titles after each scan.');
     expect(emptyLibraryText(true, null)).toBe('No titles yet. The NAS files discs under titles after each scan.');
     expect(emptyLibraryText(false, null)).toBe('The library is being prepared');
+  });
+});
+
+describe('relatedLine', () => {
+  it('says what a related title is, and its year when known', () => {
+    const related = (kind: TitleKind, year: number | null) => relatedLine({ kind, year });
+    expect(related('movie', 2023)).toBe('Movie · 2023');
+    expect(related('series', null)).toBe('Series');
+    expect(related('music', 2020)).toBe('Music · 2020');
   });
 });
 

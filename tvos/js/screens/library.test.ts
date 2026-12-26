@@ -118,7 +118,8 @@ describe('a title’s lead', () => {
 
   it('says where a started title was left, as Continue watching does', () => {
     expect(leadOf(titleSummary(), continueItem()).left).toEqual({ line: 'S2 · Episode 5 · 11 min left', percent: 54 });
-    expect(leadOf(titleSummary(), continueItem({ kind: 'up-next' })).left).toEqual({ line: 'Up next · S2 · Episode 5', percent: 0 });
+    expect(leadOf(titleSummary(), continueItem({ kind: 'up-next' })).left).toEqual({ line: 'Up next · S2 · Episode 5', percent: null });
+    expect(leadOf(titleSummary(), continueItem({ durationUs: 0 })).left?.percent).toBeNull();
   });
 });
 
@@ -180,7 +181,7 @@ describe('the library screen', () => {
     const { app, last, continued, settle } = await setUp({ continuing: [item] });
     const card = last().continuing[0]!;
     expect(card).toEqual({ id: 'd.disc-1/00001', name: 'SALT_ROAD', nameJa: null, poster: null, action: { do: 'continue', discKey: 'd.disc-1', playlistId: '00001' } });
-    expect(last().leads[card.id]).toEqual({ titleId: '', name: 'SALT_ROAD', nameJa: null, facts: [], badges: [], left: { line: 'Up next', percent: 0 }, art: null });
+    expect(last().leads[card.id]).toEqual({ titleId: '', name: 'SALT_ROAD', nameJa: null, facts: [], badges: [], left: { line: 'Up next', percent: null }, art: null });
     app.act(card.action);
     await settle();
     expect(continued).toEqual([item]);

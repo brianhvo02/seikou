@@ -17,7 +17,8 @@ export interface Lead {
   readonly nameJa: string | null;
   readonly facts: readonly string[];
   readonly badges: readonly string[];
-  readonly left: { readonly line: string; readonly percent: number } | null;
+  /** Where a started title was left; `percent` is null when how far that is isn't known. */
+  readonly left: { readonly line: string; readonly percent: number | null } | null;
   readonly art: Art | null;
 }
 
@@ -73,6 +74,8 @@ export type ViewState =
       readonly second: { readonly label: string; readonly action: Action } | null;
       readonly notPlayable: string | null;
       readonly seasons: readonly { readonly id: string; readonly label: string; readonly shown: boolean }[];
+      /** The titles that belong with this one and can be opened; `what` says what each is. */
+      readonly related: readonly { readonly id: string; readonly name: string; readonly what: string; readonly action: Action }[];
       readonly tabs: readonly SeasonTab[];
       readonly tab: SeasonTab;
       readonly episodes: readonly EpisodeRow[];
@@ -86,7 +89,9 @@ export type ViewState =
       readonly under: ViewState;
       readonly heading: string;
       readonly sub: string;
-      readonly choices: readonly { readonly label: string; readonly detail: string | null; readonly action: Action }[];
+      readonly choices: readonly { readonly key: string; readonly label: string; readonly detail: string | null; readonly action: Action }[];
+      /** The key of the choice to focus first; null when there is no choice. */
+      readonly focus: string | null;
       readonly quality: readonly {
         readonly level: string;
         readonly label: string;

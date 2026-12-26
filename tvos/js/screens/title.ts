@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { ContinueItem, DiscRef, DiscSlot, EpisodeRef, PlaylistProgress, SeasonDetail, TitleDetail } from '@seikou/nas/nas-api';
+import type { ContinueItem, DiscRef, DiscSlot, EpisodeRef, PlaylistProgress, SeasonDetail, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
 import {
   EditionReloadError,
   editionLanguages,
@@ -12,7 +12,7 @@ import { NAS_MESSAGES, type NasClient } from '../../../src/ui/nas/nas-client';
 import { mainAction, watched, type MainAction } from '../../../src/ui/nas/next-episode-model';
 import { continueTarget, episodePart, episodeProgress, UNTITLED_DISC } from '../../../src/ui/nas/resume-model';
 import type { TitleCache } from '../../../src/ui/nas/title-cache';
-import { discEpisodes, displayName, runtimeText, seasonLabel } from '../../../src/ui/nas/title-model';
+import { discEpisodes, displayName, relatedLine, runtimeText, seasonLabel } from '../../../src/ui/nas/title-model';
 import {
   episodePreflightDisc,
   extrasSeason,
@@ -37,6 +37,11 @@ type Choice = Button & { readonly focus: string };
 /** The title's season discs, extras of seasons and extras of the title. */
 function slotsOf(detail: TitleDetail): readonly DiscSlot[] {
   return [...detail.seasons.flatMap((s) => [...s.discs, ...s.extras]), ...detail.extras];
+}
+
+/** The related titles there is something to open of: one with no disc in the library has no screen of its own. */
+function openable(detail: TitleDetail): readonly TitleSummary[] {
+  return detail.related.filter((r) => r.discs > 0);
 }
 
 /** The copy of a disc to open: the first, the preferred one, that the television plays. */
@@ -129,7 +134,7 @@ export function continuePlayTarget(item: ContinueItem, detail: TitleDetail | nul
 }
 
 /**
- * One series or film: what it is and its main button, and of a series the season in view as episodes or discs, of a
+ * One series or film: what it is, its main button and its related titles, and of a series the season in view as episodes or discs, of a
  * film its discs when it has more than one. It loads when made; a load that failed leaves what was shown, and `retry`
  * loads again. Each time the screen is uncovered it asks the viewer's place and progress again. A NAS that has
  * forgotten this device gives way to pairing.
@@ -178,6 +183,7 @@ export class TitleScreen implements Screen {
       second: button(second),
       notPlayable: unplayable ? NOT_PLAYABLE_TEXT : null,
       seasons: film ? [] : this.seasonList(detail),
+      related: openable(detail).map((r) => ({ id: r.id, name: displayName(r), what: relatedLine(r), action: { do: 'openTitle', id: r.id } })),
       tabs: film || !season ? [] : seasonTabs(season),
       tab: film ? 'discs' : this.tab,
       episodes: film || !season ? [] : this.episodes(detail, season),
@@ -194,6 +200,7 @@ export class TitleScreen implements Screen {
     const { detail } = this;
     if (!detail) return;
     if (a.do === 'season') return this.showSeason(detail, a.id);
+    if (a.do === 'openTitle') return this.openRelated(detail, a.id);
     if (a.do === 'tab') {
       const season = this.season(detail);
       if (!season || !seasonTabs(season).includes(a.tab)) return;
@@ -317,7 +324,7 @@ export class TitleScreen implements Screen {
   private blank(): TitleState {
     const lead: Lead = { titleId: this.titleId, name: '', nameJa: null, facts: [], badges: [], left: null, art: null };
     return {
-      screen: 'title', lead, main: null, second: null, notPlayable: null, seasons: [], tabs: [], tab: 'discs',
+      screen: 'title', lead, main: null, second: null, notPlayable: null, seasons: [], related: [], tabs: [], tab: 'discs',
       episodes: [], discs: [], editions: [], focus: null, message: null,
     };
   }
@@ -386,12 +393,11 @@ export class TitleScreen implements Screen {
     };
   }
 
-  /** The seasons, then the related titles that can be opened, then the title's extras. */
+  /** The seasons, then the title's extras. */
   private seasonList(detail: TitleDetail): TitleState['seasons'] {
     const entry = (id: string, label: string) => ({ id, label, shown: id === this.seasonId });
     return [
       ...detail.seasons.map((s) => entry(s.id, seasonLabel(s))),
-      ...detail.related.filter((r) => r.discs > 0).map((r) => entry(r.id, displayName(r))),
       ...(detail.extras.length > 0 ? [extrasSeason(detail)].map((s) => entry(s.id, s.label)) : []),
     ];
   }
@@ -443,12 +449,15 @@ export class TitleScreen implements Screen {
     });
   }
 
-  /** A season in view, on its first tab; a related title's entry opens that title. */
+  /** A related title over this one, which keeps the focus for the way back. */
+  private openRelated(detail: TitleDetail, id: string): void {
+    if (!openable(detail).some((r) => r.id === id)) return;
+    this.focus = id;
+    this.app.push(this.make.title(this.app, id));
+  }
+
+  /** A season in view, on its first tab. */
   private showSeason(detail: TitleDetail, id: string): void {
-    if (detail.related.some((r) => r.id === id && r.discs > 0)) {
-      this.app.push(this.make.title(this.app, id));
-      return;
-    }
     const season = this.allSeasons(detail).find((s) => s.id === id);
     if (!season || id === this.seasonId) return;
     this.seasonId = id;

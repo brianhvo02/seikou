@@ -124,6 +124,11 @@ export function titleMeta(d: TitleDetail): string {
   return parts.join(' · ');
 }
 
+/** What a related title is, under its name on the title's screen: 'Movie · 2023', or the kind alone without a year. */
+export function relatedLine(r: Pick<TitleSummary, 'kind' | 'year'>): string {
+  return [r.kind === 'movie' ? 'Movie' : r.kind === 'music' ? 'Music' : 'Series', r.year].filter((x) => x !== null).join(' · ');
+}
+
 /** The disc slot an episode plays from: the one holding its disc among its copies. */
 export function episodeDisc(s: SeasonDetail, e: EpisodeRef): DiscSlot | null {
   return s.discs.find((d) => d.copies.some((c) => c.discId === e.discId)) ?? null;

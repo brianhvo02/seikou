@@ -22,7 +22,7 @@ struct Lead: Codable {
 
 struct LeadLeft: Codable {
     let line: String
-    let percent: Double
+    let percent: Double?
 }
 
 struct Card: Codable {
@@ -56,8 +56,8 @@ indirect enum ViewState: Codable {
     case starting
     case pair(busy: Bool, error: String?)
     case library(who: String, message: String?, continuing: [Card], titles: [Card], letters: [LibraryLetter], leads: [String: Lead], idle: [String], focus: String?)
-    case title(lead: Lead, main: TitleMain?, second: TitleSecond?, notPlayable: String?, seasons: [TitleSeason], tabs: [SeasonTab], tab: SeasonTab, episodes: [EpisodeRow], discs: [DiscRow], editions: [TitleEdition], focus: String?, message: String?)
-    case preflight(under: ViewState, heading: String, sub: String, choices: [PreflightChoice], quality: [PreflightQuality], status: PreflightStatus, message: String?)
+    case title(lead: Lead, main: TitleMain?, second: TitleSecond?, notPlayable: String?, seasons: [TitleSeason], related: [TitleRelated], tabs: [SeasonTab], tab: SeasonTab, episodes: [EpisodeRow], discs: [DiscRow], editions: [TitleEdition], focus: String?, message: String?)
+    case preflight(under: ViewState, heading: String, sub: String, choices: [PreflightChoice], focus: String?, quality: [PreflightQuality], status: PreflightStatus, message: String?)
     case playing(paused: Bool, menuUp: Bool, message: String?)
 
     private enum CodingKeys: String, CodingKey {
@@ -77,6 +77,7 @@ indirect enum ViewState: Codable {
         case second
         case notPlayable
         case seasons
+        case related
         case tabs
         case tab
         case episodes
@@ -121,6 +122,7 @@ indirect enum ViewState: Codable {
                 second: try values.decodeIfPresent(TitleSecond.self, forKey: .second),
                 notPlayable: try values.decodeIfPresent(String.self, forKey: .notPlayable),
                 seasons: try values.decode([TitleSeason].self, forKey: .seasons),
+                related: try values.decode([TitleRelated].self, forKey: .related),
                 tabs: try values.decode([SeasonTab].self, forKey: .tabs),
                 tab: try values.decode(SeasonTab.self, forKey: .tab),
                 episodes: try values.decode([EpisodeRow].self, forKey: .episodes),
@@ -135,6 +137,7 @@ indirect enum ViewState: Codable {
                 heading: try values.decode(String.self, forKey: .heading),
                 sub: try values.decode(String.self, forKey: .sub),
                 choices: try values.decode([PreflightChoice].self, forKey: .choices),
+                focus: try values.decodeIfPresent(String.self, forKey: .focus),
                 quality: try values.decode([PreflightQuality].self, forKey: .quality),
                 status: try values.decode(PreflightStatus.self, forKey: .status),
                 message: try values.decodeIfPresent(String.self, forKey: .message)
@@ -169,13 +172,14 @@ indirect enum ViewState: Codable {
             try values.encode(leads, forKey: .leads)
             try values.encode(idle, forKey: .idle)
             try values.encode(focus, forKey: .focus)
-        case let .title(lead, main, second, notPlayable, seasons, tabs, tab, episodes, discs, editions, focus, message):
+        case let .title(lead, main, second, notPlayable, seasons, related, tabs, tab, episodes, discs, editions, focus, message):
             try values.encode("title", forKey: .screen)
             try values.encode(lead, forKey: .lead)
             try values.encode(main, forKey: .main)
             try values.encode(second, forKey: .second)
             try values.encode(notPlayable, forKey: .notPlayable)
             try values.encode(seasons, forKey: .seasons)
+            try values.encode(related, forKey: .related)
             try values.encode(tabs, forKey: .tabs)
             try values.encode(tab, forKey: .tab)
             try values.encode(episodes, forKey: .episodes)
@@ -183,12 +187,13 @@ indirect enum ViewState: Codable {
             try values.encode(editions, forKey: .editions)
             try values.encode(focus, forKey: .focus)
             try values.encode(message, forKey: .message)
-        case let .preflight(under, heading, sub, choices, quality, status, message):
+        case let .preflight(under, heading, sub, choices, focus, quality, status, message):
             try values.encode("preflight", forKey: .screen)
             try values.encode(under, forKey: .under)
             try values.encode(heading, forKey: .heading)
             try values.encode(sub, forKey: .sub)
             try values.encode(choices, forKey: .choices)
+            try values.encode(focus, forKey: .focus)
             try values.encode(quality, forKey: .quality)
             try values.encode(status, forKey: .status)
             try values.encode(message, forKey: .message)
@@ -222,6 +227,13 @@ struct TitleSeason: Codable {
     let shown: Bool
 }
 
+struct TitleRelated: Codable {
+    let id: String
+    let name: String
+    let what: String
+    let action: Action
+}
+
 struct TitleEdition: Codable {
     let key: String
     let label: String
@@ -229,6 +241,7 @@ struct TitleEdition: Codable {
 }
 
 struct PreflightChoice: Codable {
+    let key: String
     let label: String
     let detail: String?
     let action: Action
