@@ -87,6 +87,18 @@ describe('a disc with Java menus', () => {
     expect(fake.logged.filter((line) => !line.startsWith('BD-J: '))).toEqual([]);
   }, 180_000);
 
+  it('asks nothing for stills or the video’s place where Java plays a film and sets neither', async () => {
+    const nas = fakeNas(fixtureDiscFiles('disc-bdj'));
+    const java = javaInProcess();
+    close = java.close;
+    const fake = fakeNatives(nas.fetch, java.natives);
+    const { controller, until } = playing(fake, java, nas);
+    controller.openRemote(nas.spec);
+    await until(() => controller.getSnapshot().bdjActive && fake.deinterlace.decoded.length > 10, 'the film Java plays');
+    expect(fake.calls.filter((c) => /^(still|video|vtClear)/.test(c))).toEqual([]);
+    expect(fake.stills.files).toEqual([]);
+  }, 180_000);
+
   it('shows the still Java puts behind its film, and takes it away with the disc', async () => {
     const nas = fakeNas(fixtureDiscFiles('disc-bdj-background'));
     const java = javaInProcess();
