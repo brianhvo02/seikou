@@ -38,6 +38,12 @@ final class PlayerSurface: UIView {
         super.layoutSubviews()
         VideoOut.shared.place(in: self)
     }
+
+    // from one stream or disc to the next this view stays, and the television's mode with it
+    override func willMove(toWindow next: UIWindow?) {
+        super.willMove(toWindow: next)
+        if next == nil, let window, VideoOut.shared.view === self { VideoOut.shared.giveBackMode(of: window) }
+    }
 }
 
 /** Holds the picture and hands on what the remote does. */

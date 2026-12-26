@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import AVKit
 import SwiftUI
 import XCTest
 @testable import Seikou
@@ -96,6 +97,44 @@ final class PlayerTests: XCTestCase {
         XCTAssertTrue(layers.allSatisfy { $0.frame == surface.bounds })
     }
 
+    /** Playing a second time: the picture and the planes are the app's only ones, and go to the new screen whole. */
+    func testASecondPlayTakesThePictureAndThePlanesOver() throws {
+        let first = try put(PlayerView(state: try playing("playing")) { _ in })
+        run(0.3)
+        let old = try XCTUnwrap(surfaces(first).first)
+        XCTAssertEqual(old.layer.sublayers?.count, 4)
+        let second = try put(PlayerView(state: try playing("playing")) { _ in })
+        run(0.3)
+        let new = try XCTUnwrap(surfaces(second).first)
+        XCTAssertFalse(old === new)
+        XCTAssertEqual(new.layer.sublayers?.map(ObjectIdentifier.init), ([VideoOut.shared.layer] + Overlay.planes.map(\.layer)).map(ObjectIdentifier.init))
+        XCTAssertEqual(old.layer.sublayers?.count ?? 0, 0)
+    }
+
+    /** The mode asked for a film goes with the player's screen, and not between two streams on it. */
+    func testTheTelevisionsModeIsGivenBackWhenThePlayerLeaves() throws {
+        final class Modes: DisplayModes {
+            var given = 0
+            var preferredDisplayCriteria: AVDisplayCriteria? { didSet { if preferredDisplayCriteria == nil { given += 1 } } }
+        }
+        let modes = Modes()
+        let real = VideoOut.shared.displayModes
+        VideoOut.shared.displayModes = { _ in modes }
+        defer { VideoOut.shared.displayModes = real }
+        let host = Shown(try decoded(recorded("player", "playing")))
+        _ = try put(host.view)
+        run(0.3)
+        for name in ["opening", "message", "playing"] {
+            host.state = try decoded(recorded("player", name))
+            VideoOut.shared.clear()
+            run(0.2)
+        }
+        XCTAssertEqual(modes.given, 0)
+        host.state = .starting(message: nil)
+        run(0.5)
+        XCTAssertEqual(modes.given, 1)
+    }
+
     /** Nothing here is a player to the system, whose screen saver would come over a film. */
     func testTheScreenStaysOnOnlyWhileSomethingPlays() throws {
         for (name, stays) in [("playing", true), ("paused", false), ("menu", true)] {
@@ -139,6 +178,21 @@ final class PlayerTests: XCTestCase {
         func go(to state: SheetState) {
             self.state = state
             run(1)
+        }
+    }
+
+    /** The player's screen while something plays, as the app puts it up and takes it down. */
+    @MainActor
+    private final class Shown: ObservableObject {
+        @Published var state: ViewState
+        init(_ state: ViewState) { self.state = state }
+        var view: some View { Screen(shown: self) }
+
+        private struct Screen: View {
+            @ObservedObject var shown: Shown
+            var body: some View {
+                if let playing = PlayingState(shown.state) { PlayerView(state: playing) { _ in } } else { StartingView(message: nil) }
+            }
         }
     }
 

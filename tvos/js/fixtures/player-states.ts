@@ -11,6 +11,7 @@ import { playHarness } from '../play-harness';
 import { BUSY_MS, Playback } from '../playback';
 import { PreflightScreen } from '../screens/preflight';
 import type { Action, ViewState } from '../view-state';
+import { recordedLibraries } from './library-states';
 import { TITLE_CASES } from './title-states';
 
 const BASE = 'https://nas.invalid/bluray/api/';
@@ -74,9 +75,9 @@ interface Served {
   readonly probeMs?: number;
 }
 
-/** What the real sheet shows of `served` over a title's screen, once the viewer has done `actions`; a launch never ends. */
-async function sheetState(served: Served, actions: readonly Action[] = []): Promise<ViewState> {
-  const under = await TITLE_CASES.episodes();
+/** What the real sheet shows of `served` over `below` (a title's screen without it), once the viewer has done `actions`; a launch never ends. */
+async function sheetState(served: Served, actions: readonly Action[] = [], below?: ViewState): Promise<ViewState> {
+  const under = below ?? (await TITLE_CASES.episodes());
   const answer = (path: string): unknown => {
     if (path === 'session/challenge') return { challenge: 'c' };
     if (path === 'session') return { token: 'token-1', expiresAt: NOW + 3_600_000 };
@@ -121,6 +122,12 @@ async function sheetState(served: Served, actions: readonly Action[] = []): Prom
   return state;
 }
 
+async function libraryFarDown(): Promise<ViewState> {
+  const { full } = await recordedLibraries();
+  if (full.screen !== 'library') throw new Error('the library was never drawn');
+  return { ...full, focus: full.titles[8]!.id };
+}
+
 /** The states of the sheet that the app's tests draw, by name. */
 export const SHEET_CASES = {
   /** Stopped part of the way through, with every quality to be had. */
@@ -133,6 +140,8 @@ export const SHEET_CASES = {
   opening: () => sheetState({ places: PLACES, levels: LEVELS }, [{ do: 'resume' }]),
   /** Nothing the television can play. */
   unplayable: () => sheetState({ codingType: CodingType.MPEG2_VIDEO }),
+  /** Opened from the library, at a card from which Menu would go to the first one. */
+  overLibrary: async () => sheetState({ places: PLACES, levels: LEVELS }, [], await libraryFarDown()),
 } as const satisfies Readonly<Record<string, () => Promise<ViewState>>>;
 
 /** What the real player shows of a committed disc from its slow opening on, by name. */

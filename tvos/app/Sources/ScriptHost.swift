@@ -30,6 +30,7 @@ final class ScriptHost: ObservableObject {
 
     /** Something asked of the script; `dropped` answers for it when there is no script to ask. */
     private struct Call {
+        let number: Int
         let make: (JSContext) -> Void
         let dropped: () -> Void
     }
@@ -37,8 +38,12 @@ final class ScriptHost: ObservableObject {
     /** What is said when the script could not start: there is nothing left to ask it. */
     static let failedMessage = "Seikō couldn't start. Close the app and open it again."
 
+    /** What is said when the script has stopped taking what is asked of it. Its screen leaves Menu to the system. */
+    static let stoppedMessage = "Seikō stopped responding. Press Menu to leave, then open it again."
+
     /** What other threads ask of the script, in order, taken by its thread. */
     private var calls: [Call] = []
+    private var lastCall = 0
     /** The script could not start: nothing will ever take a call. */
     private var failed = false
     private let lock = NSLock()
@@ -52,10 +57,21 @@ final class ScriptHost: ObservableObject {
     private let inbox = JavaThread.shared.toEngine
     private let script: URL?
 
-    /** A host that has not been started keeps showing `state`. `script` is the file it runs. */
-    init(state: ViewState = .starting(message: nil), script: URL? = Bundle.main.url(forResource: "main", withExtension: "js")) {
+    /** A `back` the script has yet to take, and how long it still has, not counting time off screen. Main thread, as the two below. */
+    private var back: (call: Int, left: Double, since: Double, timer: Timer?)?
+    private var active = true
+    /** The screen that the words of a stopped script took the place of. */
+    private var stopped: ViewState?
+    private let patience: Double
+
+    /**
+     * A host that has not been started keeps showing `state`. `script` is the file it runs, and `patience` how many
+     * seconds it has to take a `back`.
+     */
+    init(state: ViewState = .starting(message: nil), script: URL? = Bundle.main.url(forResource: "main", withExtension: "js"), patience: Double = 5) {
         self.state = state
         self.script = script
+        self.patience = patience
     }
 
     /** Starts the script (once), on the main thread. `NativeLoop.reserve()` comes before. */
@@ -75,11 +91,63 @@ final class ScriptHost: ObservableObject {
     func send(_ action: Action) {
         guard let json = try? JSONEncoder().encode(action) else { return }
         let text = String(decoding: json, as: UTF8.self)
-        call { $0.objectForKeyedSubscript("act").call(withArguments: [text]) }
+        let number = call { $0.objectForKeyedSubscript("act").call(withArguments: [text]) }
+        if case .back = action, let number { DispatchQueue.main.async { self.expect(number) } }
     }
 
-    /** The app has left the screen (false) or is back on it (true). */
+    // MARK: - A script that has stopped
+
+    /**
+     * Every screen leaves Menu to the script, so one that has stopped would hold the viewer there. What counts is that
+     * it takes the call: a `back` that changes nothing, or takes long to, is no sign of trouble.
+     */
+    private func expect(_ call: Int) {
+        // an earlier one that still waits runs out first
+        guard started, !(back.map { waits($0.call) } ?? false) else { return }
+        back?.timer?.invalidate()
+        back = (call, patience, 0, nil)
+        if active { runDown() }
+    }
+
+    private func runDown() {
+        guard let left = back?.left else { return }
+        back?.since = CACurrentMediaTime()
+        back?.timer = .scheduledTimer(withTimeInterval: left, repeats: false) { [weak self] _ in self?.giveUp() }
+    }
+
+    private func giveUp() {
+        guard let call = back?.call else { return }
+        back = nil
+        guard waits(call), stopped == nil else { return }
+        say("the script has stopped answering")
+        stopped = state
+        state = .starting(message: Self.stoppedMessage)
+    }
+
+    private func waits(_ call: Int) -> Bool { lock.withLock { calls.contains { $0.number == call } } }
+
+    /** The script goes on after all. Its next screen may be long in coming, so the one before the words is back until then. */
+    private func recover() {
+        guard let before = stopped else { return }
+        put(before)
+    }
+
+    private func put(_ next: ViewState) {
+        stopped = nil
+        state = next
+    }
+
+    /** The app has left the screen (false) or is back on it (true). On the main thread. */
     func setActive(_ on: Bool) {
+        if on != active {
+            active = on
+            if on {
+                runDown()
+            } else if let waiting = back {
+                waiting.timer?.invalidate()
+                back?.left = max(0, waiting.left - (CACurrentMediaTime() - waiting.since))
+            }
+        }
         call {
             if on { AudioOut.shared.resume() }
             $0.objectForKeyedSubscript("setActive").call(withArguments: [on])
@@ -116,12 +184,17 @@ final class ScriptHost: ObservableObject {
         }
     }
 
-    private func call(_ make: @escaping (JSContext) -> Void, dropped: @escaping () -> Void = {}) {
-        let taken = lock.withLock {
-            if !failed { calls.append(Call(make: make, dropped: dropped)) }
-            return !failed
+    /** The call's number; nil when there is no script to take it. */
+    @discardableResult
+    private func call(_ make: @escaping (JSContext) -> Void, dropped: @escaping () -> Void = {}) -> Int? {
+        let number: Int? = lock.withLock {
+            if failed { return nil }
+            lastCall += 1
+            calls.append(Call(number: lastCall, make: make, dropped: dropped))
+            return lastCall
         }
-        if taken { inbox.waker.wake() } else { dropped() }
+        if number != nil { inbox.waker.wake() } else { dropped() }
+        return number
     }
 
     /** There is no script, and there will be none: the screen says so, and what was asked, or is from now on, gets no answer. */
@@ -133,7 +206,7 @@ final class ScriptHost: ObservableObject {
             return calls
         }
         for call in left { call.dropped() }
-        DispatchQueue.main.async { self.state = .starting(message: Self.failedMessage) }
+        DispatchQueue.main.async { self.put(.starting(message: Self.failedMessage)) }
     }
 
     // MARK: - The script's thread
@@ -187,6 +260,8 @@ final class ScriptHost: ObservableObject {
         let taken = calls
         calls.removeAll()
         lock.unlock()
+        if taken.isEmpty { return }
+        DispatchQueue.main.async { self.recover() }
         for call in taken { call.make(ctx) }
     }
 
@@ -195,7 +270,7 @@ final class ScriptHost: ObservableObject {
         decoding.async { [self] in
             do {
                 let next = try JSONDecoder().decode(ViewState.self, from: Data(json.utf8))
-                DispatchQueue.main.async { self.state = next }
+                DispatchQueue.main.async { self.put(next) }
             } catch {
                 say("a screen could not be read: \(error)")
             }

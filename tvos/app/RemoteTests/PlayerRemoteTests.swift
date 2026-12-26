@@ -36,13 +36,28 @@ final class PlayerRemoteTests: RemoteTestCase {
 
     /** Menu goes back from every sheet, also one with nothing to choose, and never leaves the app. */
     func testMenuGoesBackFromTheSheet() throws {
-        for name in ["resume", "checking", "opening", "unplayable"] {
+        for name in ["resume", "checking", "opening", "unplayable", "overLibrary"] {
             try start("sheet", name)
             press(.menu)
             sleep(1)
             XCTAssertEqual(try kinds(), ["back"], name)
             XCTAssertEqual(app.state, .runningForeground, name)
         }
+    }
+
+    /** The words of a script that has stopped leave Menu to the system. */
+    func testMenuLeavesTheAppOnceTheScriptHasStopped() throws {
+        let file = folder.appendingPathComponent("state.json")
+        let state: [String: Any] = ["screen": "starting", "message": "Seikō stopped responding. Press Menu to leave, then open it again."]
+        try JSONSerialization.data(withJSONObject: state).write(to: file)
+        app.launchArguments = ["--state-file", file.path]
+        app.launch()
+        XCTAssertTrue(app.staticTexts.firstMatch.waitForExistence(timeout: 20))
+        sleep(2)
+        shot("stopped")
+        press(.menu)
+        let left = expectation(for: NSPredicate { app, _ in (app as? XCUIApplication)?.state != .runningForeground }, evaluatedWith: app)
+        wait(for: [left], timeout: 15)
     }
 
     /** Each button once, whatever is on the screen; Menu too, which must not leave the app. */

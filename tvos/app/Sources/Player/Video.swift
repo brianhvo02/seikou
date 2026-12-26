@@ -7,6 +7,13 @@ import AVKit
 import VideoToolbox
 import UIKit
 
+/** What a window's television is asked to show: the system's display manager, or a test's stand-in. */
+protocol DisplayModes: AnyObject {
+    var preferredDisplayCriteria: AVDisplayCriteria? { get set }
+}
+
+extension AVDisplayManager: DisplayModes {}
+
 final class VideoOut {
     static let shared = VideoOut()
     let layer = AVSampleBufferDisplayLayer()
@@ -51,6 +58,13 @@ final class VideoOut {
             w.avDisplayManager.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: Float(fps), formatDescription: fmt)
         }
     }
+
+    /** The display manager of a window, where it has one. */
+    var displayModes: (UIWindow) -> DisplayModes? = { $0.responds(to: NSSelectorFromString("avDisplayManager")) ? $0.avDisplayManager : nil }
+
+    /** The player has left `window`: its television goes back to the mode it had before a film asked for another. */
+    func giveBackMode(of window: UIWindow) { displayModes(window)?.preferredDisplayCriteria = nil }
+
     private(set) var enqueued = 0
     private(set) var refused = 0
     private(set) var resyncs = 0
