@@ -109,7 +109,11 @@ decoder stand-in uses it when a stream is interlaced.
   further ahead than a progressive one: the engine hears of that many more pictures late.
 - The app works through these calls in order on one queue, and a call naming a picture not yet decoded waits for
   it, so the script never waits on the decoder.
-- When the ring has no free slot the entry waits in the script, as `InterlacedVideo` parks frames.
+- When the ring has no free slot the entry waits in the script, as `InterlacedVideo` parks frames. The stand-in's
+  `decodeQueueSize` is the number of entries that wait, so the engine feeds no more at eight and goes on as slots come
+  free. Should more than thirty wait all the same, the feed fails (below), so that kept pictures can't pile up.
+- Only the decoder made last deinterlaces. When another is made, the stream of the one before it is no longer kept: its
+  units go to `vtDecode`.
 - A decoder reset (a seek) resets the deinterlacer and tells the app to drop every kept picture and slot; a flush
   (the end of a stream, a still) flushes the deinterlacer so every frame becomes pictures, then drains.
 - A failure reported by the app (a picture that never came, a failed draw) turns the stream to today's path from the
@@ -134,7 +138,7 @@ default library, so building the app needs Xcode's Metal Toolchain component.
   progressive and HDR streams are made as today.
 - Measuring is the engine's `FrameMetrics`, as `packages/engine/src/deinterlace/cadence.ts` defines it and
   `gl-backend.ts`'s three measuring passes and `metrics-cpu.ts` compute it: the passes are ported to Metal, the last
-  one's twelve words are copied to a buffer the processor can read, and they are read when the GPU says the work is
+  one's ten words are copied to a buffer the processor can read, and they are read when the GPU says the work is
   done, never by waiting for it. The counts must equal those `metrics-cpu.ts` gives for the same frames.
 - Drawing writes luma and chroma planes of a new pixel buffer of the same format, from a pool: rows taken from one
   or two slots (a weave, a field match), or one field interpolated (the port of the site's bwdif shader, or with
@@ -164,7 +168,8 @@ plan's.
 The app notes how late each drawn picture reached the layer. Each frame the script hands the worst of them to the
 engine's `PacingMonitor`, as one display tick's observation, and does with its verdict what `InterlacedVideo` does
 on the site (`restartPacing`, or `notePacing`), so the `Deinterlacer` steps down as there: the cheap interpolation
-first, then one picture a frame. `returnToFieldRate` follows the viewer's seek and chapter skip (the commands `seek`,
+first, then one picture a frame. Where even that is too slow, the engine is held to the deinterlacer's pace (5.2) and
+the film stops to fill its buffers. `returnToFieldRate` follows the viewer's seek and chapter skip (the commands `seek`,
 `nextChapter` and `prevChapter`), not a disc's own jumps, as on the site. The thresholds are the engine's.
 
 ## 7. What can go wrong
@@ -174,9 +179,12 @@ first, then one picture a frame. `returnToFieldRate` follows the viewer's seek a
   test stream, in the decoder's own output (known issues).
 - A stream that changes between interlaced and progressive parameter sets: the decision is taken again at each new
   parameter set, and the deinterlacer is flushed first.
-- Memory: the ring keeps at most ten decoded pictures (the constrained profile's `deinterlaceRing`) beyond the
-  decoder's own, the app up to six more that the script has not bound yet, and the layer the drawn pictures not yet
-  due (two a frame for video): about 125 MB of 1080 pictures in all, by calculation.
+- Memory: beyond the decoder's own, the ring keeps at most ten decoded pictures (the constrained profile's
+  `deinterlaceRing`), and at most fourteen more wait for a slot (six for display order, eight for the ring), however far
+  the GPU falls behind. If the engine fed on regardless, the feed would fail at thirty waiting for the ring, 36 in all.
+  The drawn pictures not yet due are the larger part: a unit is fed about a second before its picture is seen, and live
+  video has two for each frame, about 75 in the script's tests. That makes about 270 MB of 1080 pictures (3.1 MB each)
+  in all, by calculation.
 - A stream coded in field pictures (PAFF): the fixture is coded in frames (x264 writes MBAFF only), so this is not
   tested. A Blu-ray unit holds both fields, the decoder is given it as one sample, and the first field's `pic_struct`
   (1 or 2) names the field order; the owner's check on a disc settles it.
@@ -225,7 +233,8 @@ Each is reversible; the cost if wrong is in brackets.
    it is what keeps the definition in one place).
 9. The script holds six units back for display order, the app's own number (a stream that reorders further loses the
    late picture, as the app's decoder does today).
-10. An interlaced stream is decoded twelve pictures further ahead (memory: about 3 MB a picture at 1080i).
+10. An interlaced stream is decoded twelve pictures further ahead (memory: about 3 MB a picture at 1080i, and live video
+    is drawn as two for each).
 11. A failure turns the stream to today's path from the next unit, not the next key picture (up to half a second of
     picture lost once, in place of up to a second of standing picture).
 12. The television is asked for a rate once thirty pictures in a row are evenly spaced, and for another only after

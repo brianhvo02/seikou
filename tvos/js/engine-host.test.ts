@@ -5,7 +5,7 @@ import type { EngineCommand } from '@seikou/engine/protocol';
 import { simMetrics, telecine, videoFrames, type SimFrame } from '@seikou/engine/deinterlace/metric-sequences';
 import { fixtureDiscFiles } from '../../tests/helpers/fixture-disc';
 import { fakeNas } from '../../tests/helpers/fake-nas';
-import { InterlacedFeed } from './deinterlace';
+import { InterlacedFeed, REORDER } from './deinterlace';
 import { createNativeEngine, makeController, settled, type NativeEngine } from './engine-host';
 import { countsFor, fakeNatives, FAKE_PIXELS, type FakeNatives } from './fake-natives';
 
@@ -186,6 +186,28 @@ describe('makeController', () => {
     expect(fake.deinterlace.rates).toEqual([expect.closeTo(59.94, 2)]);
     expect(fake.logged.join()).not.toContain('Deinterlacing off');
     expect(fake.deinterlace.decoded).toEqual([]);
+  });
+
+  it('is given no more units than it can hold while the app measures nothing, and goes on when it does', async () => {
+    const { nas, fake, engine, controller } = await setUp('disc-interlaced');
+    const d = fake.deinterlace;
+    measures(fake, videoFrames(0, 200));
+    controller.openRemote(nas.spec, undefined, undefined, undefined, { playlistId: '00000', timeUs: 0, hdmv: null, playback: null });
+    await run(fake, engine, 1000);
+    const bound = (): number => d.calls.filter((c) => c.startsWith('vtBind')).length;
+    d.answering = false;
+    let most = 0;
+    for (let t = 0; t < 3000; t += 16) {
+      await run(fake, engine, 16);
+      most = Math.max(most, d.kept.length - bound());
+    }
+    // eight wait for a slot, six for a unit that may still pass them
+    expect(most).toBe(8 + REORDER);
+    const shown = d.shown.length;
+    d.answering = true;
+    await run(fake, engine, 500);
+    expect(d.shown.length).toBeGreaterThan(shown + 20);
+    expect(fake.logged.join()).not.toContain('Deinterlacing off');
   });
 
   it('plays its film at 24', async () => {

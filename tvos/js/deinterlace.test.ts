@@ -4,7 +4,7 @@ import type { FieldFlags } from '@seikou/engine/deinterlace/field-input';
 import {
   evenTimestamps, FILM_FRAME_US, NTSC_FRAME_US, orderFlags, progressiveFrames, SIM_COMB_HIGH, simMetrics, telecine, videoFrames, type SimFrame,
 } from '@seikou/engine/deinterlace/metric-sequences';
-import { DEINTERLACE_RING, InterlacedFeed, keptPlanes, nativeBackend, REORDER, type FeedDeps } from './deinterlace';
+import { DEINTERLACE_RING, InterlacedFeed, keptPlanes, MAX_WAITING, nativeBackend, REORDER, type FeedDeps } from './deinterlace';
 import { countsFor, fakeNatives, FAKE_PIXELS, type FakeNatives } from './fake-natives';
 
 const TFF = orderFlags('tff');
@@ -38,11 +38,17 @@ function feed(over: Partial<FeedDeps> = {}) {
       quiet = d.calls.length === before ? quiet + 1 : 0;
     }
   };
-  /** The app measures `frames`, whose units come one after another. */
-  const simulate = (frames: readonly SimFrame[]): void => {
+  /** The app measures `frames`, whose units come one after another, as fast as there are slots for them. */
+  const simulate = async (frames: readonly SimFrame[]): Promise<void> => {
     const metrics = simMetrics(frames);
     d.counts = (_, cur) => countsFor(metrics[d.indexOf(cur)]!, FAKE_PIXELS);
-    for (const us of evenTimestamps(frames.length)) unit(us);
+    for (const us of evenTimestamps(frames.length)) {
+      while (f.waiting > 0) {
+        f.pump();
+        await turns();
+      }
+      unit(us);
+    }
   };
   /** Ends the stream, and waits until its pictures are out. */
   const end = async (): Promise<void> => {
@@ -123,7 +129,7 @@ describe('InterlacedFeed', () => {
 
   it('draws and shows a picture as soon as it is decided, then lets its slots go', async () => {
     const { d, simulate, end, unit } = feed();
-    simulate(videoFrames(0, 20));
+    await simulate(videoFrames(0, 20));
     await end();
     const drawing = d.calls.filter((c) => /^vt(Draw|Show)/.test(c));
     expect(drawing).toHaveLength(80);
@@ -138,7 +144,7 @@ describe('InterlacedFeed', () => {
 
   it('shows two pictures a frame for video, half a frame apart', async () => {
     const { fake, d, simulate, end } = feed();
-    simulate(videoFrames(0, 40));
+    await simulate(videoFrames(0, 40));
     await end();
     expect(d.shown).toHaveLength(80);
     // the units' times are whole microseconds, so a step may be one off
@@ -149,7 +155,7 @@ describe('InterlacedFeed', () => {
 
   it('shows film at its own 24 pictures a second, by rows', async () => {
     const { fake, d, simulate, end } = feed();
-    simulate(telecine(0, 60));
+    await simulate(telecine(0, 60));
     await end();
     const locked = d.shown.slice(-40);
     expect(steps(locked).every((s) => Math.abs(s - FILM_FRAME_US) <= 1)).toBe(true);
@@ -181,6 +187,22 @@ describe('InterlacedFeed', () => {
     d.answering = true;
     await pumpAll();
     expect(times(fake, 'vtBind')).toEqual(at.slice(0, DEINTERLACE_RING + 3));
+  });
+
+  it('counts the units that wait for a slot, and gives up when they become too many', async () => {
+    const { d, f, unit, pumpAll } = feed();
+    d.answering = false;
+    const at = evenTimestamps(REORDER + DEINTERLACE_RING + MAX_WAITING + 1);
+    for (const us of at.slice(0, REORDER + DEINTERLACE_RING)) unit(us);
+    expect(f.waiting).toBe(0);
+    for (const us of at.slice(REORDER + DEINTERLACE_RING, -1)) unit(us);
+    await pumpAll();
+    expect(f.waiting).toBe(MAX_WAITING);
+    expect(f.failure).toBeNull();
+    unit(at.at(-1)!);
+    expect(f.failure).toBe('pictures are not drawn as fast as they come');
+    expect(f.waiting).toBe(0);
+    expect(d.calls.at(-1)).toBe('vtDeinterlaceReset');
   });
 
   it('ends a stream after the units that waited for a slot', async () => {
@@ -258,7 +280,7 @@ describe('InterlacedFeed', () => {
 
   it('asks the television for the rate once thirty pictures are evenly spaced', async () => {
     const { d, simulate, end } = feed();
-    simulate(videoFrames(0, 40));
+    await simulate(videoFrames(0, 40));
     await end();
     expect(d.rates).toEqual([expect.closeTo(59.94, 2)]);
     const before = d.calls.slice(0, d.calls.findIndex((c) => c.startsWith('vtRate')));
@@ -268,46 +290,46 @@ describe('InterlacedFeed', () => {
 
   it('asks for film’s rate, not the rate of the frames that went out before the lock', async () => {
     const { d, simulate, end } = feed();
-    simulate(telecine(0, 80));
+    await simulate(telecine(0, 80));
     await end();
     expect(d.rates).toEqual([expect.closeTo(23.976, 2)]);
   });
 
   it('asks for film’s rate alone when the film opens on a black that looks progressive', async () => {
     const { d, simulate, end } = feed();
-    simulate([...progressiveFrames(0, 60), ...telecine(0, 80)]);
+    await simulate([...progressiveFrames(0, 60), ...telecine(0, 80)]);
     await end();
     expect(d.rates).toEqual([expect.closeTo(23.976, 2)]);
   });
 
   it('asks for a progressive stream’s rate once it has lasted', async () => {
     const short = feed();
-    short.simulate(progressiveFrames(0, 290));
+    await short.simulate(progressiveFrames(0, 290));
     await short.end();
     expect(short.d.rates).toEqual([]);
     const long = feed();
-    long.simulate(progressiveFrames(0, 330));
+    await long.simulate(progressiveFrames(0, 330));
     await long.end();
     expect(long.d.rates).toEqual([expect.closeTo(29.97, 2)]);
   });
 
   it('asks for another rate only after ten seconds of it', async () => {
     const inserts = feed();
-    inserts.simulate([...telecine(0, 480), ...videoFrames(10_000, 150), ...telecine(480, 480)]);
+    await inserts.simulate([...telecine(0, 480), ...videoFrames(10_000, 150), ...telecine(480, 480)]);
     await inserts.end();
     expect(inserts.d.rates).toEqual([expect.closeTo(23.976, 2)]);
     const credits = feed();
-    credits.simulate([...telecine(0, 480), ...videoFrames(10_000, 360)]);
+    await credits.simulate([...telecine(0, 480), ...videoFrames(10_000, 360)]);
     await credits.end();
     expect(credits.d.rates).toEqual([expect.closeTo(23.976, 2), expect.closeTo(59.94, 2)]);
   });
 
   it('keeps the rate asked across a seek', async () => {
     const { d, f, simulate, end } = feed();
-    simulate(videoFrames(0, 40));
+    await simulate(videoFrames(0, 40));
     await end();
     f.reset();
-    simulate(videoFrames(0, 40));
+    await simulate(videoFrames(0, 40));
     await end();
     expect(d.shown).toHaveLength(160);
     expect(d.rates).toHaveLength(1);

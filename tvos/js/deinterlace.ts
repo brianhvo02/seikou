@@ -15,6 +15,11 @@ import type { DeinterlaceNatives, MeasureAnswer } from './engine-parts';
 export const REORDER = 6;
 /** Slots in the ring. */
 export const DEINTERLACE_RING = 10;
+/**
+ * Units that may wait for a slot before the feed gives up. The engine stops feeding a decoder with eight units queued, so
+ * this is reached only if it goes on all the same: each unit's picture is kept in the app, about 3 MB at 1080i.
+ */
+export const MAX_WAITING = 30;
 /** Pictures an interlaced stream is decoded further ahead: those the feed and the cadence detector hold back. */
 export const DEINTERLACE_DELAY = REORDER + LOOKAHEAD + 1;
 /** Evenly spaced pictures in a row before the television is asked for their rate. */
@@ -166,6 +171,11 @@ export class InterlacedFeed {
     return this.why;
   }
 
+  /** Units that wait for a slot. */
+  get waiting(): number {
+    return this.parked.filter((p) => 'entry' in p).length;
+  }
+
   /** What the deinterlacer is doing. */
   get stats(): DeinterlaceStats {
     return this.deinterlacer.stats;
@@ -179,6 +189,7 @@ export class InterlacedFeed {
     this.held.splice(at, 0, { us, flags, matrix });
     while (this.held.length > REORDER) this.enter(this.held.shift()!);
     this.pushParked();
+    if (this.waiting > MAX_WAITING) this.fail('pictures are not drawn as fast as they come');
   }
 
   /**

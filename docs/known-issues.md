@@ -1781,7 +1781,8 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   - Home and back, playing and paused: there is a picture before Play is pressed;
   - what the system's display layer does with pictures given to it a second time, or whose time has passed;
   - a change of format in the middle of a stream;
-  - memory: about 125 MB of pictures are kept at 1080i, by calculation;
+  - memory: about 270 MB of pictures at 1080i, by calculation: at most 24 decoded ones that the deinterlacer holds or
+    is still to take, and about 75 drawn ones waiting for their time;
   - what happens when the GPU refuses work because the app has left the screen;
   - a disc coded in single fields;
   - what reading each unit for its field flags costs the script, which has no JIT there;
@@ -1795,7 +1796,9 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   the failure, and no other follows. *Revisit if* a menu on an interlaced disc comes up without its background.
 - **A television that can't keep up gets simpler pictures.** When pictures come late, the missing lines are drawn the
   cheap way, for the rest of the playlist; if that is not enough, live video is shown at one picture a frame, until the
-  viewer seeks or skips a chapter. A seek the disc then refuses counts as well.
+  viewer seeks or skips a chapter. A seek the disc then refuses counts as well. If that is still not enough, the player
+  feeds no more video than is drawn, so the film stops to fill its buffers; more than thirty pictures waiting to be
+  measured would end the deinterlacing for the stream.
 - **The television is asked for another rate only after ten seconds of it.** Film whose credits are live video stays at
   24 pictures a second for their first ten seconds. In an interlaced stream whose pictures are progressive, the first
   change of the television's rate waits ten seconds too, because a film that opens on black looks like that until

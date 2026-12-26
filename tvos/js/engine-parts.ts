@@ -286,6 +286,11 @@ class DeinterlacedStream {
     this.feed?.userSeek();
   }
 
+  /** Units whose pictures the app keeps and that wait for a slot. */
+  get waiting(): number {
+    return this.feed?.waiting ?? 0;
+  }
+
   /** The end of the stream: settles once every picture kept is shown. Null when there is nothing to wait for. */
   flush(): Promise<void> | null {
     return this.feed && !this.failed ? this.feed.flush() : null;
@@ -367,7 +372,10 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
       get state() {
         return state;
       },
-      decodeQueueSize: 0,
+      // the app's decoder keeps up; what the engine has to wait for is the deinterlacer
+      get decodeQueueSize() {
+        return stream?.waiting ?? 0;
+      },
       configure(config) {
         state = 'configured';
         hevc = /^(hvc|hev)/.test(config.codec);
