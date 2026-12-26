@@ -67,6 +67,20 @@ it('shows nothing in a rectangle with no width', async () => {
   screen.setBackground({ image: await screen.decode(png(64, 36)), rect: { x: 0, y: 0, width: 0, height: 1 } });
   expect(fake.calls).toEqual(['stillHide']);
 });
+it('hides the still in place of one that is closed', async () => {
+  const { fake, screen } = setUp();
+  const image = await screen.decode(png(64, 36));
+  image.close();
+  screen.setBackground({ image, rect: whole });
+  expect(fake.calls).toEqual(['stillFree 1', 'stillHide']);
+});
+it('rejects a file whose decoding throws', async () => {
+  const { fake, screen } = setUp();
+  fake.stills.sizeOf = () => {
+    throw new Error('no memory');
+  };
+  await expect(screen.decode(png(64, 36))).rejects.toThrow('no memory');
+});
 it('puts the video where Java has it, and says once when a clip is left out', () => {
   const { fake, lines, screen } = setUp();
   screen.setVideoArea({ area: { x: 0.25, y: 0.5, width: 0.5, height: 0.5 }, clip: whole });
@@ -125,6 +139,18 @@ it('leaves nothing of a closed disc, and asks nothing where nothing was set', as
   screen.reset();
   image.close();
   expect(fake.calls).toEqual(['stillHide', 'stillFree 1', 'videoWhole']);
+});
+it('starts the next disc afresh: no picture to take away, and a clip is told of again', async () => {
+  const { fake, lines, screen } = setUp();
+  const clipped = { area: whole, clip: left };
+  screen.unitGiven();
+  screen.setVideoArea(clipped);
+  screen.reset();
+  screen.setBackground({ image: await screen.decode(png(64, 36)), rect: whole });
+  screen.playlistCleared();
+  screen.setVideoArea(clipped);
+  expect(fake.calls).not.toContain('vtClear');
+  expect(lines).toEqual(Array(2).fill('BD-J: the clip region of the video is not applied'));
 });
 it('tells of each unit handed to the app, and passes every call on', () => {
   const { fake } = setUp();
