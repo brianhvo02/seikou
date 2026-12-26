@@ -20,7 +20,7 @@ import type { MkvListedTrack } from './mkv-pick';
 import { SubtitleMenu, type StoredSubtitles, type SubtitleBatch } from './SubtitleMenu';
 import type { ToshoSearch } from './ToshoSearch';
 import { formatTime } from './format';
-import { MASKED_TEXT, isPlaying, playOperation, popupOperation, speed } from './transport-model';
+import { MASKED_TEXT, SEEK_SETTLE_MS, isPlaying, playOperation, popupOperation, seekSettled, speed } from './transport-model';
 
 /**
  * Runs a transport button's action and, after a mouse or touch click, gives the focus back to the page, so Space
@@ -40,11 +40,6 @@ interface SeekBarProps {
   onSeek(timeUs: number): void;
 }
 
-/** How long a committed seek keeps the thumb at its target if the engine never reports getting there. */
-const SEEK_SETTLE_MS = 3000;
-/** The engine time counts as having reached a committed target within this distance. */
-const SEEK_REACHED_US = 1_000_000;
-
 /**
  * The seek slider over `durationUs` with a tick per chapter. A pointer drag moves the thumb and seeks once on release; a change by keyboard seeks at once (`onSeek`,
  * microseconds). After a seek the thumb holds the target until the engine's time reaches it, so it does not jump back while the
@@ -62,7 +57,8 @@ function SeekBar({ durationUs, timeUs, chapters, disabled, onSeek }: SeekBarProp
   useEffect(() => {
     const target = committedUs.current;
     if (target === null || pointerDown.current) return;
-    if (Math.abs(timeUs - target) < SEEK_REACHED_US) {
+    // every time report starts the wait again, so no time has passed for this one
+    if (seekSettled(target, timeUs, 0)) {
       committedUs.current = null;
       setHeldUs(null);
       return;

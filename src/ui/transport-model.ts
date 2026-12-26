@@ -34,3 +34,13 @@ export function speed(scanRate: number): { readonly forward: boolean; readonly s
   const slow = scanRate > 0 && scanRate < 1;
   return { forward: scanRate > 0, slow, rate: slow ? `×1/${Math.round(1 / scanRate)}` : `×${Math.abs(scanRate)}` };
 }
+
+/** How long a committed seek keeps the marker at its target if the player never reports getting there. */
+export const SEEK_SETTLE_MS = 3000;
+/** The player's time counts as having reached a committed target within this distance. */
+export const SEEK_REACHED_US = 1_000_000;
+
+/** Whether a seek to `targetUs`, committed `sinceMs` ago, no longer holds the marker: the player is there, or took too long. */
+export function seekSettled(targetUs: number, timeUs: number, sinceMs: number): boolean {
+  return Math.abs(timeUs - targetUs) < SEEK_REACHED_US || sinceMs >= SEEK_SETTLE_MS;
+}

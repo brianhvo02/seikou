@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
 import { INITIAL_SNAPSHOT, type PlayerSnapshot } from '@seikou/engine/controller/player-controller';
-import { MASKED_TEXT, isPlaying, playOperation, popupOperation, speed } from './transport-model';
+import { MASKED_TEXT, isPlaying, playOperation, popupOperation, seekSettled, speed } from './transport-model';
 
 const at = (over: Partial<PlayerSnapshot>): PlayerSnapshot => ({ ...INITIAL_SNAPSHOT, engineState: 'playing', stillHeld: false, scanRate: 0, ...over });
 
@@ -43,6 +43,13 @@ describe('the speed', () => {
     expect(speed(0.25)).toEqual({ forward: true, slow: true, rate: '×1/4' });
     expect(speed(0)).toBeNull();
   });
+});
+
+describe('a seek on its way', () => {
+  it('has settled once the player is within a second of the target', () => expect(seekSettled(60e6, 59.5e6, 0)).toBe(true));
+  it('has not at exactly a second off', () => expect(seekSettled(60e6, 59e6, 0)).toBe(false));
+  it('holds the marker while the player is elsewhere', () => expect(seekSettled(60e6, 10e6, 2999)).toBe(false));
+  it('gives up after three seconds', () => expect(seekSettled(60e6, 10e6, 3000)).toBe(true));
 });
 
 describe('a masked control', () => {

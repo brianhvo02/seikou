@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { INITIAL_SNAPSHOT, type PlayerController, type PlayerSnapshot } from '@seikou/engine/controller/player-controller';
 import { ControlBar } from './ControlBar';
 import type { ShaderModel, ShaderModelState } from './shader-model';
@@ -15,6 +15,7 @@ afterEach(cleanup);
 function bar(over: Partial<PlayerSnapshot>) {
   const controller = {
     audioOutputChannels: 2,
+    seek: vi.fn(),
     setVisualizer: vi.fn(),
     setVideoPath: vi.fn(),
     setDeinterlace: vi.fn(),
@@ -76,5 +77,27 @@ describe('ControlBar for an album', () => {
     expect(screen.queryByTestId('deinterlace-auto')).toBeNull();
     fireEvent.click(screen.getByTestId('visualizer-score'));
     expect(controller.setVisualizer).toHaveBeenCalledWith('score');
+  });
+});
+
+describe('the seek bar', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('holds the thumb at a seek\u2019s target until the time gets there or 3 s have passed', () => {
+    vi.useFakeTimers();
+    const controller = bar({ timeUs: 10e6 });
+    const seek = screen.getByTestId<HTMLInputElement>('seek');
+    fireEvent.change(seek, { target: { value: '60000000' } });
+    expect(controller.seek).toHaveBeenCalledWith(60e6);
+    act(() => {
+      vi.advanceTimersByTime(2999);
+    });
+    expect(seek.value).toBe('60000000');
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(seek.value).toBe('10000000');
   });
 });
