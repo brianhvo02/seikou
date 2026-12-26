@@ -66,6 +66,22 @@ export function hostNasStore(host: Host): NasStore {
   };
 }
 
+/** The handles of the keys `hostSubtle` has made on each host since `forgetSpareKeys` last looked. */
+const madeKeys = new WeakMap<Host, Set<string>>();
+
+/**
+ * Deletes every key `hostSubtle` made that the kept pairing does not name: what a pairing that failed leaves behind.
+ * Not to be called while a pairing is under way, as its key is not yet named.
+ */
+export function forgetSpareKeys(host: Host): void {
+  const made = madeKeys.get(host);
+  if (!made) return;
+  madeKeys.delete(host);
+  const text = host.keep.get(KEY);
+  const kept = (text === null ? null : parseRecord(text)) as { key?: HostKey } | null;
+  for (const handle of made) if (handle !== kept?.key?.handle) host.keys.forget(handle);
+}
+
 /** The parts of `SubtleCrypto` that `NasClient` never calls. */
 const UNSUPPORTED = ['decrypt', 'deriveBits', 'deriveKey', 'digest', 'encrypt', 'importKey', 'unwrapKey', 'verify', 'wrapKey'] as const;
 
@@ -87,6 +103,7 @@ export function hostSubtle(host: Host): SubtleCrypto {
     ...others,
     async generateKey() {
       const { handle, jwk } = host.keys.make();
+      madeKeys.set(host, (madeKeys.get(host) ?? new Set()).add(handle));
       return keyPair(handle, jwk);
     },
     async exportKey(format: string, key: CryptoKey) {

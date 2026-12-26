@@ -200,6 +200,19 @@ describe('the screen stack', () => {
     expect(last()).toEqual(libraryState());
   });
 
+  it('takes unpair itself, from whatever screen is on top, and leaves only pair', async () => {
+    const { app, fh, made, last } = setUp({ paired: true });
+    await app.start();
+    app.act({ do: 'openTitle', id: 't1' });
+    app.act({ do: 'unpair' });
+    await turn();
+    expect(last()).toEqual(pairState);
+    expect(fh.kept.size).toBe(0);
+    expect(made.library[0].disposed).toBe(1);
+    expect(made.title[0].disposed).toBe(1);
+    expect(made.title[0].actions).toEqual([]);
+  });
+
   it('gives the pair screen an error as its error', async () => {
     const { app, last } = setUp();
     await app.start();

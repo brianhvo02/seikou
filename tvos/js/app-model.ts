@@ -53,8 +53,9 @@ export class AppModel {
   }
 
   /**
-   * Gives the viewer's action to the top screen; `back` pops it instead. When the screen's action fails, the top screen
-   * shows the error's message until its next action; the failure of a screen that has left the stack is only logged.
+   * Gives the viewer's action to the top screen; `back` pops it instead, and `unpair`, which any screen may send,
+   * forgets the pairing and leaves only pairing. When an action fails, the top screen shows the error's message until
+   * its next action; the failure of a screen that has left the stack is only logged.
    */
   act(a: Action): void {
     if (a.do === 'back') {
@@ -76,10 +77,15 @@ export class AppModel {
       this.refresh();
     };
     try {
-      void entry.screen.act(a)?.catch(failed);
+      void (a.do === 'unpair' ? this.unpair() : entry.screen.act(a))?.catch(failed);
     } catch (err) {
       failed(err);
     }
+  }
+
+  private async unpair(): Promise<void> {
+    await this.nas.forget();
+    this.replaceAll(this.make.pair(this));
   }
 
   /** Puts `s` on top. */

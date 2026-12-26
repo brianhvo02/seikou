@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NAS_MESSAGES } from '../../src/ui/nas/nas-client';
 import { fakeHost } from './fake-host';
-import { hostNasStore, hostSubtle, makeNasClient } from './nas-host';
+import { forgetSpareKeys, hostNasStore, hostSubtle, makeNasClient } from './nas-host';
 
 const BASE = 'https://nas.invalid/bluray/api/';
 const CODE = 'K7QM-4XP2-R9TD';
@@ -148,6 +148,33 @@ describe('the NAS client on the app', () => {
     app.kept.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Bedroom TV', owner: true }));
     expect(await makeNasClient(app.host, undefined).pairing()).toBeNull();
     expect(app.kept.size).toBe(0);
+  });
+});
+
+describe('forgetSpareKeys', () => {
+  it('forgets the key of a pairing that could not be written, and keeps the kept one', async () => {
+    let full = false;
+    const records = fakeHost().host.keep;
+    const app = fakeHost({
+      fetch: fakeNas().fetch,
+      keep: {
+        get: records.get,
+        set: (key, value) => {
+          if (full) throw new Error('disk full');
+          records.set(key, value);
+        },
+      },
+    });
+    const client = makeNasClient(app.host, undefined);
+    await client.pair(CODE, app.host.deviceName, { nas: BASE });
+    const old = app.keyHandles();
+    forgetSpareKeys(app.host);
+    expect(app.keyHandles()).toEqual(old);
+    full = true;
+    await expect(client.pair(CODE, app.host.deviceName, { nas: BASE })).rejects.toThrow('disk full');
+    expect(app.keyHandles()).toHaveLength(2);
+    forgetSpareKeys(app.host);
+    expect(app.keyHandles()).toEqual(old);
   });
 });
 
