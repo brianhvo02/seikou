@@ -142,7 +142,7 @@ const abortReason = (signal: AbortSignal): unknown => signal.reason ?? new DOMEx
 
 /**
  * `fetch` over the app's HTTP, as far as the engine and the NAS client use it: a method, the Range, Authorization and
- * Content-Type headers, a text body, a signal; and of an answer its status, Retry-After and body.
+ * Content-Type headers, a text body (any other is refused), a signal; and of an answer its status, Retry-After and body.
  */
 export class HttpBridge {
   private readonly waiting = new Map<number, { resolve(answer: Response): void; reject(err: unknown): void }>();
@@ -154,10 +154,11 @@ export class HttpBridge {
     new Promise((resolve, reject) => {
       const { signal, headers, body } = init;
       if (signal?.aborted) return reject(abortReason(signal));
+      if (body != null && typeof body !== 'string') return reject(new TypeError('only a text body can be sent'));
       const id = this.next++;
       this.waiting.set(id, { resolve, reject });
       this.net.netStart(
-        id, String(input), headerOf(headers, 'Range'), headerOf(headers, 'Authorization'), typeof body === 'string' ? body : '', init.method ?? 'GET',
+        id, String(input), headerOf(headers, 'Range'), headerOf(headers, 'Authorization'), body ?? '', init.method ?? 'GET',
         headerOf(headers, 'Content-Type'),
       );
       signal?.addEventListener('abort', () => {

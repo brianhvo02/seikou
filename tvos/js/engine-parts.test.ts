@@ -80,6 +80,16 @@ describe('HttpBridge', () => {
     ]);
   });
 
+  it('refuses a body it cannot send, and asks for nothing', async () => {
+    const { http, started } = setUp();
+    for (const body of [new Uint8Array([1, 2]), new Blob(['x']), new URLSearchParams('a=1')]) {
+      await expect(http.fetch('https://nas.invalid/a', { method: 'PUT', body })).rejects.toThrow(TypeError);
+    }
+    expect(started).toEqual([]);
+    void http.fetch('https://nas.invalid/a', { method: 'POST', body: null });
+    expect(started).toEqual([[1, 'https://nas.invalid/a', '', '', '', 'POST', '']]);
+  });
+
   it('answers with the status, the wait and the bytes, readable again from a clone', async () => {
     const { http, answers } = setUp();
     const asked = http.fetch('https://nas.invalid/a');
