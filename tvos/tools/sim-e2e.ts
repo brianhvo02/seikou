@@ -166,13 +166,13 @@ function results(path: string): { readonly passedTests: number; readonly failedT
 const TITLE = 'Starfall Wanderer';
 
 /** The pictures the runs take. */
-const SHOTS = ['e2e-refused', 'e2e-library', 'e2e-playing', 'e2e-disc-playing', 'e2e-bar', 'e2e-panel', 'e2e-ask', 'e2e-title', 'e2e-sheet', 'e2e-sheet-disc', 'e2e-resumed', 'e2e-title-again', 'e2e-interlaced', 'e2e-interlaced-film'].map((name) => join(out, `${name}.png`));
+const SHOTS = ['e2e-refused', 'e2e-library', 'e2e-playing', 'e2e-disc-playing', 'e2e-bar', 'e2e-panel', 'e2e-ask', 'e2e-title', 'e2e-sheet', 'e2e-sheet-disc', 'e2e-resumed', 'e2e-title-again', 'e2e-interlaced', 'e2e-interlaced-skipped', 'e2e-interlaced-back', 'e2e-interlaced-film', 'e2e-progressive-after'].map((name) => join(out, `${name}.png`));
 
 const same = (a: readonly string[], b: readonly string[]): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 mkdirSync(out, { recursive: true });
-// an earlier run's, where its folder is used again
-for (const shot of SHOTS) rmSync(shot, { force: true });
+// an earlier run's, where its folder is used again; the last two are only taken when the picture is wrong
+for (const shot of [...SHOTS, join(out, 'no-picture.png'), join(out, 'teeth.png')]) rmSync(shot, { force: true });
 let standin: Standin | undefined;
 let sim: ReturnType<typeof simulator> | undefined;
 let bundled = false;
