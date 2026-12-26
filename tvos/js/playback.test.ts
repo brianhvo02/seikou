@@ -96,7 +96,7 @@ describe('opening and stopping', () => {
     await t.until(() => t.results.length > 0);
     await stopped;
     const place = t.saved.at(-1)!;
-    expect(place).toMatchObject({ discKey: 'f.lantern', discId: 'd1', playlistId: '00000', finished: false, deviceName: 'Bedroom TV' });
+    expect(place).toMatchObject({ discKey: 'f.lantern', discId: 'd1', playlistId: '00000', finished: false, deviceName: 'Attic TV' });
     expect(Math.abs(place.timeUs - at)).toBeLessThan(200_000);
     const put = t.asked.findLastIndex((a) => a.startsWith('PUT me/playback/'));
     expect(t.asked.indexOf(VIEWING)).toBeGreaterThan(put);

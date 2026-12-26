@@ -53,7 +53,7 @@ export function continueItem(over: Partial<ContinueItem> = {}): ContinueItem {
     episode: 5,
     kindOfTitle: 'series',
     updatedAt: 1_800_000_000_000,
-    deviceName: 'Bedroom TV',
+    deviceName: 'Attic TV',
     settings: null,
     ...over,
   };

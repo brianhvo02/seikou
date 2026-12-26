@@ -75,7 +75,7 @@ function setUp({ paired = false, libraryAct }: { paired?: boolean; libraryAct?: 
       JSON.stringify({
         base: 'https://nas.invalid/bluray/api/',
         deviceId: 'device-1',
-        deviceName: 'Bedroom TV',
+        deviceName: 'Attic TV',
         personName: 'Robin',
         owner: true,
         key: { handle: 'key-1' },

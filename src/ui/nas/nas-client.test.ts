@@ -880,7 +880,7 @@ const settle = async (): Promise<void> => {
 describe('NasClient keys and code hashes', () => {
   /** A key that is not a `CryptoKey`: a name for one held elsewhere. */
   const handle = { privateKey: { handle: 'k1' }, publicKey: { handle: 'k1' } } as unknown as CryptoKeyPair;
-  const stored: NasPairing = { base: BASE, deviceId: 'd1', deviceName: 'Bedroom TV', owner: true, key: handle };
+  const stored: NasPairing = { base: BASE, deviceId: 'd1', deviceName: 'Attic TV', owner: true, key: handle };
   const isKey = (v: unknown): boolean => typeof (v as { handle?: unknown } | null)?.handle === 'string';
 
   it('keeps a stored pairing whose keys its own check knows, where there is no CryptoKey', async () => {

@@ -17,7 +17,7 @@ written twice. Native video, sound, overlays, network and the BD-J loop come ove
 
 ## Global constraints
 
-- Work in the worktree `/Users/takeakisoba/seikou/.worktrees/followups`, branch `tvos-spike`. Never push.
+- Work in a worktree of its own under `.worktrees/`, branch `tvos-spike`. Never push.
 - No library rule is written in Swift, and none is written a second time in `tvos/js`: a rule the site has is
   imported from `src/ui/…` or a package.
 - Packages never import React or `src/`; `tvos/js` may import both packages and `src/ui` model files (never a
@@ -497,7 +497,7 @@ section), `docs/roadmap.md` (the later steps).
 
 - [ ] **Step 1:** `npx tsx tvos/tools/sim-e2e.ts`: pair by code, open the stand-in's first title, play its first episode 5 s, back; expect the log lines `screen library`, `screen title`, `screen playing`, `place saved`, then `screen title`, and that a second run's sheet offers Resume.
 - [ ] **Step 2:** `npx tsc -b && npx vitest run --project tvos && npx vitest run src/ui/nas tests/documentation.test.ts && npm run licence-check`. Expect all green.
-- [ ] **Step 3:** Tell the owner the Apple TV is about to be used, then build Release for `appletvos`, install on "Bedroom TV" (`xcrun devicectl device install app`), and hand over: pair with a fresh code, browse, play an episode, stop, resume, open a disc from Discs and use its menu.
+- [ ] **Step 3:** Tell the owner the Apple TV is about to be used, then build Release for `appletvos`, install on it (`xcrun devicectl device install app`), and hand over: pair with a fresh code, browse, play an episode, stop, resume, open a disc from Discs and use its menu.
 - [ ] **Step 4:** Commit `docs(tvos): the app's README and its place in the repo`.
 
 ---

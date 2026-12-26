@@ -92,7 +92,7 @@ export function playHarness(disc: string, change: (files: Map<string, Uint8Array
   const engine = createNativeEngine(fake.natives);
   const fh = fakeHost({ fetch: engine.fetch });
   const { handle } = fh.host.keys.make();
-  fh.kept.set('pairing', JSON.stringify({ base: API, deviceId: 'device-1', deviceName: 'Bedroom TV', personName: 'Robin', owner: false, key: { handle } }));
+  fh.kept.set('pairing', JSON.stringify({ base: API, deviceId: 'device-1', deviceName: 'Attic TV', personName: 'Robin', owner: false, key: { handle } }));
   const nas = makeNasClient(fh.host, undefined);
 
   const step = async (): Promise<void> => {

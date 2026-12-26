@@ -62,14 +62,14 @@ describe('the NAS client on the app', () => {
       base: BASE,
       nasId: NAS_ID,
       deviceId: 'device-1',
-      deviceName: 'Bedroom TV',
+      deviceName: 'Attic TV',
       personName: 'Robin',
       owner: true,
       key: { handle },
     });
 
     const second = makeNasClient(app.host, RENDEZVOUS);
-    expect(await second.pairing()).toMatchObject({ deviceId: 'device-1', deviceName: 'Bedroom TV' });
+    expect(await second.pairing()).toMatchObject({ deviceId: 'device-1', deviceName: 'Attic TV' });
     expect((await second.session()).token).toBe('token-1');
     expect(nas.verified).toEqual([true]);
   });
@@ -189,7 +189,7 @@ describe('the NAS client on the app', () => {
 
   it('clears a kept record that has no key handle', async () => {
     const app = fakeHost();
-    app.kept.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Bedroom TV', owner: true }));
+    app.kept.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Attic TV', owner: true }));
     expect(await makeNasClient(app.host, undefined).pairing()).toBeNull();
     expect(app.kept.size).toBe(0);
   });

@@ -98,7 +98,7 @@ async function sheetState(served: Served, actions: readonly Action[] = [], below
   };
   const fh = fakeHost({ fetch: fetch as typeof globalThis.fetch });
   const { handle } = fh.host.keys.make();
-  fh.kept.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Bedroom TV', personName: 'Mika', owner: false, key: { handle } }));
+  fh.kept.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Attic TV', personName: 'Mika', owner: false, key: { handle } }));
   const nas = makeNasClient(fh.host, undefined);
   const stop = (): never => {
     throw new Error('the sheet went to another screen');

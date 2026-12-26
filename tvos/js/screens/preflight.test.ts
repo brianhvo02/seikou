@@ -141,7 +141,7 @@ async function setUp(over: Partial<Nas> = {}, target: Partial<PlayTarget> = {}) 
   }) as typeof globalThis.fetch;
   const fh = fakeHost({ fetch });
   const { handle } = fh.host.keys.make();
-  fh.kept.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Bedroom TV', personName: 'Robin', owner: false, key: { handle } }));
+  fh.kept.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Attic TV', personName: 'Robin', owner: false, key: { handle } }));
   const nas: NasClient = makeNasClient(fh.host, undefined);
   const launches: Launched[] = [];
   const forgotten: string[] = [];

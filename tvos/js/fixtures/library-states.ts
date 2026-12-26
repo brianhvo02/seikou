@@ -26,7 +26,7 @@ export async function libraryState(titles: readonly TitleSummary[] | null, conti
   };
   const { host } = fakeHost({ fetch: fetch as typeof globalThis.fetch });
   const { handle } = host.keys.make();
-  host.keep.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Bedroom TV', personName: 'Mika', owner: false, key: { handle } }));
+  host.keep.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Attic TV', personName: 'Mika', owner: false, key: { handle } }));
   const nas = makeNasClient(host, undefined);
   return new Promise((resolve, reject) => {
     const stop = (): never => {

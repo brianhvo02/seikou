@@ -71,7 +71,7 @@ describe('the pair screen', () => {
     release();
     await turn();
     expect(last()).toEqual(libraryState);
-    expect(redeemed()[0].body).toMatchObject({ deviceName: 'Bedroom TV' });
+    expect(redeemed()[0].body).toMatchObject({ deviceName: 'Attic TV' });
     expect(fh.keyHandles()).toHaveLength(1);
     expect(fh.logged).toEqual([]);
   });

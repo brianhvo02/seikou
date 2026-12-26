@@ -83,7 +83,7 @@ async function setUp(over: Partial<Nas> = {}) {
   }) as typeof globalThis.fetch;
   const fh = fakeHost({ fetch });
   const { handle } = fh.host.keys.make();
-  fh.kept.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Bedroom TV', personName: 'Robin', owner: false, key: { handle } }));
+  fh.kept.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Attic TV', personName: 'Robin', owner: false, key: { handle } }));
   const nas = makeNasClient(fh.host, undefined);
   const cache = titleCacheOf(nas);
   const picks = vi.spyOn(nas, 'setEditionPick').mockResolvedValue(undefined);

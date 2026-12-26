@@ -55,7 +55,7 @@ async function setUp(over: Partial<Nas> = {}) {
   const { handle } = fh.host.keys.make();
   fh.kept.set(
     'pairing',
-    JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Bedroom TV', personName: 'Robin', owner: served.owner, key: { handle } }),
+    JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Attic TV', personName: 'Robin', owner: served.owner, key: { handle } }),
   );
   const nas = makeNasClient(fh.host, undefined);
   const cache = titleCacheOf(nas);

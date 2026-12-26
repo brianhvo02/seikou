@@ -73,7 +73,7 @@ export function fakeHost(overrides: Partial<Host> = {}): FakeHost {
       },
     },
     language: 'en-US',
-    deviceName: 'Bedroom TV',
+    deviceName: 'Attic TV',
     show: (state) => {
       shown.push(state);
     },

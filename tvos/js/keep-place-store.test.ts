@@ -8,7 +8,7 @@ import { keepPlaceStore } from './keep-place-store';
 const settings: PlaceSettings = { audioLanguage: 'jpn', pgLanguage: null, textFiles: [], psr1: 1, psr2: 0, psr3: 1, textOn: false, textScale: 1, shaderSet: null, volume: 1, muted: false };
 const place = (over: Partial<PlaybackPlace> = {}): PlaybackPlace => ({
   discKey: 'f.one', discId: 'one-1', playlistId: '00001', timeUs: 5e6, durationUs: 1440e6, finished: false,
-  mode: 'none', title: null, psrs: [0, 1], gprs: null, settings, updatedAt: 1000, deviceName: 'Bedroom TV', ...over,
+  mode: 'none', title: null, psrs: [0, 1], gprs: null, settings, updatedAt: 1000, deviceName: 'Attic TV', ...over,
 });
 const PAIRING = 'device-1@https://nas.invalid/';
 
