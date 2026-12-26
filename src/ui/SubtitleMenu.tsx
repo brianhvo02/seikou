@@ -3,7 +3,7 @@ import type { FansubBatch, StoredSubtitle } from '@seikou/nas/nas-api';
 import type { UoOp } from '@seikou/engine/hdmv/uo-mask';
 import type { Chapter } from '@seikou/engine/nav/timeline';
 import type { SubtitleChoice } from '@seikou/engine/protocol';
-import { languageName, subtitleLabel } from '@seikou/engine/controller/language';
+import { languageName } from '@seikou/engine/controller/language';
 import { parseSubtitleOffset } from './subtitle-offset';
 import { formatSubtitleOffset, MAX_SUBTITLE_SCALE, MIN_SUBTITLE_SCALE, type SubtitlesState } from '@seikou/engine/controller/player-controller';
 import { FONT_EXTENSIONS, SUBTITLE_EXTENSIONS } from '@seikou/engine/controller/drop-files';
@@ -11,6 +11,7 @@ import type { MkvListedTrack } from './mkv-pick';
 import { startChoices, startLabel } from './subtitle-starts';
 import { ToshoSearchView, type ToshoSearch } from './ToshoSearch';
 import { batchFailures, batchSummary } from './nas/fansub-batch-model';
+import { offMasked, subtitleChoices, UNPLAYABLE_SUBTITLE } from './subtitle-choices';
 import { useMenu } from './use-menu';
 
 const OFFSET_STEP_MS = 100;
@@ -136,14 +137,11 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
   }, [view]);
 
   if (!subtitles) return null;
-  const { pg, text, selected, scale, textStStyleLabels = [], textStStyle = null } = subtitles;
+  const { text, selected, scale, textStStyleLabels = [], textStStyle = null } = subtitles;
   const hasAss = text?.files.some((f) => f.format === 'ass') ?? false;
   // file 0 keeps the single-file test ids
   const tid = (name: string, i: number): string => (i === 0 ? name : `${name}-${i}`);
-  const currentPg = typeof selected === 'object' ? selected.pg : null;
-  // moving to another PG stream is pgChange; leaving a shown PG stream for Off or the file turns PG's display off
-  const pgMasked = (stream: number): boolean => currentPg !== null && stream !== currentPg && isMasked('pgChange');
-  const offMasked = currentPg !== null && isMasked('pgEnableDisable');
+  const noOff = offMasked(subtitles, isMasked);
   return (
     <div className="audio-menu subtitle-menu" ref={rootRef}>
       <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open} data-testid="subtitle-menu" onClick={toggle}>
@@ -188,23 +186,18 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
       )}
       {open && view === 'main' && (
         <ul ref={listRef} role="menu" className="audio-menu-list" onKeyDown={moveFocus}>
-          <li role="none">
-            <button type="button" role="menuitemradio" aria-checked={selected === 'off'} data-testid="subtitle-off" disabled={offMasked} title={offMasked ? MASKED_TOOLTIP : undefined} onClick={() => choose({ kind: 'off' })}>
-              Off
-            </button>
-          </li>
-          {pg.map((t) => (
-            <li key={t.index} role="none">
+          {subtitleChoices(subtitles, isMasked).map((c) => (
+            <li key={c.track ?? 'off'} role="none">
               <button
                 type="button"
                 role="menuitemradio"
-                aria-checked={typeof selected === 'object' && selected.pg === t.index}
-                data-testid={`subtitle-pg-${t.index}`}
-                disabled={pgMasked(t.index) || t.playable === false}
-                title={t.playable === false ? "Seikō can't show this kind of subtitle yet" : pgMasked(t.index) ? MASKED_TOOLTIP : undefined}
-                onClick={() => choose({ kind: 'pg', stream: t.index })}
+                aria-checked={c.checked}
+                data-testid={c.track === null ? 'subtitle-off' : `subtitle-pg-${c.track}`}
+                disabled={c.masked || !c.playable}
+                title={!c.playable ? UNPLAYABLE_SUBTITLE : c.masked ? MASKED_TOOLTIP : undefined}
+                onClick={() => choose(c.track === null ? { kind: 'off' } : { kind: 'pg', stream: c.track })}
               >
-                {subtitleLabel(t)}
+                {c.label}
               </button>
             </li>
           ))}
@@ -229,7 +222,7 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
           ))}
           {text && (
             <li role="none">
-              <button type="button" role="menuitemradio" aria-checked={selected === 'text'} data-testid="subtitle-text" disabled={offMasked} title={offMasked ? MASKED_TOOLTIP : `${text.files.reduce((n, f) => n + f.cues, 0)} subtitles`} onClick={() => choose({ kind: 'text' })}>
+              <button type="button" role="menuitemradio" aria-checked={selected === 'text'} data-testid="subtitle-text" disabled={noOff} title={noOff ? MASKED_TOOLTIP : `${text.files.reduce((n, f) => n + f.cues, 0)} subtitles`} onClick={() => choose({ kind: 'text' })}>
                 {text.files.length === 1 ? text.files[0]!.name : `${text.files.length} subtitle files`}
               </button>
             </li>
@@ -270,8 +263,8 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
                 aria-current={t.current ? 'true' : undefined}
                 data-testid="mkv-track"
                 data-track={t.track.number}
-                disabled={offMasked || t.current}
-                title={offMasked ? MASKED_TOOLTIP : t.source}
+                disabled={noOff || t.current}
+                title={noOff ? MASKED_TOOLTIP : t.source}
                 onClick={() => {
                   close(true);
                   onPickMkvTrack?.(t);
@@ -325,8 +318,8 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
                 role="menuitemradio"
                 aria-checked={stored.activeId === s.id}
                 data-testid={`subtitle-stored-${s.id}`}
-                disabled={offMasked}
-                title={offMasked ? MASKED_TOOLTIP : undefined}
+                disabled={noOff}
+                title={noOff ? MASKED_TOOLTIP : undefined}
                 onClick={() => {
                   close(true);
                   stored.onPick(s);
