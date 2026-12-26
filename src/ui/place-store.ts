@@ -72,12 +72,21 @@ export const isRemote = (place: Pick<PlaybackPlace, 'discId'>): boolean => place
 /** `<discKey>/<playlistId>`: a place's key on this device. */
 export const placeKey = (place: Pick<PlaybackPlace, 'discKey' | 'playlistId'>): string => `${place.discKey}/${place.playlistId}`;
 
+/** Whether `place` goes in over the one stored for its disc and playlist: not when that one is newer. */
+export const replaces = (stored: PlaybackPlace | undefined, place: PlaybackPlace): boolean => !stored || stored.updatedAt <= place.updatedAt;
+
+/** Whether the NAS's answer to the place saved at `updatedAt` settles `queued` too: not when that one is newer. */
+export const isAnswered = (queued: OutboxEntry, updatedAt: number): boolean => queued.place.updatedAt <= updatedAt;
+
+/** `entry` refused by the NAS once more, or null when that was the last try and it leaves the outbox. */
+export const refusedOnce = <T extends OutboxEntry>(entry: T): T | null => (entry.attempts + 1 >= MAX_SEND_ATTEMPTS ? null : { ...entry, attempts: entry.attempts + 1 });
+
 /** Writes `record` unless the store holds a newer place under its key. */
 function putNewer<T extends PlaceRecord>(factory: IDBFactory, store: string, record: T): Promise<unknown> {
   return withStore(factory, store, 'readwrite', (s) => {
     const req = s.get(record.key) as IDBRequest<PlaceRecord | undefined>;
     req.onsuccess = () => {
-      if (!req.result || req.result.place.updatedAt <= record.place.updatedAt) s.put(record);
+      if (replaces(req.result?.place, record.place)) s.put(record);
     };
   });
 }
@@ -87,7 +96,7 @@ function withQueued(factory: IDBFactory, key: string, updatedAt: number, change:
   return withStore(factory, STORES.placeOutbox, 'readwrite', (s) => {
     const req = s.get(key) as IDBRequest<OutboxRecord | undefined>;
     req.onsuccess = () => {
-      if (req.result && req.result.place.updatedAt <= updatedAt) change(s, req.result);
+      if (req.result && isAnswered(req.result, updatedAt)) change(s, req.result);
     };
   });
 }
@@ -123,8 +132,9 @@ export function idbPlaceStore(factory: IDBFactory = indexedDB, keyRange: typeof 
     },
     async failed(key, updatedAt) {
       await withQueued(factory, key, updatedAt, (s, record) => {
-        if (record.attempts + 1 >= MAX_SEND_ATTEMPTS) s.delete(key);
-        else s.put({ ...record, attempts: record.attempts + 1 } satisfies OutboxRecord);
+        const next = refusedOnce(record);
+        if (next) s.put(next);
+        else s.delete(key);
       });
     },
     async clearOutbox() {

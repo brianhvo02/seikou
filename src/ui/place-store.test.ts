@@ -1,7 +1,7 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
 import type { PlaceSettings, PlaybackPlace } from '@seikou/nas/nas-api';
-import { idbPlaceStore, MAX_SEND_ATTEMPTS, MAX_TEXT_FILE_BYTES, MAX_TEXT_FILES_BYTES } from './place-store';
+import { idbPlaceStore, isAnswered, MAX_SEND_ATTEMPTS, MAX_TEXT_FILE_BYTES, MAX_TEXT_FILES_BYTES, refusedOnce, replaces } from './place-store';
 
 const KEY = `f.${'A'.repeat(32)}`;
 const settings: PlaceSettings = { audioLanguage: 'jpn', pgLanguage: null, textFiles: [], psr1: 1, psr2: 0, psr3: 1, textOn: false, textScale: 1, shaderSet: null, volume: 1, muted: false };
@@ -152,5 +152,27 @@ describe('idbPlaceStore', () => {
     // and one put by mistake is never read back
     await store.put(place({ discId: 'fedcba9876543210', playlistId: '00003' }));
     expect(Object.keys((await store.get(KEY)).places)).toEqual(['00001']);
+  });
+});
+
+describe('the rules every place store follows', () => {
+  it('takes a place over one as old or older, never over a newer one', () => {
+    expect(replaces(undefined, place())).toBe(true);
+    expect(replaces(place(), place())).toBe(true);
+    expect(replaces(place({ updatedAt: 999 }), place())).toBe(true);
+    expect(replaces(place({ updatedAt: 1001 }), place())).toBe(false);
+  });
+
+  it('counts an answer for the place it was about and older ones, not for one queued since', () => {
+    const entry = { place: place(), pairing: 'p', attempts: 0 };
+    expect(isAnswered(entry, 1000)).toBe(true);
+    expect(isAnswered(entry, 1001)).toBe(true);
+    expect(isAnswered(entry, 999)).toBe(false);
+  });
+
+  it('counts a refusal, and gives a place up at the last', () => {
+    const entry = { place: place(), pairing: 'p', attempts: 0 };
+    expect(refusedOnce(entry)).toEqual({ ...entry, attempts: 1 });
+    expect(refusedOnce({ ...entry, attempts: MAX_SEND_ATTEMPTS - 1 })).toBeNull();
   });
 });

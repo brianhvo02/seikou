@@ -131,6 +131,19 @@ describe('LevelSession', () => {
     expect(t.session.originalAudio('99999')).toEqual([]);
   });
 
+  it("follows the disc's own choice of an original audio stream, at a level only", () => {
+    const t = setup();
+    expect(t.session.audioSwitch(2, '00001')).toBeNull();
+    begin(t.session, H264);
+    expect(t.session.audioSwitch(2, '00001')).toEqual({ level: 'h264-1080', audio: 2 });
+    // the stream that plays, one the playlist hasn't, and no playlist
+    expect(t.session.audioSwitch(1, '00001')).toBeNull();
+    expect(t.session.audioSwitch(3, '00001')).toBeNull();
+    expect(t.session.audioSwitch(2, null)).toBeNull();
+    begin(t.session, ORIGINAL_AT);
+    expect(t.session.audioSwitch(2, '00001')).toBeNull();
+  });
+
   it('a failed switch that the player ended first still releases the new lease', async () => {
     const t = setup({ failSwitch: 'It would not open.' });
     begin(t.session, H264);

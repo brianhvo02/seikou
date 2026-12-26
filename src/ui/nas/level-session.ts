@@ -117,6 +117,17 @@ export class LevelSession {
     return pickAt(state.at, level, t.playingAudio);
   }
 
+  /**
+   * At a level the disc's program chose the original's audio stream `stream`, which the level doesn't carry (the
+   * snapshot's levelAudioWanted): the version to switch to (switchTo), so that the level's audio follows it as the
+   * stream would change at Original. Null at Original, for the stream that plays, and for one `playlistId` hasn't.
+   */
+  audioSwitch(stream: number, playlistId: string | null): LevelAt | null {
+    const at = this.state?.at;
+    if (!at || at.level === 'original' || playlistId === null || stream === at.audio) return null;
+    return this.originalAudio(playlistId).some((t) => t.number === stream) ? { level: at.level, audio: stream } : null;
+  }
+
   switchTo(at: LevelAt, deps: SwitchDeps): Promise<void> {
     const run = this.chain.then(() => this.doSwitch(at, deps));
     this.chain = run.catch(() => undefined);
