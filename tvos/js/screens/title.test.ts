@@ -363,6 +363,13 @@ describe('a view whose main button would play nothing', () => {
     expect(opened()).toMatchObject({ discId: 'one-1', playlistId: '00001', startTimeS: 0 });
   });
 
+  it('offers the first episode when what comes next is an episode or a kind of place it does not know', async () => {
+    const { last } = await setUp({ continuing: [resumeAt({ kind: 'later' as ContinueItem['kind'], episode: 99 })] });
+    expect(last().screen).toBe('title');
+    expect(last().main).toBeNull();
+    expect(last().second).toEqual({ label: 'Play from episode 1', action: { do: 'startOver' } });
+  });
+
   it('plays the first extras disc with the extras in view, and Continue watching’s episode when there is one', async () => {
     const { last, act, opened } = await setUp();
     await act({ do: 'season', id: 'anilist:1#extras' });

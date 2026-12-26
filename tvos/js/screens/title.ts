@@ -404,13 +404,16 @@ export class TitleScreen implements Screen {
       const slot = slotsOf(detail).find(playableCopy);
       return slot ? { label, action: { do: 'play' }, focus: slotKey(slot) } : null;
     }
-    const season = detail.seasons.find((s) => s.id === next.seasonId)!;
+    const season = detail.seasons.find((s) => s.id === next.seasonId);
+    if (!season) return null;
     if (next.kind === 'disc') {
-      const slot = season.discs[0]!;
+      const slot = season.discs[0];
+      if (!slot) return null;
       const key = slotKey(slot);
       return playableCopy(slot) ? { label, action: { do: 'disc', key }, focus: key } : null;
     }
-    const episode = season.episodes!.find((e) => e.number === next.episode)!;
+    const episode = season.episodes?.find((e) => e.number === next.episode);
+    if (!episode) return null;
     const key = episodeKey(season, episode);
     return playableDisc(detail, episode.discId) ? { label, action: { do: 'episode', key }, focus: key } : null;
   }
