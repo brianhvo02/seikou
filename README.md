@@ -43,6 +43,7 @@ Supported browsers: Safari 26 (macOS, iOS, iPadOS), Chrome and Firefox on deskto
 | NAS server ([`server/`](server)) | Serves your discs and encodes over HTTPS or WebRTC, sorts them into titles, re-encodes at lower quality on the GPU, and keeps each person's places and saved data. | [server/README.md](server/README.md) |
 | Rendezvous Worker ([`rendezvous/`](rendezvous)) | A Cloudflare Worker that turns a pairing code into the NAS's address and relays WebRTC signalling. | [rendezvous/README.md](rendezvous/README.md) |
 | Encoder ([`encoder/`](encoder)) | `seikou-encode`: episodes from a disc to AV1 and Opus MKVs, with a local web app for grouping chapters, subtitles and the encode queue. | [encoder/README.md](encoder/README.md) |
+| Apple TV app ([`tvos/`](tvos)) | The NAS library and playback on an Apple TV, a first version you build yourself with Xcode. SwiftUI screens over the site's own logic. | [tvos/README.md](tvos/README.md) |
 | Tools ([`tools/`](tools)) | Comparison harnesses against libbluray and libass, the BD-J library check, the development disc server and device automation. | Each folder's README |
 
 ## Documentation

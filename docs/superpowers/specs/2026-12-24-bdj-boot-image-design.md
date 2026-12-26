@@ -1,6 +1,7 @@
 # A boot image for the BD-J class library
 
-Status: proposed, 2026-12-24. Nothing here is built. Stage 0 (the measurement) is done.
+Status: proposed, 2026-12-24. The image is not built. Stages 0 and 1 (the measurements) are done; `resolveAhead` and the
+bench's preloading came of them, and nothing in the player uses either.
 
 ## 1. The problem
 

@@ -30,7 +30,7 @@ The app imports `@seikou/engine`, `@seikou/nas`, `@seikou/bdmv`, `@seikou/ass`, 
 
 ## API
 
-The app is not a library, and nothing outside `src/` imports from it. Its entry points are the pages Vite builds: `index.html` loads `main.tsx`, `probe.html` loads `probe/`, and the build emits `sw.js` from `sw.ts`. Someone who wants the player in their own page uses the packages instead, as [`docs/integrating.md`](../docs/integrating.md) shows, BD-J included.
+The app is not a library. Only the Apple TV app ([`tvos/js/`](../tvos/README.md)) imports from it, and only the files with no React (the NAS client, the models, place saving). Its entry points are the pages Vite builds: `index.html` loads `main.tsx`, `probe.html` loads `probe/`, and the build emits `sw.js` from `sw.ts`. Someone who wants the player in their own page uses the packages instead, as [`docs/integrating.md`](../docs/integrating.md) shows, BD-J included.
 
 ## Documentation
 

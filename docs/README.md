@@ -28,6 +28,12 @@ For turning a disc's episodes into AV1 and Opus MKVs, and sending them to the NA
 - One README per part: [audio](../encoder/src/audio/README.md), [disc](../encoder/src/disc/README.md), [mux](../encoder/src/mux/README.md), [nas](../encoder/src/nas/README.md), [package](../encoder/src/package/README.md), [pipeline](../encoder/src/pipeline/README.md), [plan](../encoder/src/plan/README.md), [server](../encoder/src/server/README.md), [subs](../encoder/src/subs/README.md) and the [web app](../encoder/web/README.md).
 - Design specs and plans: [encoder/docs/superpowers/](../encoder/docs/superpowers).
 
+## Apple TV app
+
+A first version, built from source with Xcode for your own Apple TV.
+
+- [tvos/README.md](../tvos/README.md): what it does and does not do yet, building, installing and testing it.
+
 ## Packages
 
 The `@seikou/*` packages, each with what it does, its modules, what a consumer provides and its references.

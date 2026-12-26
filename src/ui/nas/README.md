@@ -12,7 +12,7 @@ Every NAS screen has a path under `/nas/…` (`nas-route.ts` builds and parses t
 
 Each screen keeps its logic in a `*-model.ts` file with no React and no network (`library-model.ts`, `title-model.ts`, `resume-model.ts`, `buffer-model.ts`, `level-model.ts`, `subtitle-model.ts`, `fansub-model.ts`, `encodes-model.ts` and others), and the `.tsx` files render it.
 
-Before a NAS disc opens, `Preflight.tsx` asks the NAS for the disc's places, its quality levels and a speed probe, and then offers what fits: Resume or Start from beginning (`resume-model.ts`), a quality level the device can decode (`level-model.ts`, `video-caps.ts` one folder up), and playing at once, buffering first, or playing with pauses when the link is slower than the disc (`buffer-model.ts`). `EncodePreflight.tsx` does the same for an encoded episode, and shows a warning instead of opening one on a device without AV1.
+Before a NAS disc opens, `PreflightRun` (`preflight-run.ts`), which `Preflight.tsx` draws, asks the NAS for the disc's places, its quality levels and a speed probe, and then offers what fits: Resume or Start from beginning (`resume-model.ts`), a quality level the device can decode (`level-model.ts`, `video-caps.ts` one folder up), and playing at once, buffering first, or playing with pauses when the link is slower than the disc (`buffer-model.ts`). `EncodePreflight.tsx` does the same for an encoded episode, and shows a warning instead of opening one on a device without AV1.
 
 ## API
 
@@ -29,10 +29,10 @@ The folder has no public API for other packages. `LandingScreen` (one folder up)
 
 - Pairing: `PairScreen.tsx`, `pair-link.ts`, `qr.ts`, `nas-store.ts`, `people-model.ts` (who this device is paired as).
 - Reaching the NAS: `nas-client.ts`, `route-choice.ts`, `rtc/rtc-connection.ts` and `rtc/signalling-client.ts`, the relay's `RelaySettings.tsx`, `RelayBadge.tsx` and `relay-model.ts`, `upload-progress.ts`.
-- The disc library: `TitleLibrary.tsx`, `SeriesScreen.tsx`, `SeasonScreen.tsx`, `ContinueRow.tsx`, `Poster.tsx`, `AlphabetRail.tsx`, `LibraryScreen.tsx` (browsing by folder), with `title-model.ts`, `title-index.ts`, `library-model.ts` and `poster-reach.ts`.
+- The disc library: `TitleLibrary.tsx`, `SeriesScreen.tsx`, `SeasonScreen.tsx`, `ContinueRow.tsx`, `Poster.tsx`, `AlphabetRail.tsx`, `LibraryScreen.tsx` (browsing by folder), with `title-model.ts`, `title-screen-model.ts`, `next-episode-model.ts` (which episode a title's main button plays; only the Apple TV app has that button), `title-cache.ts`, `title-index.ts`, `library-model.ts` and `poster-reach.ts`.
 - Music: `MusicScreen.tsx`, `ArtistGrid.tsx`, `ArtistPage.tsx`, `MusicReleaseMenu.tsx`, `artist-model.ts`.
 - The Encodes library: `LibraryTabs.tsx`, `EncodesLibrary.tsx`, `EncodeShowScreen.tsx`, `EncodePreflight.tsx`, `encodes-model.ts`.
-- Opening a disc: `Preflight.tsx`, `ResumePrompt.tsx`, `resume-model.ts`, `buffer-model.ts`, `level-model.ts`, `missing-start-notice.ts`, `NasNotFound.tsx`.
+- Opening a disc: `Preflight.tsx`, `preflight-run.ts` (its requests and choices as they run), `preflight-model.ts` (what it shows), `ResumePrompt.tsx`, `resume-model.ts`, `buffer-model.ts`, `level-model.ts`, `missing-start-notice.ts`, `NasNotFound.tsx`.
 - Subtitles and fansubs: `SubtitleUpload.tsx`, `SubtitleList.tsx`, `subtitle-model.ts`, `FansubLine.tsx`, `FansubEpisodePanel.tsx`, `FansubLanguages.tsx`, `fansub-model.ts`, `tosho-search-model.ts`.
 - The owner's screens: `AdminScreen.tsx` (NAS settings) with `PeopleSection.tsx`, `DrivesSection.tsx`, `EncodingNowSection.tsx` and `SubtitleUploadsSection.tsx`; `UnsortedScreen.tsx`, `FileDifferently.tsx`, `HiddenScreen.tsx`, `admin-model.ts` and `unsorted-model.ts`.
 - `load-queue.ts`: limits how many requests a screen makes at once.
