@@ -10,7 +10,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 - **Playback controls in the Apple TV app:** while a disc plays, the remote skips ten seconds with Left and Right, scans while either is held, and scrubs with a swipe. A bar shows the time and the chapter, and a panel lists chapters, sound, subtitles and quality. Select now shows the bar, where it opened a disc's pop-up menu before; hold Select to open that menu. Back asks before it stops.
 - **Apple TV, interlaced video:** the Apple TV app now deinterlaces interlaced discs (1080i, 480i and 576i in H.264) at Original quality, as the site does: live footage is shown at 60 or 50 pictures a second, and film carried in an interlaced stream at its own 24, with the television asked for that rate. Moving edges no longer show combs.
-- **Apple TV, the picture behind a disc's menu:** the Apple TV app now shows the still picture a disc's Java menu puts behind itself, and shows the film in the part of the screen such a menu gives it, as the site does. A menu that stood on black, or had the film playing over all of it, now looks as the disc means it to.
+- **Apple TV, the picture behind a disc's menu:** the Apple TV app now shows the still picture a disc's Java menu puts behind itself, and shows the film in the part of the screen such a menu gives it. A menu that stood on black, or had the film playing over all of it, now has its picture behind it and the film in its window. (A menu that shows only a part of the film's picture gets the whole picture in the window for now.)
 
 ## 1.5.0 — 2026-12-26
 
