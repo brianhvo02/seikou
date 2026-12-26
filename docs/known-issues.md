@@ -1856,7 +1856,9 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   has such a file.
 - **What only the owner can check of the stills, on a television:**
   - a real disc's Java menu with a still behind it: the still is there, in its place, with the menu over it;
-  - a menu that plays the film in a window: the film is in the window, the still around it, the proportions right;
+  - a menu that plays the film in a window: the film is in the window, the still around it, the proportions right.
+    With a still up, every reopening of a playlist (another quality, a jump that opens it again) empties the window until
+    the next picture arrives; the site paints black at the same moment, but the gap may be longer on a television;
   - going back to such a menu after a film, progressive or interlaced: the still, not the film's last picture;
   - a still under an HDR film in a window: neither glaring nor grey beside the menu;
   - leaving the app and coming back with a still up: it is still there;
