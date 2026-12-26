@@ -274,7 +274,9 @@ describe('PreflightRun levels', () => {
     await h.answer('levels', LEVELS);
     expect(h.run.inputs().auto).toBe('original');
     h.run.retryLevels();
-    await h.answer('levels', LEVELS.map((l) => (l.level === 'h264-1080' ? { ...l, budgetMbps: 1 } : l)));
+    // Original can no longer play, so a choice taken again would be 1080p
+    await h.answer('levels', LEVELS.map((l) => (l.level === 'original' ? { ...l, available: false } : l)));
+    expect(h.run.view().levelState.auto).toBe('h264-1080');
     expect(h.run.inputs().auto).toBe('original');
   });
 
