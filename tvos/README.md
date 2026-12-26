@@ -48,7 +48,7 @@ one they are the player's:
 - **Scanning.** A key held for half a second scans at twice the speed, and twice as fast again every 2 seconds, up to
   32 times. Letting go ends it.
 - **Scrubbing.** A swipe moves a marker, with its time and chapter over it, while the film plays on. Select or Play/Pause
-  goes there; Back, or 5 seconds without a touch, gives it up. Left and Right move the marker by 10 seconds.
+  goes there; Back gives it up, and so do 5 seconds in which it hasn't moved. Left and Right move it by 10 seconds.
 - **The panel** comes from the top, with the tabs Chapters, Sound, Subtitles and Quality. A chapter closes it; after any
   other choice it stays. What can't be chosen is dimmed, passed over, and says why. Left and Right go from tab to tab.
 - **Back** takes away one thing at a time: the marker, the panel, the bar, a pop-up menu the viewer opened. With none of

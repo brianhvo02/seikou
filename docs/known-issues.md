@@ -1861,6 +1861,13 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   works. Whether the simulator or the app drops it is not known.
 - **After a sound is chosen in the panel, the simulator's tests find no element in focus**, though the row is drawn in
   focus and takes the keys. The cause is not known, and what VoiceOver does there is unchecked.
+- **In a long list of the panel, rows that can't be chosen can stay out of sight.** The list scrolls with the focus, which
+  passes over them, so those more than about five past the last row that can be chosen are never seen. The real case is
+  the Chapters list of a disc that forbids a time search: no row can be chosen there, and only those round the chapter
+  that plays show. *Revisit if* someone misses them.
+- **Just after a sound is picked, its row can show the old sound's "core" or "lossless" mark** until the new sound's
+  decoder reports, on the site's **Audio** menu too. A real fix needs the engine to clear its description of the sound
+  where it accepts the switch: cleared in the page alone, the mark would not come back when both sounds decode alike.
 - **The simulator shows the 1080p quality level in wrong colours.** The same kind of stream is right on a Mac's decoder.
   The tests check what the player says, not that picture.
 - **The Swift side is tested only on a developer's Mac.** CI runs the script's tests; it has no macOS runner for the
