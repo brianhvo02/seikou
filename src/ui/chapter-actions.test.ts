@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
 import type { PlaybackState } from '@seikou/engine/protocol';
-import { chapterAction, chapterLabel, countdownHeld } from './chapter-actions';
+import { chapterAction, chapterAt, chapterLabel, chapterName, countdownHeld } from './chapter-actions';
 
 const S = 1_000_000;
 const DURATION = 1440 * S;
@@ -97,5 +97,25 @@ describe('chapterLabel', () => {
     expect(chapterLabel({ index: 0, startUs: 90 * S, name: 'Opening' })).toBe('Opening · 1:30');
     expect(chapterLabel({ index: 2, startUs: 3725 * S })).toBe('Chapter 3 · 1:02:05');
     expect(chapterLabel({ index: 1, startUs: 0, name: '  ' })).toBe('Chapter 2 · 0:00');
+  });
+});
+
+describe('chapterAt', () => {
+  const starts = [{ startUs: 0 }, { startUs: 10 * S }, { startUs: 20 * S }];
+
+  it('is the last chapter starting at or before the time, and -1 before the first', () => {
+    expect(chapterAt([], 5 * S)).toBe(-1);
+    expect(chapterAt(starts, 9.9 * S)).toBe(0);
+    expect(chapterAt(starts, 10 * S)).toBe(1);
+    expect(chapterAt(starts, 99 * S)).toBe(2);
+  });
+});
+
+describe('chapterName', () => {
+  it("is the chapter's own name, or its number", () => {
+    expect(chapterName({ index: 3 })).toBe('Chapter 4');
+    expect(chapterName({ index: 3, name: '   ' })).toBe('Chapter 4');
+    expect(chapterName({ index: 3, name: ' Opening ' })).toBe('Opening');
+    expect(chapterLabel({ index: 3, startUs: 725 * S })).toBe('Chapter 4 · 12:05');
   });
 });

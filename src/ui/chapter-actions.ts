@@ -17,6 +17,13 @@ export const CHAPTER_ACTION_LABEL: Readonly<Record<ChapterAction['kind'], string
   'next-episode': 'Next episode',
 };
 
+/** The index in `chapters` of the one playing at `timeUs`: the last one starting at or before it; -1 before the first. */
+export function chapterAt(chapters: readonly { readonly startUs: number }[], timeUs: number): number {
+  let at = -1;
+  for (let i = 0; i < chapters.length; i++) if (chapters[i]!.startUs <= timeUs) at = i;
+  return at;
+}
+
 const named = (c: { readonly name?: string } | undefined, name: string): boolean => c?.name?.trim().toLowerCase() === name;
 
 /**
@@ -31,8 +38,7 @@ export function chapterAction(
   hasNext: boolean,
 ): ChapterAction | null {
   if (!(durationUs > 0) || chapters.length === 0) return null;
-  let at = -1;
-  for (let i = 0; i < chapters.length; i++) if (chapters[i]!.startUs <= timeUs) at = i;
+  const at = chapterAt(chapters, timeUs);
   if (at < 0) return null;
   const here = chapters[at]!;
   const next = chapters[at + 1];
@@ -50,8 +56,13 @@ export function countdownHeld(engineState: PlaybackState): boolean {
   return engineState === 'paused' || engineState === 'buffering' || engineState === 'loading';
 }
 
+/** A chapter's own name, or "Chapter N". */
+export function chapterName(c: { readonly index: number; readonly name?: string }): string {
+  const name = c.name?.trim();
+  return name ? name : `Chapter ${c.index + 1}`;
+}
+
 /** A chapter list's row: "name · m:ss", with "Chapter N" for one without a name. */
 export function chapterLabel(c: { readonly index: number; readonly startUs: number; readonly name?: string }): string {
-  const name = c.name?.trim();
-  return `${name ? name : `Chapter ${c.index + 1}`} · ${formatTime(c.startUs)}`;
+  return `${chapterName(c)} · ${formatTime(c.startUs)}`;
 }

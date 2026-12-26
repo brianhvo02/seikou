@@ -6,7 +6,7 @@
  */
 import type { ReactElement, ReactNode } from 'react';
 import type { Chapter } from '@seikou/engine/nav/timeline';
-import { chapterLabel } from './chapter-actions';
+import { chapterAt, chapterLabel } from './chapter-actions';
 import { useMenu, type Menu } from './use-menu';
 
 /** The button and popup list the encode's menus share: a `label` button that opens `popup`'s list, with the list's `children` inside. */
@@ -23,13 +23,6 @@ function MenuShell({ popup, label, testId, className, children }: { popup: Menu;
       )}
     </div>
   );
-}
-
-/** The chapter playing at `timeUs`: the last one starting at or before it; -1 before the first. */
-export function chapterAt(chapters: readonly Chapter[], timeUs: number): number {
-  let at = -1;
-  for (let i = 0; i < chapters.length; i++) if (chapters[i]!.startUs <= timeUs) at = i;
-  return at;
 }
 
 interface ChapterMenuProps {
