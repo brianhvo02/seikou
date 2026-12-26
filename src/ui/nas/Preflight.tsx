@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
-import { DISC_CHANGED_MESSAGE } from '@seikou/engine/disc/http-transport';
 import type { ContinueItem, DiscEntry, DiscManifest, DiscPlaces, LevelAt, LevelId, LevelInfo } from '@seikou/nas/nas-api';
 import type { BufferRequest } from '@seikou/engine/protocol';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
@@ -10,7 +9,7 @@ import { nasDiscSpec } from './disc-spec';
 import { videoCaps, wasmVideoPlayability, type VideoCaps } from '../video-caps';
 import { DEVICE_CHECK_COPY, ORIGINAL_ONLY, busyMessage, levelRows, levelsQuery, type WasmPlayability } from './level-model';
 import { launchManifest, levelSessionOf } from './level-session';
-import { NasBusyError, NasHttpError, PLACES_READ_TIMEOUT_MS, type NasClient } from './nas-client';
+import { NasBusyError, PLACES_READ_TIMEOUT_MS, type NasClient } from './nas-client';
 import { useNasRoute, type NasHistory } from './nas-history';
 import { nasRoutePath, type NasRoute } from './nas-route';
 import { noticeMissingStart } from './missing-start-notice';
@@ -19,6 +18,7 @@ import { LOCAL_DEVICE_NAME, type PlaceSaver } from '../place-saver';
 import { pairingKey } from './nas-store';
 import { ResumePrompt } from './ResumePrompt';
 import { playLaunch, preflightView, resumeLaunch, startOverLaunch, type Launch, type PreflightInputs } from './preflight-model';
+import { LEVELS_TIMEOUT_MS, UNKNOWN_PLAYABILITY, preflightError as message } from './preflight-run';
 import { within, type EpisodePart } from './resume-model';
 
 /** The disc to open: a folder listing's row, or a title's disc, whose size is only known from its manifest. */
@@ -50,17 +50,7 @@ interface PreflightProps {
   readonly onCancel: () => void;
 }
 
-/** Over WebRTC abroad a 3 s timeout would drop an MPEG-2/VC-1 disc to Original, while a NAS without levels answers 404 at once. */
-const LEVELS_TIMEOUT_MS = 10_000;
-
-/** A speed probe that didn't answer within the pre-flight's bound (LEVELS_TIMEOUT_MS) counts as no measurement. */
-const UNKNOWN_PLAYABILITY: WasmPlayability = { mpeg2: 'unknown', vc1: 'unknown' };
-
 const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '', filters: {} };
-
-/** A disc gone (or replaced) since its folder was listed answers 404 disc-changed. */
-const message = (err: unknown): string =>
-  err instanceof NasHttpError && err.code === 'disc-changed' ? DISC_CHANGED_MESSAGE : err instanceof Error ? err.message : String(err);
 
 /**
  * ?bufferask=1 is test-only (E2E): every wait asks first (no silent buffering), so `ask` shows with a short synthetic disc.

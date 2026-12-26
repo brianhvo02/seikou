@@ -15,15 +15,23 @@ export const DISC_CHANGED_COPY = 'This disc has changed since you stopped.';
 /** A Continue watching card whose title the NAS doesn't name, and whose disc has no name either. */
 export const UNTITLED_DISC = 'Untitled disc';
 
+/** The one-shot timers `within` waits on, for a host without the page's own. */
+export interface Timers {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+const GLOBAL_TIMERS: Timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
+
 /**
  * `promise`'s value, or `fallback` once it fails or `ms` pass: a pre-flight never waits on a stalled request (a WebRTC
  * route, a session that doesn't come) for longer than that.
  */
-export function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+export function within<T>(promise: Promise<T>, ms: number, fallback: T, timers: Timers = GLOBAL_TIMERS): Promise<T> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), ms);
+    const timer = timers.setTimeout(() => resolve(fallback), ms);
     const done = (v: T): void => {
-      clearTimeout(timer);
+      timers.clearTimeout(timer);
       resolve(v);
     };
     promise.then(done, () => done(fallback));
