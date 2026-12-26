@@ -322,6 +322,11 @@ function padClips(dir: string, original: string, packets: number): void {
   }
 }
 
+/** Discs beside TITLE_DISCS, in the same form as JSON in STANDIN_DISCS: the Apple TV app's tests need one the browsers' do not list. */
+function moreDiscs(): Record<string, string> {
+  return JSON.parse(process.env.STANDIN_DISCS ?? '{}') as Record<string, string>;
+}
+
 /** Sets every file and folder under `dir` to `when`, deepest first. */
 function backdateTree(dir: string, when: Date): void {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -343,7 +348,7 @@ async function main(): Promise<void> {
   // in the past, the copies are listed by the scan at start.
   backdateTree(join(NAS_E2E_DIR, 'encodes'), new Date('2024-01-01T00:00:00Z'));
   for (const project of PROJECTS) for (const name of [project, `${project}-open`]) restoreChangedDisc(name);
-  for (const [folder, disc] of Object.entries(TITLE_DISCS)) cpSync(join(REPO, 'fixtures/synthetic', disc), join(NAS_ROOT, folder), { recursive: true, preserveTimestamps: true });
+  for (const [folder, disc] of Object.entries({ ...TITLE_DISCS, ...moreDiscs() })) cpSync(join(REPO, 'fixtures/synthetic', disc), join(NAS_ROOT, folder), { recursive: true, preserveTimestamps: true });
   // each copy gets its own clip size, so none shares a fingerprint (and with it a saved place) with its fixture disc
   Object.entries(EDITION_DISCS).forEach(([folder, disc], i) => {
     const original = join(REPO, 'fixtures/synthetic', disc);

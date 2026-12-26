@@ -246,6 +246,24 @@
       "banner": null
     }
   ],
+  "Amber Signal": [
+    {
+      "source": "anilist",
+      "id": "anilist:900601",
+      "kind": "series",
+      "format": "TV",
+      "names": { "english": "Amber Signal", "romaji": null, "native": null, "synonyms": [] },
+      "animation": true,
+      "year": 2020,
+      "startDate": 20200401,
+      "episodes": 1,
+      "runtimeMin": 0.1667,
+      "seasons": [],
+      "relations": [],
+      "poster": null,
+      "banner": null
+    }
+  ],
   "Paper Kite": [
     {
       "source": "anilist",

@@ -139,11 +139,12 @@ npx tsx tvos/tools/sim-e2e.ts [folder for the screenshots and logs]
 
 One command for the whole path in the simulator "Apple TV 4K (4th generation) (at 1080p)": it builds the NAS server, the
 scripts and the app, starts the stand-in, **removes the app from that simulator with its pairing**, and has the remote's
-keys pressed. The first run types a wrong code and then a real one on the system's keyboard, plays an episode and a disc,
-and comes back to the title; the second starts the app again, is offered Resume, and plays on. After each it checks the
-screens the app logged and the places the NAS holds, and that the app wrote neither the code nor a token to its log. It takes about four
-minutes, needs ffmpeg and the stand-in's ports (4191, 4192 and UDP 47990) free, and leaves the scripts built for the
-public site again.
+keys pressed. The first run types a wrong code and then a real one on the system's keyboard, plays an episode, uses the
+player's bar, panel and question on a disc, and comes back to the title; the second starts the app again, is offered
+Resume, and plays on. After each it checks the screens the app logged and the places the NAS holds, and that the app
+wrote neither the code nor a token to its log. A third run has the other remote tests that need a NAS (`NAS_TESTS` in
+the script), among them the controls on films that play (`ControlsRemoteTests`). It takes about eleven minutes, needs
+ffmpeg and the stand-in's ports (4191, 4192 and UDP 47990) free, and leaves the scripts built for the public site again.
 
 ### Tests
 
@@ -170,14 +171,16 @@ test that is not `async`, as the screen's own tasks would otherwise wait for it 
 
 `LibraryTests` also scrolls 1,500 titles from end to end and prints what the frames and the memory did (`LIBRARY SCROLL`).
 
-The scheme `SeikouRemoteTests` presses the remote's keys in the running app, on a state from a file. It is not part of the
-tests above. The library's skip without `STATE_FILE`; a title's screen uses the states in `app/Tests/title-states.json`,
-the sheet and the player those in `player-states.json`. A test that writes the state file again
-(`RemoteTestCase.write`) has the running app go on to that state, in the middle of a press too. The tests that go from the library to a title, play an episode,
-go on where it stopped, use a disc's menu and leave the app run against `tools/standin.ts` with `TEST_RUNNER_NAS` and
-`TEST_RUNNER_CODE` set to the address and the code that prints. `EndToEndRemoteTests` are skipped here: `sim-e2e.ts` runs
-them. `SHOTS` names a folder for screenshots, the frame counts and the actions sent (a
-temporary folder without it):
+The scheme `SeikouRemoteTests` presses the remote's keys in the running app, on a state from a file. It is not part of
+the tests above. The library's skip without `STATE_FILE`; a title's screen uses the states in
+`app/Tests/title-states.json`, the sheet and the player those in `player-states.json`. A test that writes the state file
+again (`RemoteTestCase.write`) has the running app go on to that state, in the middle of a press too. The tests that go
+from the library to a title, play an episode, go on where it stopped, use a disc's menu and leave the app, and those of
+`ControlsRemoteTests`, run against `tools/standin.ts` with `TEST_RUNNER_NAS` and `TEST_RUNNER_CODE` set to the address
+and the code that prints. `EndToEndRemoteTests` are skipped here: `sim-e2e.ts` runs them. `SHOTS` names a folder for
+screenshots, the frame counts and the actions sent (a temporary folder without it). The simulator's own H.264 decoder
+shows the stand-in's 1080p level in wrong colours, which the Mac's decoder does not: the tests look at what the player
+says, not at the picture:
 
 ```sh
 TEST_RUNNER_STATE_FILE=/tmp/library.json TEST_RUNNER_SHOTS=/tmp/shots xcodebuild test -project tvos/app/Seikou.xcodeproj -scheme SeikouRemoteTests -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation) (at 1080p)' -parallel-testing-enabled NO

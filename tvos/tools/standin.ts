@@ -16,6 +16,12 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 /** The stand-in's API address. */
 export const STANDIN_BASE = `http://127.0.0.1:${NAS_PORT}/api/`;
 
+/**
+ * What the app's tests need besides the browser tests' titles: an episode with two sound tracks, two subtitles and
+ * levels the stand-in makes. Its title is in the browser tests' recorded metadata (tests/e2e/fixtures/nas-metadata.json).
+ */
+const DISCS: Readonly<Record<string, string>> = { 'Anime/Amber Signal/Amber Signal Vol.1': 'disc-levels' };
+
 /** Whether something listens on `port`. */
 const taken = (port: number): Promise<boolean> =>
   new Promise((resolve) => {
@@ -44,7 +50,7 @@ export async function startStandin(): Promise<Standin> {
   const folder = mkdtempSync(join(tmpdir(), 'seikou-standin-'));
   const server = spawn(process.execPath, ['--import', 'tsx', 'tests/e2e/nas-server.ts'], {
     cwd: root,
-    env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} ${posters}`.trim(), STANDIN_POSTERS: folder },
+    env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} ${posters}`.trim(), STANDIN_POSTERS: folder, STANDIN_DISCS: JSON.stringify(DISCS) },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
   let gone = false;

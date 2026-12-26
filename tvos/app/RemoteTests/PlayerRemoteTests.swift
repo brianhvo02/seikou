@@ -151,6 +151,34 @@ final class PlayerRemoteTests: RemoteTestCase {
         isInFocus("Timeline")
     }
 
+    /** With nothing pressed the bar asks to be hidden after its 5 s, and any key starts them again. That wait is the test. */
+    func testTheBarAsksToBeHiddenAfterFiveSecondsWithNoKey() throws {
+        try start("player", "bar")
+        // two seconds of the wait are over
+        press(.up)
+        let last = Date()
+        XCTAssertEqual(try told(), [])
+        wait("the bar asks to be hidden", timeout: 8) { (try? told()) == ["hideControls"] }
+        // `last` is most of a second after the key
+        XCTAssertGreaterThan(Date().timeIntervalSince(last), 3.5)
+    }
+
+    /** The system may never tell the end of a press to an app that is left in the middle of it: the hold ends then, and only once. */
+    func testLeavingTheAppEndsAHold() throws {
+        try start("player", "playing")
+        // the test's Home is not taken while a key is down, so another app comes up instead
+        let other = XCUIApplication(bundleIdentifier: "com.apple.TVSettings")
+        defer { other.terminate() }
+        hold(.right, 3, lookingAt: 1.5) { other.activate() }
+        wait("the app is left", timeout: 10) { app.state != .runningForeground }
+        XCTAssertEqual(try told(), ["right down", "right held", "right up"])
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        wait("the picture has the focus again") { focused.identifier == "player" }
+        press(.right)
+        XCTAssertEqual(try told().dropFirst(3), ["right down", "right up"])
+    }
+
     /** A disc may mask the button in focus, or take it away: the timeline has the focus then, and Menu still goes back. */
     func testTheFocusIsOnTheTimelineOnceItsButtonIsGone() throws {
         for next in ["barPlain", "bar"] {
@@ -231,6 +259,10 @@ final class PlayerRemoteTests: RemoteTestCase {
         isInFocus("Off")
         press(.down, 5)
         isInFocus("English")
+        // what can't be had after the last that can is in sight all the same, and the focus stays where it is
+        let end = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'English, '")).allElementsBoundByIndex.last
+        wait("the list's last row is in the panel's upper half of the screen") { (end?.frame.maxY ?? .infinity) < app.frame.height * 0.47 }
+        XCTAssertGreaterThan(focused.frame.minY, app.frame.height * 0.09)
         for name in ["panelMasked", "panelEmpty"] {
             try start("player", name)
             isInFocus("Chapters")
@@ -329,8 +361,6 @@ final class PlayerRemoteTests: RemoteTestCase {
         // the film is ten seconds long, and would be over before the question is answered
         press(.playPause)
         shot("nas-picture")
-        // the bar that brought up
-        press(.menu)
         leave()
         shot("nas-after")
         isInFocus(String(episode.prefix(8)))
@@ -375,14 +405,7 @@ final class PlayerRemoteTests: RemoteTestCase {
         press(.select)
         sleep(2)
         shot("menu-6-chosen")
-        // the bar may be up from Play/Pause, and the first Menu then closes it
-        for _ in 0..<3 where !app.staticTexts["Stop playing?"].exists {
-            press(.menu)
-            sleep(1)
-        }
-        isInFocus("Stop")
-        press(.select)
-        XCTAssertTrue(app.otherElements["player"].waitForNonExistence(timeout: 15))
+        leave()
         XCTAssertEqual(app.state, .runningForeground)
         shot("menu-7-after")
     }

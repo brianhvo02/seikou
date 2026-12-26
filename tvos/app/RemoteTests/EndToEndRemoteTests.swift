@@ -107,20 +107,58 @@ final class EndToEndRemoteTests: RemoteTestCase {
         press(.right)
         isInFocus("1")
         play()
+        // enough of it for its place to be saved
         usleep(1_200_000)
         shot("e2e-playing")
-        leave()
+        leave(pausing: true)
         isInFocus("1")
         XCTAssertTrue((focused.value as? String ?? "").contains("watched"), "progress is shown: \(focused.value ?? "none")")
 
-        goToDisc()
+        goToDisc(disc)
         play()
-        sleep(4)
-        shot("e2e-disc-playing")
+        useTheControls()
         leave()
         isInFocus(disc)
         shot("e2e-title")
         XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    /** On the film that plays, paused from the start on: skips, a chapter from the panel, and the question, answered with Keep playing. */
+    private func useTheControls() {
+        // the bar opens with the timeline in focus, where Select pauses
+        press(.select)
+        comesIntoFocus("Timeline")
+        shot("e2e-disc-playing")
+        press(.select)
+        wait("the film is paused") { timelineSays.hasPrefix("Paused") }
+        press(.left)
+        wait("Left goes back to the start") { timelineSays == "Paused, 0 seconds of 12 seconds, Chapter 1" }
+        press(.right)
+        wait("Right goes on ten seconds") { timelineSays == "Paused, 10 seconds of 12 seconds, Chapter 3" }
+        shot("e2e-bar")
+        press(.down)
+        for _ in 0..<6 where focused.label != "Chapters" { press(focused.label == "Pop-up menu" ? .right : .left) }
+        isInFocus("Chapters")
+        press(.select)
+        comesIntoFocus("Chapter 3")
+        XCTAssertTrue(focused.isSelected, "the chapter that plays is marked")
+        shot("e2e-panel")
+        press(.up)
+        isInFocus("Chapter 2")
+        press(.select)
+        wait("the panel and the bar are gone, and the film is still paused") { pauseSign.exists && !timeline.exists && !app.buttons["Sound"].exists }
+        press(.select)
+        wait("the bar tells of the chapter's start") { timelineSays == "Paused, 4 seconds of 12 seconds, Chapter 2" }
+        press(.menu)
+        wait("Menu closes the bar") { !timeline.exists }
+        XCTAssertFalse(question.exists, "and asks nothing yet")
+        press(.menu)
+        comesIntoFocus("Stop")
+        shot("e2e-ask")
+        press(.right)
+        isInFocus("Keep playing")
+        press(.select)
+        wait("the player is there, paused") { !question.exists && pauseSign.exists && focused.identifier == "player" }
     }
 
     /** The pairing and the places are kept: `RESUME_AT` is the time (m:ss) the NAS has for the disc played before. */
@@ -141,28 +179,17 @@ final class EndToEndRemoteTests: RemoteTestCase {
         sleep(1)
         isInFocus("1")
 
-        goToDisc()
+        goToDisc(disc)
         press(.select)
         sleep(3)
         shot("e2e-sheet-disc")
         isInFocus("Resume at \(at)")
         remote.press(.select)
         XCTAssertTrue(app.otherElements["player"].waitForExistence(timeout: 20))
+        // it plays for long enough to tell its place from the one before
         sleep(3)
         shot("e2e-resumed")
-        leave()
+        leave(pausing: true)
         shot("e2e-title-again")
-    }
-
-    /** From the first episode's row, moves to the title's Discs and to the second one. */
-    private func goToDisc() {
-        for _ in 0..<4 where focused.label != "Episodes" { press(.up) }
-        press(.right)
-        isInFocus("Discs")
-        press(.select)
-        sleep(1)
-        press(.down)
-        for _ in 0..<3 where !focused.label.hasPrefix(disc) { press(.down) }
-        isInFocus(disc)
     }
 }

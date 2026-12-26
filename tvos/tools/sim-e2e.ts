@@ -2,7 +2,8 @@
 // Runs the app in the tvOS simulator from pairing to a disc that goes on where it stopped, on the made-up NAS of
 // standin.ts: builds everything, removes the app from the simulator with what it kept, then has the remote's keys
 // pressed (app/RemoteTests/EndToEndRemoteTests.swift). The first run types a pairing code and plays; the second starts
-// the app again and resumes. After each it checks the screens the app logged and the places the NAS holds. It needs
+// the app again and resumes. After each it checks the screens the app logged and the places the NAS holds. Then the
+// remote's other tests that need a NAS run (NAS_TESTS), the player's controls on films among them. It needs
 // Xcode with the simulator SIMULATOR, xcodegen and ffmpeg, and the stand-in's ports (4191, 4192, UDP 47990) free.
 //
 //   npx tsx tvos/tools/sim-e2e.ts [folder for the screenshots and logs]
@@ -109,22 +110,38 @@ async function placeOn(nas: NasClient, label: string): Promise<number> {
   return places[0]!.timeUs / 1e6;
 }
 
-/** Runs one test of EndToEndRemoteTests and gives the path of its results. */
-async function remote(id: string, test: string, env: NodeJS.ProcessEnv): Promise<string> {
-  const results = join(out, `${test}.xcresult`);
+/** Runs tests of the scheme SeikouRemoteTests, each as `Class` or `Class/test`, and gives the path of their results, named `name`. */
+async function remote(id: string, name: string, tests: readonly string[], env: NodeJS.ProcessEnv): Promise<string> {
+  const results = join(out, `${name}.xcresult`);
   rmSync(results, { recursive: true, force: true });
-  await run(`pressing the remote's keys: ${test}`, `${test}.log`, 'xcodebuild', [
+  await run(`pressing the remote's keys: ${name}`, `${name}.log`, 'xcodebuild', [
     'test-without-building', '-project', 'Seikou.xcodeproj', '-scheme', 'SeikouRemoteTests', '-destination', `platform=tvOS Simulator,id=${id}`,
-    '-derivedDataPath', 'build/dd', '-parallel-testing-enabled', 'NO', '-resultBundlePath', results, `-only-testing:SeikouRemoteTests/EndToEndRemoteTests/${test}`,
+    '-derivedDataPath', 'build/dd', '-parallel-testing-enabled', 'NO', '-resultBundlePath', results, ...tests.map((test) => `-only-testing:SeikouRemoteTests/${test}`),
   ], { TEST_RUNNER_SHOTS: out, ...env }, app);
   return results;
+}
+
+/** Runs one test of EndToEndRemoteTests. */
+const endToEnd = (id: string, test: string, env: NodeJS.ProcessEnv): Promise<string> => remote(id, test, [`EndToEndRemoteTests/${test}`], env);
+
+/** The remote's other tests that need the NAS and skip without it. */
+const NAS_TESTS = [
+  'ControlsRemoteTests',
+  'PlayerRemoteTests/testPlaysAnEpisodeAndGoesOnWhereItStopped',
+  'PlayerRemoteTests/testADiscsMenuAndLeavingTheApp',
+  'TitleRemoteTests/testOpensATitleOfTheLibraryAndComesBackToIt',
+];
+
+/** How many tests of a run ended with each result. */
+function results(path: string): { readonly passedTests: number; readonly failedTests: number; readonly skippedTests: number } {
+  return JSON.parse(execFileSync('xcrun', ['xcresulttool', 'get', 'test-results', 'summary', '--path', path], { encoding: 'utf8' })) as ReturnType<typeof results>;
 }
 
 /** The title played: its first episode, on Vol.1, lasts four seconds, and the film on Vol.2 twelve. */
 const TITLE = 'Starfall Wanderer';
 
 /** The pictures the two runs take. */
-const SHOTS = ['e2e-refused', 'e2e-library', 'e2e-playing', 'e2e-disc-playing', 'e2e-title', 'e2e-sheet', 'e2e-sheet-disc', 'e2e-resumed', 'e2e-title-again'].map((name) => join(out, `${name}.png`));
+const SHOTS = ['e2e-refused', 'e2e-library', 'e2e-playing', 'e2e-disc-playing', 'e2e-bar', 'e2e-panel', 'e2e-ask', 'e2e-title', 'e2e-sheet', 'e2e-sheet-disc', 'e2e-resumed', 'e2e-title-again'].map((name) => join(out, `${name}.png`));
 
 const same = (a: readonly string[], b: readonly string[]): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -179,20 +196,25 @@ try {
   check((await nas.continueWatching()).length === 0, 'the NAS holds no place yet');
 
   const code = newCode();
-  const first = await remote(sim.id, 'testPairsByTypingACodeAndPlays', { TEST_RUNNER_TYPED_CODE: code });
+  const first = await endToEnd(sim.id, 'testPairsByTypingACodeAndPlays', { TEST_RUNNER_TYPED_CODE: code });
   const played = ['preflight', 'playing', 'title'];
   let screens = screensOf(first, code);
   check(same(screens, ['pair', 'library', 'title', ...played, ...played]), `the first run's screens: ${screens.join(', ')}`);
   const episode = await placeOn(nas, 'Vol.1');
   check(episode > 0.5 && episode < 4, `the NAS holds the episode's place (${episode.toFixed(1)} s)`);
   const at = await placeOn(nas, 'Vol.2');
-  check(at > 3 && at < 8, `the NAS holds the disc's place (${at.toFixed(1)} s)`);
+  // it was stopped in the chapter chosen last, which begins at four seconds
+  check(at > 3.5 && at < 5, `the NAS holds the disc's place (${at.toFixed(1)} s)`);
 
-  screens = screensOf(await remote(sim.id, 'testGoesOnFromTheSavedPlace', { TEST_RUNNER_RESUME_AT: formatTime(at * 1e6) }), code);
+  screens = screensOf(await endToEnd(sim.id, 'testGoesOnFromTheSavedPlace', { TEST_RUNNER_RESUME_AT: formatTime(at * 1e6) }), code);
   check(same(screens, ['library', 'title', 'preflight', 'title', ...played]), `the second run's screens: ${screens.join(', ')}`);
   // it plays for three seconds or a little more: from the beginning it would be back at about where it was
   const then = await placeOn(nas, 'Vol.2');
   check(then > at + 2 && then < 12, `the disc went on from there (to ${then.toFixed(1)} s)`);
+
+  // the app stays paired, so the code is only what the tests ask for
+  const more = results(await remote(sim.id, 'nas-tests', NAS_TESTS, { TEST_RUNNER_NAS: STANDIN_BASE, TEST_RUNNER_CODE: newCode() }));
+  check(more.passedTests > 0 && more.failedTests === 0 && more.skippedTests === 0, `the other tests on the NAS: ${more.passedTests} passed, none skipped`);
 
   check(SHOTS.every((shot) => existsSync(shot)), 'every screenshot was taken');
   say('passed');
