@@ -9,10 +9,10 @@ import {
   pickKey,
 } from '../../../src/ui/nas/edition-model';
 import { NAS_MESSAGES, type NasClient } from '../../../src/ui/nas/nas-client';
-import { mainAction, watched, type MainAction } from '../../../src/ui/nas/next-episode-model';
+import { mainAction, playDiscLabel, watched, type MainAction } from '../../../src/ui/nas/next-episode-model';
 import { continueTarget, episodePart, episodeProgress, UNTITLED_DISC } from '../../../src/ui/nas/resume-model';
 import type { TitleCache } from '../../../src/ui/nas/title-cache';
-import { discEpisodes, displayName, relatedLine, runtimeText, seasonLabel } from '../../../src/ui/nas/title-model';
+import { discEpisodes, displayName, episodeDisc, relatedLine, runtimeText, seasonLabel } from '../../../src/ui/nas/title-model';
 import {
   episodePreflightDisc,
   extrasSeason,
@@ -100,13 +100,15 @@ function discTarget(detail: TitleDetail, slot: DiscSlot, copy: DiscRef): PlayTar
 }
 
 /**
- * What a Continue watching item opens: its own place (`continueTarget`), with the part of its playlist the episode
- * is when `detail` lists it on that disc and playlist. `detail` is null for an item of no title.
+ * What a Continue watching item opens: its own place (`continueTarget`) on the copy of the disc it was saved on, with
+ * the part of its playlist the episode is when `detail` lists it on any copy of that disc. `detail` is null for an item
+ * of no title.
  */
 export function continuePlayTarget(item: ContinueItem, detail: TitleDetail | null): PlayTarget {
   const target = continueTarget(item);
   const season = detail?.seasons.find((s) => s.id === item.seasonId);
-  const episode = season?.episodes?.find((e) => e.number === item.episode && e.discId === item.discId && e.playlistId === item.playlistId);
+  const onItsDisc = (e: EpisodeRef): boolean => e.discId === item.discId || (episodeDisc(season!, e)?.copies.some((c) => c.discId === item.discId) ?? false);
+  const episode = season?.episodes?.find((e) => e.number === item.episode && e.playlistId === item.playlistId && onItsDisc(e));
   const slot = detail ? slotsOf(detail).find((d) => d.copies.some((c) => c.discId === item.discId)) : undefined;
   const copy = slot?.copies.find((c) => c.discId === item.discId);
   const disc: PreflightDisc = copy ? preflightDisc(copy) : { id: item.discId, name: '', kind: 'folder', sizeBytes: null };
@@ -116,7 +118,7 @@ export function continuePlayTarget(item: ContinueItem, detail: TitleDetail | nul
     item.seasonId !== null && item.episode !== null ? `${item.seasonId}#${item.episode}` : slot ? slotKey(slot) : `${target.discKey}/${target.playlistId}`;
   const base: PlayTarget =
     detail && season && episode
-      ? episodeTarget(detail, season, episode)
+      ? episodeTarget(detail, season, { ...episode, discId: item.discId })
       : {
           discId: item.discId,
           disc,
@@ -173,8 +175,7 @@ export class TitleScreen implements Screen {
     const film = detail.title.kind === 'movie';
     const season = this.season(detail);
     const unplayable = this.notPlayable(detail);
-    const main = unplayable ? null : this.main(detail);
-    const second = main ? this.second(detail) : null;
+    const { main, second } = this.buttons(detail);
     const button = (c: Choice | null): Button | null => (c ? { label: c.label, action: c.action } : null);
     return {
       screen: 'title',
@@ -287,8 +288,29 @@ export class TitleScreen implements Screen {
     return true;
   }
 
-  /** Shows `detail`, staying on the season in view where it has it; the first one shown is the main button's. */
+  /** Shows `detail`, with the focus on something it has. */
   private take(detail: TitleDetail): void {
+    this.view(detail);
+    this.keepFocus(detail);
+  }
+
+  /**
+   * Moves the focus off a disc or an episode the title no longer has, as after a change of edition: to what the main
+   * button plays, or the first row where the list in view doesn't have that.
+   */
+  private keepFocus(detail: TitleDetail): void {
+    const episodesOf = (s: SeasonDetail): string[] => (s.episodes ?? []).map((e) => episodeKey(s, e));
+    const has = [...detail.seasons.flatMap(episodesOf), ...slotsOf(detail).map(slotKey), ...openable(detail).map((r) => r.id)];
+    if (this.focus === null || has.includes(this.focus)) return;
+    const season = this.season(detail);
+    const film = detail.title.kind === 'movie';
+    const rows = film || !season ? this.filmDiscs(detail).map((d) => d.key) : this.tab === 'episodes' ? episodesOf(season) : this.seasonDiscs(season).map((d) => d.key);
+    const main = this.buttons(detail).main?.focus ?? null;
+    this.focus = main !== null && (rows.length === 0 || rows.includes(main)) ? main : (rows[0] ?? null);
+  }
+
+  /** Puts `detail` in view, on the season in view where it has it; the first one shown is the main button's. */
+  private view(detail: TitleDetail): void {
     const first = !this.detail;
     this.detail = detail;
     const has = (id: string | null): boolean => this.allSeasons(detail).some((s) => s.id === id);
@@ -347,7 +369,27 @@ export class TitleScreen implements Screen {
     return items.find((i) => i.kind === kind && i.seasonId === next.seasonId && i.episode === next.episode);
   }
 
-  /** The main button, or null when there is nothing it names that the television plays. */
+  /**
+   * The two buttons. The second stands by itself where only the main one would play nothing. Where both would, as with
+   * extras in view, the main one plays the first disc in view that the television can play, if there is one.
+   */
+  private buttons(detail: TitleDetail): { readonly main: Choice | null; readonly second: Choice | null } {
+    if (this.notPlayable(detail)) return { main: null, second: null };
+    const second = this.second(detail);
+    return { main: this.main(detail) ?? (second ? null : this.anyDisc(detail)), second };
+  }
+
+  /** Plays the first disc in view that the television can play. */
+  private anyDisc(detail: TitleDetail): Choice | null {
+    const season = this.season(detail);
+    const inView = detail.title.kind === 'movie' ? slotsOf(detail) : season ? [...season.discs, ...season.extras] : [];
+    const slot = inView.find(playableCopy);
+    if (!slot) return null;
+    const key = slotKey(slot);
+    return { label: playDiscLabel(slot), action: { do: 'disc', key }, focus: key };
+  }
+
+  /** What the main button is by the site's rule, or null when there is nothing it names that the television plays. */
   private main(detail: TitleDetail): Choice | null {
     const next = this.next(detail, this.season(detail)?.id ?? '');
     if (!next) return null;
@@ -483,6 +525,7 @@ export class TitleScreen implements Screen {
       this.take(next);
     } catch (err) {
       if (this.disposed) return;
+      if (nasErrorText(err instanceof EditionReloadError ? err.reason : err) === NAS_MESSAGES.unpaired) return this.toPair();
       this.message = editionPickFailure(err);
       this.host.log(`edition failed: ${this.message}`);
     } finally {

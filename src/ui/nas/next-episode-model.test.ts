@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
 import type { ContinueItem, DiscSlot, EpisodeRef, PlaylistProgress, SeasonDetail, TitleDetail } from '@seikou/nas/nas-api';
-import { mainAction } from './next-episode-model';
+import { mainAction, playDiscLabel } from './next-episode-model';
 
 const episode = (number: number, over: Partial<EpisodeRef> = {}): EpisodeRef => ({ number, name: null, runtimeMin: 24, discId: 'd1', playlistId: `0000${number}`, ...over });
 const disc = (number: number | null, label = `Disc ${number}`): DiscSlot => ({ number, label, copies: [], rereadReason: null, episodes: null });
@@ -13,6 +13,13 @@ const item = (over: Partial<ContinueItem> = {}): ContinueItem =>
   ({ kind: 'resume', titleId: 'starfall', seasonId: 's2', episode: 14, ...over }) as ContinueItem;
 const at = (finished: boolean, timeUs = 600_000_000): PlaylistProgress => ({ timeUs, durationUs: 1_440_000_000, finished });
 const action = (over: Partial<Parameters<typeof mainAction>[0]> = {}) => mainAction({ detail: detail(), seasonId: 's1', continueItems: null, progress: null, ...over });
+
+describe('playDiscLabel', () => {
+  it('names a disc by its number, or as the site names it without one', () => {
+    expect(playDiscLabel(disc(2))).toBe('Play disc 2');
+    expect(playDiscLabel(disc(null, 'Bonus'))).toBe('Play Bonus');
+  });
+});
 
 describe('mainAction', () => {
   it('resumes the title\'s Continue episode, even in another season', () => {

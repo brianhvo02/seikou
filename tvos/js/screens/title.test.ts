@@ -36,7 +36,7 @@ function series(over: Partial<TitleDetail> = {}): TitleDetail {
         extras: [discSlot(3, 'two-x', { label: 'Disc 3' })],
       }),
     ],
-    extras: [discSlot(1, 'bonus', { label: 'Bonus' })],
+    extras: [discSlot(1, 'bonus', { number: null, label: 'Bonus' })],
     ...over,
   });
 }
@@ -340,10 +340,61 @@ describe('discs the television cannot play', () => {
     expect(last().discs[0]).toMatchObject({ action: null, note: NOT_PLAYABLE_TEXT });
     expect(last().discs[1]).toMatchObject({ action: { do: 'disc', key: 'one-2' }, note: null });
     expect(last().episodes[0]!.note).toBe(NOT_PLAYABLE_TEXT);
-    expect(last().main).toBeNull();
+    // the next episode can't be played: the first disc that can be is offered
+    expect(last().main).toEqual({ label: 'Play disc 2', action: { do: 'disc', key: 'one-2' } });
+    expect(last().second).toBeNull();
     await act({ do: 'episode', key: `${S1}#1` });
     await act({ do: 'disc', key: 'one-1' });
     expect(played).toEqual([]);
+  });
+});
+
+describe('a view whose main button would play nothing', () => {
+  const dvd = (n: number, id: string) => discSlot(n, id, { copies: [discRef(id, { format: 'dvd' })] });
+
+  it('still plays from episode 1 when only the next episode is on a disc the television cannot play', async () => {
+    const detail = titleDetail({
+      seasons: [seasonDetail(S1, 1, { discs: [discSlot(1, 'one-1'), dvd(2, 'one-2')], episodes: [episodeRef(1, 'one-1', '00001'), episodeRef(2, 'one-2', '00001')] })],
+    });
+    const { last, act, opened } = await setUp({ detail, progress: { 'one-1': { '00001': { timeUs: 1, durationUs: 100, finished: true } } } });
+    expect(last().main).toBeNull();
+    expect(last().second).toEqual({ label: 'Play from episode 1', action: { do: 'startOver' } });
+    await act({ do: 'startOver' });
+    expect(opened()).toMatchObject({ discId: 'one-1', playlistId: '00001', startTimeS: 0 });
+  });
+
+  it('plays the first extras disc with the extras in view, and Continue watching’s episode when there is one', async () => {
+    const { last, act, opened } = await setUp();
+    await act({ do: 'season', id: 'anilist:1#extras' });
+    expect(last().main).toEqual({ label: 'Play Bonus', action: { do: 'disc', key: 'bonus' } });
+    expect(last().second).toBeNull();
+    await act(last().main!.action);
+    expect(opened()).toMatchObject({ discId: 'bonus' });
+
+    const started = await setUp({ continuing: [resumeAt()] });
+    await started.act({ do: 'season', id: 'anilist:1#extras' });
+    expect(started.last().main?.label).toBe('Resume episode 5');
+  });
+
+  it('plays the first disc it can of a title with only extras', async () => {
+    const extras = [dvd(1, 'extra-dvd'), discSlot(2, 'extra-2', { number: null, label: 'Signal Fires Live' })];
+    for (const kind of ['series', 'movie'] as const) {
+      const { last } = await setUp({ detail: titleDetail({ title: titleSummary({ kind, seasons: 0 }), extras }) });
+      expect(last().main).toEqual({ label: 'Play Signal Fires Live', action: { do: 'disc', key: 'extra-2' } });
+      expect(last().second).toBeNull();
+    }
+  });
+
+  it('plays a season that holds only extras', async () => {
+    const detail = titleDetail({ seasons: [seasonDetail(S1, 1, { extras: [discSlot(4, 'one-x')] })] });
+    const { last } = await setUp({ detail });
+    expect(last().main).toEqual({ label: 'Play disc 4', action: { do: 'disc', key: 'one-x' } });
+  });
+
+  it('has no button where nothing in view can be played, though something else can', async () => {
+    const { last, act } = await setUp({ detail: series({ extras: [dvd(1, 'bonus')] }) });
+    await act({ do: 'season', id: 'anilist:1#extras' });
+    expect([last().main, last().second, last().notPlayable]).toEqual([null, null, null]);
   });
 });
 
@@ -376,6 +427,49 @@ describe('editions', () => {
     expect(asked.filter((p) => p.startsWith('titles/'))).toHaveLength(2);
     expect(last().discs[0]!.key).toBe('disc-b');
     expect(last().editions[1]!.shown).toBe(true);
+  });
+
+  it('moves the focus off a disc of the edition it left, and keeps it on what both have', async () => {
+    const t = await setUp({ detail: editions('a') });
+    await t.act({ do: 'disc', key: 'disc-a' });
+    await t.act({ do: 'back' });
+    expect(t.last().focus).toBe('disc-a');
+    t.served.detail = editions('b');
+    await t.act({ do: 'edition', key: 'b' });
+    expect(t.last().focus).toBe('disc-b');
+  });
+
+  it('moves the focus off an episode the new edition does not have, to the one the main button plays', async () => {
+    const withEpisodes = (shown: 'a' | 'b', numbers: readonly number[]): TitleDetail => {
+      const [season] = editions(shown).seasons;
+      return titleDetail({ seasons: [{ ...season!, episodes: numbers.map((n) => episodeRef(n, `disc-${shown}`, `0000${n}`)) }] });
+    };
+    const t = await setUp({ detail: withEpisodes('a', [1, 2, 3]), progress: { 'disc-b': { '00001': { timeUs: 1, durationUs: 100, finished: true } } } });
+    await t.act({ do: 'episode', key: `${S1}#2` });
+    await t.act({ do: 'back' });
+    t.served.detail = withEpisodes('b', [1, 2]);
+    await t.act({ do: 'edition', key: 'b' });
+    expect(t.last().focus).toBe(`${S1}#2`);
+
+    t.served.detail = withEpisodes('a', [1, 2, 3]);
+    await t.act({ do: 'edition', key: 'a' });
+    await t.act({ do: 'episode', key: `${S1}#3` });
+    await t.act({ do: 'back' });
+    t.served.detail = withEpisodes('b', [1, 2]);
+    await t.act({ do: 'edition', key: 'b' });
+    expect(t.last().focus).toBe(`${S1}#2`);
+  });
+
+  it('gives way to pairing when the pairing has gone from this device, before the pick or while the title reloads', async () => {
+    const refused = await setUp({ detail: editions('a') });
+    refused.picks.mockRejectedValue(new Error(NAS_MESSAGES.unpaired));
+    await refused.act({ do: 'edition', key: 'b' });
+    expect(refused.last()).toEqual({ screen: 'pair', busy: false, error: NAS_MESSAGES.unpaired });
+
+    const later = await setUp({ detail: editions('a') });
+    later.picks.mockImplementation(() => later.nas.forget());
+    await later.act({ do: 'edition', key: 'b' });
+    expect(later.last()).toEqual({ screen: 'pair', busy: false, error: NAS_MESSAGES.unpaired });
   });
 
   it('runs a pick once however often Select comes while it is saved', async () => {
@@ -471,6 +565,17 @@ describe('a Continue item’s target', () => {
     expect(target).toMatchObject({ discId: 'one-1', playlistId: '00000', part: { startS: 1440, endS: 2880 } });
     expect(target.startTimeS).toBeUndefined();
     expect(target.resume).toBeUndefined();
+  });
+
+  it('finds the episode when the place is on another copy of its disc, and plays that copy', () => {
+    const copies = [discRef('copy-a'), discRef('copy-b', { root: 'other' })];
+    const episodes = [1, 2].map((n) => episodeRef(n, 'copy-a', '00000', { startS: (n - 1) * 1440, endS: n * 1440 }));
+    const detail = titleDetail({ seasons: [seasonDetail(S1, 1, { discs: [discSlot(1, 'copy-a', { copies })], episodes })] });
+    const item = continueItem({ seasonId: S1, episode: 2, discId: 'copy-b', playlistId: '00000', timeUs: 2_000_000_000 });
+    expect(continuePlayTarget(item, detail)).toMatchObject({
+      discId: 'copy-b', disc: { id: 'copy-b', name: 'Episode 2 · copy-b' }, playlistId: '00000', part: { startS: 1440, endS: 2880 },
+      heading: 'Signal 2', startTimeS: 2000, resume: true, returnFocus: `${S1}#2`,
+    });
   });
 
   it('plays a disc the library does not title', () => {

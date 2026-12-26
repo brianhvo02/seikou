@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { ContinueItem, EpisodeRef, PlaylistProgress, TitleDetail } from '@seikou/nas/nas-api';
+import type { ContinueItem, DiscSlot, EpisodeRef, PlaylistProgress, TitleDetail } from '@seikou/nas/nas-api';
 import { episodePart, episodePlace } from './resume-model';
 
 /** What a title's main button plays. */
@@ -17,6 +17,11 @@ export function watched(e: EpisodeRef, progress: Record<string, Record<string, P
   if (!place) return false;
   const part = episodePart(e);
   return place.finished || (part !== undefined && place.timeUs >= part.endS * 1e6);
+}
+
+/** The words on a button that plays a disc: its number, or the label it is listed under when it has none. */
+export function playDiscLabel(disc: Pick<DiscSlot, 'number' | 'label'>): string {
+  return disc.number === null ? `Play ${disc.label}` : `Play disc ${disc.number}`;
 }
 
 /**
@@ -52,6 +57,5 @@ export function mainAction(o: {
   if (next) return { kind: 'play', seasonId: season.id, episode: next.number, label: `Play episode ${next.number}` };
   const disc = season.discs[0];
   if (!disc) return null;
-  // a disc with no number counts by its position, and is named as the site names it
-  return { kind: 'disc', seasonId: season.id, disc: disc.number ?? 1, label: disc.number === null ? `Play ${disc.label}` : `Play disc ${disc.number}` };
+  return { kind: 'disc', seasonId: season.id, disc: disc.number ?? 1, label: playDiscLabel(disc) };
 }
