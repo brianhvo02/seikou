@@ -43,8 +43,8 @@ export type DeinterlaceNews = readonly [answers: readonly MeasureAnswer[], failu
 
 /**
  * The app's side of deinterlacing. Pictures are named by their time in microseconds, slots by number from 0. But for
- * `vtCanDeinterlace`, `vtKeep`, `vtDeinterlaceReset` and `vtDeinterlaceTake`, which act at once, a call is queued and
- * done in order on the app's own thread; none waits.
+ * `vtCanDeinterlace`, `vtKeep`, `vtRate`, `vtDeinterlaceReset` and `vtDeinterlaceTake`, which act at once, a call is
+ * queued and done in order on the app's own thread; none waits.
  */
 export interface DeinterlaceNatives {
   /** Whether the app can deinterlace: a Metal device, and its shaders built. */

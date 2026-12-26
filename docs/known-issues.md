@@ -1778,7 +1778,8 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   - the television's mode following a change of cadence, without going back and forth on a film with video inserts;
   - a seek and a pause: the picture after a seek is whole, and a paused one does not shimmer;
   - the background of a still menu on an interlaced disc;
-  - Home and back, playing and paused: there is a picture before Play is pressed;
+  - Home and back, playing and paused: there is a picture before Play is pressed, and leaving just as a picture is handed
+    to the display layer doesn't stop the app;
   - what the system's display layer does with pictures given to it a second time, or whose time has passed;
   - a change of format in the middle of a stream;
   - memory: about 270 MB of pictures at 1080i, by calculation: at most 24 decoded ones that the deinterlacer holds or

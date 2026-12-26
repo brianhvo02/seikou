@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Interlaced discs that play by themselves, for the stand-in (standin.ts). `fixtures/synthetic/disc-interlaced` has no
-// program, which the app cannot open: it lists no playlists, and its playlists last four seconds. Each disc made here
-// has one of its clips a few times over, and a program that plays that.
+// Interlaced discs that play by themselves, for the stand-in (standin.ts). Opened as a disc, nothing starts on
+// `fixtures/synthetic/disc-interlaced`, as it has no program, and its playlists last four seconds. Each disc made here has
+// one of its clips a few times over, and a program that plays that.
 import { copyFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
