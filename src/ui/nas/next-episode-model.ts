@@ -20,9 +20,9 @@ function watched(e: EpisodeRef, progress: Record<string, Record<string, Playlist
 }
 
 /**
- * The title's Continue watching item first, whichever season it is in; else the season shown: its first episode not
- * watched to the end (the first again when all are), or its first disc when its episodes aren't known. A movie is its
- * film. Null when there is nothing to play.
+ * The episode of the title's newest Continue watching item that names one, whichever season it is in; else the season
+ * shown: its first episode not watched to the end (the first again when all are), or its first disc when its episodes
+ * aren't known. A movie is its film. Null when there is nothing to play.
  */
 export function mainAction(o: {
   readonly detail: TitleDetail;
@@ -34,14 +34,15 @@ export function mainAction(o: {
   readonly progress: Record<string, Record<string, PlaylistProgress>> | null;
 }): MainAction | null {
   const { detail } = o;
-  const item = o.continueItems?.find((i) => i.titleId === detail.title.id);
+  const items = o.continueItems?.filter((i) => i.titleId === detail.title.id) ?? [];
   if (detail.title.kind === 'movie') {
-    if (item?.kind === 'resume') return { kind: 'film', label: 'Resume' };
+    if (items[0]?.kind === 'resume') return { kind: 'film', label: 'Resume' };
     return detail.seasons.some((s) => s.discs.length > 0) ? { kind: 'film', label: 'Play' } : null;
   }
-  if (item && item.seasonId !== null && item.episode !== null) {
-    const { seasonId, episode } = item;
-    return item.kind === 'resume'
+  // the list is newest first and holds every unfinished place, so an extra's card can lie ahead of the episode's
+  for (const { kind, seasonId, episode } of items) {
+    if (episode === null || seasonId === null || !detail.seasons.some((x) => x.id === seasonId)) continue;
+    return kind === 'resume'
       ? { kind: 'resume', seasonId, episode, label: `Resume episode ${episode}` }
       : { kind: 'play', seasonId, episode, label: `Play episode ${episode}` };
   }

@@ -31,6 +31,24 @@ describe('mainAction', () => {
     expect(action({ continueItems: [item({ episode: null, seasonId: null })] })).toEqual({ kind: 'play', seasonId: 's1', episode: 1, label: 'Play episode 1' });
   });
 
+  it('finds the title\'s episode behind a newer Continue item with no episode', () => {
+    const extra = item({ episode: null, seasonId: null });
+    expect(action({ continueItems: [extra, item()] })).toEqual({ kind: 'resume', seasonId: 's2', episode: 14, label: 'Resume episode 14' });
+  });
+
+  it('passes over a Continue item from a season the title no longer has', () => {
+    expect(action({ continueItems: [item({ seasonId: 'gone' })] })).toEqual({ kind: 'play', seasonId: 's1', episode: 1, label: 'Play episode 1' });
+    expect(action({ continueItems: [item({ seasonId: 'gone' }), item()] })).toMatchObject({ kind: 'resume', seasonId: 's2' });
+  });
+
+  it('gives null for a series with no seasons', () => {
+    expect(action({ detail: detail([]), continueItems: [item()] })).toBeNull();
+  });
+
+  it('gives the first disc for a season with an empty episode list', () => {
+    expect(action({ detail: detail([season({ episodes: [] })]) })).toEqual({ kind: 'disc', seasonId: 's1', disc: 1, label: 'Play disc 1' });
+  });
+
   it('plays the first episode of the season shown that is not finished', () => {
     const progress = { d1: { '00001': at(true), '00002': at(false) }, d2: { '000013': at(true) } };
     expect(action({ progress })).toEqual({ kind: 'play', seasonId: 's1', episode: 2, label: 'Play episode 2' });
