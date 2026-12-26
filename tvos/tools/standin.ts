@@ -81,9 +81,11 @@ export function newCode(): string {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  let standin: Standin | undefined;
+  // set before the start, which can take a while: leaving stops the server and removes its folder
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => (standin ? standin.stop() : process.exit(130)));
   try {
-    const standin = await startStandin();
-    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, standin.stop);
+    standin = await startStandin();
     console.log(`--nas ${STANDIN_BASE} --code ${newCode()}`);
     process.exit(await standin.stopped);
   } catch (err) {

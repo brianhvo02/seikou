@@ -123,9 +123,14 @@ async function remote(id: string, test: string, env: NodeJS.ProcessEnv): Promise
 /** The title played: its first episode, on Vol.1, lasts four seconds, and the film on Vol.2 twelve. */
 const TITLE = 'Starfall Wanderer';
 
+/** The pictures the two runs take. */
+const SHOTS = ['e2e-refused', 'e2e-library', 'e2e-playing', 'e2e-disc-playing', 'e2e-title', 'e2e-sheet', 'e2e-sheet-disc', 'e2e-resumed', 'e2e-title-again'].map((name) => join(out, `${name}.png`));
+
 const same = (a: readonly string[], b: readonly string[]): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 mkdirSync(out, { recursive: true });
+// an earlier run's, where its folder is used again
+for (const shot of SHOTS) rmSync(shot, { force: true });
 let standin: Standin | undefined;
 let sim: ReturnType<typeof simulator> | undefined;
 let bundled = false;
@@ -138,9 +143,12 @@ function clean(): void {
   running?.kill();
   standin?.stop();
   if (sim && !sim.booted) spawnSync('xcrun', ['simctl', 'shutdown', sim.id], { stdio: 'ignore' });
-  if (bundled) spawnSync('sh', ['tvos/build-js.sh'], { cwd: root, stdio: 'ignore' });
+  if (bundled && spawnSync('sh', ['tvos/build-js.sh'], { cwd: root, stdio: 'ignore' }).status !== 0) {
+    console.error("WARNING: the app's scripts could not be built again and still look codes up at the stand-in's address. Run sh tvos/build-js.sh before any other build of the app.");
+    process.exitCode = 1;
+  }
 }
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   process.on(signal, () => {
     clean();
     process.exit(130);
@@ -185,8 +193,7 @@ try {
   const then = await placeOn(nas, 'Vol.2');
   check(then > at + 2 && then < 12, `the disc went on from there (to ${then.toFixed(1)} s)`);
 
-  const shots = ['e2e-refused', 'e2e-library', 'e2e-playing', 'e2e-disc-playing', 'e2e-title', 'e2e-sheet', 'e2e-sheet-disc', 'e2e-resumed', 'e2e-title-again'];
-  check(shots.every((name) => existsSync(join(out, `${name}.png`))), 'every screenshot was taken');
+  check(SHOTS.every((shot) => existsSync(shot)), 'every screenshot was taken');
   say('passed');
 } catch (err) {
   console.error(`FAILED: ${err instanceof Error ? err.message : String(err)}`);

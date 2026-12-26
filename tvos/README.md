@@ -75,7 +75,8 @@ End a running copy (`xcrun simctl terminate booted dev.seikou.tv`) before launch
 
 The Apple TV must be paired with Xcode (Window, Devices and Simulators), and your team named in
 `tvos/app/build/Team.xcconfig`, which is not committed: `DEVELOPMENT_TEAM = <team id>`. A free account's team will do,
-but what it installs stops opening after 7 days and has to be installed again; the pairing is kept.
+but what it installs stops opening after 7 days and has to be installed again. The pairing should be kept then; that has
+not been checked yet.
 
 ```sh
 sh tvos/build-js.sh

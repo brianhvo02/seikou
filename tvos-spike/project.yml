@@ -13,7 +13,7 @@ targets:
       - Sources
       # the player's native side, which is the app's own (tvos/app)
       - path: ../tvos/app/Sources/Player
-        excludes: [Keys.swift]
+        excludes: [Keys.swift, Remote.swift]
       # the BD-J C module: exports.c includes the module's other C files, so it alone is compiled, with the native
       # check's flags (tools/bdj-native/native-check.sh) at -O2 whatever the configuration. zlib's inflate side
       # (packages/bdj/native/zlib, unmodified) is compiled as native-check.sh compiles it. Both add Z_PREFIX, which

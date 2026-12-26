@@ -245,8 +245,8 @@ the next episode in focus (playing on by itself is the player-controls step's to
   title, play an episode for a few seconds, stop, see the place offered.
 - CI runs the Vitest part (add `tvos/js` to `scripts/ci-changes.sh`'s groups). The Swift snapshot and simulator
   runs are local to the developer's Mac for now: CI has no macOS runner (this design's call).
-- On the owner's Apple TV: the spike's fixed-run tool (`tools/fixed-run.py`), moved over, opens a disc and presses
-  keys, and the owner looks.
+- On the owner's Apple TV: the spike's fixed-run tool, moved over (`tvos/tools/fixed-run.py`), launches the app
+  and times its screens; the owner holds the remote, and looks.
 
 ## 8. Left to the builder
 
