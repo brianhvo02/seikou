@@ -360,6 +360,30 @@ describe('hardwareVideo with the app’s deinterlacer', () => {
     expect(d.calls.filter((c) => c === 'vtDeinterlaceReset')).toHaveLength(1);
   });
 
+  it('shows a stream as decoded once a second decoder is made, and leaves that one its pictures', async () => {
+    const { d, api, decoder, decode, pump } = play();
+    const units = await interlaced(60);
+    await decode(units.slice(0, 20));
+    const second = api.create({ output: () => {}, error: () => {} });
+    second.configure({ codec: 'avc1.640029' });
+    // the first decoder's units go on coming, in turn with the second's
+    const others = from(await interlaced(30), 1000);
+    for (const [i, { data, us, key }] of others.entries()) {
+      second.decode(api.makeChunk({ type: key ? 'key' : 'delta', timestamp: us, data }));
+      await decode(units.slice(20 + i, 21 + i));
+    }
+    expect(d.decoded).toEqual(units.slice(20, 50).map((u) => u.us));
+    expect(d.kept).toEqual([...units.slice(0, 20), ...others].map((u) => u.us));
+    d.calls.length = 0;
+    decoder.close();
+    await pump();
+    expect(d.calls).not.toContain('vtDeinterlaceReset');
+    const done = second.flush();
+    await pump();
+    await done;
+    expect(d.shown.map((p) => p.us)).toContain(others.at(-1)!.us);
+  });
+
   it('lets go of its pictures when it is closed', async () => {
     const { d, decoder, decode, pump } = play();
     await decode(await interlaced(10));

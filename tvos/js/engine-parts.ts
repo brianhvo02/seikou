@@ -258,12 +258,13 @@ class DeinterlacedStream {
   private timing: AvcTiming | null = null;
   private matrix: PlaneMatrix = 'bt709';
   private interlaced = false;
+  private retired = false;
 
   constructor(private readonly host: DeinterlaceHost) {}
 
   /** Gives the app a unit whose picture is to be kept. False when the unit is to be shown as decoded. */
   keep(data: Uint8Array, us: number, key: boolean): boolean {
-    if (this.failed) return false;
+    if (this.retired || this.failed) return false;
     // another parameter set takes effect only at a key unit, and looking for one means reading the whole unit
     const sps = key ? analyzeAvc(data).sps : null;
     if (sps && !(this.sps && sameBytes(sps, this.sps))) this.start(sps.slice());
@@ -294,6 +295,13 @@ class DeinterlacedStream {
     this.feed?.reset();
   }
 
+  /** Another decoder was made: nothing more of this stream is kept, and what the app keeps from here on is not its to drop. */
+  retire(): void {
+    this.reset();
+    this.feed = null;
+    this.retired = true;
+  }
+
   /** Whether the feed has given up: the decoder's units are shown as decoded from then on. */
   private get failed(): boolean {
     return this.feed !== null && this.feed.failure !== null;
@@ -321,17 +329,18 @@ class DeinterlacedStream {
  *
  * With `deinterlace`, an interlaced H.264 stream is deinterlaced: the app keeps its pictures, and shows those the
  * engine's deinterlacer makes of them. It is decoded further ahead by as many pictures as that holds back. Without
- * it, and once it has failed, every stream is shown as decoded.
+ * it, and once it has failed, every stream is shown as decoded. Only the decoder made last deinterlaces: the app has one
+ * set of slots, and pictures kept for an earlier decoder would wait for ever.
  */
 export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinterlace: DeinterlaceHost | null = null): NativeVideo {
   /** The stream of the decoder made last. */
   let latest: DeinterlacedStream | null = null;
-  /** Forgets the stream of a decoder still open. */
-  let drop: (() => void) | null = null;
+  /** Ends the stream of a decoder still open: its units are shown as decoded from then on. */
+  let retire: (() => void) | null = null;
   const create = (init: VideoDecoderInit): VideoDecoderLike => {
     // a new decoder is a new stream: pictures left from the last one would keep their later times ahead of the new ones.
     // the app then drops the last one's measurements too, which whoever waits for its end must not wait for
-    drop?.();
+    retire?.();
     native.vtFlush();
     const inside: EncodedVideoChunk[] = [];
     const stream = deinterlace && new DeinterlacedStream(deinterlace);
@@ -345,7 +354,11 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
       streams++;
       stream?.reset();
     };
-    drop = forget;
+    const superseded = (): void => {
+      streams++;
+      stream?.retire();
+    };
+    retire = superseded;
     const out = (chunk: EncodedVideoChunk): void =>
       init.output({
         timestamp: chunk.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined,
@@ -394,7 +407,7 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
       close() {
         state = 'closed';
         forget();
-        if (drop === forget) drop = null;
+        if (retire === superseded) retire = null;
       },
     };
   };

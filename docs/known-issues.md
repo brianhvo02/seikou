@@ -1800,9 +1800,10 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   24 pictures a second for their first ten seconds. In an interlaced stream whose pictures are progressive, the first
   change of the television's rate waits ten seconds too, because a film that opens on black looks like that until
   something moves.
-- **A picture-in-picture window over interlaced video freezes the film's picture.** The app doesn't show such windows, but
-  a disc can still start the second video, and the app then attends only to the decoder made last. *Revisit with*
-  picture-in-picture in the app.
+- **A disc's picture-in-picture video ends the deinterlacing of the film behind it.** The app doesn't show such windows, but
+  a disc can still start the second video. The app deinterlaces for the decoder made last only, so the film's pictures
+  are shown with both fields in one until the playlist is opened again. Both videos also go through the app's one
+  decoder, progressive ones too, and what that looks like has not been seen. *Revisit with* picture-in-picture in the app.
 - **A stream that changes from interlaced to progressive in the middle may show later pictures first** for a moment: the
   progressive ones don't wait for the last interlaced ones to be drawn. The player normally opens the playlist again
   where the video's format changes, so this should be rare.
