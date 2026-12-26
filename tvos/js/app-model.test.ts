@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { AppModel } from './app-model';
 import type { Navigator, Screen } from './app-model';
+import type { NasClient } from '../../src/ui/nas/nas-client';
 import { fakeHost } from './fake-host';
 import { makeNasClient } from './nas-host';
 import type { Action, ViewState } from './view-state';
@@ -247,6 +248,121 @@ describe('the screen stack', () => {
     await turn();
     expect(last()).toEqual(libraryState());
     expect(fh.logged).toEqual(['play failed: Lantern Road was abandoned.']);
+  });
+
+  it.each([
+    ['pops', 'thrown'],
+    ['pops', 'rejected'],
+    ['replaces', 'thrown'],
+    ['replaces', 'rejected'],
+  ])('shows on the screen now on top the failure of an action that %s its own screen (%s)', async (leave, how) => {
+    const { app, fh, last } = setUp({ paired: true });
+    await app.start();
+    const error = new Error('The disc is gone.');
+    app.push(
+      fake(
+        () => titleState,
+        () => {
+          if (leave === 'pops') app.pop();
+          else app.replaceAll(fake(() => libraryState('new')));
+          if (how === 'rejected') return Promise.reject(error);
+          throw error;
+        },
+      ),
+    );
+    app.act({ do: 'play' });
+    await turn();
+    expect(last()).toEqual({ ...libraryState(leave === 'pops' ? null : 'new'), message: 'The disc is gone.' });
+    expect(fh.logged).toEqual(['play failed: The disc is gone.']);
+  });
+
+  it('only logs the failure of a screen that unpairing removed', async () => {
+    const { app, fh, last } = setUp({ paired: true });
+    await app.start();
+    let reject: (err: Error) => void = () => {};
+    app.push(
+      fake(
+        () => titleState,
+        () =>
+          new Promise<void>((_, no) => {
+            reject = no;
+          }),
+      ),
+    );
+    app.act({ do: 'play' });
+    app.act({ do: 'unpair' });
+    await turn();
+    reject(new Error('Lantern Road was abandoned.'));
+    await turn();
+    expect(last()).toEqual(pairState);
+    expect(fh.logged).toEqual(['play failed: Lantern Road was abandoned.']);
+  });
+
+  it('starts at pair, saying why, when the pairing cannot be read', async () => {
+    const fh = fakeHost();
+    const nas = { pairing: () => Promise.reject(new Error('The store is unreadable.')) } as unknown as NasClient;
+    const app = new AppModel(fh.host, nas, { pair: () => fake(() => pairState), library: () => fake(() => libraryState()) });
+    await app.start();
+    await turn();
+    expect(fh.shown).toEqual([{ ...pairState, error: 'The store is unreadable.' }]);
+    expect(fh.logged).toEqual(['start failed: The store is unreadable.']);
+  });
+
+  /** A screen whose `dispose` throws. */
+  const stuck = (): Screen => ({
+    ...fake(() => titleState),
+    dispose() {
+      throw new Error('Still busy.');
+    },
+  });
+
+  it('shows the screen below when the popped one cannot be disposed', async () => {
+    const { app, fh, last } = setUp({ paired: true });
+    await app.start();
+    app.push(stuck());
+    await turn();
+    app.pop();
+    await turn();
+    expect(last()).toEqual(libraryState());
+    expect(fh.logged).toEqual(['dispose failed: Still busy.']);
+  });
+
+  it('puts up the new screen, disposing the rest, when a replaced one cannot be disposed', async () => {
+    const { app, fh, made, last } = setUp({ paired: true });
+    await app.start();
+    app.push(stuck());
+    app.replaceAll(fake(() => pairState));
+    await turn();
+    expect(last()).toEqual(pairState);
+    expect(made.library[0].disposed).toBe(1);
+    expect(fh.logged).toEqual(['dispose failed: Still busy.']);
+  });
+
+  it.each(['state', 'show'])('logs a failing %s of the scheduled show, and shows again later', async (part) => {
+    let broken = true;
+    const fail = (): void => {
+      if (broken) throw new Error('Not drawable.');
+    };
+    const shown: ViewState[] = [];
+    const fh = fakeHost({
+      show: (state) => {
+        if (part === 'show') fail();
+        shown.push(state);
+      },
+    });
+    const app = new AppModel(fh.host, {} as NasClient, { pair: () => fake(() => pairState), library: () => fake(() => libraryState()) });
+    app.push(
+      fake(() => {
+        if (part === 'state') fail();
+        return titleState;
+      }),
+    );
+    await turn();
+    expect(fh.logged).toEqual(['show failed: Not drawable.']);
+    broken = false;
+    app.refresh();
+    await turn();
+    expect(shown).toEqual([titleState]);
   });
 
   it('shows at most once per turn, what the top screen says when the turn ends', async () => {

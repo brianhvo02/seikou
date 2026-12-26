@@ -25,7 +25,11 @@ export interface ScreenFactories {
 interface Entry {
   readonly screen: Screen;
   message: string | null;
+  /** The viewer left the screen, so nothing it was still doing is said any more. */
+  abandoned: boolean;
 }
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** `state` saying `message`, where it has a place for one: the pair screen's is `error`, and `starting` has none. */
 function withMessage(state: ViewState, message: string): ViewState {
@@ -46,19 +50,33 @@ export class AppModel {
     private readonly make: ScreenFactories,
   ) {}
 
-  /** Puts up the first screen: the library when the NAS client has a pairing, else pairing. */
+  /**
+   * Puts up the first screen: the library when the NAS client has a pairing, else pairing. A pairing that cannot be
+   * read gives the pair screen, saying why.
+   */
   async start(): Promise<void> {
-    const pairing = await this.nas.pairing();
-    this.replaceAll(pairing ? this.make.library(this) : this.make.pair(this));
+    let paired = false;
+    let failure: string | null = null;
+    try {
+      paired = (await this.nas.pairing()) !== null;
+    } catch (err) {
+      failure = messageOf(err);
+      this.host.log(`start failed: ${failure}`);
+    }
+    this.replaceAll(paired ? this.make.library(this) : this.make.pair(this));
+    this.top()!.message = failure;
   }
 
   /**
    * Gives the viewer's action to the top screen; `back` pops it instead, and `unpair`, which any screen may send,
    * forgets the pairing and leaves only pairing. When an action fails, the top screen shows the error's message until
-   * its next action; the failure of a screen that has left the stack is only logged.
+   * its next action, also when the action had left its own screen; the failure of a screen the viewer left, by `back`
+   * or `unpair`, is only logged.
    */
   act(a: Action): void {
     if (a.do === 'back') {
+      const left = this.top();
+      if (left && this.stack.length > 1) left.abandoned = true;
       this.pop();
       return;
     }
@@ -69,10 +87,10 @@ export class AppModel {
       this.refresh();
     }
     const failed = (err: unknown): void => {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = messageOf(err);
       this.host.log(`${a.do} failed: ${message}`);
       const top = this.top();
-      if (!top || !this.stack.includes(entry)) return;
+      if (!top || entry.abandoned) return;
       top.message = message;
       this.refresh();
     };
@@ -85,25 +103,27 @@ export class AppModel {
 
   private async unpair(): Promise<void> {
     await this.nas.forget();
-    this.replaceAll(this.make.pair(this));
+    const pair = this.make.pair(this);
+    for (const entry of this.stack) entry.abandoned = true;
+    this.replaceAll(pair);
   }
 
   /** Puts `s` on top. */
   push(s: Screen): void {
-    this.stack.push({ screen: s, message: null });
+    this.stack.push({ screen: s, message: null, abandoned: false });
     this.refresh();
   }
 
   /** Takes the top screen off and disposes it. The last screen stays. */
   pop(): void {
     if (this.stack.length < 2) return;
-    this.stack.pop()!.screen.dispose?.();
+    this.dispose(this.stack.pop()!);
     this.refresh();
   }
 
   /** Disposes every screen, top first, and leaves `s` as the only one. */
   replaceAll(s: Screen): void {
-    for (const { screen } of this.stack.splice(0).reverse()) screen.dispose?.();
+    for (const entry of this.stack.splice(0).reverse()) this.dispose(entry);
     this.push(s);
   }
 
@@ -115,9 +135,22 @@ export class AppModel {
       this.due = false;
       const top = this.top();
       if (!top) return;
-      const state = top.screen.state();
-      this.host.show(top.message === null ? state : withMessage(state, top.message));
+      try {
+        const state = top.screen.state();
+        this.host.show(top.message === null ? state : withMessage(state, top.message));
+      } catch (err) {
+        this.host.log(`show failed: ${messageOf(err)}`);
+      }
     });
+  }
+
+  /** Disposes a screen that has left the stack; a failure is only logged, so the change of screens goes on. */
+  private dispose({ screen }: Entry): void {
+    try {
+      screen.dispose?.();
+    } catch (err) {
+      this.host.log(`dispose failed: ${messageOf(err)}`);
+    }
   }
 
   private top(): Entry | undefined {
