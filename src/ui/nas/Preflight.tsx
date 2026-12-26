@@ -1,25 +1,25 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
-import { discKeyOf } from '@seikou/nas/disc-key';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { DISC_CHANGED_MESSAGE } from '@seikou/engine/disc/http-transport';
 import type { ContinueItem, DiscEntry, DiscManifest, DiscPlaces, LevelAt, LevelId, LevelInfo } from '@seikou/nas/nas-api';
-import type { BufferRequest, StartPoint } from '@seikou/engine/protocol';
+import type { BufferRequest } from '@seikou/engine/protocol';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
-import { BUFFER_FAILED_COPY, bufferPlan, playlistFacts, readAheadCacheBytes, storageRoom, tooBigCopy, waitCopy, watchBufferFailure, type BufferPlan } from './buffer-model';
-import { discBadges, discFacts, formatSize, mainPlaylist, mainPlaylistId, openFailed, playlistOf, preflightLines, wasmVideoCoding, type DiscFacts } from './library-model';
+import { BUFFER_FAILED_COPY, readAheadCacheBytes, storageRoom, tooBigCopy, waitCopy, watchBufferFailure } from './buffer-model';
+import { discBadges, discFacts, formatSize, mainPlaylistId, openFailed, preflightLines, type DiscFacts } from './library-model';
 import { audioStarted } from './encode-launch';
 import { nasDiscSpec } from './disc-spec';
 import { videoCaps, wasmVideoPlayability, type VideoCaps } from '../video-caps';
-import { DEVICE_CHECK_COPY, ORIGINAL_ONLY, busyMessage, levelAudio, levelRows, levelsQuery, placeAudioHint, preflightLevelState, type WasmPlayability } from './level-model';
+import { DEVICE_CHECK_COPY, ORIGINAL_ONLY, busyMessage, levelRows, levelsQuery, type WasmPlayability } from './level-model';
 import { launchManifest, levelSessionOf } from './level-session';
 import { NasBusyError, NasHttpError, PLACES_READ_TIMEOUT_MS, type NasClient } from './nas-client';
 import { useNasRoute, type NasHistory } from './nas-history';
 import { nasRoutePath, type NasRoute } from './nas-route';
 import { noticeMissingStart } from './missing-start-notice';
 import type { PlayingRoute } from './playing-route';
-import { LOCAL_DEVICE_NAME, type LaunchSettings, type PlaceSaver } from '../place-saver';
+import { LOCAL_DEVICE_NAME, type PlaceSaver } from '../place-saver';
 import { pairingKey } from './nas-store';
 import { ResumePrompt } from './ResumePrompt';
-import { carriedSettings, playlistsOf, resumeOffer, startFromBeginning, within, type EpisodePart, type ResumeOffer } from './resume-model';
+import { playLaunch, preflightView, resumeLaunch, startOverLaunch, type Launch, type PreflightInputs } from './preflight-model';
+import { within, type EpisodePart } from './resume-model';
 
 /** The disc to open: a folder listing's row, or a title's disc, whose size is only known from its manifest. */
 export type PreflightDisc = Pick<DiscEntry, 'id' | 'name' | 'kind'> & { readonly sizeBytes: number | null };
@@ -57,13 +57,6 @@ const LEVELS_TIMEOUT_MS = 10_000;
 const UNKNOWN_PLAYABILITY: WasmPlayability = { mpeg2: 'unknown', vc1: 'unknown' };
 
 const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '', filters: {} };
-const NO_OFFER: ResumeOffer = { kind: 'none' };
-
-/** Where a launch opens the disc (undefined: as the disc starts), and the settings the player applies once it plays. */
-interface Launch {
-  readonly start: StartPoint | undefined;
-  readonly settings: LaunchSettings | undefined;
-}
 
 /** A disc gone (or replaced) since its folder was listed answers 404 disc-changed. */
 const message = (err: unknown): string =>
@@ -83,10 +76,6 @@ const ASK_EVERY_WAIT = new URLSearchParams(globalThis.location?.search ?? '').ge
 export function Preflight({ nas, controller, disc, playlistId, part, title, startTimeS, resume = false, history, playingRoute, places, onLaunch, onFacts, onCancel }: PreflightProps): ReactElement {
   const route = useNasRoute(history);
   const [manifest, setManifest] = useState<DiscManifest | null>(null);
-  /** The disc's link key, from its manifest: `f.<fingerprint>`, else `d.<disc id>`. */
-  const discKey = useMemo(() => (manifest ? discKeyOf(disc.id, manifest.files) : null), [manifest, disc.id]);
-  /** Whether the address bar is this disc's play route (a link, or Play pressed here). */
-  const onPlayRoute = route?.kind === 'play' && (route.discKey === discKey || route.discKey === `d.${disc.id}`);
   const [facts, setFacts] = useState<DiscFacts | null>(null);
   /** This person's places on the disc, from the NAS (never this device's store: a shared device has others'); undefined while asked. */
   const [stored, setStored] = useState<DiscPlaces | null | undefined>(undefined);
@@ -108,6 +97,27 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
   const [opening, setOpening] = useState<'idle' | 'starting' | 'buffering' | 'launched'>('idle');
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const engineFailed = openFailed(snapshot);
+  const [caps, setCaps] = useState<VideoCaps | undefined>(undefined);
+  /**
+   * How fast the app's decoder plays MPEG-1, MPEG-2 or VC-1 video here (the stored speed, else the engine's speed probe,
+   * bounded as the levels request is); null for a disc that needs no such decoder, which asks nothing; undefined until known.
+   */
+  const [wasm, setWasm] = useState<WasmPlayability | null | undefined>(undefined);
+  /** Bumped after a busy refusal, so the list is asked again. */
+  const [levelsNonce, setLevelsNonce] = useState(0);
+  /** The automatic level, taken once when the levels, the probe and the caps are all known, then kept. */
+  const [auto, setAuto] = useState<LevelId | null>(null);
+  const inputs: PreflightInputs = {
+    discId: disc.id, playlistId, part, startTimeS, resume, manifest, stored, items, mbps, levels, caps, wasm, picked, auto,
+    quotaBytes: quota, canBuffer: snapshot.readAheadCache !== false, language: globalThis.navigator?.language ?? 'en', askEveryWait: ASK_EVERY_WAIT,
+  };
+  const view = preflightView(inputs);
+  const {
+    discKey, offer, playButton, wantsCarried, placesReady, original, originalMbps, levelAudio: levelAudioNumber, wasmCoding,
+    checkingDevice, levelState, levelList, levelsKnown, selected, need, cannotBuffer, needsStorage, plan, estimating,
+  } = view;
+  /** Whether the address bar is this disc's play route (a link, or Play pressed here). */
+  const onPlayRoute = route?.kind === 'play' && (route.discKey === discKey || route.discKey === `d.${disc.id}`);
   /**
    * Releases the wait for this open's start result (noticeMissingStart). The wait outlives this pre-flight, which
    * unmounts as the disc's playlists arrive, before the engine reports whether it could start there; it is let go when the launch is
@@ -202,17 +212,6 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
       live = false;
     };
   }, [nas, discKey]);
-  /** A play link's own time names where to play: no question then, unless it comes from a Continue watching card. */
-  const offers = startTimeS === undefined || resume;
-  const playlists = useMemo(() => (manifest ? playlistsOf(manifest) : null), [manifest]);
-  const offer: ResumeOffer = useMemo(
-    () => (offers && stored !== undefined && playlists !== null ? resumeOffer(stored, playlistId ?? null, playlists, part) : NO_OFFER),
-    [offers, stored, playlistId, playlists, part?.startS, part?.endS],
-  );
-  /** A playlist with no place to resume starts with settings carried over: an Up next card's, else the disc's defaults. */
-  const wantsCarried = playlistId !== undefined && stored !== undefined && offer.kind === 'none';
-  /** Play's own button: no place to ask about (none, or one near its start). */
-  const playButton = offer.kind === 'none' || offer.kind === 'short';
   useEffect(() => {
     if (!wantsCarried) return;
     let live = true;
@@ -221,40 +220,10 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
       live = false;
     };
   }, [nas, wantsCarried]);
-  const placesReady = stored !== undefined && (!wantsCarried || items !== undefined);
-  /** What plays: the requested playlist, else the place offered. */
-  const launchPlaylist = playlistId ?? (offer.kind === 'none' || (offer.kind === 'short' && offer.start === null) ? undefined : offer.place.playlistId);
-
-  /** The original version's length and bytes of what plays (the episode's playlist, else the main title's). */
-  const original = useMemo(() => {
-    const playlist = manifest && ((launchPlaylist !== undefined ? playlistOf(manifest, launchPlaylist) : null) ?? mainPlaylist(manifest));
-    if (!manifest || !playlist) return null;
-    const sizes = new Map(manifest.files.map((f) => [f.path, f.size]));
-    return { ...playlistFacts(playlist.playItems, sizes), audio: (playlist.playItems[0]?.stn.audio ?? []).map((a) => ({ language: a.lang })) };
-  }, [manifest, launchPlaylist]);
-  /** The playlist the levels are asked for: what plays, else the main title. */
-  const plannedPlaylist = launchPlaylist ?? (manifest ? mainPlaylistId(manifest) : null);
-  /**
-   * The audio stream a level request asks for: a place's, once the places are in (its PSR1 on its own playlist, its
-   * language on another), else the browser's language.
-   */
-  const hint = placeAudioHint(placesReady && offer.kind !== 'none' ? offer.place : null, plannedPlaylist);
-  const levelAudioNumber = useMemo(
-    () => levelAudio(original?.audio ?? [], { ...(hint.psr1 !== undefined ? { psr1: hint.psr1 } : {}), ...(hint.audioLanguage ? { audioLanguage: hint.audioLanguage } : {}), language: globalThis.navigator?.language ?? 'en' }),
-    [original, hint.psr1, hint.audioLanguage],
-  );
-  const [caps, setCaps] = useState<VideoCaps | undefined>(undefined);
   useEffect(() => {
     // never rejects: a probe that fails gives no HEVC and "phone" from the memory profile (loadVideoCaps)
     void videoCaps().then(setCaps);
   }, []);
-  /** The main title's MPEG-1, MPEG-2 or VC-1 video, which plays through the app's own decoder; null for any other. */
-  const wasmCoding = useMemo(() => (manifest ? wasmVideoCoding(manifest) : null), [manifest]);
-  /**
-   * How fast the app's decoder plays such video here (the stored speed, else the engine's speed probe, bounded as the
-   * levels request is); null for a disc that needs no such decoder, which asks nothing; undefined until known.
-   */
-  const [wasm, setWasm] = useState<WasmPlayability | null | undefined>(undefined);
   useEffect(() => {
     if (!manifest) return;
     if (wasmCoding === null) {
@@ -268,10 +237,6 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
       live = false;
     };
   }, [manifest, wasmCoding, controller]);
-  /** The disc's video decodes here, but too slowly for Original: the auto choice takes a re-encoded level. */
-  const originalSlow = wasmCoding !== null && wasm?.[wasmCoding] === 'slow';
-  /** Bumped after a busy refusal, so the list is asked again. */
-  const [levelsNonce, setLevelsNonce] = useState(0);
   // Asked alongside the probe (not after the places); asked again when the places change the audio stream. Play waits for it.
   useEffect(() => {
     if (!manifest || original === null || !caps || wasm === undefined) return;
@@ -285,40 +250,11 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
       live = false;
     };
   }, [nas, disc.id, manifest, original, caps, wasm, levelAudioNumber, levelsNonce]);
-  const levelList = levels ?? ORIGINAL_ONLY;
-  /** The device check of a disc the app's own decoder plays runs: its speed probe, then the levels request it feeds. */
-  const checkingDevice = wasmCoding !== null && (wasm === undefined || (original !== null && levels === undefined));
-  const originalMbps = original && original.durationS > 0 ? (original.playlistBytes * 8) / original.durationS / 1e6 : 0;
-  const levelState = preflightLevelState({ levels, connectionMbps: mbps, caps, originalMbps, originalSlow });
-  /** The automatic level, taken once when the levels, the probe and the caps are all known, then kept. */
-  const [auto, setAuto] = useState<LevelId | null>(null);
   useEffect(() => {
     if (auto === null && levelState.auto !== null) setAuto(levelState.auto);
   }, [auto, levelState.auto]);
-  /**
-   * Play can open: the level is chosen (or the disc has no playlist to ask levels for), and some level can play (an
-   * MPEG-2 or VC-1 disc whose levels are all busy has none: Original would have no picture).
-   */
-  const levelsKnown = (auto !== null && levelState.playable) || (manifest !== null && original === null);
-  const selected: LevelInfo = useMemo(() => {
-    const usable = (id: LevelId | null): LevelInfo | undefined => levelList.find((l) => l.level === id && l.available);
-    return usable(picked) ?? usable(auto) ?? usable(levelState.auto) ?? levelList.find((l) => l.available) ?? levelList.find((l) => l.level === (levelState.auto ?? 'original')) ?? ORIGINAL_ONLY[0]!;
-  }, [levelList, picked, auto, levelState.auto]);
-  /**
-   * The length and bytes of what plays at the selected level against this connection; null until both are known (or
-   * with no playlist).
-   */
-  const need = useMemo(() => {
-    if (!original || typeof mbps !== 'number') return null;
-    const playlistBytes = selected.level === 'original' ? original.playlistBytes : ((selected.budgetMbps * 1e6) / 8) * original.durationS;
-    return { durationS: original.durationS, playlistBytes, connectionMbps: mbps };
-  }, [original, mbps, selected]);
-  /** Whether the connection keeps up, before the storage is asked for (persist() can prompt). */
-  const keepsUp = need !== null && bufferPlan({ ...need, quotaBytes: Infinity }).kind === 'play';
-  /** The connection is slower, and this device can't keep a read-ahead cache (the engine said at its start). */
-  const cannotBuffer = need !== null && !keepsUp && snapshot.readAheadCache === false;
   useEffect(() => {
-    if (need === null || keepsUp || cannotBuffer) return;
+    if (!needsStorage) return;
     let live = true;
     const storage = globalThis.navigator?.storage;
     const reclaimable = typeof storage?.getDirectory === 'function' ? () => readAheadCacheBytes(() => storage.getDirectory()) : undefined;
@@ -328,36 +264,13 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
     return () => {
       live = false;
     };
-  }, [need, keepsUp, cannotBuffer]);
-  /** The storage estimate is still pending: what Play would do isn't known yet. */
-  const estimating = need !== null && !keepsUp && !cannotBuffer && quota === undefined;
-  /** null while unknown (or when the device can't buffer): Play then plays at once, as without a measurement. */
-  const plan: BufferPlan | null =
-    need === null ? (mbps === null ? { kind: 'play' } : null) : keepsUp ? { kind: 'play' } : cannotBuffer || quota === undefined ? null : bufferPlan({ ...need, quotaBytes: quota, ...(ASK_EVERY_WAIT ? { silentBelowS: 0 } : {}) });
-
-  /** Play: the requested playlist (at a link's time) or the disc as it starts, with any settings carried over. */
-  const plainLaunch = (): Launch => {
-    // A playlist (an episode, a play link) opens the disc there, in the engine: First Play never runs first.
-    const start: StartPoint | undefined = playlistId === undefined ? undefined : { playlistId, timeUs: (startTimeS ?? part?.startS ?? 0) * 1e6, hdmv: null, playback: null };
-    const carried = playlistId === undefined ? null : carriedSettings(items ?? null, disc.id, playlistId, stored ?? null);
-    return { start, settings: carried ? { settings: carried, byLanguage: true } : undefined };
+  }, [need, needsStorage]);
+  /** Start from beginning (called on its click): the place its launch names is forgotten. */
+  const startOver = (): Launch => {
+    const launchWith = startOverLaunch(inputs, view);
+    if (launchWith.forget) void places.forget(launchWith.forget);
+    return launchWith;
   };
-  /** Resume at: the place's own playlist, time and registers (resumeStart), with its settings. */
-  const resumeLaunch = (): Launch => (offer.kind === 'ask' ? { start: offer.start, settings: { settings: offer.place.settings, byLanguage: false } } : plainLaunch());
-  /**
-   * Start from beginning (called on its click): a requested playlist from 0 with the place's settings, else the disc as
-   * it starts (First Play), carrying nothing, and the place offered is forgotten so the disc doesn't offer it again.
-   */
-  const startOverLaunch = (): Launch => {
-    if (offer.kind === 'none') return plainLaunch();
-    const start = startFromBeginning(offer.place, playlistId ?? null, part);
-    if (start !== null) return { start, settings: { settings: offer.place.settings, byLanguage: false } };
-    void places.forget(offer.place);
-    return { start: undefined, settings: undefined };
-  };
-  /** Play: as the disc starts, or for a place near its start, its playlist from 0 with its settings. */
-  const playLaunch = (): Launch =>
-    offer.kind === 'short' && offer.start !== null ? { start: offer.start, settings: { settings: offer.place.settings, byLanguage: false } } : plainLaunch();
 
   /** `hold`: the disc opens once the cache holds the target (Wait); otherwise at once, its fill going on behind it. */
   const play = (launchWith: Launch, bufferFirst?: BufferRequest, hold = true): void => {
@@ -511,14 +424,14 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
         </>
       ) : (
         <>
-          {!playButton && (
+          {!playButton && offer.kind !== 'none' && (
             <ResumePrompt
               place={offer.place}
               changed={offer.kind === 'changed'}
               disabled={!manifest || opening !== 'idle' || estimating || !levelsKnown}
               nowMs={Date.now()}
-              onResume={() => go(resumeLaunch())}
-              onStartOver={() => go(startOverLaunch())}
+              onResume={() => go(resumeLaunch(inputs, view))}
+              onStartOver={() => go(startOver())}
             />
           )}
           {levelList.length > 1 && (
@@ -556,7 +469,7 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
           )}
           <div className="preflight-actions">
             {plan?.kind === 'ask' && (
-              <button type="button" className="primary" data-testid="nas-wait" disabled={!manifest || opening !== 'idle' || !placesReady || !levelsKnown} onClick={() => waitFor(plan.bytes, offer.kind === 'ask' ? resumeLaunch() : offer.kind === 'changed' ? startOverLaunch() : playLaunch())}>
+              <button type="button" className="primary" data-testid="nas-wait" disabled={!manifest || opening !== 'idle' || !placesReady || !levelsKnown} onClick={() => waitFor(plan.bytes, offer.kind === 'ask' ? resumeLaunch(inputs, view) : offer.kind === 'changed' ? startOver() : playLaunch(inputs, view))}>
                 Wait
               </button>
             )}
@@ -566,7 +479,7 @@ export function Preflight({ nas, controller, disc, playlistId, part, title, star
                 className={plan?.kind === 'ask' ? undefined : 'primary'}
                 data-testid="nas-play"
                 disabled={!manifest || opening !== 'idle' || estimating || !placesReady || !levelsKnown}
-                onClick={() => go(playLaunch())}
+                onClick={() => go(playLaunch(inputs, view))}
               >
                 {plan?.kind === 'ask' || plan?.kind === 'too-big' || cannotBuffer ? 'Play now with pauses' : 'Play'}
               </button>
