@@ -3,7 +3,7 @@
 // beside the player, with this thread's timers, its own reads of the disc and the C module. The app calls turn()
 // whenever something may be due, then waitMs().
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
-import { runBdjWorker, type BdjPort, type BdjWorkerHandle } from '@seikou/bdj/bdj-worker';
+import { runBdjWorker, type BdjPort, type BdjWorkerHandle, type BdjWorkerOptions } from '@seikou/bdj/bdj-worker';
 import { GraphicsPlaneWriter, PLANE_LAYOUT } from '@seikou/bdj/graphics-plane';
 import { runtimeHeapSizes } from '@seikou/bdj/runtime';
 import { MemoryBdjStore } from '@seikou/bdj/store/bdj-store';
@@ -23,6 +23,8 @@ declare const netCancel: NetNatives['netCancel'];
 declare const netTake: NetNatives['netTake'];
 declare const mailSend: MailNatives['mailSend'];
 declare const mailTake: MailNatives['mailTake'];
+/** A JPEG file's width, height and RGBA pixels (app/Sources/Player/Jpeg.swift); null for one it cannot decode. */
+declare const jpegDecode: ((file: Uint8Array) => readonly [width: number, height: number, rgba: Uint8Array] | null) | undefined;
 
 /** Java's bytecodes at a time: the thread looks at its mail and its reads between slices, and there is no JIT. */
 const SLICE = 1000;
@@ -64,6 +66,19 @@ writer.release = function () {
   Atomics.store(this.header, LOCK, 0);
 };
 
+/** The JPEG files Java loads as images, by the system's decoder, as the browser's decodes them on the site. */
+const jpeg: Pick<BdjWorkerOptions, 'decodeJpeg'> =
+  typeof jpegDecode !== 'function'
+    ? {}
+    : {
+        decodeJpeg: async (file) => {
+          const picture = jpegDecode(file);
+          if (!picture) throw new Error('not a JPEG file the app can decode');
+          const [width, height, rgba] = picture;
+          return { width, height, rgba };
+        },
+      };
+
 interface Running {
   /** Which of the engine's workers this is. */
   readonly id: number;
@@ -90,6 +105,7 @@ function start(id: number): Running {
     },
     loadFreeType: () => loadFreeType(readBin('freetype.wasm')),
     loadDefaultFont: async () => readBin('default-font.ttf'),
+    ...jpeg,
     createStore: () => new MemoryBdjStore(),
     fetch: http.fetch,
   });

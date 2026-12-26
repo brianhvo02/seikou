@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // The app's functions Java's natives call from the script (inflate over the system's zlib, the pixel loops, PNG rows,
-// CRC), put on whichever context runs Java: the player's, or Java's own on its thread (Sources/Player/JavaThread.swift).
+// CRC, JPEG files), put on whichever context runs Java: the player's, or Java's own on its thread (Sources/Player/JavaThread.swift).
 import Foundation
 import JavaScriptCore
 import zlib
@@ -78,6 +78,7 @@ func installJavaNatives(_ ctx: JSContext) {
         return Png.unfilter(r, prev.isNull ? nil : bytes(prev).map { UnsafePointer($0) }, type, width, bpp)
     }
     ctx.setObject(unfilterFn, forKeyedSubscript: "pxUnfilter" as NSString)
+    Jpeg.install(ctx)
 }
 
 /**
