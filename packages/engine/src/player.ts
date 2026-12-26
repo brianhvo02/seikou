@@ -249,7 +249,8 @@ export interface PlayerDeps {
   readonly navigation?: 'libbluray';
   /**
    * FreeType (fonts/freetype.ts), for text subtitle (TextST) streams: loaded the first time one is selected, and a
-   * failed load is remembered for the player's life. Without it TextST streams draw nothing.
+   * failed load is remembered for the player's life. Without it TextST streams draw nothing and
+   * are listed as not playable.
    */
   readonly loadFreeType?: () => Promise<FreeType>;
   /**
@@ -3593,6 +3594,7 @@ export class Player {
         if (!source || !source.exists(path)) return null;
         return source.read(path, 0, source.size(path), signal);
       },
+      drawsText: this.deps.loadFreeType !== undefined,
       textStGlyphs: async () => {
         const load = this.deps.loadFreeType;
         if (!load) throw new Error('No FreeType for text subtitles');

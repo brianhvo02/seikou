@@ -51,6 +51,8 @@ export interface TextStHost {
   clipFontFiles(clipId: string, signal: AbortSignal): Promise<readonly string[]>;
   /** A font file from `BDMV/AUXDATA/<fileId>.otf`, or null when it is missing. */
   readAuxFont(fileId: string, signal: AbortSignal): Promise<Uint8Array | null>;
+  /** False when there is no FreeType to load, so that no text can be drawn: the streams are then listed as not playable. */
+  readonly drawsText?: boolean;
   /** A new, empty glyph set (FreeType, loaded on first use). */
   textStGlyphs(): Promise<TextStGlyphs>;
   /** The presented play item and clip time at a playlist time (microseconds), or null when no playlist plays. */

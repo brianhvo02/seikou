@@ -107,6 +107,13 @@ describe('opening and stopping', () => {
     expect(t.fh.kept.has('place-outbox')).toBe(false);
   });
 
+  it('lists the text subtitles, which nothing draws here, as not playable', async () => {
+    const t = await setUp();
+    await t.start();
+    const split = t.snapshot().subtitles!.pg.map((track) => [track.index, 'playable' in track ? track.playable : 'no key']);
+    expect(split).toEqual([[1, 'no key'], [2, 'no key'], [3, false], [4, false], [5, false], [6, false]]);
+  });
+
   it('stops once however often it is asked, and does nothing with nothing playing', async () => {
     const t = await setUp();
     await t.playback.stop();

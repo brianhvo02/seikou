@@ -372,12 +372,16 @@ export class PgStreamControl {
 
   /**
    * Subtitle tracks of the current play item (index = PSR2 stream number): main-path PG and, with a host to read
-   * sub-paths, text subtitle streams and PG on sub-paths.
+   * sub-paths, text subtitle streams and PG on sub-paths. A text subtitle stream is not playable where the host cannot
+   * draw text.
    */
-  tracks(): Array<{ readonly index: number; readonly language: string }> {
+  tracks(): Array<{ readonly index: number; readonly language: string; readonly playable?: false }> {
     const pg = this.item?.stn.pg ?? [];
+    const drawsText = this.deps.textSt?.drawsText !== false;
     return pg.flatMap((s, i) => {
-      return subtitlePlayable(s, this.textst !== null) ? [{ index: i + 1, language: s.lang }] : [];
+      if (!subtitlePlayable(s, this.textst !== null)) return [];
+      const track = { index: i + 1, language: s.lang };
+      return [s.codingType === CodingType.TEXT_SUBTITLE && !drawsText ? { ...track, playable: false as const } : track];
     });
   }
 

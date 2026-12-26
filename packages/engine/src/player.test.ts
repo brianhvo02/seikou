@@ -3000,6 +3000,24 @@ describe('Player TextST subtitles', () => {
     expect(h.pgDraws.at(-1)!.hasContent).toBe(false);
   });
 
+  it('lists the text subtitles as not playable, and refuses to pick one, only where there is no FreeType to draw them with', async () => {
+    const listed = async (opts: Parameters<typeof harness>[1]): Promise<Harness> => {
+      const h = await harness(undefined, { noOpen: true, ...opts });
+      await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-textst')) } });
+      await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+      await untilPlaying(h);
+      return h;
+    };
+    const playable = (h: Harness): unknown[] => subtitleEvents(h).at(-1)!.pg.map((t) => [t.index, 'playable' in t ? t.playable : 'no key']);
+    const without = await listed({});
+    expect(playable(without)).toEqual([[1, 'no key'], [2, 'no key'], [3, false], [4, false], [5, false], [6, false]]);
+    await without.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
+    await without.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 3 } });
+    expect(subtitleEvents(without).at(-1)!.selected).toEqual({ pg: 2 });
+    const drawn = await listed({ loadFreeType: () => loadFreeType(readFileSync('packages/engine/wasm/freetype/freetype.wasm')) });
+    expect(playable(drawn)).toEqual([1, 2, 3, 4, 5, 6].map((index) => [index, 'no key']));
+  });
+
   it('draws PG stream 2 from its sub-path clip as stream 1 draws from the main clip', async () => {
     const planeAt = async (stream: number): Promise<{ hash: string; shown: boolean; sub: unknown }> => {
       const h = await harness(undefined, { noOpen: true });
@@ -3041,7 +3059,7 @@ describe('Player TextST subtitles', () => {
     const openBig = async (clip: string): Promise<Harness> => {
       const files = fixtureDiscFiles('disc-textst');
       files.set(`BDMV/STREAM/${clip}.m2ts`, new Uint8Array(65 * 1024 * 1024));
-      const h = await harness(undefined, { noOpen: true }, 'constrained');
+      const h = await harness(undefined, { noOpen: true, loadFreeType: () => loadFreeType(readFileSync('packages/engine/wasm/freetype/freetype.wasm')) }, 'constrained');
       await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
       await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
       await untilPlaying(h);

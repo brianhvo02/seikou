@@ -412,7 +412,10 @@ export interface PgTrack {
   readonly language: string;
   /** An encoded episode's track Name, or the name an HD DVD's playlist gives the track; other discs have none. */
   readonly name?: string;
-  /** False for a track of a coding the player cannot show (an HD DVD's): listed, never picked. */
+  /**
+   * False for a track the player cannot show: one of a coding it has no decoder for (an HD DVD's), or a text subtitle
+   * (TextST) stream where the host gave it no FreeType to draw with. It is listed and never picked.
+   */
   readonly playable?: false;
   /** That coding as the disc names it, when it does. */
   readonly codec?: string;
