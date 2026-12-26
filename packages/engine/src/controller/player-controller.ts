@@ -1188,11 +1188,12 @@ export class PlayerController {
   }
 
   /**
-   * Pauses playback (sends `pause`).
+   * Pauses playback (sends `pause`). `system` makes it a pause of the host's own and not the viewer's Pause key: a
+   * disc's program is not told of it as that key, so it cannot take it. A disc that masks pause refuses either.
    * @example ../../examples/player-controller.browser.ts#pause
    */
-  pause(): void {
-    this.post({ type: 'pause' });
+  pause(system = false): void {
+    this.post(system ? { type: 'pause', system: true } : { type: 'pause' });
   }
 
   /**

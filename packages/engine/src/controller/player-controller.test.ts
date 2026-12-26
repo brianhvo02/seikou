@@ -581,6 +581,15 @@ describe('PlayerController', () => {
     expect(calls).toBe(1);
   });
 
+  it("tells a pause of the host's own from the viewer's", () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    worker.posted.length = 0;
+    c.pause(true);
+    c.pause();
+    expect(worker.posted).toStrictEqual([{ type: 'pause', system: true }, { type: 'pause' }]);
+  });
+
   it('toggles play/pause based on engine state and clamps seeks and volume', () => {
     const worker = new FakeWorker();
     const audio = new FakeAudio();
