@@ -249,8 +249,8 @@ export interface PlayerDeps {
   readonly navigation?: 'libbluray';
   /**
    * FreeType (fonts/freetype.ts), for text subtitle (TextST) streams: loaded the first time one is selected, and a
-   * failed load is remembered for the player's life. Without it TextST streams draw nothing and
-   * are listed as not playable.
+   * failed load is remembered for the player's life. Without it TextST streams draw nothing and are
+   * listed as not playable.
    */
   readonly loadFreeType?: () => Promise<FreeType>;
   /**
@@ -4757,7 +4757,8 @@ export class Player {
       if (pg && !pg.select('off')) this.notice('uo-masked', UO_MASKED_MESSAGE);
       else this.textOn = true;
     } else if (choice.kind === 'pg') {
-      if (this.discPgTracks().find((t) => t.index === choice.stream)?.playable === false) return;
+      // the controller has shown the pick already: what is really on is told again
+      if (this.discPgTracks().find((t) => t.index === choice.stream)?.playable === false) return this.subtitlesChanged();
       if (pg?.select({ pg: choice.stream })) this.textOn = false;
       else if (pg?.tracks().some((t) => t.index === choice.stream)) this.notice('uo-masked', UO_MASKED_MESSAGE);
     } else if (!pg || pg.select('off')) {

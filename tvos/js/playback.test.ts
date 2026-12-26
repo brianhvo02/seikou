@@ -114,6 +114,17 @@ describe('opening and stopping', () => {
     expect(split).toEqual([[1, 'no key'], [2, 'no key'], [3, false], [4, false], [5, false], [6, false]]);
   });
 
+  it('shows the subtitles that are on after a pick of ones it cannot draw', async () => {
+    const t = await setUp();
+    await t.start();
+    t.controller.selectSubtitle({ kind: 'pg', stream: 2 });
+    await t.run(100);
+    expect(t.snapshot().subtitles!.selected).toEqual({ pg: 2 });
+    t.controller.selectSubtitle({ kind: 'pg', stream: 3 });
+    await t.run(100);
+    expect(t.snapshot().subtitles!.selected).toEqual({ pg: 2 });
+  });
+
   it('stops once however often it is asked, and does nothing with nothing playing', async () => {
     const t = await setUp();
     await t.playback.stop();

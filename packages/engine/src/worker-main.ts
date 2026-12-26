@@ -73,7 +73,7 @@ export interface EngineWorkerOptions {
   readonly audioWasmUrl: string;
   /**
    * freetype.wasm's URL (`@seikou/engine/freetype.wasm?url`): text subtitle (TextST) streams are drawn with FreeType,
-   * fetched the first time one is selected. Without it they draw nothing.
+   * fetched the first time one is selected. Without it they draw nothing and are listed as not playable.
    */
   readonly freetypeWasmUrl?: string;
   /** The default ASS font's URL (`@seikou/ass/default-font.ttf?url`). */

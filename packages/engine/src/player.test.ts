@@ -671,9 +671,11 @@ describe('Player', () => {
       { index: 1, language: 'eng', name: 'Captions' },
       { index: 2, language: '', name: 'Signs', playable: false, codec: 'Lumen' },
     ]);
-    // picking the one it cannot show changes nothing
+    // picking the one it cannot show changes nothing, and what is on is told again
+    const told = subtitleEvents(h).length;
     await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
-    expect((h.events.filter((e) => e.type === 'subtitles').at(-1) as Extract<EngineEvent, { type: 'subtitles' }>).selected).not.toEqual({ pg: 2 });
+    expect(subtitleEvents(h).slice(told).map((e) => e.selected)).toEqual([subtitles.selected]);
+    expect(subtitles.selected).not.toEqual({ pg: 2 });
     await h.play(500);
     expect(h.events.some((e) => e.type === 'error')).toBe(false);
     expect(h.audibleFrames.length).toBeGreaterThan(0);
@@ -3012,8 +3014,11 @@ describe('Player TextST subtitles', () => {
     const without = await listed({});
     expect(playable(without)).toEqual([[1, 'no key'], [2, 'no key'], [3, false], [4, false], [5, false], [6, false]]);
     await without.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
+    await without.play(200); // the first pick reads the playlist again, and says so
+    const before = subtitleEvents(without).length;
     await without.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 3 } });
-    expect(subtitleEvents(without).at(-1)!.selected).toEqual({ pg: 2 });
+    // whoever showed the pick at once is told what is really on
+    expect(subtitleEvents(without).slice(before).map((e) => e.selected)).toEqual([{ pg: 2 }]);
     const drawn = await listed({ loadFreeType: () => loadFreeType(readFileSync('packages/engine/wasm/freetype/freetype.wasm')) });
     expect(playable(drawn)).toEqual([1, 2, 3, 4, 5, 6].map((index) => [index, 'no key']));
   });
