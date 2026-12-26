@@ -15,7 +15,7 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 # A release sets it to its day (scripts/release.ts), so each release takes Debian's security updates to ffmpeg, the
 # driver and their libraries; bump it by hand for an update that cannot wait. CI never passes it. A new base digest
 # above refreshes the layer too.
-ARG PACKAGES_REFRESHED=2026-12-24
+ARG PACKAGES_REFRESHED=2026-12-26
 
 # The quality levels' encoder (server/src/levels/), from Debian 13's own packages (see deploy/IMAGE-NOTICE): ffmpeg
 # (a GPL build with libx264, libx265 and Quick Sync through oneVPL; no non-free codecs such as libfdk-aac, so the
