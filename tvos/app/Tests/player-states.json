@@ -4807,6 +4807,301 @@
     ]
    },
    "ask": null
+  },
+  "panelUnplayable": {
+   "screen": "playing",
+   "paused": false,
+   "menuUp": false,
+   "busy": null,
+   "message": null,
+   "bar": {
+    "title": "Starfall Wanderer",
+    "line": "Lantern Road",
+    "timeUs": 3000000,
+    "time": "0:03",
+    "durationUs": 30000000,
+    "length": "0:30",
+    "chapterStarts": [
+     0,
+     10000000,
+     20000000
+    ],
+    "canSeek": true,
+    "chapter": {
+     "name": "Chapter 1",
+     "back": true,
+     "forward": true
+    },
+    "scrub": null,
+    "scan": null,
+    "buttons": [
+     {
+      "key": "chapters",
+      "label": "Chapters",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "chapters"
+      }
+     },
+     {
+      "key": "sound",
+      "label": "Sound",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "sound"
+      }
+     },
+     {
+      "key": "subtitles",
+      "label": "Subtitles",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "subtitles"
+      }
+     },
+     {
+      "key": "quality",
+      "label": "Quality",
+      "available": true,
+      "action": {
+       "do": "panel",
+       "tab": "quality"
+      }
+     },
+     {
+      "key": "topMenu",
+      "label": "Top menu",
+      "available": true,
+      "action": {
+       "do": "topMenu"
+      }
+     }
+    ],
+    "mayHide": false
+   },
+   "panel": {
+    "tab": "quality",
+    "inList": true,
+    "tabs": [
+     {
+      "tab": "chapters",
+      "label": "Chapters",
+      "empty": null,
+      "groups": [
+       {
+        "heading": null,
+        "rows": [
+         {
+          "key": "chapter:0",
+          "label": "Chapter 1",
+          "detail": "0:00",
+          "shown": true,
+          "available": true,
+          "action": {
+           "do": "chapter",
+           "index": 0
+          }
+         },
+         {
+          "key": "chapter:1",
+          "label": "Chapter 2",
+          "detail": "0:10",
+          "shown": false,
+          "available": true,
+          "action": {
+           "do": "chapter",
+           "index": 1
+          }
+         },
+         {
+          "key": "chapter:2",
+          "label": "Chapter 3",
+          "detail": "0:20",
+          "shown": false,
+          "available": true,
+          "action": {
+           "do": "chapter",
+           "index": 2
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "tab": "sound",
+      "label": "Sound",
+      "empty": null,
+      "groups": [
+       {
+        "heading": null,
+        "rows": [
+         {
+          "key": "sound:1",
+          "label": "1. English · LPCM (stereo)",
+          "detail": null,
+          "shown": true,
+          "available": true,
+          "action": {
+           "do": "sound",
+           "track": 1
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "tab": "subtitles",
+      "label": "Subtitles",
+      "empty": null,
+      "groups": [
+       {
+        "heading": null,
+        "rows": [
+         {
+          "key": "subtitle:off",
+          "label": "Off",
+          "detail": null,
+          "shown": true,
+          "available": true,
+          "action": {
+           "do": "subtitle",
+           "track": null
+          }
+         },
+         {
+          "key": "subtitle:1",
+          "label": "English",
+          "detail": null,
+          "shown": false,
+          "available": true,
+          "action": {
+           "do": "subtitle",
+           "track": 1
+          }
+         },
+         {
+          "key": "subtitle:2",
+          "label": "English",
+          "detail": null,
+          "shown": false,
+          "available": true,
+          "action": {
+           "do": "subtitle",
+           "track": 2
+          }
+         },
+         {
+          "key": "subtitle:3",
+          "label": "English",
+          "detail": "Seikō can't show this kind of subtitle yet",
+          "shown": false,
+          "available": false,
+          "action": {
+           "do": "subtitle",
+           "track": 3
+          }
+         },
+         {
+          "key": "subtitle:4",
+          "label": "French",
+          "detail": "Seikō can't show this kind of subtitle yet",
+          "shown": false,
+          "available": false,
+          "action": {
+           "do": "subtitle",
+           "track": 4
+          }
+         },
+         {
+          "key": "subtitle:5",
+          "label": "Japanese",
+          "detail": "Seikō can't show this kind of subtitle yet",
+          "shown": false,
+          "available": false,
+          "action": {
+           "do": "subtitle",
+           "track": 5
+          }
+         },
+         {
+          "key": "subtitle:6",
+          "label": "English",
+          "detail": "Seikō can't show this kind of subtitle yet",
+          "shown": false,
+          "available": false,
+          "action": {
+           "do": "subtitle",
+           "track": 6
+          }
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "tab": "quality",
+      "label": "Quality",
+      "empty": null,
+      "groups": [
+       {
+        "heading": null,
+        "rows": [
+         {
+          "key": "level:original",
+          "label": "Original",
+          "detail": "Not playable on Apple TV yet",
+          "shown": true,
+          "available": false,
+          "action": {
+           "do": "level",
+           "level": "original"
+          }
+         },
+         {
+          "key": "level:h264-1080",
+          "label": "1080p · 10 Mbps",
+          "detail": null,
+          "shown": false,
+          "available": true,
+          "action": {
+           "do": "level",
+           "level": "h264-1080"
+          }
+         },
+         {
+          "key": "level:phone-720",
+          "label": "720p · 4 Mbps",
+          "detail": null,
+          "shown": false,
+          "available": true,
+          "action": {
+           "do": "level",
+           "level": "phone-720"
+          }
+         },
+         {
+          "key": "level:hevc-1080",
+          "label": "1080p HEVC · 8 Mbps",
+          "detail": "the NAS is busy",
+          "shown": false,
+          "available": false,
+          "action": {
+           "do": "level",
+           "level": "hevc-1080"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "ask": null
   }
  }
 }

@@ -187,10 +187,7 @@ struct PlayerBarView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .focusSection()
-        .onPlayPauseCommand {
-            send(.key(key: .playPause, phase: .down))
-            send(.key(key: .playPause, phase: .up))
-        }
+        .playPauseKey(send)
     }
 
     /** `BarPad` in the bar. */
@@ -290,8 +287,18 @@ struct TimelineTrack: View {
     }
 }
 
-/** A button of the bar. It is dim only when the disc masks it, and not while it is out of the focus's reach for a moment. */
-private struct BarButtonStyle: ButtonStyle {
+extension View {
+    /** Has Play/Pause on anything in here be the key it is over the film. */
+    func playPauseKey(_ send: @escaping (Action) -> Void) -> some View {
+        onPlayPauseCommand {
+            send(.key(key: .playPause, phase: .down))
+            send(.key(key: .playPause, phase: .up))
+        }
+    }
+}
+
+/** A button of the bar, and of the question over it. It is dim only when the disc masks it, and not while it is out of the focus's reach for a moment. */
+struct BarButtonStyle: ButtonStyle {
     let dimmed: Bool
 
     func makeBody(configuration: Configuration) -> some View { Face(label: configuration.label, dimmed: dimmed) }

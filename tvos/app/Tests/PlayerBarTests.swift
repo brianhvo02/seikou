@@ -5,7 +5,7 @@ import XCTest
 
 /** The bar over what plays: how it looks, where its focus goes, what its places send, and when it hides. */
 @MainActor
-final class PlayerBarTests: PlayerCase {
+final class PlayerBarTests: PlayerScreenCase {
     // MARK: what it looks like, over a picture that is hard to read on
 
     func testTheBar() throws { try draw("bar") }
@@ -174,11 +174,11 @@ final class PlayerBarTests: PlayerCase {
         XCTAssertEqual(stage.focus, .timeline)
     }
 
-    /** With the panel over it the bar is only drawn; until the panel has the focus itself, the picture has it. */
+    /** With the panel over it the bar is only drawn. */
     func testABarUnderSomethingHasNoFocus() throws {
         let stage = try show("panelSound")
         XCTAssertNil(stage.focus)
-        XCTAssertTrue(stage.picture.isFocused)
+        XCTAssertFalse(stage.picture.canBecomeFocused)
         XCTAssertTrue(stage.pads.allSatisfy { !$0.canBecomeFocused })
     }
 
@@ -340,12 +340,12 @@ final class PlayerBarTests: PlayerCase {
             shown.go(to: try playing(name))
             run(0.3)
         }
-        XCTAssertEqual(shown.said, ["Starfall Wanderer, Season 2, Episode 5: The Long Tunnel"])
+        XCTAssertEqual(shown.said, ["Starfall Wanderer, Season 2, Episode 5: The Long Tunnel", "Sound"], "the panel says its tab")
         for name in ["playing", "barPlain"] {
             shown.go(to: try playing(name))
             run(0.3)
         }
-        XCTAssertEqual(shown.said.count, 2)
+        XCTAssertEqual(shown.said.count, 3)
         XCTAssertEqual(shown.said.last, "Lantern Road")
     }
 
@@ -431,57 +431,6 @@ final class PlayerBarTests: PlayerCase {
                 Controls(state: shown.state, reader: shown.reader, send: { shown.sent.append(PlayerCase.words($0)) }, announce: { shown.said.append($0) }, onFocus: { shown.focus = $0 }, onReady: { shown.move = $0 })
             }
         }
-    }
-
-    /** The player's screen while something plays, and where its focus is. */
-    @MainActor
-    private final class Stage: ObservableObject {
-        @Published var state: PlayingState
-        var focus: BarPlace?
-        var sent: [String] = []
-        weak var window: UIWindow!
-        let test: PlayerBarTests
-
-        init(_ state: PlayingState, test: PlayerBarTests) { (self.state, self.test) = (state, test) }
-
-        var controller: PlayerController { try! test.controller(window) }
-        var picture: PlayerSurface { test.surfaces(window)[0] }
-        var pads: [BarPad] { test.all(BarPad.self, in: window) }
-
-        func pad(_ label: String) throws -> BarPad { try XCTUnwrap(pads.first { $0.accessibilityLabel == label }) }
-        func go(to name: String) throws { go(to: try test.playing(name)) }
-        func go(to state: PlayingState) {
-            self.state = state
-            test.run(1)
-        }
-
-        /** The buttons that can have the focus, as the focus system has them, from the left. */
-        func buttons() throws -> [any UIFocusItem] {
-            var found: [any UIFocusItem] = []
-            func look(_ container: any UIFocusItemContainer) {
-                for item in container.focusItems(in: CGRect(x: -5000, y: -5000, width: 20000, height: 20000)) {
-                    // the picture and the bar's other places are views of the app's own
-                    if item.canBecomeFocused, !(item is BarPad), !(item is PlayerSurface), !found.contains(where: { $0 === item }) { found.append(item) }
-                    if let inner = item.focusItemContainer, inner !== container { look(inner) }
-                }
-            }
-            look(try XCTUnwrap(window.focusItemContainer))
-            return found.sorted { $0.frame.minX < $1.frame.minX }
-        }
-    }
-
-    private struct Staged: View {
-        @ObservedObject var stage: Stage
-        var body: some View { PlayerView(state: stage.state, send: { stage.sent.append(PlayerCase.words($0)) }, onFocus: { stage.focus = $0 }) }
-    }
-
-    private func show(_ name: String) throws -> Stage { try show(playing(name)) }
-
-    private func show(_ state: PlayingState) throws -> Stage {
-        let stage = Stage(state, test: self)
-        stage.window = try put(Staged(stage: stage))
-        run(1)
-        return stage
     }
 
     /** A recorded bar with its buttons changed, or taken away. */

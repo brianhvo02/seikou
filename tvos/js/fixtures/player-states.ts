@@ -3,6 +3,7 @@ import { CodingType } from '@seikou/bdmv/stream-types';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
 import type { DiscManifest, DiscPlaces, LevelInfo, PlaceSettings, TitleDetail } from '@seikou/nas/nas-api';
 import { buildMpls } from '../../../tests/helpers/bdmv-builders';
+import type { PreflightView } from '../../../src/ui/nas/preflight-model';
 import type { PreflightRun } from '../../../src/ui/nas/preflight-run';
 import { AppModel, type PlayTarget, type Screen, type ScreenFactories } from '../app-model';
 import { makeController } from '../engine-host';
@@ -168,8 +169,13 @@ interface Stage {
   open(timeUs: number | null): Promise<void>;
 }
 
-/** Has `record` use the player on `disc`, its files changed by `change` first, which plays an episode of `detail` where that is given, and stops it. */
-async function onStage(disc: string, detail: TitleDetail | null, record: (stage: Stage) => Promise<void>, change?: Parameters<typeof playHarness>[1]): Promise<void> {
+/**
+ * Has `record` use the player on `disc`, its files changed by `change` first, which plays an episode of `detail` where
+ * that is given, and stops it. `wasmCoding` is what the sheet knew of the video: MPEG-2 or VC-1.
+ */
+async function onStage(
+  disc: string, detail: TitleDetail | null, record: (stage: Stage) => Promise<void>, change?: Parameters<typeof playHarness>[1], wasmCoding: PreflightView['wasmCoding'] = null,
+): Promise<void> {
   const h = playHarness(disc, change);
   const restore = h.installTimers();
   try {
@@ -182,7 +188,7 @@ async function onStage(disc: string, detail: TitleDetail | null, record: (stage:
     app.push(below);
     const run = {
       inputs: () => ({ manifest: h.manifest, stored: null, mbps: 100, caps: { hevc: true, hevc10: true, hdrDisplay: false, phone: false } }),
-      view: () => ({ discKey: 'f.lantern', levelList: detail ? DISC_LEVELS : [ORIGINAL], levelAudio: 1, originalMbps: 20, wasmCoding: null }),
+      view: () => ({ discKey: 'f.lantern', levelList: detail ? DISC_LEVELS : [ORIGINAL], levelAudio: 1, originalMbps: 20, wasmCoding }),
     } as unknown as PreflightRun;
     const playing = (): Playing | null => {
       const state = h.fh.shown.at(-1);
@@ -338,6 +344,22 @@ async function chapterlessStates(): Promise<Readonly<Record<string, ViewState>>>
   return states;
 }
 
+/** The panel of a disc whose video at Original and whose subtitles the television can't show, though it would play the rest. */
+async function unplayableStates(): Promise<Readonly<Record<string, ViewState>>> {
+  const states: Record<string, ViewState> = {};
+  await onStage('disc-textst', titleDetail(), async ({ h, controller, shown, until, act, key, open }) => {
+    const opening = open(0);
+    await h.until(() => controller.getSnapshot().engineState === 'playing');
+    await opening;
+    key('select', 'down', 'up');
+    await until((s) => s.bar?.mayHide === true);
+    act({ do: 'panel', tab: 'quality' });
+    await until((s) => s.panel !== null && s.bar?.time === '0:03');
+    states['panelUnplayable'] = shown();
+  }, undefined, 'mpeg2');
+  return states;
+}
+
 /**
  * Every one of `SHEET_CASES`, and the player's screen while a disc opens, plays, is paused and has its menu up, and with
  * each of the player's controls up.
@@ -345,5 +367,5 @@ async function chapterlessStates(): Promise<Readonly<Record<string, ViewState>>>
 export async function recordedPlayers(): Promise<Readonly<Record<'sheet' | 'player', Readonly<Record<string, ViewState>>>>> {
   const sheet: Record<string, ViewState> = {};
   for (const [name, state] of Object.entries(SHEET_CASES)) sheet[name] = await state();
-  return { sheet, player: { ...(await plainStates()), ...(await controlStates()), ...(await maskedStates()), ...(await chapterlessStates()) } };
+  return { sheet, player: { ...(await plainStates()), ...(await controlStates()), ...(await maskedStates()), ...(await chapterlessStates()), ...(await unplayableStates()) } };
 }

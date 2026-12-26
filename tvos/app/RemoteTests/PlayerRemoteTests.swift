@@ -82,7 +82,10 @@ final class PlayerRemoteTests: RemoteTestCase {
     }
 
     private func told() throws -> [String] {
-        try sent().map { [$0["key"] ?? $0["do"], $0["phase"] ?? $0["tab"] ?? ($0["forward"] as? Bool).map { "\($0)" }].compactMap { $0 as? String }.joined(separator: " ") }
+        try sent().map { action in
+            let more = action["phase"] ?? action["tab"] ?? action["level"] ?? (action["forward"] as? Bool).map { "\($0)" } ?? ((action["index"] ?? action["track"]) as? Int).map { "\($0)" }
+            return [action["key"] ?? action["do"], more].compactMap { $0 as? String }.joined(separator: " ")
+        }
     }
 
     /** Right held over the film brings the bar up in the middle of the press, which has to end with the key all the same. */
@@ -163,6 +166,154 @@ final class PlayerRemoteTests: RemoteTestCase {
         }
     }
 
+    // MARK: the panel and the question
+
+    func testThePanelsRowsAndTabsAreReached() throws {
+        try start("player", "panelQuality")
+        isInFocus("Original")
+        shot("panel-quality")
+        press(.select)
+        press(.down)
+        isInFocus("1080p")
+        press(.select)
+        press(.down)
+        isInFocus("720p")
+        press(.down)
+        isInFocus("720p")
+        XCTAssertEqual(try told(), ["level original", "level h264-1080"])
+        // Left and Right go from list to list, and end where the tabs do
+        press(.right)
+        isInFocus("720p")
+        press(.left)
+        isInFocus("Off")
+        press(.down, 2)
+        isInFocus("Japanese")
+        press(.select)
+        press(.left)
+        isInFocus("1. English")
+        press(.left)
+        isInFocus("Chapter 2")
+        press(.left)
+        isInFocus("Chapter 2")
+        press(.up)
+        isInFocus("Chapter 1")
+        press(.select)
+        XCTAssertEqual(try told().suffix(2), ["subtitle 2", "chapter 0"])
+        // up from the first row to its tab, along the tabs, and down to the row in use
+        press(.up)
+        isInFocus("Chapters")
+        press(.right)
+        isInFocus("Sound")
+        press(.right)
+        isInFocus("Subtitles")
+        press(.down)
+        isInFocus("Off")
+        press(.up)
+        isInFocus("Subtitles")
+        shot("panel-tabs")
+        XCTAssertEqual(try told().count, 4, "moving sends nothing")
+        press(.playPause)
+        press(.menu)
+        XCTAssertEqual(try told().dropFirst(4), ["playPause down", "playPause up", "back"])
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    /** What can't be had is passed over, and a list with nothing to choose leaves the focus on its tab. */
+    func testWhatThePanelCannotGiveIsPassedOver() throws {
+        try start("player", "panelUnplayable")
+        // Original is in use and can't be chosen
+        isInFocus("1080p")
+        press(.up)
+        isInFocus("Quality")
+        press(.down)
+        isInFocus("1080p")
+        press(.left)
+        isInFocus("Off")
+        press(.down, 5)
+        isInFocus("English")
+        for name in ["panelMasked", "panelEmpty"] {
+            try start("player", name)
+            isInFocus("Chapters")
+            press(.down)
+            isInFocus("Chapters")
+            press(.select)
+            press(.right)
+            isInFocus("Sound")
+            press(.down)
+            isInFocus("1. English")
+            press(.left)
+            isInFocus("Chapters")
+            press(.menu)
+            XCTAssertEqual(try told(), ["back"])
+        }
+    }
+
+    /** The panel comes up in the middle of the press that asked for it, whose end chooses nothing in it. */
+    func testThePressThatOpensThePanelChoosesNothing() throws {
+        let panel = try JSONSerialization.data(withJSONObject: state("player", "panelChapters"))
+        for (first, key) in [("bar", XCUIRemote.Button.select), ("playing", .down)] {
+            try start("player", first)
+            // the line of the chapter opens the panel as Select goes down
+            if first == "bar" {
+                press(.up)
+                isInFocus("Chapter 2")
+            }
+            let file = folder.appendingPathComponent("state.json")
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { try? panel.write(to: file, options: .atomic) }
+            remote.press(key, forDuration: 2)
+            sleep(2)
+            isInFocus("Chapter 2")
+            XCTAssertEqual(try told(), first == "bar" ? ["panel chapters"] : ["down down", "down up"])
+        }
+    }
+
+    func testClosingThePanelGoesBackToTheButtonThatOpenedIt() throws {
+        try start("player", "bar")
+        press(.down)
+        press(.left, 6)
+        press(.right)
+        isInFocus("Sound")
+        press(.select)
+        try write(state("player", "panelSound"))
+        sleep(2)
+        isInFocus("1. English")
+        press(.down)
+        isInFocus("2. English")
+        press(.menu)
+        try write(state("player", "bar"))
+        sleep(2)
+        isInFocus("Sound")
+        XCTAssertEqual(try told().filter { $0 != "hideControls" }, ["panel sound", "back"])
+    }
+
+    /** Menu is still down as the question comes up: its end answers nothing. A second Menu is Back again. */
+    func testTheQuestionIsAnsweredByItsButtonsAndByMenu() throws {
+        try start("player", "playing")
+        let (ask, file) = (try JSONSerialization.data(withJSONObject: state("player", "ask")), folder.appendingPathComponent("state.json"))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { try? ask.write(to: file, options: .atomic) }
+        // held for much longer, Menu is the system's way to the Home Screen
+        remote.press(.menu, forDuration: 0.4)
+        sleep(2)
+        shot("ask")
+        isInFocus("Stop")
+        XCTAssertEqual(try told(), ["back"])
+        press(.select)
+        press(.right)
+        isInFocus("Keep playing")
+        press(.up)
+        press(.down)
+        isInFocus("Keep playing")
+        press(.select)
+        press(.menu)
+        XCTAssertEqual(try told(), ["back", "stop", "keepPlaying", "back"])
+        XCTAssertEqual(app.state, .runningForeground)
+        try write(state("player", "playing"))
+        sleep(2)
+        XCTAssertEqual(focused.identifier, "player")
+        press(.up)
+        XCTAssertEqual(try told().suffix(2), ["up down", "up up"])
+    }
+
     // MARK: with the script running
 
     /** From the library to a picture and back, then on from there, with the script and the player running. */
@@ -175,7 +326,11 @@ final class PlayerRemoteTests: RemoteTestCase {
         let episode = focused.label
         play()
         usleep(1_200_000)
+        // the film is ten seconds long, and would be over before the question is answered
+        press(.playPause)
         shot("nas-picture")
+        // the bar that brought up
+        press(.menu)
         leave()
         shot("nas-after")
         isInFocus(String(episode.prefix(8)))
@@ -220,11 +375,14 @@ final class PlayerRemoteTests: RemoteTestCase {
         press(.select)
         sleep(2)
         shot("menu-6-chosen")
-        for _ in 0..<3 where app.otherElements["player"].exists {
+        // the bar may be up from Play/Pause, and the first Menu then closes it
+        for _ in 0..<3 where !app.staticTexts["Stop playing?"].exists {
             press(.menu)
-            sleep(3)
+            sleep(1)
         }
-        XCTAssertFalse(app.otherElements["player"].exists)
+        isInFocus("Stop")
+        press(.select)
+        XCTAssertTrue(app.otherElements["player"].waitForNonExistence(timeout: 15))
         XCTAssertEqual(app.state, .runningForeground)
         shot("menu-7-after")
     }

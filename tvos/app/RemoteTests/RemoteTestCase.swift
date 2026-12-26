@@ -100,9 +100,14 @@ class RemoteTestCase: XCTestCase {
         XCTAssertTrue(app.otherElements["player"].waitForExistence(timeout: 20))
     }
 
+    /** Leaves the player with nothing of the viewer's over the film: Menu asks, and Select on Stop answers. */
     func leave() {
         press(.menu)
-        XCTAssertTrue(app.otherElements["player"].waitForNonExistence(timeout: 15), "Menu leaves the player")
+        // at once: the made-up films are over within seconds, and take the question with them
+        let stop = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true AND label == 'Stop'")).firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout: 5), "Menu asks first")
+        press(.select)
+        XCTAssertTrue(app.otherElements["player"].waitForNonExistence(timeout: 15), "Stop leaves the player")
         sleep(3)
     }
 }

@@ -73,7 +73,75 @@ class PlayerCase: XCTestCase {
         case .back: "back"
         case .topMenu: "topMenu"
         case .hideControls: "hideControls"
+        case let .chapter(index): "chapter \(Int(index))"
+        case let .sound(track): "sound \(Int(track))"
+        case let .subtitle(track): "subtitle \(track.map { "\(Int($0))" } ?? "off")"
+        case let .level(level): "level \(level)"
+        case .stop: "stop"
+        case .keepPlaying: "keepPlaying"
         default: "?"
         }
+    }
+}
+
+/** A test that takes the player's screen from one state to the next. */
+@MainActor
+class PlayerScreenCase: PlayerCase {
+    /** The player's screen while something plays, and where its focus is. */
+    @MainActor
+    final class Stage: ObservableObject {
+        @Published var state: PlayingState
+        var focus: BarPlace?
+        var panel: PanelPlace?
+        var ask: String?
+        var sent: [String] = []
+        weak var window: UIWindow!
+        let test: PlayerScreenCase
+
+        init(_ state: PlayingState, test: PlayerScreenCase) { (self.state, self.test) = (state, test) }
+
+        var controller: PlayerController { try! test.controller(window) }
+        var picture: PlayerSurface { test.surfaces(window)[0] }
+        var pads: [BarPad] { test.all(BarPad.self, in: window) }
+
+        func pad(_ label: String) throws -> BarPad { try XCTUnwrap(pads.first { $0.accessibilityLabel == label }) }
+        func go(to name: String) throws { go(to: try test.playing(name)) }
+        func go(to state: PlayingState) {
+            self.state = state
+            test.run(1)
+        }
+
+        /** The buttons that can have the focus, as the focus system has them, from the left. */
+        func buttons() throws -> [any UIFocusItem] {
+            var found: [any UIFocusItem] = []
+            func look(_ container: any UIFocusItemContainer) {
+                for item in container.focusItems(in: CGRect(x: -5000, y: -5000, width: 20000, height: 20000)) {
+                    // the picture and the bar's other places are views of the app's own
+                    if item.canBecomeFocused, !(item is BarPad), !(item is PlayerSurface), !found.contains(where: { $0 === item }) { found.append(item) }
+                    if let inner = item.focusItemContainer, inner !== container { look(inner) }
+                }
+            }
+            look(try XCTUnwrap(window.focusItemContainer))
+            return found.sorted { $0.frame.minX < $1.frame.minX }
+        }
+    }
+
+    struct Staged: View {
+        @ObservedObject var stage: Stage
+        var body: some View {
+            PlayerView(
+                state: stage.state, send: { stage.sent.append(PlayerCase.words($0)) }, onFocus: { stage.focus = $0 },
+                onPanel: { stage.panel = $0 }, onAsk: { stage.ask = $0 }
+            )
+        }
+    }
+
+    func show(_ name: String) throws -> Stage { try show(playing(name)) }
+
+    func show(_ state: PlayingState) throws -> Stage {
+        let stage = Stage(state, test: self)
+        stage.window = try put(Staged(stage: stage))
+        run(1)
+        return stage
     }
 }
