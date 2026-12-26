@@ -152,9 +152,10 @@ final class Deinterlace {
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
         guard let cache, let blocks = kernel("measureBlocks"), let cells = kernel("measureCells"), let final = kernel("measureFinal") else { return nil }
+        guard let whole = Self.pipeline("whole", { library.makeFunction(name: "whole") }) else { return nil }
         let pass = { (name: String, format: MTLPixelFormat) -> MTLRenderPipelineState? in
             Self.pipeline(name) {
-                guard let fragment = library.makeFunction(name: name), let whole = library.makeFunction(name: "whole") else { return nil }
+                guard let fragment = library.makeFunction(name: name) else { return nil }
                 let how = MTLRenderPipelineDescriptor()
                 how.vertexFunction = whole
                 how.fragmentFunction = fragment
