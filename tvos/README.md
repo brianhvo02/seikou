@@ -75,7 +75,7 @@ one they are the player's:
 - Surround and lossless sound: it plays in stereo, from the cores of TrueHD and DTS-HD. No night mode.
 - A switch to turn deinterlacing off, and anything on screen that says what it is doing.
 - The clip region of a film that a Java menu places, which is the part of the picture it wants seen: the whole picture is
-  fitted into the place. And a still behind such a menu that takes more than 16 MB decoded, as one of 3840×2160 does:
+  fitted into the place. And a still behind a Java menu that takes more than 16 MB decoded, as one of 3840×2160 does:
   the menu shows without it.
 - A disc's picture-in-picture window, 3D output and shaders.
 - Library filters, the music shelf, the Encodes library, browsing by folder, choosing one copy of a disc held twice.

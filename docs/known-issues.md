@@ -1849,8 +1849,8 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
 - **The last picture of a playlist that has ended goes only when a still is up.** With a still behind the menu and no
   playlist playing, the film's last picture is removed so that the still is seen, for progressive and interlaced film
   alike. Without a still it stays on the screen under the menu, where the site paints black.
-- **A damaged still may show in part.** tvOS gives a picture for a file that is cut short (seen with half a PNG), where a
-  refusal, and so no still, was expected.
+- **A damaged still may show in part.** tvOS gives a picture for a file that is cut short (seen with half a PNG in the
+  simulator), where a refusal, and so no still, was expected.
 - **A still that is both turned and marked with pixels that aren't square is squeezed.** A file whose horizontal and
   vertical dots per inch differ is shown at its right size, but not when its EXIF data also turns it. *Revisit if* a disc
   has such a file.

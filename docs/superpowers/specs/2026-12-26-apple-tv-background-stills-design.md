@@ -4,7 +4,7 @@ Date: 2026-12-26. Status: built, and tested in parts in the tvOS simulator; no r
 app with a Java disc, and what a television has to show is in `docs/known-issues.md`, "Apple TV app". Approved under
 the owner's delegation for the night of 2026-12-26 ("approve your own recommendations until the morning"); every call
 made here without the owner is listed in section 10. Written against the code as it stood on the branch
-`tvos-deinterlace` that night; the plan (`docs/superpowers/plans/2026-12-26-apple-tv-background-stills.md`) is carried
+`tvos-deinterlace` that night; the plan (`docs/superpowers/plans/2026-12-26-apple-tv-background-stills.md`) was carried
 out after the deinterlacing plan, on top of it.
 
 What building it showed:
