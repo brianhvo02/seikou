@@ -116,10 +116,11 @@ final class DeinterlaceRemoteTests: RemoteTestCase {
         try XCTUnwrap(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
             .draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         let at = { (x: Int, y: Int) in pixels[((y * width + x) * 4)..<((y * width + x) * 4 + 3)].map(Int.init) }
-        let red = at(20, 200)
-        guard red[0] > 180, red[1] < 80, red[2] < 80 else {
+        // the pattern's own coloured line sweeps over the strip, and is at one of these heights at most
+        let strip = [130, 200, 400].map { at(20, $0) }
+        guard strip.filter({ $0[0] > 180 && $0[1] < 80 && $0[2] < 80 }).count >= 2 else {
             shot("no-picture")
-            XCTFail("the picture's left is \(red), not red", line: line)
+            XCTFail("the picture's left is \(strip), not red", line: line)
             return -1
         }
         // above what the player draws over the picture, and inside the bar's height
