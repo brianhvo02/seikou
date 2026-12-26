@@ -19,28 +19,52 @@ final class OwnDecoder {
     /** Pictures kept back so that a later one with an earlier time can still pass them. */
     private let reorder = 6
     weak var layer: AVSampleBufferDisplayLayer?
+    /** Kept pictures go here; set by the deinterlacer. */
+    var kept: KeptPictures?
+    /** Whether the session's pictures are as the deinterlacer reads them. */
+    private var keeping = false
 
-    func submit(_ sb: CMSampleBuffer, _ fmt: CMVideoFormatDescription, ptsUs: Double) {
-        if session == nil || format == nil || !CMFormatDescriptionEqual(format!, otherFormatDescription: fmt) {
-            drain(); if let s = session { VTDecompressionSessionInvalidate(s) }
-            session = nil; format = fmt
-            let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
-            VTDecompressionSessionCreate(allocator: kCFAllocatorDefault, formatDescription: fmt, decoderSpecification: nil, imageBufferAttributes: attrs as CFDictionary, outputCallback: nil, decompressionSessionOut: &session)
+    /** What a session's pictures are asked to be; for kept ones, a format the deinterlacer's shaders can read. */
+    static func attributes(keeping: Bool) -> [CFString: Any] {
+        var out: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
+        if keeping {
+            out[kCVPixelBufferPixelFormatTypeKey] = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            out[kCVPixelBufferMetalCompatibilityKey] = true
         }
-        guard let vt = session else { failed += 1; return }
-        lock.lock(); started[ptsUs] = CACurrentMediaTime(); inFlight += 1; worstInFlight = max(worstInFlight, inFlight); let gen = generation; lock.unlock()
-        let status = VTDecompressionSessionDecodeFrame(vt, sampleBuffer: sb, flags: [._EnableAsynchronousDecompression], infoFlagsOut: nil) { [weak self] st, _, image, pts, _ in
-            self?.arrived(st, image, pts, ptsUs, gen)
-        }
-        if status != noErr { lock.lock(); failed += 1; inFlight -= 1; started[ptsUs] = nil; lock.unlock() }
+        return out
     }
 
-    private func arrived(_ st: OSStatus, _ image: CVImageBuffer?, _ pts: CMTime, _ ptsUs: Double, _ gen: Int) {
+    func submit(_ sb: CMSampleBuffer, _ fmt: CMVideoFormatDescription, ptsUs: Double, route: PictureRoute = .show) {
+        // only a stream that is kept has pictures to discard, and those after them need the same session
+        let keep = route != .show
+        if session == nil || format == nil || !CMFormatDescriptionEqual(format!, otherFormatDescription: fmt) || (keep && !keeping) {
+            drain(); if let s = session { VTDecompressionSessionInvalidate(s) }
+            session = nil; format = fmt; keeping = keep
+            VTDecompressionSessionCreate(allocator: kCFAllocatorDefault, formatDescription: fmt, decoderSpecification: nil, imageBufferAttributes: Self.attributes(keeping: keep) as CFDictionary, outputCallback: nil, decompressionSessionOut: &session)
+        }
+        if route == .keep { kept?.want(ptsUs) }
+        guard let vt = session else { failed += 1; if route == .keep { kept?.arrived(ptsUs, nil) }; return }
+        lock.lock(); started[ptsUs] = CACurrentMediaTime(); inFlight += 1; worstInFlight = max(worstInFlight, inFlight); let gen = generation; lock.unlock()
+        let status = VTDecompressionSessionDecodeFrame(vt, sampleBuffer: sb, flags: [._EnableAsynchronousDecompression], infoFlagsOut: nil) { [weak self] st, _, image, pts, _ in
+            self?.arrived(st, image, pts, ptsUs, gen, route)
+        }
+        if status != noErr {
+            lock.lock(); failed += 1; inFlight -= 1; started[ptsUs] = nil; lock.unlock()
+            if route == .keep { kept?.arrived(ptsUs, nil) }
+        }
+    }
+
+    private func arrived(_ st: OSStatus, _ image: CVImageBuffer?, _ pts: CMTime, _ ptsUs: Double, _ gen: Int, _ route: PictureRoute) {
         lock.lock(); defer { lock.unlock() }
         inFlight -= 1
         if let t = started.removeValue(forKey: ptsUs) { let ms = (CACurrentMediaTime() - t) * 1000; worstMs = max(worstMs, ms); sumMs += ms }
         guard gen == generation else { return }
-        guard st == noErr, let image = image else { failed += 1; return }
+        guard st == noErr, let image = image else { failed += 1; if route == .keep { kept?.arrived(ptsUs, nil) }; return }
+        if route != .show {
+            decoded += 1
+            if route == .keep { kept?.arrived(ptsUs, image) }
+            return
+        }
         var f: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: image, formatDescriptionOut: &f)
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)

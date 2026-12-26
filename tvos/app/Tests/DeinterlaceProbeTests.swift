@@ -16,26 +16,6 @@ final class DeinterlaceProbeTests: XCTestCase {
 
     // MARK: the decoder
 
-    /** One access unit of the file `tools/interlaced-units.ts` writes. */
-    private struct Unit { let data: [UInt8]; let us: Double; let key: Bool }
-
-    private func units() throws -> [Unit] {
-        guard let path = ProcessInfo.processInfo.environment["INTERLACED_UNITS"] else {
-            throw XCTSkip("INTERLACED_UNITS names no file (tvos/tools/interlaced-units.ts writes one)")
-        }
-        let bytes = [UInt8](try Data(contentsOf: URL(fileURLWithPath: path)))
-        var out: [Unit] = [], at = 0
-        while at + 13 <= bytes.count {
-            let length = bytes[at..<at + 4].reduce(0) { $0 << 8 | Int($1) }
-            let us = Double(bitPattern: bytes[at + 4..<at + 12].reduce(UInt64(0)) { $0 << 8 | UInt64($1) })
-            let from = at + 13
-            guard from + length <= bytes.count else { break }
-            out.append(Unit(data: Array(bytes[from..<from + length]), us: us, key: bytes[at + 12] == 1))
-            at = from + length
-        }
-        return out
-    }
-
     /** The units between start codes, without the zeros before the next one. */
     private func nals(_ data: [UInt8]) -> [ArraySlice<UInt8>] {
         var starts: [Int] = [], i = 0
@@ -64,7 +44,7 @@ final class DeinterlaceProbeTests: XCTestCase {
     }
 
     /** The unit as the decoder takes it: each part with its length before it, delimiters and filler left out. */
-    private func sample(_ unit: Unit, _ format: CMVideoFormatDescription) -> CMSampleBuffer? {
+    private func sample(_ unit: InterlacedUnit, _ format: CMVideoFormatDescription) -> CMSampleBuffer? {
         var bytes: [UInt8] = []
         for nal in nals(unit.data) where ![9, 12].contains(nal.first! & 0x1f) {
             bytes += withUnsafeBytes(of: UInt32(nal.count).bigEndian, Array.init)
@@ -89,7 +69,7 @@ final class DeinterlaceProbeTests: XCTestCase {
     }
 
     func testTheDecoderOnInterlacedUnits() throws {
-        let units = try units()
+        let units = try InterlacedUnit.all()
         XCTAssertEqual(units.count, 48)
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let sets = nals(units[0].data).filter { [7, 8].contains($0.first! & 0x1f) }

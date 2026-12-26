@@ -21,11 +21,14 @@ final class VideoOut {
     private var format: CMVideoFormatDescription?
     private var params: [[UInt8]] = []
     private(set) var about = ""
-    private var gop: [CMSampleBuffer] = []
+    /** The units since the last key picture, each with its time and whether its picture is kept. */
+    private var gop: [(sample: CMSampleBuffer, us: Double, keep: Bool)] = []
     private var lastPts = 0.0
     private var lastDts = 0.0
     private var parked = false
     private let decoder = OwnDecoder()
+    /** Where the pictures of units decoded with `keep` go. */
+    var kept: KeptPictures? { didSet { decoder.kept = kept } }
     private var watching = false
     var switches = 0
     /** Times of the first pictures since the stream started or changed, for its frame rate. */
@@ -105,6 +108,7 @@ final class VideoOut {
 
     func flush() {
         decoder.flush()
+        kept?.reset()
         layer.flush(); gop.removeAll(); firstTimes.removeAll(); rateAsked = false
         // until the engine's clock reaches the new stream, the picture clock waits at its first picture, so that the
         // pictures decoded meanwhile are not late (a late picture is dropped)
@@ -127,7 +131,13 @@ final class VideoOut {
         // the system took the hardware decoder away while the app was off screen: a new one decodes the pictures
         // since the last key picture again, so the picture held on screen is there before play is pressed
         decoder.restart()
-        if let fmt = format { for sb in gop { decoder.submit(sb, fmt, ptsUs: CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb)) * 1e6) } }
+        if let fmt = format {
+            for unit in gop {
+                // of the pictures that are kept, only those lost with the old decoder are wanted again
+                let route: PictureRoute = !unit.keep ? .show : kept?.awaits(unit.us) == true ? .keep : .discard
+                decoder.submit(unit.sample, fmt, ptsUs: unit.us, route: route)
+            }
+        }
         decoder.drain()
     }
 
@@ -146,8 +156,8 @@ final class VideoOut {
         return more + "\(about), \(String(format: "%.3f", rate)) pictures a second; decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections, \(slews) frames spent catching up"
     }
 
-    /** One access unit: its parameter sets make the format, the rest goes on as length-prefixed NAL units. */
-    func decode(_ p: UnsafePointer<UInt8>, _ n: Int, ptsUs: Double, key: Bool, hevc: Bool = false) {
+    /** One access unit: its parameter sets make the format, the rest goes on as length-prefixed NAL units. With `keep` its picture goes to `kept`, not to the screen. */
+    func decode(_ p: UnsafePointer<UInt8>, _ n: Int, ptsUs: Double, key: Bool, hevc: Bool = false, keep: Bool = false) {
         var out = [UInt8](); out.reserveCapacity(n + 64)
         // every parameter set of this unit, in order (a stream may carry several picture parameter sets); they also stay
         // in the sample, where the decoder accepts them
@@ -208,14 +218,15 @@ final class VideoOut {
             CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
         if layer.status == .failed { layer.flush() }
-        askRate(ptsUs, fmt)
+        // a kept unit's time says how often frames come, not the pictures made of them
+        if !keep { askRate(ptsUs, fmt) }
         lastPts = ptsUs
         if parked, let tb = timebase { parked = false; CMTimebaseSetRate(tb, rate: 0); CMTimebaseSetTime(tb, time: CMTime(value: CMTimeValue(ptsUs), timescale: 1_000_000)) }
         if key { gop.removeAll() }
-        if gop.count < 600 { gop.append(sb) }
+        if gop.count < 600 { gop.append((sb, ptsUs, keep)) }
         enqueued += 1
         decoder.layer = layer
-        decoder.submit(sb, fmt, ptsUs: ptsUs)
+        decoder.submit(sb, fmt, ptsUs: ptsUs, route: keep ? .keep : .show)
     }
 
     /** Puts the picture's layer and the planes over it into `view`, filling its bounds. On the main thread, at each layout. */
