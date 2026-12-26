@@ -1,20 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// The BD-J C module compiled into the app (Sources/NativeLoop.swift). The app's `__bdjNative` is the Mac native host's
-// (tools/bdj-bench/native-host/main.swift), function for function, so the TypeScript that makes the NativeModule of it
-// is that host's own: hostModule lays the process's heap on the app's block and offers the plane copy over the plane
-// the app maps; sessionPlane gives each BD-J session that plane made new.
-import { hostNative, type HostNative } from '../../tools/bdj-bench/native-host/native-module';
-
-export { hostModule, sessionPlane, type HostNative } from '../../tools/bdj-bench/native-host/native-module';
-
-/**
- * The app's C module functions, or the reason there are none: the app reserved no memory or was launched with
- * `--bdj-ts` (`__bdjNativeStatus` says which). hostModule refuses C compiled from another layout than this script's
- * (module.ts nativeModuleFrom), naming both versions.
- */
-export function appNative(): HostNative | string {
-  return hostNative() ?? `no native module: ${(globalThis as { __bdjNativeStatus?: string }).__bdjNativeStatus ?? 'the app installed none'}`;
-}
+// The app's C module (tvos/js/native-module.ts), and lines for the log made of its host's counters.
+export { appNative, hostModule, sessionPlane, type HostNative } from '../../tvos/js/native-module';
 
 /** The exit kinds of host.h's counters by number (packages/bdj/native/bdj.h's EXIT_ values; 15 counts any larger). */
 const EXIT_NAMES = ['NONE', 'NEEDS_STACK', 'BUDGET', 'RETURNED', 'CALL', 'RESOLVE', 'INIT_CLASS', 'THROW_NEW', 'THROW', 'MONITOR', 'NO_ROOM', 'UNSUPPORTED', 'HOOK', '13', '14', 'OTHER'];

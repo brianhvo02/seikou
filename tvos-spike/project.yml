@@ -11,6 +11,9 @@ targets:
       - sdk: libz.tbd
     sources:
       - Sources
+      # the player's native side, which is the app's own (tvos/app)
+      - path: ../tvos/app/Sources/Player
+        excludes: [Keys.swift]
       # the BD-J C module: exports.c includes the module's other C files, so it alone is compiled, with the native
       # check's flags (tools/bdj-native/native-check.sh) at -O2 whatever the configuration. zlib's inflate side
       # (packages/bdj/native/zlib, unmodified) is compiled as native-check.sh compiles it. Both add Z_PREFIX, which
@@ -130,5 +133,5 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge.h
+        SWIFT_OBJC_BRIDGING_HEADER: ../tvos/app/Sources/Player/Bridge.h
         HEADER_SEARCH_PATHS: [$(SRCROOT)/../packages/bdj/native, $(SRCROOT)/../tools/bdj-bench/native-host]

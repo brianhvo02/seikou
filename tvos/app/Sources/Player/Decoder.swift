@@ -3,8 +3,8 @@ import AVFoundation
 import VideoToolbox
 
 /**
- * The app's own use of the hardware decoder (the default; `--layer-decode` leaves decoding to the layer): pictures are decoded as soon as they arrive, well ahead of their
- * time, put back into display order and handed to the display layer as finished pictures. The layer on its own
+ * The app's own use of the hardware decoder: pictures are decoded as soon as they arrive, well ahead of their time,
+ * put back into display order and handed to the display layer as finished pictures. The layer on its own
  * decodes only just ahead of the clock, and a 4K stream's heavy pictures then come late and are dropped.
  */
 final class OwnDecoder {

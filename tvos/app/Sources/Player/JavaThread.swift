@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// A thread for Java (the default; --one-thread turns it off). A browser runs BD-J in a worker beside the player; here both ran on the script's
-// one thread, so a menu's frame and the player's frame shared each sixtieth of a second. With this the BD-J worker
-// (js/java.ts) runs in a script engine of its own on its own thread, as the package was written to run: messages go
+// A thread for Java, as a browser runs BD-J in a worker beside the player: on one thread a menu's frame and the player's
+// frame would share each sixtieth of a second. The BD-J worker (js/java.ts) runs in a script engine of its own: messages go
 // between the two engines through the app (Mailbox), and the memory a browser would share between the workers (the
 // registers, the status block, the graphics plane, the class library's bytes) is the app's own, seen by both (Shared).
 import Foundation
@@ -131,7 +130,7 @@ final class JavaThread {
     private var busy = 0.0
     private var worst = 0.0
 
-    /** Java's time in its turns so far (ms), as the one-thread mode's idleTotal counts it. */
+    /** Java's time in its turns so far (ms), for the log. */
     var busyMs: Double { statLock.lock(); defer { statLock.unlock() }; return busy }
     /** The longest turn since the last asking (ms). */
     func takeWorstMs() -> Double { statLock.lock(); defer { statLock.unlock() }; let w = worst; worst = 0; return w }
@@ -150,7 +149,6 @@ final class JavaThread {
     }
 
     private func run(_ say: @escaping (String) -> Void) {
-        let args = ProcessInfo.processInfo.arguments
         guard let ctx = JSContext(virtualMachine: JSVirtualMachine()) else { return say("Java's thread: no JSContext") }
         toJava.waker.own()
         ctx.exceptionHandler = { _, e in say("Java's thread, exception: \(e?.toString() ?? "?") \(e?.objectForKeyedSubscript("stack")?.toString() ?? "")") }
@@ -162,20 +160,12 @@ final class JavaThread {
         // its own HTTP (the disc's files, read by the BD-J worker's own reader), which wakes this thread when a read ends
         let net = Net()
         net.onDone = { [weak self] in self?.toJava.waker.wake() }
-        let netStart: @convention(block) (Int, String, String, String, String) -> Void = { id, url, range, auth, body in net.start(id, url, range: range, auth: auth, body: body) }
-        let netCancel: @convention(block) (Int) -> Void = { net.cancel($0) }
-        let netTake: @convention(block) () -> [Any] = { net.take(JSContext.current()!) }
-        ctx.setObject(netStart, forKeyedSubscript: "netStart" as NSString)
-        ctx.setObject(netCancel, forKeyedSubscript: "netCancel" as NSString)
-        ctx.setObject(netTake, forKeyedSubscript: "netTake" as NSString)
+        net.install(ctx)
         Shared.install(ctx)
         toEngine.installSend(ctx)
         toJava.installTake(ctx)
         NativeLoop.install(ctx)
         installJavaNatives(ctx)
-        if let i = args.firstIndex(of: "--slice"), i + 1 < args.count, let n = Int(args[i + 1]) { ctx.setObject(n, forKeyedSubscript: "BDJ_SLICE" as NSString) }
-        if args.contains("--trail") { ctx.setObject(true, forKeyedSubscript: "TRAIL" as NSString) }
-        if args.contains("--bdj-verify-off") { ctx.evaluateScript("globalThis.process = { env: { BDJ_VERIFY: 'off' } };") }
         guard let url = Bundle.main.url(forResource: "java", withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("Java's thread: no java.js") }
         ctx.evaluateScript(src, withSourceURL: url)
         guard let turn = ctx.objectForKeyedSubscript("turn"), !turn.isUndefined, let waitMs = ctx.objectForKeyedSubscript("waitMs"), !waitMs.isUndefined else { return say("Java's thread: java.js made no turn()") }
@@ -185,8 +175,11 @@ final class JavaThread {
         // waitMs() answers the milliseconds this thread may wait, 0 when more is queued, -1 when nothing is scheduled
         while true {
             let t0 = CACurrentMediaTime()
-            turn.call(withArguments: [])
-            let next = waitMs.call(withArguments: [])?.toDouble() ?? -1
+            // what a call leaves to be released goes with each turn: this thread's run loop never empties a pool
+            let next = autoreleasepool {
+                turn.call(withArguments: [])
+                return waitMs.call(withArguments: [])?.toDouble() ?? -1
+            }
             let ms = (CACurrentMediaTime() - t0) * 1000
             // a turn that found nothing to do is waiting, not work
             if next == 0 || ms > 0.2 { statLock.lock(); busy += ms; worst = max(worst, ms); statLock.unlock() }

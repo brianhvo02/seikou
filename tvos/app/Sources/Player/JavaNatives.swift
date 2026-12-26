@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // The app's functions Java's natives call from the script (inflate over the system's zlib, the pixel loops, PNG rows,
-// CRC), put on whichever context runs Java: the player's, or Java's own on its thread (Sources/JavaThread.swift).
+// CRC), put on whichever context runs Java: the player's, or Java's own on its thread (Sources/Player/JavaThread.swift).
 import Foundation
 import JavaScriptCore
 import zlib
 
 func installJavaNatives(_ ctx: JSContext) {
-    // Java's Inflater over the system's zlib (Sources/Zlib.swift)
+    // Java's Inflater over the system's zlib (Sources/Player/Zlib.swift)
     let bytes = { (v: JSValue) -> UnsafeMutablePointer<UInt8>? in
         let c = JSContext.current()!.jsGlobalContextRef
         guard let o = v.jsValueRef, let p = JSObjectGetTypedArrayBytesPtr(c, o, nil) else { return nil }
@@ -27,7 +27,7 @@ func installJavaNatives(_ ctx: JSContext) {
     ctx.setObject(zAdlerFn, forKeyedSubscript: "zAdler" as NSString)
     ctx.setObject(zResetFn, forKeyedSubscript: "zReset" as NSString)
     ctx.setObject(zEndFn, forKeyedSubscript: "zEnd" as NSString)
-    // BD-J's pixel loops (Sources/Pixels.swift)
+    // BD-J's pixel loops (Sources/Player/Pixels.swift)
     let words = { (v: JSValue) -> (UnsafeMutablePointer<UInt32>, Int)? in
         let c = JSContext.current()!.jsGlobalContextRef
         guard let o = v.jsValueRef, let p = JSObjectGetTypedArrayBytesPtr(c, o, nil) else { return nil }

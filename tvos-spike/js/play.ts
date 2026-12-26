@@ -16,9 +16,9 @@ import { GraphicsPlaneReader, GraphicsPlaneWriter } from '../../packages/bdj/src
 import { runtimeHeapSizes } from '../../packages/bdj/src/runtime';
 import { heapStats } from '../../packages/bdj/src/jvm/store';
 import { Scheduler } from '../../packages/bdj/src/jvm/threads';
-import { appDrawingIntrinsics, appPixelIntrinsics, imageStat } from './bdj-pixels';
+import { appDrawingIntrinsics, appPixelIntrinsics, imageStat } from '../../tvos/js/bdj-pixels';
 import { appNative, exitsLine, hostModule, javaParts, sessionPlane } from './native-module';
-import { fillIntrinsics } from './bdj-fills';
+import { fillIntrinsics } from '../../tvos/js/bdj-fills';
 import {
   BdjPlaneView, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, patientBdj, pushFromRing, HELD_PICTURES,
 } from '../../tvos/js/engine-parts';
@@ -33,7 +33,7 @@ declare const vtClock: (us: number, playing: boolean) => void;
 declare const vtStatus: () => string;
 declare const overlayRect: (which: number, ycrcbt: Uint8Array, x: number, y: number, w: number, h: number, planeW: number, planeH: number, bt601: boolean) => void;
 declare const keysTake: () => string;
-declare const overlayRgba: (which: number, rgba: Uint8Array, x: number, y: number, w: number, h: number, planeW: number, planeH: number) => void; declare const overlayHide: (which: number) => void;
+declare const overlayHide: (which: number) => void;
 /** Queues `frames` frames for the output: `available` of them from the stereo ring's samples starting at frame `at` (wrapping at `capacity`), silence after; the peak. */
 declare const audioPushRing: (ring: Float32Array, at: number, available: number, capacity: number, frames: number) => number; declare const audioPlayed: () => number; declare const audioLatency: () => number; declare const audioRoute: () => string; let lastRoute = ''; declare const audioState: () => string;
 
@@ -435,10 +435,10 @@ let state = ''; let movedAt = 0; let still = 0; let menuUp = false;
 declare const menuShown: (up: boolean, popup: boolean) => void; let popupAsked = false; declare const showPaused: (paused: boolean) => void;
 let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
 // fetch over the app's HTTP: what the engine's NAS reader needs of it (a Range, a signal, status, headers, bytes)
-declare const netStart: (id: number, url: string, range: string, auth: string, body: string) => void; declare const authJwk: () => string; declare const authSign: (text: string) => string; declare const storeGet: (k: string) => string; declare const storeSet: (k: string, v: string) => void; declare const netCancel: (id: number) => void; declare const netTake: () => Array<[number, number, Uint8Array, string]>;
+declare const netStart: (id: number, url: string, range: string, auth: string, body: string, method: string, contentType: string) => void; declare const authJwk: () => string; declare const authSign: (text: string) => string; declare const storeGet: (k: string) => string; declare const storeSet: (k: string, v: string) => void; declare const netCancel: (id: number) => void; declare const netTake: () => Array<[number, number, Uint8Array, string]>;
 const net = { requests: 0, bytes: 0 };
 const http = new HttpBridge({
-  netStart: (id, url, range, auth, body) => netStart(id, url, range, auth, body),
+  netStart: (...a) => netStart(...a),
   netCancel: (id) => netCancel(id),
   netTake: () => { const answers = netTake(); for (const [, status, bytes] of answers) if (status !== 0) { net.requests++; net.bytes += bytes.length; } return answers as never; },
 });

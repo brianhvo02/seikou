@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// A throwaway step: the stereo PCM the engine's audio ring hands out, played through AVAudioEngine. The script asks
-// how many frames have been played and keeps a little over a tenth of a second queued ahead of that.
+// The sound: the stereo PCM the engine's audio ring hands out, played through AVAudioEngine. The script asks how many
+// frames have been played and keeps some queued ahead of that.
 import AVFoundation
 
 final class AudioOut {
@@ -94,23 +94,5 @@ final class AudioOut {
         let s = AVAudioSession.sharedInstance()
         let kind = s.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: "+")
         return "\(kind), \(runOuts) run-outs (\(gapMs) ms), \(Int(s.outputLatency * 1000)) ms reported, \(Int(s.ioBufferDuration * 1000)) ms buffer, \(offsetMs) ms set"
-    }
-}
-
-/** The audio sync bar: a correction for a route whose delay the system under-reports (some Bluetooth headphones). */
-final class SyncPanel: ObservableObject {
-    static let shared = SyncPanel()
-    @Published private(set) var open = false
-    @Published private(set) var ms = AudioOut.shared.offsetMs
-    private var hide: DispatchWorkItem?
-    func toggle() { open ? close() : show() }
-    func close() { hide?.cancel(); open = false }
-    func step(_ by: Int) { AudioOut.shared.offsetMs += by * 20; ms = AudioOut.shared.offsetMs; show() }
-    private func show() {
-        open = true
-        hide?.cancel()
-        let h = DispatchWorkItem { [weak self] in self?.open = false }
-        hide = h
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: h)
     }
 }

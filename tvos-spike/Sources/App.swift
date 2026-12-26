@@ -61,7 +61,6 @@ final class Bench: ObservableObject {
         let sayFn: @convention(block) (String) -> Void = { [weak self] s in self?.say(s) }
         let nowFn: @convention(block) () -> Double = { CACurrentMediaTime() * 1000 }
         let readFn = bundledFileReader()
-        let netStart: @convention(block) (Int, String, String, String, String) -> Void = { id, url, range, auth, body in Net.shared.start(id, url, range: range, auth: auth, body: body) }
         let jwkFn: @convention(block) () -> String = { Auth.jwk() }
         let signFn: @convention(block) (String) -> String = { Auth.sign($0) }
         let getFn: @convention(block) (String) -> String = { UserDefaults.standard.string(forKey: $0) ?? "" }
@@ -100,12 +99,7 @@ final class Bench: ObservableObject {
         ctx.setObject(pairAt.flatMap { $0 + 2 < args.count ? args[$0 + 2] : nil } ?? "", forKeyedSubscript: "PAIR_CODE" as NSString)
         ctx.setObject(args.contains("--nas-first"), forKeyedSubscript: "NAS_FIRST" as NSString)
         ctx.setObject(args.contains("--renew-test"), forKeyedSubscript: "RENEW_TEST" as NSString)
-        let netCancel: @convention(block) (Int) -> Void = { Net.shared.cancel($0) }
-        let netTake: @convention(block) () -> [Any] = { Net.shared.take(JSContext.current()!) }
-        ctx.setObject(netStart, forKeyedSubscript: "netStart" as NSString)
-        ctx.setObject(netCancel, forKeyedSubscript: "netCancel" as NSString)
-        ctx.setObject(netTake, forKeyedSubscript: "netTake" as NSString)
-        // --nas-base <API base of one disc> --nas-token <session token>: the disc is read from a NAS
+        Net().install(ctx)
         let arg = { (k: String) -> String in args.firstIndex(of: k).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "" }
         ctx.setObject(arg("--nas-base"), forKeyedSubscript: "NAS_BASE" as NSString)
         ctx.setObject(arg("--nas-token"), forKeyedSubscript: "NAS_TOKEN" as NSString)
@@ -162,13 +156,7 @@ final class Bench: ObservableObject {
         }
         let keysFn: @convention(block) () -> String = { Keys.shared.take() }
         ctx.setObject(overlayFn, forKeyedSubscript: "overlayRect" as NSString)
-        let rgbaFn: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int) -> Void = { which, rgba, x, y, w, h, pw, ph in
-            let c = JSContext.current()!.jsGlobalContextRef
-            guard which >= 0, which < Overlay.planes.count, let obj = rgba.jsValueRef, let base = JSObjectGetTypedArrayBytesPtr(c, obj, nil), JSObjectGetTypedArrayByteLength(c, obj, nil) >= w * h * 4 else { return }
-            Overlay.planes[which].updateRgba(UnsafePointer(base.assumingMemoryBound(to: UInt8.self)), x: x, y: y, w: w, h: h, planeW: pw, planeH: ph)
-        }
         let hideFn: @convention(block) (Int) -> Void = { which in if which >= 0, which < Overlay.planes.count { Overlay.planes[which].hide() } }
-        ctx.setObject(rgbaFn, forKeyedSubscript: "overlayRgba" as NSString)
         let argbFn: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int) -> Void = { which, buf, x, y, w, h, pw, ph in
             let c = JSContext.current()!.jsGlobalContextRef
             guard which >= 0, which < Overlay.planes.count, let obj = buf.jsValueRef, let base = JSObjectGetArrayBufferBytesPtr(c, obj, nil), JSObjectGetArrayBufferByteLength(c, obj, nil) >= 64 + 1920 * 1080 * 4 else { return }
@@ -301,7 +289,8 @@ struct SeikouSpikeApp: App {
     // reads the option when its first virtual machine is made, so it is set before any context exists
     init() {
         if ProcessInfo.processInfo.arguments.contains("--jit-off") { setenv("JSC_useJIT", "0", 1) }
-        NativeLoop.reserve()
+        // the probe of address space (Reserve.swift) measures what the system grants a process holding nothing
+        if !CommandLine.arguments.contains("--reserve") { NativeLoop.reserve() }
     }
     var body: some Scene { WindowGroup { ContentView() } }
 }

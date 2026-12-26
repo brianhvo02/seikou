@@ -15,7 +15,7 @@ enum Pixels {
     /** BDGraphicsBase.applyComposite: the alpha scaled by the extra alpha in float, truncated as Java's f2i. */
     @inline(__always) static func composite(_ rgb: UInt32, _ extra: Float) -> UInt32 {
         let a = Float(rgb >> 24) * extra
-        let i: UInt32 = a.isNaN ? 0 : a >= 2147483647 ? 0x7fffffff : UInt32(bitPattern: Int32(a.rounded(.towardZero)))
+        let i: UInt32 = a.isNaN ? 0 : a >= 2147483648 ? 0x7fffffff : UInt32(bitPattern: Int32(a.rounded(.towardZero)))
         return (i << 24) | (rgb & 0x00ff_ffff)
     }
 

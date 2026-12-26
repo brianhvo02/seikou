@@ -10,6 +10,12 @@ Apple TV, where JavaScript has no JIT, and the app prints how fast they go.
 The app bundles a synthetic clip and the BD-J class library from the repo for the run. It is for a developer's own
 device only and is never distributed.
 
+The player's native side (`Video`, `Decoder`, `Audio`, `Overlay`, `Net`, `NativeLoop`, `JavaThread` and what they use)
+and `java.ts`, `shims.js` and the pixel loops have moved to the app in `tvos/`, and this project builds with them from
+there. The measuring arguments that went into those files are gone: `--layer-decode`, `--no-match`, `--no-dts` and the
+decoder probe, and on Java's thread `--slice`, `--trail` and `--bdj-verify-off` (they still work with `--one-thread`),
+with the counters of Java's exits in the log.
+
 ## The whole player
 
 `js/engine-bench.ts` runs Seikou's `Player` on a packed disc with a video decoder and a compositor that do nothing (an

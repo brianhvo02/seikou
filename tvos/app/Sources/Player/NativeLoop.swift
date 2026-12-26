@@ -58,12 +58,6 @@ enum NativeLoop {
     /** Reserves the block, attaches the C module to it and gives it the streams' memory. Call first thing in the process; a refusal is reported, never fatal. */
     static func reserve() {
         guard base == nil else { return }
-        // the probe of address space (Reserve.swift) measures what the system grants a process holding nothing: with
-        // the block reserved, it is granted no second 4 GiB on the Apple TV
-        if CommandLine.arguments.contains("--reserve") {
-            status = "native mode off: --reserve probes the address space itself"
-            return
-        }
         guard let p = mmap(nil, reserved, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0), p != MAP_FAILED else {
             status = "native mode unavailable: reserving \(reserved >> 20) MB refused, errno \(errno)"
             return

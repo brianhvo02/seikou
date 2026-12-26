@@ -2,10 +2,10 @@
 // java.util.Arrays.fill in all its forms as one typed-array fill, beside the engine's own for (int[], int): at start-up
 // on the television a sixth of Java's bytecodes were the class library's fill loops. A range out of bounds declines,
 // so the bytecode throws the exceptions Java's own checks would.
-import type { JArray, JValue, Ref } from '../../packages/bdj/src/jvm/values';
-import { arrayLength, classOf, elements, isRefArray, setRefAt } from '../../packages/bdj/src/jvm/object';
-import { DECLINE } from '../../packages/bdj/src/jvm/natives/intrinsics/common';
-import type { IntrinsicFn } from '../../packages/bdj/src/jvm/natives/intrinsics/common';
+import type { JArray, JValue, Ref } from '@seikou/bdj/jvm/values';
+import { arrayLength, classOf, elements, isRefArray, setRefAt } from '@seikou/bdj/jvm/object';
+import { DECLINE } from '@seikou/bdj/jvm/natives/intrinsics/common';
+import type { IntrinsicFn } from '@seikou/bdj/jvm/natives/intrinsics/common';
 
 /**
  * Fills a[from, to) with `v`: a primitive array through its view (taken here, nothing allocates after it), an array

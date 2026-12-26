@@ -1,6 +1,6 @@
 /*
  * The span-drawing intrinsics of packages/bdj/src/jvm/natives/intrinsics/graphics.ts with their pixel loops in the app
- * (Sources/Pixels.swift): without a JIT those loops took most of a second of a menu's fade on the television. What
+ * (app/Sources/Player/Pixels.swift): without a JIT those loops took most of a second of a menu's fade on the television. What
  * they compute is unchanged: libbluray's BDGraphicsBase.drawSpanN, applyComposite and alphaBlend.
  *
  * Derived from libbluray, src/libbluray/bdj/java/java/awt/BDGraphicsBase.java, Area.java and BDRootWindow.java.
@@ -10,13 +10,13 @@
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
-import type { JClass, JMethod } from '../../packages/bdj/src/jvm/loader';
-import type { JThread } from '../../packages/bdj/src/jvm/threads';
-import type { JArray, JObject } from '../../packages/bdj/src/jvm/values';
-import { arrayLength, bytes, classOf, getFloat, getInt, getRef, getStatic, ints, setInt } from '../../packages/bdj/src/jvm/object';
-import type { Jvm } from '../../packages/bdj/src/jvm/jvm';
-import { DECLINE, f2i, monitorFree, perClass, slotOf, staticFieldOf } from '../../packages/bdj/src/jvm/natives/intrinsics/common';
-import type { IntrinsicFn, Span } from '../../packages/bdj/src/jvm/natives/intrinsics/common';
+import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
+import type { JThread } from '@seikou/bdj/jvm/threads';
+import type { JArray, JObject } from '@seikou/bdj/jvm/values';
+import { arrayLength, bytes, classOf, getFloat, getInt, getRef, getStatic, ints, setInt } from '@seikou/bdj/jvm/object';
+import type { Jvm } from '@seikou/bdj/jvm/jvm';
+import { DECLINE, f2i, monitorFree, perClass, slotOf, staticFieldOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
+import type { IntrinsicFn, Span } from '@seikou/bdj/jvm/natives/intrinsics/common';
 
 /**
  * The app's loops: pxSpanColor(data, start, length, rgb, rule) and pxSpanPixels(data, dst, src, srcOffset, length,
@@ -366,7 +366,7 @@ declare const pxUnfilter: (row: Int8Array, prev: Int8Array | null, type: number,
 
 /**
  * PNGImageDecoder.filterRow(byte[] row, byte[] prev, int filter, int width, int bytesPerSample), undone in the app
- * (Sources/Png.swift, from the PNG specification). Anything out of bounds, or an unknown filter, declines, so the
+ * (app/Sources/Player/Png.swift, from the PNG specification). Anything out of bounds, or an unknown filter, declines, so the
  * bytecode raises what it would.
  */
 const filterRow: IntrinsicFn = (_jvm, _t, _m, stack, base) => {

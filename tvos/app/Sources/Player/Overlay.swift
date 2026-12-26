@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// A throwaway step: the engine's subtitle and menu planes over the video (each a layer whose picture is replaced when
-// the engine hands on a changed rectangle), and the remote's buttons queued for the engine.
-import SwiftUI
+// The engine's subtitle and menu planes over the video, each a layer whose picture is replaced when the engine hands on
+// a changed rectangle.
 import UIKit
 
 final class Overlay {
@@ -12,23 +11,6 @@ final class Overlay {
     private(set) var updates = 0
 
     init() { layer.contentsGravity = .resize; layer.actions = ["contents": NSNull()] }
-
-    /** A changed rectangle of the plane as the engine keeps it (Y, Cr, Cb, T a pixel, limited range), made RGBA here. */
-    /** A changed rectangle of BD-J's plane, already RGBA (straight alpha); the plane is `planeW`×`planeH` of a 1920×1080 picture. */
-    func updateRgba(_ src: UnsafePointer<UInt8>, x: Int, y: Int, w: Int, h: Int, planeW: Int, planeH: Int) {
-        if width != 1920 || height != 1080 { width = 1920; height = 1080; pixels = [UInt8](repeating: 0, count: 1920 * 1080 * 4) }
-        guard x >= 0, y >= 0, w > 0, h > 0, x + w <= width, y + h <= height else { return }
-        pixels.withUnsafeMutableBytes { dst in
-            let d = dst.bindMemory(to: UInt8.self).baseAddress!
-            for row in 0..<h { memcpy(d + ((y + row) * width + x) * 4, src + row * w * 4, w * 4) }
-        }
-        updates += 1
-        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return }
-        // a plane smaller than the screen fills it, as the compositor fits it
-        let crop = CGRect(x: 0, y: 0, width: Double(planeW) / 1920, height: Double(planeH) / 1080)
-        DispatchQueue.main.async { self.layer.contentsRect = crop; self.layer.contents = image }
-    }
 
     /** A changed rectangle straight from BD-J's plane buffer (a 64-byte header, then 1920×1080 little-endian ARGB words). */
     func updateArgb(_ plane: UnsafeRawPointer, x: Int, y: Int, w: Int, h: Int, planeW: Int, planeH: Int) {
@@ -49,6 +31,7 @@ final class Overlay {
 
     func hide() { DispatchQueue.main.async { self.layer.contents = nil } }
 
+    /** A changed rectangle of the plane as the engine keeps it (Y, Cr, Cb, T a pixel, limited range), made RGBA here. */
     func update(_ src: UnsafePointer<UInt8>, x: Int, y: Int, w: Int, h: Int, planeW: Int, planeH: Int, bt601: Bool) {
         if planeW != width || planeH != height { width = planeW; height = planeH; pixels = [UInt8](repeating: 0, count: planeW * planeH * 4) }
         guard x >= 0, y >= 0, w > 0, h > 0, x + w <= width, y + h <= height else { return }
@@ -78,17 +61,4 @@ final class Overlay {
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return }
         DispatchQueue.main.async { self.layer.contents = image }
     }
-}
-
-/** The remote's presses, in order, for the script to take each frame. */
-final class Keys {
-    static let shared = Keys()
-    private let lock = NSLock()
-    private var queue: [String] = []
-    /** Whether a disc menu is showing (set by the script). */
-    var menuUp = false
-    /** Whether the menu showing is the pop-up menu the viewer opened over the film: back closes that one; any other time back ends the disc. */
-    var popupUp = false
-    func push(_ k: String) { lock.lock(); queue.append(k); lock.unlock() }
-    func take() -> String { lock.lock(); defer { queue.removeAll(); lock.unlock() }; return queue.joined(separator: ",") }
 }
