@@ -4,7 +4,7 @@ import type { LevelId } from '@seikou/nas/nas-api';
 import type { PlaceSaver } from '../place-saver';
 import type { VideoCaps } from '../video-caps';
 import { ORIGINAL_ONLY, levelsQuery, type WasmPlayability } from './level-model';
-import { NasHttpError, PLACES_READ_TIMEOUT_MS, type NasClient } from './nas-client';
+import { NAS_MESSAGES, NasHttpError, PLACES_READ_TIMEOUT_MS, type NasClient } from './nas-client';
 import { playLaunch, preflightView, resumeLaunch, startOverLaunch, type Launch, type PreflightInputs, type PreflightView } from './preflight-model';
 import { within, type EpisodePart, type Timers } from './resume-model';
 
@@ -67,6 +67,7 @@ export class PreflightRun {
     wasm: undefined, picked: null, auto: null, quotaBytes: undefined,
   };
   private failure: string | null = null;
+  private levelsFailure: string | null = null;
   private disposed = false;
   private readonly listeners = new Set<() => void>();
   private snapshot: PreflightInputs | null = null;
@@ -135,14 +136,27 @@ export class PreflightRun {
   /** Why the manifest could not be read; null otherwise. */
   readonly error = (): string | null => this.failure;
 
+  /**
+   * Why the latest levels request brought none, when it failed or was not answered in time: Original then stands alone.
+   * Null otherwise, and for a NAS that has no levels.
+   */
+  readonly levelsError = (): string | null => this.levelsFailure;
+
   /** The viewer's choice of level, which then stands. */
   pick(level: LevelId): void {
     this.learn({ picked: level });
   }
 
-  /** Asks the levels again, after the NAS refused a launch because it is busy. */
+  /**
+   * Asks the levels again: after the NAS refused a launch because it is busy, or after they did not come. In the second
+   * case they are unknown until it answers, and the automatic level is chosen anew.
+   */
   retryLevels(): void {
     this.levelsNonce++;
+    if (this.levelsFailure !== null) {
+      this.levelsFailure = null;
+      this.set({ levels: undefined, auto: null });
+    }
     this.learn({});
   }
 
@@ -226,9 +240,14 @@ export class PreflightRun {
       const key = [view.launchPlaylist, view.levelAudio, this.levelsNonce];
       if (!this.levelsAsk || key.some((v, i) => v !== this.levelsAsk![i])) {
         this.levelsAsk = key;
-        const asked = nas.levels(discId, { ...levelsQuery(caps, wasm), audio: view.levelAudio }).catch(() => null);
-        void within(asked, LEVELS_TIMEOUT_MS, null, timers).then((levels) => {
-          if (this.levelsAsk === key) this.learn({ levels: levels ?? ORIGINAL_ONLY });
+        const asked = nas.levels(discId, { ...levelsQuery(caps, wasm), audio: view.levelAudio }).then(
+          (levels) => ({ levels, error: null }),
+          (err: unknown) => ({ levels: null, error: preflightError(err) }),
+        );
+        void within(asked, LEVELS_TIMEOUT_MS, { levels: null, error: NAS_MESSAGES.unreachable }, timers).then(({ levels, error }) => {
+          if (this.levelsAsk !== key || this.disposed) return;
+          this.levelsFailure = error;
+          this.learn({ levels: levels ?? ORIGINAL_ONLY });
         });
       }
     }

@@ -15,6 +15,9 @@ export const DISC_CHANGED_COPY = 'This disc has changed since you stopped.';
 
 /** The button that leaves a saved place for the beginning. */
 export const START_OVER_LABEL = 'Start from beginning';
+
+/** The words on the button that asks the NAS again for what it did not give. */
+export const TRY_AGAIN_LABEL = 'Try again';
 /** A Continue watching card whose title the NAS doesn't name, and whose disc has no name either. */
 export const UNTITLED_DISC = 'Untitled disc';
 

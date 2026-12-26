@@ -6,7 +6,7 @@ import type { ContinueItem, DiscManifest, DiscPlaces, LevelInfo, PlaceSettings, 
 import { buildMpls } from '../../../tests/helpers/bdmv-builders';
 import type { VideoCaps } from '../video-caps';
 import { ORIGINAL_ONLY, type WasmPlayability } from './level-model';
-import { NasHttpError, PLACES_READ_TIMEOUT_MS } from './nas-client';
+import { NAS_MESSAGES, NasHttpError, PLACES_READ_TIMEOUT_MS } from './nas-client';
 import { resumeLaunch } from './preflight-model';
 import { LEVELS_TIMEOUT_MS, PreflightRun, type PreflightRunDeps, type PreflightTarget } from './preflight-run';
 
@@ -279,6 +279,27 @@ describe('PreflightRun levels', () => {
     await h.answer('levels', LEVELS.map((l) => (l.level === 'original' ? { ...l, available: false } : l)));
     expect(h.run.view().levelState.auto).toBe('h264-1080');
     expect(h.run.inputs().auto).toBe('original');
+  });
+
+  it('tells why a levels request failed until another answers, and is without levels while it asks again', async () => {
+    const h = harness();
+    await ready(h);
+    expect(h.run.levelsError()).toBeNull();
+    await h.fail('levels', new NasHttpError(503, null));
+    expect(h.run.levelsError()).toBe('The NAS answered 503.');
+    h.run.retryLevels();
+    expect(h.run.levelsError()).toBeNull();
+    expect(h.run.inputs().levels).toBeUndefined();
+    await h.answer('levels', null);
+    expect(h.run.levelsError()).toBeNull();
+    expect(h.run.inputs().levels).toBe(ORIGINAL_ONLY);
+  });
+
+  it('counts levels that never answer as a NAS that cannot be reached', async () => {
+    const h = harness();
+    await ready(h);
+    await h.advance(LEVELS_TIMEOUT_MS);
+    expect(h.run.levelsError()).toBe(NAS_MESSAGES.unreachable);
   });
 
   it('keeps the pick across another levels request', async () => {

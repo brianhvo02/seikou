@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { LevelInfo } from '@seikou/nas/nas-api';
+import type { LevelId, LevelInfo } from '@seikou/nas/nas-api';
 import type { PlaceSaver } from '../../../src/ui/place-saver';
 import { promptLines } from '../../../src/ui/place-model';
 import { busyMessage, levelRows } from '../../../src/ui/nas/level-model';
 import { NAS_MESSAGES, NasBusyError, type NasClient } from '../../../src/ui/nas/nas-client';
 import { playLabel, playLaunch, resumeLaunch, type Launch, type PreflightView } from '../../../src/ui/nas/preflight-model';
 import { PreflightRun, UNKNOWN_PLAYABILITY, preflightError } from '../../../src/ui/nas/preflight-run';
-import { DISC_CHANGED_COPY, START_OVER_LABEL } from '../../../src/ui/nas/resume-model';
+import { DISC_CHANGED_COPY, START_OVER_LABEL, TRY_AGAIN_LABEL } from '../../../src/ui/nas/resume-model';
 import type { VideoCaps } from '../../../src/ui/video-caps';
 import type { Navigator, PlayTarget, Screen, ScreenFactories } from '../app-model';
 import type { Host } from '../host';
@@ -39,7 +39,8 @@ export interface SheetPlayer extends Pick<PlaceSaver, 'forget'> {
 export type DeviceCaps = () => Promise<VideoCaps>;
 
 /** A Blu-ray whose video is MPEG-2 or VC-1 has no picture at Original here: the television has no decoder for it. */
-const noPicture = (view: PreflightView): boolean => view.wasmCoding !== null && view.selected.level === 'original';
+const pictureless = (view: PreflightView, level: LevelId): boolean => view.wasmCoding !== null && level === 'original';
+const noPicture = (view: PreflightView): boolean => pictureless(view, view.selected.level);
 
 /** The key of the choice to focus first: the level suggested, where one is, else the first, which is Resume or Play. */
 const firstFocus = (choices: readonly Choice[]): string | null => (choices.find((c) => c.action.do === 'level') ?? choices[0])?.key ?? null;
@@ -52,14 +53,17 @@ function qualityRows(view: PreflightView, connectionMbps: number | null | undefi
     connectionMbps: connectionMbps ?? Infinity,
     quotaBytes: 0,
   });
-  return rows.map((row, i) => ({
-    level: row.level,
-    label: row.label,
-    // the site's words for this one speak of a browser
-    detail: view.levelList[i]!.reason === 'unplayable' ? NOT_PLAYABLE_TEXT : row.note,
-    shown: row.level === view.checkedLevel,
-    available: row.available,
-  }));
+  return rows.map((row, i) => {
+    const blank = pictureless(view, row.level);
+    return {
+      level: row.level,
+      label: row.label,
+      // the site's words for this one speak of a browser
+      detail: blank || view.levelList[i]!.reason === 'unplayable' ? NOT_PLAYABLE_TEXT : row.note,
+      shown: !blank && row.level === view.checkedLevel,
+      available: !blank && row.available,
+    };
+  });
 }
 
 /**
@@ -106,7 +110,7 @@ export class PreflightScreen implements Screen {
       sub: this.target.sub,
       choices,
       focus: firstFocus(choices),
-      quality: listed ? qualityRows(view, this.run.inputs().mbps) : [],
+      quality: listed && this.levelsLost(view) === null ? qualityRows(view, this.run.inputs().mbps) : [],
       status: this.opening ? 'opening' : settled ? 'ready' : 'checking',
       message: this.failure ?? (error !== null ? nasErrorText(error) : settled ? this.warning(view) : null),
     };
@@ -119,7 +123,7 @@ export class PreflightScreen implements Screen {
     if (!this.settled() || this.run.error() !== null) return;
     const view = this.run.view();
     if (a.do === 'level') {
-      const level = view.levelList.find((l) => l.level === a.level && l.available);
+      const level = view.levelList.find((l) => l.level === a.level && l.available && !pictureless(view, l.level));
       if (!level) return;
       this.failure = null;
       this.run.pick(level.level);
@@ -172,10 +176,16 @@ export class PreflightScreen implements Screen {
     return view.facts !== null && view.placesReady && view.levelState.ready && !view.levelState.playable && view.original !== null;
   }
 
+  /** Why there is nothing to play yet: the disc plays at another level than Original only, and the levels did not come. */
+  private levelsLost(view: PreflightView): string | null {
+    const error = this.run.levelsError();
+    return error !== null && noPicture(view) ? nasErrorText(error) : null;
+  }
+
   /** What is said above the choices. */
   private warning(view: PreflightView): string | null {
     if (!view.levelsKnown) return busyMessage(view.levelList) ?? NOT_PLAYABLE_TEXT;
-    if (noPicture(view)) return NOT_PLAYABLE_TEXT;
+    if (noPicture(view)) return this.levelsLost(view) ?? NOT_PLAYABLE_TEXT;
     const changed = view.offer.kind === 'changed' ? DISC_CHANGED_COPY : null;
     const slow = view.cannotBuffer ? `This connection is too slow for ${view.selected.label}.` : null;
     return [changed, slow ?? busyMessage(view.levelList)].filter((s) => s !== null).join(' ') || null;
@@ -183,9 +193,10 @@ export class PreflightScreen implements Screen {
 
   /**
    * The buttons: Play, or Resume and Start from beginning; then, on a connection too slow for the level, the next one
-   * down as a suggestion.
+   * down as a suggestion. Where the levels did not come and nothing plays without them, one that asks again.
    */
   private choices(view: PreflightView): Choice[] {
+    if (this.levelsLost(view) !== null) return [{ key: 'retry', label: TRY_AGAIN_LABEL, detail: null, action: { do: 'retry' } }];
     if (!view.levelsKnown || noPicture(view)) return [];
     const { offer } = view;
     const choices: Choice[] = [];
@@ -214,7 +225,7 @@ export class PreflightScreen implements Screen {
       const view = this.run.view();
       if (this.settled()) {
         const nothingToAsk =
-          this.run.error() === null && view.playButton && view.levelsKnown && view.levelList.filter((l) => l.available).length === 1 && this.warning(view) === null;
+          this.run.error() === null && view.playButton && view.levelsKnown && view.levelList.filter((l) => l.available && !pictureless(view, l.level)).length === 1 && this.warning(view) === null;
         if (nothingToAsk) return void this.open(playLaunch(this.run.inputs(), view));
       } else if (view.offer.kind !== 'ask' && view.offer.kind !== 'changed') {
         return;
@@ -252,10 +263,7 @@ export class PreflightScreen implements Screen {
   /** After a disc that could not be read, a new run; else the levels again. */
   private retry(): void {
     this.failure = null;
-    if (this.run.error() === null) {
-      this.run.retryLevels();
-      return;
-    }
+    if (this.run.error() === null) return this.run.retryLevels();
     this.run.dispose();
     this.start();
     this.app.refresh();

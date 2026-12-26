@@ -7,7 +7,7 @@ import { buildMpls } from '../../../tests/helpers/bdmv-builders';
 import { BUSY_COPY, BUSY_TRY_LATER_COPY } from '../../../src/ui/nas/level-model';
 import { NasBusyError, NasClient, NAS_MESSAGES } from '../../../src/ui/nas/nas-client';
 import type { Launch } from '../../../src/ui/nas/preflight-model';
-import type { PreflightRun } from '../../../src/ui/nas/preflight-run';
+import { LEVELS_TIMEOUT_MS, type PreflightRun } from '../../../src/ui/nas/preflight-run';
 import { DISC_CHANGED_COPY } from '../../../src/ui/nas/resume-model';
 import type { VideoCaps } from '../../../src/ui/video-caps';
 import { AppModel } from '../app-model';
@@ -75,7 +75,7 @@ const TARGET: PlayTarget = {
 interface Nas {
   manifest: DiscManifest | 'gone' | 'lost';
   /** `null`: the NAS has no levels. */
-  levels: readonly LevelInfo[] | null;
+  levels: readonly LevelInfo[] | null | 'failing';
   places: DiscPlaces | null;
   /** How long the probe's 1 MB takes: 1 ms is a fast connection. */
   probeMs: number;
@@ -128,6 +128,7 @@ async function setUp(over: Partial<Nas> = {}, target: Partial<PlayTarget> = {}) 
     }
     if (path === 'discs/d1/levels') {
       await gate('levels');
+      if (served.levels === 'failing') return new Response(null, { status: 503 });
       return served.levels ? Response.json({ levels: served.levels }) : new Response(null, { status: 404 });
     }
     if (path === 'me/playback') return Response.json([]);
@@ -420,7 +421,39 @@ describe('quality', () => {
   it('does not offer an MPEG-2 disc at Original, which the television cannot decode', async () => {
     const t = await setUp({ manifest: manifest(CodingType.MPEG2_VIDEO) });
     expect(t.launches).toHaveLength(0);
-    expect(t.sheet()).toMatchObject({ status: 'ready', choices: [], message: NOT_PLAYABLE_TEXT });
+    expect(t.sheet()).toMatchObject({ status: 'ready', choices: [], focus: null, message: NOT_PLAYABLE_TEXT });
+    expect(t.sheet().quality).toEqual([{ level: 'original', label: 'Original', detail: NOT_PLAYABLE_TEXT, shown: false, available: false }]);
+    await t.act({ do: 'level', level: 'original' });
+    expect(t.sheet().quality[0]!.shown).toBe(false);
+  });
+
+  it('says why the levels of an MPEG-2 disc did not come, and plays one once a retry brings them', async () => {
+    const t = await setUp({ manifest: manifest(CodingType.MPEG2_VIDEO), levels: 'failing' });
+    const failed = { status: 'ready', message: 'The NAS answered 503.', quality: [], focus: 'retry', choices: [{ key: 'retry', label: 'Try again', detail: null, action: { do: 'retry' } }] };
+    expect(t.sheet()).toMatchObject(failed);
+    t.served.held.add('levels');
+    await t.act(t.sheet().choices[0]!.action);
+    expect(t.sheet()).toMatchObject({ status: 'checking', message: null, choices: [] });
+    await t.release('levels');
+    expect(t.sheet()).toMatchObject(failed);
+    t.served.levels = [{ ...ORIGINAL, available: false, reason: 'unplayable' }, FULL];
+    await t.act({ do: 'retry' });
+    expect(labels(t.sheet())).toEqual(['Play']);
+    await t.act({ do: 'play' });
+    expect(t.launches[0]!.level).toEqual(FULL);
+  });
+
+  it('says the NAS is lost when the levels of an MPEG-2 disc never come', async () => {
+    const t = await setUp({ manifest: manifest(CodingType.MPEG2_VIDEO), held: new Set(['levels']) });
+    expect(t.drawn()).toBe(false);
+    await t.advance(LEVELS_TIMEOUT_MS);
+    expect(t.sheet()).toMatchObject({ status: 'ready', message: NAS_LOST_MESSAGE, focus: 'retry' });
+  });
+
+  it('plays a disc at Original all the same when its levels do not come', async () => {
+    const t = await setUp({ levels: 'failing' });
+    expect(t.drawn()).toBe(false);
+    expect(t.launches[0]!.level).toEqual(ORIGINAL);
   });
 });
 

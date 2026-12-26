@@ -4,6 +4,7 @@ import { discKeyOf } from '@seikou/nas/disc-key';
 import type { NasClient } from './nas-client';
 import { LANGUAGES, formatOffset, languageTag, subtitleErrorMessage, type SubtitleTarget } from './subtitle-model';
 import { rememberFansubDeletion } from './fansub-model';
+import { TRY_AGAIN_LABEL } from './resume-model';
 import { SubtitleUpload, type ManifestOf } from './SubtitleUpload';
 import { nameLang } from '../name-lang';
 
@@ -214,7 +215,7 @@ export function SubtitleList({ nas, target, listing, error: listError, manifestO
         <p className="owner-message subtitle-list-error" role="alert" data-testid="subtitle-list-error">
           {`Couldn't read the subtitles on the NAS. ${listError}`}{' '}
           <button type="button" className="title-link" onClick={onChanged}>
-            Try again
+            {TRY_AGAIN_LABEL}
           </button>
         </p>
       )}
