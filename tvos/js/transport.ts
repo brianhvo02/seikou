@@ -123,7 +123,10 @@ export class Transport {
     this.tell();
   }
 
-  /** Does what a control over the film asks for. One that is not up any more, or is under the question, does nothing. */
+  /**
+   * Does what a control over the film asks for, unless a menu of the disc or the question is up. A press that comes as
+   * the bar hides still counts.
+   */
   act(a: TransportAction): void {
     if (this.disposed) return;
     const place = this.place();
@@ -191,7 +194,16 @@ export class Transport {
     // a press whose release never came is over
     this.presses.delete(key);
     const place = this.place();
-    if (place === 'opening') return;
+    if (place === 'opening') {
+      // left while it was opening, the disc is held, and nothing begins until the viewer ends that
+      if (key === 'playPause' && this.deps.engine.held) {
+        this.deps.engine.release();
+        this.deps.changed();
+      }
+      return;
+    }
+    // no menu is up, so a pop-up asked for before never came
+    if (place === 'film' || place === 'bar') this.popupAsked = false;
     if (key === 'playPause') {
       if (place === 'film') this.bar = true;
       this.playPause();

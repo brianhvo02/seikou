@@ -229,7 +229,6 @@ describe('the transport', () => {
     expect([t.view.pressed, seen.changes]).toEqual([false, before + 1]);
     t.key('select', 'down');
     t.away();
-    t.back();
     t.key('select', 'up');
     expect(t.view.bar).toBe(false);
   });
@@ -284,6 +283,16 @@ describe('the transport', () => {
       t.back();
       expect([calls, t.view.ask]).toEqual([['menuKey popup'], true]);
     }
+  });
+
+  it('forgets a pop-up that never came once another key is pressed over the film', () => {
+    const { t, calls, now, tap, hold } = setup({ engineState: 'paused' });
+    hold('select');
+    tap('playPause');
+    now({ engineState: 'playing' });
+    now({ menuActive: true });
+    t.back();
+    expect([calls, t.view.ask]).toEqual([['menuKey popup', 'play'], true]);
   });
 
   it('asks every time, and in a menu that is not a pop-up; Back again or Keep playing takes the question away', () => {
@@ -342,6 +351,19 @@ describe('the transport', () => {
     expect([calls, up()]).toEqual([[], NOTHING]);
     t.back();
     expect([calls, up()]).toEqual([['stop'], NOTHING]);
+  });
+
+  it('ends a hold with Play/Pause while nothing has begun, and does nothing else', () => {
+    const { calls, engine, seen, tap, hold, up } = setup({ engineState: 'loading', currentPlaylistId: null });
+    seen.begun = false;
+    // the app was left while the disc opened: held, nothing would ever begin
+    engine.held = true;
+    for (const key of ['select', 'up', 'down', 'left', 'right'] as const) hold(key);
+    expect([calls, seen.changes]).toEqual([[], 0]);
+    tap('playPause');
+    expect([calls, seen.changes, up()]).toEqual([['release'], 1, NOTHING]);
+    tap('playPause');
+    expect(calls).toEqual(['release']);
   });
 
   it('releases a still with Play/Pause and with Select on the timeline', () => {
