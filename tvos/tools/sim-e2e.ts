@@ -168,7 +168,8 @@ try {
   simctl('bootstatus', sim.id);
   await run('building the app', 'build.log', 'xcodebuild', [
     'build-for-testing', '-project', 'Seikou.xcodeproj', '-scheme', 'SeikouRemoteTests', '-destination', `platform=tvOS Simulator,id=${sim.id}`, '-derivedDataPath', 'build/dd',
-  ], {}, app);
+    // the build bundles the scripts again
+  ], { VITE_RENDEZVOUS_URL: RENDEZVOUS_URL }, app);
   simctl('uninstall', sim.id, BUNDLE);
 
   const nas = await checker();

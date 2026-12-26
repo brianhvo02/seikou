@@ -15,6 +15,21 @@ targets:
     platform: tvOS
     dependencies:
       - sdk: libz.tbd
+    # Bundles the scripts anew in every build, so that none carries scripts older than its Swift. esbuild is a program of
+    # its own where npm ran its install script, else a Node one, and Xcode's PATH has no Homebrew. The environment is
+    # kept out of the build log: a test's may hold a pairing code.
+    preBuildScripts:
+      - name: Bundle the scripts
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+        script: |
+          export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+          sh "$SRCROOT/../build-js.sh" && exit 0
+          echo "error: the app's scripts could not be bundled: run sh tvos/build-js.sh in a terminal (after npm install), then build again"
+          exit 1
+        outputFiles:
+          - $(SRCROOT)/build/main.js
+          - $(SRCROOT)/build/java.js
     sources:
       - Sources
       # the site's face and its licence, copied into the app; Info.plist registers it
