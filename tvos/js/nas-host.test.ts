@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NAS_MESSAGES } from '../../src/ui/nas/nas-client';
 import { fakeHost } from './fake-host';
-import { forgetSpareKeys, hostNasStore, hostSubtle, makeNasClient } from './nas-host';
+import { forgetKeysOfNoPairing, forgetSpareKeys, hostNasStore, hostSubtle, makeNasClient } from './nas-host';
 
 const BASE = 'https://nas.invalid/bluray/api/';
 const CODE = 'K7QM-4XP2-R9TD';
@@ -175,6 +175,19 @@ describe('forgetSpareKeys', () => {
     expect(app.keyHandles()).toHaveLength(2);
     forgetSpareKeys(app.host);
     expect(app.keyHandles()).toEqual(old);
+  });
+});
+
+describe('forgetKeysOfNoPairing', () => {
+  it('keeps only the key the kept pairing names', () => {
+    const { host, keyHandles } = fakeHost();
+    const [one, two] = [host.keys.make().handle, host.keys.make().handle];
+    host.keep.set('pairing', JSON.stringify({ key: { handle: two } }));
+    forgetKeysOfNoPairing(host, [one, two]);
+    expect(keyHandles()).toEqual([two]);
+    host.keep.set('pairing', null);
+    forgetKeysOfNoPairing(host, [two]);
+    expect(keyHandles()).toEqual([]);
   });
 });
 

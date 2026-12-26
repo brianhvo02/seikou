@@ -83,6 +83,15 @@ export function forgetSpareKeys(host: Host): void {
   for (const handle of made) if (handle !== kept?.key?.handle) host.keys.forget(handle);
 }
 
+/**
+ * Deletes those of the keys `handles` that the kept pairing does not name: what a run of the app that ended while it
+ * was pairing left in the keychain. For the app's start, when no pairing is under way.
+ */
+export function forgetKeysOfNoPairing(host: Host, handles: readonly string[]): void {
+  madeKeys.set(host, new Set(handles));
+  forgetSpareKeys(host);
+}
+
 /** The parts of `SubtleCrypto` that `NasClient` never calls. */
 const UNSUPPORTED = ['decrypt', 'deriveBits', 'deriveKey', 'digest', 'encrypt', 'importKey', 'unwrapKey', 'verify', 'wrapKey'] as const;
 

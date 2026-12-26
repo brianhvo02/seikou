@@ -9,7 +9,10 @@ export interface Host {
   /** Calls `fn` once after `ms` milliseconds; the answer is what `clearTimer` takes. */
   readonly setTimer: (fn: () => void, ms: number) => unknown;
   readonly clearTimer: (h: unknown) => void;
-  /** Strings kept in the app's Application Support; setting null removes one. */
+  /**
+   * Short strings kept in the app's preferences, the only storage of its own that tvOS never empties (the caches it
+   * may); setting null removes one.
+   */
   readonly keep: { get(key: string): string | null; set(key: string, value: string | null): void };
   /** This device's signing keys, held in the keychain: the script only ever has a key's handle. */
   readonly keys: {

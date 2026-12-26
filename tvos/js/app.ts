@@ -2,10 +2,11 @@
 import type { MemoryProfileName } from '@seikou/engine/memory-profile';
 import type { VideoCaps } from '../../src/ui/video-caps';
 import { titleCacheOf } from '../../src/ui/nas/title-cache';
+import { artAddress } from './art';
 import { AppModel, type PlayTarget, type ScreenFactories } from './app-model';
 import { makeController, type NativeEngine } from './engine-host';
 import type { Host } from './host';
-import { makeNasClient } from './nas-host';
+import { forgetSpareKeys, makeNasClient, nasErrorText } from './nas-host';
 import { Playback } from './playback';
 import { ContinueScreen } from './screens/continue';
 import { LibraryScreen } from './screens/library';
@@ -26,12 +27,17 @@ export interface AppOptions {
 
 /** The app as its native side drives it, besides the engine's own `frame` and `idle`. */
 export interface TvApp {
-  /** Puts up the first screen. */
-  start(): Promise<void>;
+  /**
+   * Puts up the first screen. With `invite` the app first pairs with that NAS at its API's address, as a test of the
+   * app does; a code the NAS refuses leaves the pairing there was.
+   */
+  start(invite?: { readonly nas: string; readonly code: string }): Promise<void>;
   /** Takes what the viewer did. */
   act(a: Action): void;
   /** The app has left the screen (false) or is back on it (true). What plays is then held until the viewer plays it. */
   setActive(on: boolean): void;
+  /** Where the picture `id` of a view state is fetched from (`artAddress`). */
+  art(id: string, size: 'small' | 'large'): Promise<string>;
 }
 
 /**
@@ -56,8 +62,17 @@ export function makeApp(host: Host, engine: NativeEngine, { profile, videoCaps, 
   const app = new AppModel(host, nas, make);
   const playback = new Playback(host, nas, makeController(engine, engine.audio, profile), engine, app);
   return {
-    start: () => app.start(),
+    async start(invite) {
+      if (invite) {
+        await nas.pair(invite.code, host.deviceName, { nas: invite.nas }).catch((err: unknown) => {
+          host.log(`pair failed: ${nasErrorText(err)}`);
+          forgetSpareKeys(host);
+        });
+      }
+      await app.start();
+    },
     act: (a) => app.act(a),
     setActive: (on) => playback.setActive(on),
+    art: (id, size) => artAddress(nas, id, size),
   };
 }

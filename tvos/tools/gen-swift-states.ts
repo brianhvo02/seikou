@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Writes the Swift `Codable` twin of tvos/js/view-state.ts. With --check it writes nothing and exits 1 when the file on
+// Writes the Swift `Codable` twin of tvos/js/view-state.ts, and tvos/js/fixtures/view-states.ts as the JSON the app's
+// Swift tests read. With --check it writes nothing and exits 1 when a file on
 // disk differs. It reads only the shapes the contract uses (interfaces, string-literal unions, unions told apart by a
 // string-literal property, readonly arrays, `| null`, `Readonly<Record<string, T>>`, an imported string-literal union)
 // and fails on anything else.
@@ -9,10 +10,12 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // The repository's TypeScript 7 has no compiler API; tools/devsite installs a 5.9 that does.
 import type ts from '../../tools/devsite/node_modules/typescript/lib/typescript.js';
+import { bareStates, sampleActions, sampleStates } from '../js/fixtures/view-states';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const contract = resolve(root, 'tvos/js/view-state.ts');
 const output = resolve(root, 'tvos/app/Sources/Generated/ViewState.swift');
+const samples = resolve(root, 'tvos/app/Tests/view-states.json');
 
 /** The compiler at its own path: resolving it by name would fall back to the root's TypeScript 7. */
 function loadCompiler(): typeof ts {
@@ -263,11 +266,17 @@ function generate(): string {
   return `${[header, ...declarations].join('\n\n')}\n`;
 }
 
-const swift = generate();
-if (!process.argv.includes('--check')) {
-  mkdirSync(dirname(output), { recursive: true });
-  writeFileSync(output, swift);
-} else if (!existsSync(output) || readFileSync(output, 'utf8') !== swift) {
-  console.error(`${relative(root, output)} is stale: run npm run tvos:states`);
-  process.exitCode = 1;
+/** What the tool writes: the Swift types, and the samples the Swift tests hold them to. */
+const written: readonly (readonly [path: string, text: string])[] = [
+  [output, generate()],
+  [samples, `${JSON.stringify({ states: [...Object.values(sampleStates), ...Object.values(bareStates)], actions: Object.values(sampleActions) }, null, 2)}\n`],
+];
+for (const [path, text] of written) {
+  if (!process.argv.includes('--check')) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+  } else if (!existsSync(path) || readFileSync(path, 'utf8') !== text) {
+    console.error(`${relative(root, path)} is stale: run npm run tvos:states`);
+    process.exitCode = 1;
+  }
 }

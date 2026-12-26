@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import AVFoundation
+import JavaScriptCore
+import VideoToolbox
+
+/** The bytes of a script's typed array, good until the call that was given it returns. */
+func typedArrayBytes(_ v: JSValue) -> UnsafeRawBufferPointer? {
+    let c = JSContext.current()!.jsGlobalContextRef
+    guard let o = v.jsValueRef, let start = JSObjectGetTypedArrayBytesPtr(c, o, nil) else { return nil }
+    return UnsafeRawBufferPointer(start: start + JSObjectGetTypedArrayByteOffset(c, o, nil), count: JSObjectGetTypedArrayByteLength(c, o, nil))
+}
+
+/** The player's picture, planes and sound for its script: `PlayerNatives` in js/engine-host.ts, name for name. */
+func installPlayerNatives(_ ctx: JSContext) {
+    let set = { (name: String, f: Any) in ctx.setObject(f, forKeyedSubscript: name as NSString) }
+
+    let decode: @convention(block) (JSValue, Double, Bool, Bool) -> Void = { data, us, key, hevc in
+        guard let b = typedArrayBytes(data), let at = b.bindMemory(to: UInt8.self).baseAddress else { return }
+        VideoOut.shared.decode(at, b.count, ptsUs: us, key: key, hevc: hevc)
+    }
+    let flush: @convention(block) () -> Void = { VideoOut.shared.flush() }
+    let drain: @convention(block) () -> Void = { VideoOut.shared.drain() }
+    let clear: @convention(block) () -> Void = { VideoOut.shared.clear() }
+    let resume: @convention(block) () -> Void = { VideoOut.shared.resume() }
+    let clock: @convention(block) (Double, Bool) -> Void = { us, playing in VideoOut.shared.clock(us: us, playing: playing) }
+    let hdr: @convention(block) () -> Bool = { AVPlayer.eligibleForHDRPlayback }
+    let hevc: @convention(block) () -> Bool = { VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) }
+    set("vtDecode", decode)
+    set("vtFlush", flush)
+    set("vtDrain", drain)
+    set("vtClear", clear)
+    set("vtResume", resume)
+    set("vtClock", clock)
+    set("displayHdr", hdr)
+    set("hostHevc", hevc)
+
+    let rect: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int, Bool) -> Void = { which, pixels, x, y, w, h, planeW, planeH, bt601 in
+        guard Overlay.planes.indices.contains(which), w > 0, h > 0, let b = typedArrayBytes(pixels), b.count >= w * h * 4, let at = b.bindMemory(to: UInt8.self).baseAddress else { return }
+        Overlay.planes[which].update(at, x: x, y: y, w: w, h: h, planeW: planeW, planeH: planeH, bt601: bt601)
+    }
+    let argb: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int) -> Void = { which, plane, x, y, w, h, planeW, planeH in
+        let c = JSContext.current()!.jsGlobalContextRef
+        guard Overlay.planes.indices.contains(which), let o = plane.jsValueRef, let at = JSObjectGetArrayBufferBytesPtr(c, o, nil),
+              JSObjectGetArrayBufferByteLength(c, o, nil) >= 64 + 1920 * 1080 * 4 else { return }
+        Overlay.planes[which].updateArgb(at, x: x, y: y, w: w, h: h, planeW: planeW, planeH: planeH)
+    }
+    let hide: @convention(block) (Int) -> Void = { which in if Overlay.planes.indices.contains(which) { Overlay.planes[which].hide() } }
+    set("overlayRect", rect)
+    set("overlayArgb", argb)
+    set("overlayHide", hide)
+
+    let push: @convention(block) (JSValue, Int, Int, Int, Int) -> Double = { ring, at, available, capacity, frames in
+        guard let b = typedArrayBytes(ring), capacity > 0, b.count >= capacity * 8, at >= 0, at < capacity, available >= 0, available <= frames,
+              frames > 0, frames <= 96_000, let samples = b.bindMemory(to: Float.self).baseAddress else { return 0 }
+        return Double(AudioOut.shared.pushRing(samples, at: at, available: min(available, capacity), capacity: capacity, frames: frames))
+    }
+    let played: @convention(block) () -> Double = { AudioOut.shared.played() }
+    let latency: @convention(block) () -> Double = { AudioOut.shared.latency() }
+    set("audioPushRing", push)
+    set("audioPlayed", played)
+    set("audioLatency", latency)
+}

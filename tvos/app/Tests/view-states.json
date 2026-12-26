@@ -1,0 +1,372 @@
+{
+  "states": [
+    {
+      "screen": "starting"
+    },
+    {
+      "screen": "pair",
+      "busy": true,
+      "error": "That code did not work."
+    },
+    {
+      "screen": "library",
+      "who": "Living room",
+      "message": "The NAS did not answer.",
+      "continuing": [
+        {
+          "id": "t1",
+          "name": "Starfall Wanderer",
+          "nameJa": "星降る旅人",
+          "poster": {
+            "id": "a2"
+          },
+          "action": {
+            "do": "continue",
+            "discKey": "d1",
+            "playlistId": "00001"
+          }
+        }
+      ],
+      "titles": [
+        {
+          "id": "t1",
+          "name": "Starfall Wanderer",
+          "nameJa": "星降る旅人",
+          "poster": {
+            "id": "a2"
+          },
+          "action": {
+            "do": "openTitle",
+            "id": "t1"
+          }
+        }
+      ],
+      "letters": [
+        {
+          "letter": "S",
+          "index": 0
+        }
+      ],
+      "leads": {
+        "t1": {
+          "titleId": "t1",
+          "name": "Starfall Wanderer",
+          "nameJa": "星降る旅人",
+          "facts": [
+            "2021",
+            "2 seasons"
+          ],
+          "badges": [
+            "HDR10"
+          ],
+          "left": {
+            "line": "Up next",
+            "percent": 40
+          },
+          "art": {
+            "id": "a1"
+          }
+        }
+      },
+      "idle": [
+        "t1"
+      ],
+      "focus": "t1"
+    },
+    {
+      "screen": "title",
+      "lead": {
+        "titleId": "t1",
+        "name": "Starfall Wanderer",
+        "nameJa": "星降る旅人",
+        "facts": [
+          "2021",
+          "2 seasons"
+        ],
+        "badges": [
+          "HDR10"
+        ],
+        "left": {
+          "line": "Up next",
+          "percent": 40
+        },
+        "art": {
+          "id": "a1"
+        }
+      },
+      "main": {
+        "label": "Resume",
+        "action": {
+          "do": "resume"
+        }
+      },
+      "second": {
+        "label": "Start over",
+        "action": {
+          "do": "startOver"
+        }
+      },
+      "notPlayable": "Not playable on Apple TV yet",
+      "seasons": [
+        {
+          "id": "s1",
+          "label": "Season 1",
+          "shown": true
+        }
+      ],
+      "related": [
+        {
+          "id": "t2",
+          "name": "Lantern Road",
+          "what": "Movie · 2023",
+          "action": {
+            "do": "openTitle",
+            "id": "t2"
+          }
+        }
+      ],
+      "tabs": [
+        "episodes",
+        "discs"
+      ],
+      "tab": "episodes",
+      "episodes": [
+        {
+          "key": "e1",
+          "number": "1",
+          "name": "The Long Tunnel",
+          "length": "24 min",
+          "percent": 40,
+          "seen": true,
+          "note": "On disc 1",
+          "action": {
+            "do": "episode",
+            "key": "e1"
+          }
+        }
+      ],
+      "discs": [
+        {
+          "key": "d1",
+          "label": "Disc 1",
+          "holds": "Episodes 1 to 3",
+          "action": {
+            "do": "disc",
+            "key": "d1"
+          },
+          "note": "Bonus disc"
+        }
+      ],
+      "editions": [
+        {
+          "key": "x",
+          "label": "Remaster",
+          "shown": false
+        }
+      ],
+      "focus": "e1",
+      "message": "The disc could not be opened."
+    },
+    {
+      "screen": "preflight",
+      "under": {
+        "screen": "starting"
+      },
+      "heading": "Lantern Road",
+      "sub": "Episode 1",
+      "choices": [
+        {
+          "key": "play",
+          "label": "Play",
+          "detail": "From the start",
+          "action": {
+            "do": "play"
+          }
+        }
+      ],
+      "focus": "play",
+      "quality": [
+        {
+          "level": "original",
+          "label": "Original",
+          "detail": "38 Mbps",
+          "shown": true,
+          "available": true
+        }
+      ],
+      "status": "ready",
+      "message": "The connection is slow."
+    },
+    {
+      "screen": "playing",
+      "paused": true,
+      "menuUp": true,
+      "message": "Lost the NAS."
+    },
+    {
+      "screen": "starting"
+    },
+    {
+      "screen": "pair",
+      "busy": false,
+      "error": null
+    },
+    {
+      "screen": "library",
+      "who": "Living room",
+      "message": null,
+      "continuing": [],
+      "titles": [
+        {
+          "id": "t1",
+          "name": "Starfall Wanderer",
+          "nameJa": null,
+          "poster": null,
+          "action": {
+            "do": "openTitle",
+            "id": "t1"
+          }
+        }
+      ],
+      "letters": [],
+      "leads": {},
+      "idle": [],
+      "focus": null
+    },
+    {
+      "screen": "title",
+      "lead": {
+        "titleId": "t1",
+        "name": "Starfall Wanderer",
+        "nameJa": null,
+        "facts": [],
+        "badges": [],
+        "left": null,
+        "art": null
+      },
+      "main": null,
+      "second": null,
+      "notPlayable": null,
+      "seasons": [],
+      "related": [],
+      "tabs": [],
+      "tab": "discs",
+      "episodes": [
+        {
+          "key": "e1",
+          "number": "1",
+          "name": "The Long Tunnel",
+          "length": "24 min",
+          "percent": null,
+          "seen": true,
+          "note": null,
+          "action": {
+            "do": "episode",
+            "key": "e1"
+          }
+        }
+      ],
+      "discs": [
+        {
+          "key": "d1",
+          "label": "Disc 1",
+          "holds": null,
+          "action": null,
+          "note": null
+        }
+      ],
+      "editions": [],
+      "focus": null,
+      "message": null
+    },
+    {
+      "screen": "preflight",
+      "under": {
+        "screen": "starting"
+      },
+      "heading": "Lantern Road",
+      "sub": "",
+      "choices": [
+        {
+          "key": "play",
+          "label": "Play",
+          "detail": null,
+          "action": {
+            "do": "play"
+          }
+        }
+      ],
+      "focus": null,
+      "quality": [],
+      "status": "checking",
+      "message": null
+    },
+    {
+      "screen": "playing",
+      "paused": false,
+      "menuUp": false,
+      "message": null
+    }
+  ],
+  "actions": [
+    {
+      "do": "pair",
+      "code": "ABCD-EFGH"
+    },
+    {
+      "do": "unpair"
+    },
+    {
+      "do": "openTitle",
+      "id": "t1"
+    },
+    {
+      "do": "season",
+      "id": "s1"
+    },
+    {
+      "do": "tab",
+      "tab": "discs"
+    },
+    {
+      "do": "edition",
+      "key": "x"
+    },
+    {
+      "do": "episode",
+      "key": "e1"
+    },
+    {
+      "do": "disc",
+      "key": "d1"
+    },
+    {
+      "do": "continue",
+      "discKey": "d1",
+      "playlistId": "00001"
+    },
+    {
+      "do": "resume"
+    },
+    {
+      "do": "startOver"
+    },
+    {
+      "do": "play"
+    },
+    {
+      "do": "level",
+      "level": "original"
+    },
+    {
+      "do": "back"
+    },
+    {
+      "do": "retry"
+    },
+    {
+      "do": "key",
+      "key": "playPause"
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+name: Seikou
+options:
+  deploymentTarget:
+    tvOS: "17.0"
+configFiles:
+  Debug: Signing.xcconfig
+  Release: Signing.xcconfig
+settings:
+  base:
+    # the C module's headers, which whatever imports the app's Swift module (the tests) needs as well
+    HEADER_SEARCH_PATHS: [$(SRCROOT)/../../packages/bdj/native, $(SRCROOT)/../../tools/bdj-bench/native-host]
+targets:
+  Seikou:
+    type: application
+    platform: tvOS
+    dependencies:
+      - sdk: libz.tbd
+    sources:
+      - Sources
+      # the BD-J C module: exports.c includes the module's other C files, so it alone is compiled, with the native
+      # check's flags (tools/bdj-native/native-check.sh) at -O2 whatever the configuration. zlib's inflate side
+      # (packages/bdj/native/zlib, unmodified) is compiled as native-check.sh compiles it. Both add Z_PREFIX, which
+      # renames zlib's functions (z_inflate and so on) in every file that includes zlib.h: the app also links the
+      # system's zlib (Sources/Player/Zlib.swift, the Inflater where the module is off), and the module's copy, built with
+      # Z_SOLO, must not stand in for it. -Wno-comma turns off a warning Xcode's defaults add and the native check
+      # does not ask for (the array copy's backward loops write `i -= 4, ...` on purpose).
+      - path: ../../packages/bdj/native/exports.c
+        compilerFlags: [-std=c11, -O2, -Wall, -Wextra, -Werror, -Wframe-larger-than=1024, -fno-strict-aliasing, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wno-comma]
+      - path: ../../packages/bdj/native/alloc.c
+        buildPhase: none
+      - path: ../../packages/bdj/native/collect.c
+        buildPhase: none
+      - path: ../../packages/bdj/native/fmod.c
+        buildPhase: none
+      - path: ../../packages/bdj/native/loop.c
+        buildPhase: none
+      - path: ../../packages/bdj/native/streams.c
+        buildPhase: none
+      - path: ../../packages/bdj/native/pixels.c
+        buildPhase: none
+      - path: ../../packages/bdj/native/plane.c
+        buildPhase: none
+      - path: ../../packages/bdj/native/draw.c
+        buildPhase: none
+      - path: ../../packages/bdj/native/zlib/adler32.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      - path: ../../packages/bdj/native/zlib/crc32.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      - path: ../../packages/bdj/native/zlib/inffast.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      - path: ../../packages/bdj/native/zlib/inflate.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      - path: ../../packages/bdj/native/zlib/inftrees.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      - path: ../../packages/bdj/native/zlib/zutil.c
+        compilerFlags: [-std=c11, -O2, -DZ_SOLO, -DNO_GZIP, -DZ_PREFIX, -Wall, -Wframe-larger-than=1024, -Werror=frame-larger-than]
+      # the Mac native host's counters around the loop (exits by kind, time in C and in each exit's JavaScript)
+      - path: ../../tools/bdj-bench/native-host/host.c
+        compilerFlags: [-std=c11, -O2, -Wall, -Wextra, -Werror, -fno-strict-aliasing, -Wno-enum-float-conversion]
+      # the scripts, built by ../build-js.sh
+      - path: build/main.js
+        buildPhase: resources
+      - path: build/java.js
+        buildPhase: resources
+      # what the scripts read by name (readBin)
+      - path: ../../packages/engine/wasm/audio/audio.wasm
+        buildPhase: resources
+      - path: ../../packages/engine/wasm/freetype/freetype.wasm
+        buildPhase: resources
+      - path: ../../packages/ass/src/default-font.ttf
+        buildPhase: resources
+      - path: ../../packages/bdj-classlib/rt-bdj.jar
+        buildPhase: resources
+      - path: ../../packages/bdj-classlib/libbluray-j2se.jar
+        buildPhase: resources
+      - path: ../../packages/bdj-classlib/libbluray-awt-j2se.jar
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv
+        INFOPLIST_KEY_CFBundleDisplayName: Seikō
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Player/Bridge.h
+      configs:
+        Debug:
+          INFOPLIST_FILE: Debug.plist
+  SeikouTests:
+    type: bundle.unit-test
+    platform: tvOS
+    dependencies:
+      - target: Seikou
+    sources:
+      - path: Tests
+        excludes: ["*.json"]
+      - path: Tests/view-states.json
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+schemes:
+  Seikou:
+    build:
+      targets:
+        Seikou: all
+        SeikouTests: [test]
+    test:
+      targets: [SeikouTests]

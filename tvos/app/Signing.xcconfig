@@ -1,0 +1,3 @@
+// The team that signs a build for a television, in a file of your own that is not committed:
+// DEVELOPMENT_TEAM = <team id>
+#include? "build/Team.xcconfig"
