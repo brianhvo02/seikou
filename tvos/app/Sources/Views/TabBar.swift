@@ -43,9 +43,10 @@ struct TabBar<Focus: Hashable>: View {
     }
 }
 
-private struct TabStyle: ButtonStyle {
+/** A word with a line under it while it is shown, as the tabs and a series' seasons are. */
+struct TabStyle: ButtonStyle {
     let shown: Bool
-    let onFocus: (Bool) -> Void
+    var onFocus: (Bool) -> Void = { _ in }
 
     func makeBody(configuration: Configuration) -> some View {
         Face(label: configuration.label, shown: shown, onFocus: onFocus)

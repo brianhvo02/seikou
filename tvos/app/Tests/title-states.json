@@ -1,0 +1,1778 @@
+{
+ "episodes": {
+  "screen": "title",
+  "lead": {
+   "titleId": "anilist:1",
+   "name": "Starfall Wanderer",
+   "nameJa": "星降る旅人",
+   "facts": [
+    "2021",
+    "2 seasons",
+    "Japanese, English"
+   ],
+   "badges": [
+    "HDR10"
+   ],
+   "left": {
+    "line": "S2 · Episode 5 · 11 min left",
+    "percent": 54
+   },
+   "art": {
+    "id": "00000000000000000000000000000001"
+   }
+  },
+  "main": {
+   "label": "Resume episode 5",
+   "action": {
+    "do": "continue",
+    "discKey": "f.starfall-2-2",
+    "playlistId": "00005"
+   }
+  },
+  "second": {
+   "label": "Play from episode 1",
+   "action": {
+    "do": "startOver"
+   }
+  },
+  "notPlayable": null,
+  "seasons": [
+   {
+    "id": "anilist:1#one",
+    "label": "Season 1",
+    "shown": false
+   },
+   {
+    "id": "anilist:1#two",
+    "label": "Season 2",
+    "shown": true
+   },
+   {
+    "id": "anilist:1#extras",
+    "label": "Extras",
+    "shown": false
+   }
+  ],
+  "related": [],
+  "tabs": [
+   "episodes",
+   "discs"
+  ],
+  "tab": "episodes",
+  "episodes": [
+   {
+    "key": "anilist:1#two#1",
+    "number": "1",
+    "name": "Low Tide Post",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#1"
+    }
+   },
+   {
+    "key": "anilist:1#two#2",
+    "number": "2",
+    "name": "A Stamp from Nowhere",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#2"
+    }
+   },
+   {
+    "key": "anilist:1#two#3",
+    "number": "3",
+    "name": "The Weather Clerk",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#3"
+    }
+   },
+   {
+    "key": "anilist:1#two#4",
+    "number": "4",
+    "name": "Island with No Name",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#4"
+    }
+   },
+   {
+    "key": "anilist:1#two#5",
+    "number": "5",
+    "name": "The Long Tunnel",
+    "length": "24 min",
+    "percent": 54,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#5"
+    }
+   },
+   {
+    "key": "anilist:1#two#6",
+    "number": "6",
+    "name": "Forty Years of Mail",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#6"
+    }
+   },
+   {
+    "key": "anilist:1#two#7",
+    "number": "7",
+    "name": "The Lighthouse Ledger",
+    "length": "25 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#7"
+    }
+   },
+   {
+    "key": "anilist:1#two#8",
+    "number": "8",
+    "name": "Return to Sender",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#8"
+    }
+   }
+  ],
+  "discs": [
+   {
+    "key": "starfall-2-1",
+    "label": "Disc 1",
+    "holds": "Episodes 1 to 4",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-1"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-2",
+    "label": "Disc 2",
+    "holds": "Episodes 5 to 8",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-2"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-x",
+    "label": "Bonus disc",
+    "holds": "Extras",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-x"
+    },
+    "note": null
+   }
+  ],
+  "editions": [],
+  "focus": "anilist:1#two#5",
+  "message": null
+ },
+ "discs": {
+  "screen": "title",
+  "lead": {
+   "titleId": "anilist:1",
+   "name": "Starfall Wanderer",
+   "nameJa": "星降る旅人",
+   "facts": [
+    "2021",
+    "2 seasons",
+    "Japanese, English"
+   ],
+   "badges": [
+    "HDR10"
+   ],
+   "left": {
+    "line": "S2 · Episode 5 · 11 min left",
+    "percent": 54
+   },
+   "art": {
+    "id": "00000000000000000000000000000001"
+   }
+  },
+  "main": {
+   "label": "Resume episode 5",
+   "action": {
+    "do": "continue",
+    "discKey": "f.starfall-2-2",
+    "playlistId": "00005"
+   }
+  },
+  "second": {
+   "label": "Play from episode 1",
+   "action": {
+    "do": "startOver"
+   }
+  },
+  "notPlayable": null,
+  "seasons": [
+   {
+    "id": "anilist:1#one",
+    "label": "Season 1",
+    "shown": false
+   },
+   {
+    "id": "anilist:1#two",
+    "label": "Season 2",
+    "shown": true
+   },
+   {
+    "id": "anilist:1#extras",
+    "label": "Extras",
+    "shown": false
+   }
+  ],
+  "related": [],
+  "tabs": [
+   "episodes",
+   "discs"
+  ],
+  "tab": "discs",
+  "episodes": [
+   {
+    "key": "anilist:1#two#1",
+    "number": "1",
+    "name": "Low Tide Post",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#1"
+    }
+   },
+   {
+    "key": "anilist:1#two#2",
+    "number": "2",
+    "name": "A Stamp from Nowhere",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#2"
+    }
+   },
+   {
+    "key": "anilist:1#two#3",
+    "number": "3",
+    "name": "The Weather Clerk",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#3"
+    }
+   },
+   {
+    "key": "anilist:1#two#4",
+    "number": "4",
+    "name": "Island with No Name",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#4"
+    }
+   },
+   {
+    "key": "anilist:1#two#5",
+    "number": "5",
+    "name": "The Long Tunnel",
+    "length": "24 min",
+    "percent": 54,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#5"
+    }
+   },
+   {
+    "key": "anilist:1#two#6",
+    "number": "6",
+    "name": "Forty Years of Mail",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#6"
+    }
+   },
+   {
+    "key": "anilist:1#two#7",
+    "number": "7",
+    "name": "The Lighthouse Ledger",
+    "length": "25 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#7"
+    }
+   },
+   {
+    "key": "anilist:1#two#8",
+    "number": "8",
+    "name": "Return to Sender",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#8"
+    }
+   }
+  ],
+  "discs": [
+   {
+    "key": "starfall-2-1",
+    "label": "Disc 1",
+    "holds": "Episodes 1 to 4",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-1"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-2",
+    "label": "Disc 2",
+    "holds": "Episodes 5 to 8",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-2"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-x",
+    "label": "Bonus disc",
+    "holds": "Extras",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-x"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-h",
+    "label": "Making of",
+    "holds": "Extras",
+    "action": null,
+    "note": "Not playable on Apple TV yet"
+   }
+  ],
+  "editions": [],
+  "focus": "anilist:1#two#5",
+  "message": null
+ },
+ "firstSeason": {
+  "screen": "title",
+  "lead": {
+   "titleId": "anilist:1",
+   "name": "Starfall Wanderer",
+   "nameJa": "星降る旅人",
+   "facts": [
+    "2021",
+    "2 seasons",
+    "Japanese, English"
+   ],
+   "badges": [
+    "HDR10"
+   ],
+   "left": {
+    "line": "S2 · Episode 5 · 11 min left",
+    "percent": 54
+   },
+   "art": {
+    "id": "00000000000000000000000000000001"
+   }
+  },
+  "main": {
+   "label": "Resume episode 5",
+   "action": {
+    "do": "continue",
+    "discKey": "f.starfall-2-2",
+    "playlistId": "00005"
+   }
+  },
+  "second": {
+   "label": "Play from episode 1",
+   "action": {
+    "do": "startOver"
+   }
+  },
+  "notPlayable": null,
+  "seasons": [
+   {
+    "id": "anilist:1#one",
+    "label": "Season 1",
+    "shown": true
+   },
+   {
+    "id": "anilist:1#two",
+    "label": "Season 2",
+    "shown": false
+   },
+   {
+    "id": "anilist:1#extras",
+    "label": "Extras",
+    "shown": false
+   }
+  ],
+  "related": [],
+  "tabs": [
+   "episodes",
+   "discs"
+  ],
+  "tab": "episodes",
+  "episodes": [
+   {
+    "key": "anilist:1#one#1",
+    "number": "1",
+    "name": "Signal 1",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#one#1"
+    }
+   },
+   {
+    "key": "anilist:1#one#2",
+    "number": "2",
+    "name": "Signal 2",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#one#2"
+    }
+   },
+   {
+    "key": "anilist:1#one#3",
+    "number": "3",
+    "name": "Signal 3",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#one#3"
+    }
+   },
+   {
+    "key": "anilist:1#one#4",
+    "number": "4",
+    "name": "Signal 4",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#one#4"
+    }
+   }
+  ],
+  "discs": [
+   {
+    "key": "starfall-1-1",
+    "label": "Disc 1",
+    "holds": "Episodes 1 to 4",
+    "action": {
+     "do": "disc",
+     "key": "starfall-1-1"
+    },
+    "note": null
+   }
+  ],
+  "editions": [],
+  "focus": null,
+  "message": null
+ },
+ "film": {
+  "screen": "title",
+  "lead": {
+   "titleId": "tmdb:7",
+   "name": "The Glass Orchard",
+   "nameJa": null,
+   "facts": [
+    "2019",
+    "Film",
+    "Japanese, English"
+   ],
+   "badges": [],
+   "left": null,
+   "art": {
+    "id": "00000000000000000000000000000002"
+   }
+  },
+  "main": {
+   "label": "Play",
+   "action": {
+    "do": "play"
+   }
+  },
+  "second": null,
+  "notPlayable": null,
+  "seasons": [],
+  "related": [
+   {
+    "id": "tmdb:8",
+    "name": "Salt Road",
+    "what": "Movie · 2021",
+    "action": {
+     "do": "openTitle",
+     "id": "tmdb:8"
+    }
+   },
+   {
+    "id": "anilist:5",
+    "name": "Lantern Road",
+    "what": "Series",
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:5"
+    }
+   },
+   {
+    "id": "anilist:6",
+    "name": "Signal Fires",
+    "what": "Series · 2023",
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:6"
+    }
+   }
+  ],
+  "tabs": [],
+  "tab": "discs",
+  "episodes": [],
+  "discs": [
+   {
+    "key": "orchard-1",
+    "label": "Disc 1",
+    "holds": null,
+    "action": {
+     "do": "disc",
+     "key": "orchard-1"
+    },
+    "note": null
+   },
+   {
+    "key": "orchard-2",
+    "label": "Disc 2",
+    "holds": null,
+    "action": {
+     "do": "disc",
+     "key": "orchard-2"
+    },
+    "note": null
+   },
+   {
+    "key": "orchard-x",
+    "label": "Bonus disc",
+    "holds": "Extras",
+    "action": {
+     "do": "disc",
+     "key": "orchard-x"
+    },
+    "note": null
+   }
+  ],
+  "editions": [],
+  "focus": null,
+  "message": null
+ },
+ "oneDisc": {
+  "screen": "title",
+  "lead": {
+   "titleId": "tmdb:7",
+   "name": "The Glass Orchard",
+   "nameJa": null,
+   "facts": [
+    "2019",
+    "Film",
+    "Japanese, English"
+   ],
+   "badges": [],
+   "left": null,
+   "art": {
+    "id": "00000000000000000000000000000002"
+   }
+  },
+  "main": {
+   "label": "Play",
+   "action": {
+    "do": "play"
+   }
+  },
+  "second": null,
+  "notPlayable": null,
+  "seasons": [],
+  "related": [],
+  "tabs": [],
+  "tab": "discs",
+  "episodes": [],
+  "discs": [],
+  "editions": [],
+  "focus": null,
+  "message": null
+ },
+ "notPlayable": {
+  "screen": "title",
+  "lead": {
+   "titleId": "anilist:4",
+   "name": "Signal Fires",
+   "nameJa": null,
+   "facts": [
+    "2023",
+    "1 season",
+    "Japanese, English"
+   ],
+   "badges": [],
+   "left": null,
+   "art": {
+    "id": "00000000000000000000000000000004"
+   }
+  },
+  "main": null,
+  "second": null,
+  "notPlayable": "Not playable on Apple TV yet",
+  "seasons": [
+   {
+    "id": "anilist:4#one",
+    "label": "Season 1",
+    "shown": true
+   }
+  ],
+  "related": [],
+  "tabs": [
+   "episodes",
+   "discs"
+  ],
+  "tab": "episodes",
+  "episodes": [
+   {
+    "key": "anilist:4#one#1",
+    "number": "1",
+    "name": "Signal 1",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": "Not playable on Apple TV yet",
+    "action": {
+     "do": "episode",
+     "key": "anilist:4#one#1"
+    }
+   },
+   {
+    "key": "anilist:4#one#2",
+    "number": "2",
+    "name": "Signal 2",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": "Not playable on Apple TV yet",
+    "action": {
+     "do": "episode",
+     "key": "anilist:4#one#2"
+    }
+   },
+   {
+    "key": "anilist:4#one#3",
+    "number": "3",
+    "name": "Signal 3",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": "Not playable on Apple TV yet",
+    "action": {
+     "do": "episode",
+     "key": "anilist:4#one#3"
+    }
+   }
+  ],
+  "discs": [
+   {
+    "key": "signal-1",
+    "label": "Disc 1",
+    "holds": "Episodes 1 to 3",
+    "action": null,
+    "note": "Not playable on Apple TV yet"
+   }
+  ],
+  "editions": [],
+  "focus": "anilist:4#one#1",
+  "message": null
+ },
+ "editions": {
+  "screen": "title",
+  "lead": {
+   "titleId": "anilist:1",
+   "name": "Starfall Wanderer",
+   "nameJa": "星降る旅人",
+   "facts": [
+    "2021",
+    "2 seasons",
+    "Japanese, English"
+   ],
+   "badges": [
+    "HDR10"
+   ],
+   "left": {
+    "line": "S2 · Episode 5 · 11 min left",
+    "percent": 54
+   },
+   "art": {
+    "id": "00000000000000000000000000000001"
+   }
+  },
+  "main": {
+   "label": "Resume episode 5",
+   "action": {
+    "do": "continue",
+    "discKey": "f.starfall-2-2",
+    "playlistId": "00005"
+   }
+  },
+  "second": {
+   "label": "Play from episode 1",
+   "action": {
+    "do": "startOver"
+   }
+  },
+  "notPlayable": null,
+  "seasons": [
+   {
+    "id": "anilist:1#one",
+    "label": "Season 1",
+    "shown": false
+   },
+   {
+    "id": "anilist:1#two",
+    "label": "Season 2",
+    "shown": true
+   },
+   {
+    "id": "anilist:1#extras",
+    "label": "Extras",
+    "shown": false
+   }
+  ],
+  "related": [],
+  "tabs": [
+   "episodes",
+   "discs"
+  ],
+  "tab": "episodes",
+  "episodes": [
+   {
+    "key": "anilist:1#two#1",
+    "number": "1",
+    "name": "Low Tide Post",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#1"
+    }
+   },
+   {
+    "key": "anilist:1#two#2",
+    "number": "2",
+    "name": "A Stamp from Nowhere",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#2"
+    }
+   },
+   {
+    "key": "anilist:1#two#3",
+    "number": "3",
+    "name": "The Weather Clerk",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#3"
+    }
+   },
+   {
+    "key": "anilist:1#two#4",
+    "number": "4",
+    "name": "Island with No Name",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#4"
+    }
+   },
+   {
+    "key": "anilist:1#two#5",
+    "number": "5",
+    "name": "The Long Tunnel",
+    "length": "24 min",
+    "percent": 54,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#5"
+    }
+   },
+   {
+    "key": "anilist:1#two#6",
+    "number": "6",
+    "name": "Forty Years of Mail",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#6"
+    }
+   },
+   {
+    "key": "anilist:1#two#7",
+    "number": "7",
+    "name": "The Lighthouse Ledger",
+    "length": "25 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#7"
+    }
+   },
+   {
+    "key": "anilist:1#two#8",
+    "number": "8",
+    "name": "Return to Sender",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#8"
+    }
+   }
+  ],
+  "discs": [
+   {
+    "key": "starfall-2-1",
+    "label": "Disc 1",
+    "holds": "Episodes 1 to 4",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-1"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-2",
+    "label": "Disc 2",
+    "holds": "Episodes 5 to 8",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-2"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-x",
+    "label": "Bonus disc",
+    "holds": "Extras",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-x"
+    },
+    "note": null
+   }
+  ],
+  "editions": [
+   {
+    "key": "uhd",
+    "label": "UHD, 2023 · English dub, English subs",
+    "shown": true
+   },
+   {
+    "key": "bd",
+    "label": "Blu-ray, 2021 · Japanese audio, English subs",
+    "shown": false
+   }
+  ],
+  "focus": "anilist:1#two#5",
+  "message": null
+ },
+ "lost": {
+  "screen": "title",
+  "lead": {
+   "titleId": "anilist:1",
+   "name": "Starfall Wanderer",
+   "nameJa": "星降る旅人",
+   "facts": [
+    "2021",
+    "2 seasons",
+    "Japanese, English"
+   ],
+   "badges": [
+    "HDR10"
+   ],
+   "left": {
+    "line": "S2 · Episode 5 · 11 min left",
+    "percent": 54
+   },
+   "art": {
+    "id": "00000000000000000000000000000001"
+   }
+  },
+  "main": {
+   "label": "Resume episode 5",
+   "action": {
+    "do": "continue",
+    "discKey": "f.starfall-2-2",
+    "playlistId": "00005"
+   }
+  },
+  "second": {
+   "label": "Play from episode 1",
+   "action": {
+    "do": "startOver"
+   }
+  },
+  "notPlayable": null,
+  "seasons": [
+   {
+    "id": "anilist:1#one",
+    "label": "Season 1",
+    "shown": false
+   },
+   {
+    "id": "anilist:1#two",
+    "label": "Season 2",
+    "shown": true
+   },
+   {
+    "id": "anilist:1#extras",
+    "label": "Extras",
+    "shown": false
+   }
+  ],
+  "related": [],
+  "tabs": [
+   "episodes",
+   "discs"
+  ],
+  "tab": "episodes",
+  "episodes": [
+   {
+    "key": "anilist:1#two#1",
+    "number": "1",
+    "name": "Low Tide Post",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#1"
+    }
+   },
+   {
+    "key": "anilist:1#two#2",
+    "number": "2",
+    "name": "A Stamp from Nowhere",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#2"
+    }
+   },
+   {
+    "key": "anilist:1#two#3",
+    "number": "3",
+    "name": "The Weather Clerk",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#3"
+    }
+   },
+   {
+    "key": "anilist:1#two#4",
+    "number": "4",
+    "name": "Island with No Name",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#4"
+    }
+   },
+   {
+    "key": "anilist:1#two#5",
+    "number": "5",
+    "name": "The Long Tunnel",
+    "length": "24 min",
+    "percent": 54,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#5"
+    }
+   },
+   {
+    "key": "anilist:1#two#6",
+    "number": "6",
+    "name": "Forty Years of Mail",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#6"
+    }
+   },
+   {
+    "key": "anilist:1#two#7",
+    "number": "7",
+    "name": "The Lighthouse Ledger",
+    "length": "25 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#7"
+    }
+   },
+   {
+    "key": "anilist:1#two#8",
+    "number": "8",
+    "name": "Return to Sender",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#8"
+    }
+   }
+  ],
+  "discs": [
+   {
+    "key": "starfall-2-1",
+    "label": "Disc 1",
+    "holds": "Episodes 1 to 4",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-1"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-2",
+    "label": "Disc 2",
+    "holds": "Episodes 5 to 8",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-2"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-x",
+    "label": "Bonus disc",
+    "holds": "Extras",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-x"
+    },
+    "note": null
+   }
+  ],
+  "editions": [
+   {
+    "key": "uhd",
+    "label": "UHD, 2023 · English dub, English subs",
+    "shown": true
+   },
+   {
+    "key": "bd",
+    "label": "Blu-ray, 2021 · Japanese audio, English subs",
+    "shown": false
+   }
+  ],
+  "focus": "anilist:1#two#5",
+  "message": "The edition couldn’t be changed. Couldn't reach the NAS. If your browser asked about local network access, allow it, and check that this device is on your tailnet."
+ },
+ "long": {
+  "screen": "title",
+  "lead": {
+   "titleId": "anilist:1",
+   "name": "Starfall Wanderer",
+   "nameJa": "星降る旅人",
+   "facts": [
+    "2021",
+    "2 seasons",
+    "Japanese, English"
+   ],
+   "badges": [
+    "HDR10"
+   ],
+   "left": {
+    "line": "S2 · Episode 22 · 11 min left",
+    "percent": 54
+   },
+   "art": {
+    "id": "00000000000000000000000000000001"
+   }
+  },
+  "main": {
+   "label": "Resume episode 22",
+   "action": {
+    "do": "continue",
+    "discKey": "f.starfall-2-6",
+    "playlistId": "00022"
+   }
+  },
+  "second": {
+   "label": "Play from episode 1",
+   "action": {
+    "do": "startOver"
+   }
+  },
+  "notPlayable": null,
+  "seasons": [
+   {
+    "id": "anilist:1#one",
+    "label": "Season 1",
+    "shown": false
+   },
+   {
+    "id": "anilist:1#two",
+    "label": "Season 2",
+    "shown": true
+   },
+   {
+    "id": "anilist:1#extras",
+    "label": "Extras",
+    "shown": false
+   }
+  ],
+  "related": [],
+  "tabs": [
+   "episodes",
+   "discs"
+  ],
+  "tab": "episodes",
+  "episodes": [
+   {
+    "key": "anilist:1#two#1",
+    "number": "1",
+    "name": "Low Tide Post",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#1"
+    }
+   },
+   {
+    "key": "anilist:1#two#2",
+    "number": "2",
+    "name": "A Stamp from Nowhere",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#2"
+    }
+   },
+   {
+    "key": "anilist:1#two#3",
+    "number": "3",
+    "name": "The Weather Clerk",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#3"
+    }
+   },
+   {
+    "key": "anilist:1#two#4",
+    "number": "4",
+    "name": "Island with No Name",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#4"
+    }
+   },
+   {
+    "key": "anilist:1#two#5",
+    "number": "5",
+    "name": "The Long Tunnel",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#5"
+    }
+   },
+   {
+    "key": "anilist:1#two#6",
+    "number": "6",
+    "name": "Forty Years of Mail",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#6"
+    }
+   },
+   {
+    "key": "anilist:1#two#7",
+    "number": "7",
+    "name": "The Lighthouse Ledger",
+    "length": "25 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#7"
+    }
+   },
+   {
+    "key": "anilist:1#two#8",
+    "number": "8",
+    "name": "Return to Sender",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#8"
+    }
+   },
+   {
+    "key": "anilist:1#two#9",
+    "number": "9",
+    "name": "Letter 9",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#9"
+    }
+   },
+   {
+    "key": "anilist:1#two#10",
+    "number": "10",
+    "name": "Letter 10",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#10"
+    }
+   },
+   {
+    "key": "anilist:1#two#11",
+    "number": "11",
+    "name": "Episode 11",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#11"
+    }
+   },
+   {
+    "key": "anilist:1#two#12",
+    "number": "12",
+    "name": "Letter 12",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#12"
+    }
+   },
+   {
+    "key": "anilist:1#two#13",
+    "number": "13",
+    "name": "Letter 13",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#13"
+    }
+   },
+   {
+    "key": "anilist:1#two#14",
+    "number": "14",
+    "name": "Letter 14",
+    "length": "25 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#14"
+    }
+   },
+   {
+    "key": "anilist:1#two#15",
+    "number": "15",
+    "name": "Letter 15",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#15"
+    }
+   },
+   {
+    "key": "anilist:1#two#16",
+    "number": "16",
+    "name": "Episode 16",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#16"
+    }
+   },
+   {
+    "key": "anilist:1#two#17",
+    "number": "17",
+    "name": "Letter 17",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#17"
+    }
+   },
+   {
+    "key": "anilist:1#two#18",
+    "number": "18",
+    "name": "Letter 18",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#18"
+    }
+   },
+   {
+    "key": "anilist:1#two#19",
+    "number": "19",
+    "name": "Letter 19",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#19"
+    }
+   },
+   {
+    "key": "anilist:1#two#20",
+    "number": "20",
+    "name": "Letter 20",
+    "length": "24 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#20"
+    }
+   },
+   {
+    "key": "anilist:1#two#21",
+    "number": "21",
+    "name": "Episode 21",
+    "length": "25 min",
+    "percent": null,
+    "seen": true,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#21"
+    }
+   },
+   {
+    "key": "anilist:1#two#22",
+    "number": "22",
+    "name": "Letter 22",
+    "length": "24 min",
+    "percent": 54,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#22"
+    }
+   },
+   {
+    "key": "anilist:1#two#23",
+    "number": "23",
+    "name": "Letter 23",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#23"
+    }
+   },
+   {
+    "key": "anilist:1#two#24",
+    "number": "24",
+    "name": "Letter 24",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#24"
+    }
+   },
+   {
+    "key": "anilist:1#two#25",
+    "number": "25",
+    "name": "Letter 25",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#25"
+    }
+   },
+   {
+    "key": "anilist:1#two#26",
+    "number": "26",
+    "name": "Episode 26",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:1#two#26"
+    }
+   }
+  ],
+  "discs": [
+   {
+    "key": "starfall-2-1",
+    "label": "Disc 1",
+    "holds": "Episodes 1 to 4",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-1"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-2",
+    "label": "Disc 2",
+    "holds": "Episodes 5 to 8",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-2"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-3",
+    "label": "Disc 3",
+    "holds": "Episodes 9 to 12",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-3"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-4",
+    "label": "Disc 4",
+    "holds": "Episodes 13 to 16",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-4"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-5",
+    "label": "Disc 5",
+    "holds": "Episodes 17 to 20",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-5"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-6",
+    "label": "Disc 6",
+    "holds": "Episodes 21 to 24",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-6"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-7",
+    "label": "Disc 7",
+    "holds": "Episodes 25 to 26",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-7"
+    },
+    "note": null
+   },
+   {
+    "key": "starfall-2-x",
+    "label": "Bonus disc",
+    "holds": "Extras",
+    "action": {
+     "do": "disc",
+     "key": "starfall-2-x"
+    },
+    "note": null
+   }
+  ],
+  "editions": [],
+  "focus": "anilist:1#two#22",
+  "message": null
+ },
+ "japanese": {
+  "screen": "title",
+  "lead": {
+   "titleId": "anilist:9",
+   "name": "星降る旅人",
+   "nameJa": null,
+   "facts": [
+    "2021",
+    "1 season",
+    "Japanese, English"
+   ],
+   "badges": [],
+   "left": null,
+   "art": {
+    "id": "00000000000000000000000000000003"
+   }
+  },
+  "main": {
+   "label": "Play episode 1",
+   "action": {
+    "do": "episode",
+    "key": "anilist:9#one#1"
+   }
+  },
+  "second": null,
+  "notPlayable": null,
+  "seasons": [
+   {
+    "id": "anilist:9#one",
+    "label": "Season 1",
+    "shown": true
+   }
+  ],
+  "related": [],
+  "tabs": [
+   "episodes",
+   "discs"
+  ],
+  "tab": "episodes",
+  "episodes": [
+   {
+    "key": "anilist:9#one#1",
+    "number": "1",
+    "name": "長いトンネル",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:9#one#1"
+    }
+   },
+   {
+    "key": "anilist:9#one#2",
+    "number": "2",
+    "name": "直角の骨",
+    "length": "24 min",
+    "percent": null,
+    "seen": false,
+    "note": null,
+    "action": {
+     "do": "episode",
+     "key": "anilist:9#one#2"
+    }
+   }
+  ],
+  "discs": [
+   {
+    "key": "tabi-1",
+    "label": "Disc 1",
+    "holds": "Episodes 1 to 2",
+    "action": {
+     "do": "disc",
+     "key": "tabi-1"
+    },
+    "note": null
+   }
+  ],
+  "editions": [],
+  "focus": "anilist:9#one#1",
+  "message": null
+ },
+ "closed": {
+  "screen": "title",
+  "lead": {
+   "titleId": "anilist:1",
+   "name": "",
+   "nameJa": null,
+   "facts": [],
+   "badges": [],
+   "left": null,
+   "art": null
+  },
+  "main": null,
+  "second": null,
+  "notPlayable": null,
+  "seasons": [],
+  "related": [],
+  "tabs": [],
+  "tab": "discs",
+  "episodes": [],
+  "discs": [],
+  "editions": [],
+  "focus": null,
+  "message": "Connection to the NAS lost."
+ }
+}

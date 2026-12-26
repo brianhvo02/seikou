@@ -57,7 +57,8 @@ A debug build launched with `--state-file <path>` shows the view state in that J
 a screen can be looked at without a NAS; its pictures are drawn gradients. `tools/library-state.ts` prints the library as
 the script would send it for any number of made-up titles (1,500 unless told). `--frames <path>` beside it writes a line a
 second there: frames drawn, frames dropped singly, frames later than that, the longest, the app's memory, and how many
-calls the script would have had. `--sent <path>` adds each action chosen to that file. Do not commit any of them.
+calls the script would have had. `tools/title-state.ts <case>` prints a title's screen the same way; without a case it
+names those there are. `--sent <path>` adds each action chosen to that file. Do not commit any of them.
 
 ```sh
 npx tsx tvos/tools/library-state.ts 1500 > /tmp/library.json
@@ -84,11 +85,16 @@ TEST_RUNNER_SNAPSHOT_RECORD=1 xcodebuild test -project tvos/app/Seikou.xcodeproj
 A new one is a test calling `Snapshot.assert(view, named:)`, recorded the same way. A picture that fails is written
 beside the test's temporary files, and the failure names it.
 
+`Snapshot.assert(…, focused: true)` draws a view in the key window, with the focus where the screen puts it; that needs a
+test that is not `async`, as the screen's own tasks would otherwise wait for it to end.
+
 `LibraryTests` also scrolls 1,500 titles from end to end and prints what the frames and the memory did (`LIBRARY SCROLL`).
 
 The scheme `SeikouRemoteTests` presses the remote's keys in the running app, on a state from a file. It is not part of the
-tests above and skips without `STATE_FILE`; `SHOTS` names a folder for screenshots, the frame counts and the actions sent
-(a temporary folder without it):
+tests above. The library's skip without `STATE_FILE`; a title's screen uses the states in `app/Tests/title-states.json`, and
+its way from the library and back runs against `tools/standin.ts` with `TEST_RUNNER_NAS` and `TEST_RUNNER_CODE` set to
+the address and the code that prints. `SHOTS` names a folder for screenshots, the frame counts and the actions sent (a
+temporary folder without it):
 
 ```sh
 TEST_RUNNER_STATE_FILE=/tmp/library.json TEST_RUNNER_SHOTS=/tmp/shots xcodebuild test -project tvos/app/Seikou.xcodeproj -scheme SeikouRemoteTests -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation) (at 1080p)' -parallel-testing-enabled NO

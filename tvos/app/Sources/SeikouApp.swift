@@ -77,6 +77,8 @@ struct RootView: View {
             PairView(busy: busy, error: error, send: host.send, group: host.groupedCode)
         case .library:
             if let state = LibraryState(host.state) { LibraryView(state: state, inFront: true, send: send) }
+        case .title:
+            if let state = TitleState(host.state) { TitleView(state: state, send: send).id(state.lead.titleId) }
         default:
             // the screens not drawn yet are only named
             Text(host.state.screen).font(.largeTitle)

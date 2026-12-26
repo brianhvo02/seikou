@@ -4,11 +4,13 @@ import SwiftUI
 /** What a screen says of one title: its names, what it is, and where it was left. */
 struct LeadWords: View {
     let lead: Lead
+    /** In the narrower column of the title's own screen. */
+    var inColumn = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: lead.name)
-                .font(Theme.font(84, weight: 700))
+                .font(Theme.font(inColumn ? Theme.display : 84, weight: 700))
                 .tracking(-2.1)
                 .foregroundStyle(Theme.ice)
                 .lineLimit(2)
@@ -23,18 +25,11 @@ struct LeadWords: View {
                     .padding(.top, 10)
             }
             if !lead.facts.isEmpty || !lead.badges.isEmpty {
-                HStack(spacing: 22) {
-                    ForEach(lead.facts, id: \.self) { fact in
-                        Text(verbatim: fact).lineLimit(1)
-                    }
-                    ForEach(lead.badges, id: \.self) { badge in
-                        Text(verbatim: badge)
-                            .font(Theme.font(24, weight: 600))
-                            .foregroundStyle(Theme.ice)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 3)
-                            .background(Theme.badgeBg, in: RoundedRectangle(cornerRadius: 6))
-                            .fixedSize()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 22) { facts; badges }
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 22) { facts }
+                        HStack(spacing: 14) { badges }
                     }
                 }
                 .font(Theme.font(Theme.body))
@@ -45,15 +40,33 @@ struct LeadWords: View {
                 Text(verbatim: left.line)
                     .font(Theme.font(Theme.body, weight: 500))
                     .foregroundStyle(Theme.ice)
-                    .lineLimit(1)
+                    .lineLimit(inColumn ? 2 : 1)
                     .padding(.top, 28)
                 if let percent = left.percent {
                     ProgressBar(percent: percent).frame(width: 420).padding(.top, 16)
                 }
             }
         }
-        .frame(maxWidth: 1000, alignment: .leading)
+        .frame(maxWidth: inColumn ? .infinity : 1000, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    private var facts: some View {
+        ForEach(lead.facts, id: \.self) { fact in
+            Text(verbatim: fact).lineLimit(1)
+        }
+    }
+
+    private var badges: some View {
+        ForEach(lead.badges, id: \.self) { badge in
+            Text(verbatim: badge)
+                .font(Theme.font(24, weight: 600))
+                .foregroundStyle(Theme.ice)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 3)
+                .background(Theme.badgeBg, in: RoundedRectangle(cornerRadius: 6))
+                .fixedSize()
+        }
     }
 }
 

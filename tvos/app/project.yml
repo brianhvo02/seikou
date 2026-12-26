@@ -106,6 +106,8 @@ targets:
         buildPhase: resources
       - path: Tests/library-states.json
         buildPhase: resources
+      - path: Tests/title-states.json
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv.tests
@@ -117,7 +119,10 @@ targets:
     platform: tvOS
     dependencies:
       - target: Seikou
-    sources: [RemoteTests]
+    sources:
+      - RemoteTests
+      - path: Tests/title-states.json
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv.remote-tests

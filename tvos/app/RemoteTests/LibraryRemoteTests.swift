@@ -7,20 +7,13 @@ import XCTest
  * frames.txt, and the actions sent in sent.txt.
  */
 @MainActor
-final class LibraryRemoteTests: XCTestCase {
-    private let app = XCUIApplication()
-    private let remote = XCUIRemote.shared
-
+final class LibraryRemoteTests: RemoteTestCase {
     private var state = Data()
-    /** Where the app writes, and the pictures go. */
-    private var folder = FileManager.default.temporaryDirectory
 
     override func setUp() async throws {
-        continueAfterFailure = false
-        let environment = ProcessInfo.processInfo.environment
-        guard let file = environment["STATE_FILE"] else { throw XCTSkip("no STATE_FILE") }
+        try await super.setUp()
+        guard let file = ProcessInfo.processInfo.environment["STATE_FILE"] else { throw XCTSkip("no STATE_FILE") }
         state = try Data(contentsOf: URL(fileURLWithPath: file))
-        if let shots = environment["SHOTS"] { folder = URL(fileURLWithPath: shots) }
         try launch()
     }
 
@@ -29,13 +22,7 @@ final class LibraryRemoteTests: XCTestCase {
         var shown = try object()
         if !continuing { shown["continuing"] = [Any]() }
         if let focus { shown["focus"] = focus }
-        let file = folder.appendingPathComponent("state.json")
-        try JSONSerialization.data(withJSONObject: shown).write(to: file)
-        for name in ["frames.txt", "sent.txt"] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
-        app.launchArguments = ["--state-file", file.path, "--frames", folder.appendingPathComponent("frames.txt").path, "--sent", folder.appendingPathComponent("sent.txt").path]
-        app.launch()
-        XCTAssertTrue(focused.waitForExistence(timeout: 20))
-        sleep(2)
+        try launch(shown)
     }
 
     private func object() throws -> [String: Any] { try XCTUnwrap(JSONSerialization.jsonObject(with: state) as? [String: Any]) }
@@ -44,24 +31,8 @@ final class LibraryRemoteTests: XCTestCase {
         try XCTUnwrap(object()[list] as? [[String: Any]]).map { (try XCTUnwrap($0["id"] as? String), try XCTUnwrap($0["name"] as? String)) }
     }
 
-    /** What the app last wrote to the file `name`. */
-    private func lastLine(_ name: String) throws -> Substring {
-        try XCTUnwrap(String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8).split(separator: "\n").last)
-    }
-
     /** The title the top of the screen describes, as it is read out. */
     private var lead: String { app.descendants(matching: .any).matching(identifier: "lead").firstMatch.label }
-
-    private var focused: XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch }
-
-    private func shot(_ name: String) {
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: folder.appendingPathComponent("\(name).png"))
-    }
-
-    private func press(_ key: XCUIRemote.Button, _ times: Int = 1) {
-        for _ in 0..<times { remote.press(key) }
-        usleep(700_000)
-    }
 
     func testMovesThroughTheWholeLibrary() {
         shot("1-start")
@@ -121,7 +92,7 @@ final class LibraryRemoteTests: XCTestCase {
         let shown = lead
         XCTAssertFalse(shown.hasPrefix(focused.label))
         press(.select)
-        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try lastLine("sent.txt").utf8)) as? [String: Any])
+        let sent = try XCTUnwrap(sent().last)
         XCTAssertEqual(sent["do"] as? String, "openTitle")
         let opened = try XCTUnwrap(cards("titles").first { $0.id == sent["id"] as? String })
         XCTAssertTrue(shown.hasPrefix(opened.name), "\(opened.name) opened with \(shown) on show")
@@ -187,7 +158,7 @@ final class LibraryRemoteTests: XCTestCase {
         shot("held-up")
         XCTAssertTrue(focused.exists)
         XCTAssertEqual(try self.calls(), calls, "moving about asks the script nothing")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("sent.txt").path), "and sends nothing")
+        XCTAssertEqual(try sent().count, 0, "and sends nothing")
     }
 
     /** How many calls the script has had, as the app last wrote it. */

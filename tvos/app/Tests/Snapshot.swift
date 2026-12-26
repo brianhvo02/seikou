@@ -17,15 +17,16 @@ enum Snapshot {
     private static let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Snapshots")
     private static let recording = ProcessInfo.processInfo.environment["SNAPSHOT_RECORD"] == "1"
 
+    /** With `focused` the view is in the key window, where it has the focus as on a television. */
     @MainActor
-    static func render(_ view: some View, after settle: Double = 0.3) -> UIImage {
+    static func render(_ view: some View, after settle: Double = 0.3, focused: Bool = false) -> UIImage {
         let host = UIHostingController(rootView: view.frame(width: size.width, height: size.height).ignoresSafeArea())
         host.overrideUserInterfaceStyle = .dark
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
         window.frame = CGRect(origin: .zero, size: size)
         window.rootViewController = host
-        window.isHidden = false
+        if focused { window.makeKeyAndVisible() } else { window.isHidden = false }
         defer { window.isHidden = true }
         host.view.frame = window.bounds
         host.view.layoutIfNeeded()
@@ -63,8 +64,8 @@ enum Snapshot {
     }
 
     @MainActor
-    static func assert(_ view: some View, named name: String, after settle: Double = 0.3, file: StaticString = #filePath, line: UInt = #line) {
-        let drawn = render(view, after: settle)
+    static func assert(_ view: some View, named name: String, after settle: Double = 0.3, focused: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
+        let drawn = render(view, after: settle, focused: focused)
         let url = folder.appendingPathComponent("\(name).png")
         if recording {
             XCTAssertNoThrow(try drawn.pngData()?.write(to: url), file: file, line: line)
