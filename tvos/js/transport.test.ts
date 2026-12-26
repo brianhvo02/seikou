@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { INITIAL_SNAPSHOT, type PlayerSnapshot } from '@seikou/engine/controller/player-controller';
 import { fakeHost } from './fake-host';
-import { MARK_MS, NO_POPUP_MESSAGE, SKIP_US, Transport, type ActionKey } from './transport';
+import { MARK_MS, NO_POPUP_MESSAGE, SCAN_STEP_MS, SKIP_US, Transport, type ActionKey } from './transport';
 
 /** A film with a pop-up menu, playing. */
 const FILM: Partial<PlayerSnapshot> = { engineState: 'playing', currentPlaylistId: '00001', durationUs: 1443e6, timeUs: 60e6, popupAvailable: true };
@@ -798,6 +798,257 @@ describe('the transport', () => {
     });
   });
 
+  describe('scanning', () => {
+    /** Right (or Left) held until the engine scans. */
+    const scan = async (first: Partial<PlayerSnapshot> = {}, key: 'left' | 'right' = 'right') => {
+      const a = setup(first);
+      a.byHand();
+      a.t.key(key, 'down');
+      a.t.key(key, 'held');
+      await a.settle({ scanRate: key === 'right' ? 2 : -2, engineState: 'paused' });
+      return a;
+    };
+
+    it('scans while the key is held, faster every two seconds', async () => {
+      expect(SCAN_STEP_MS).toBe(2000);
+      for (const [key, sent] of [['right', 'fastForward'], ['left', 'rewind']] as const) {
+        const { t, calls, advance, settle } = await scan({}, key);
+        expect([calls, t.view.bar]).toEqual([[sent], true]);
+        advance(1999);
+        expect(calls).toEqual([sent]);
+        advance(1);
+        expect(calls).toEqual([sent, sent]);
+        // a step the engine takes long over still counts from when it was sent
+        advance(500);
+        await settle({ scanRate: key === 'right' ? 4 : -4 });
+        advance(1499);
+        expect(calls.length).toBe(2);
+        advance(1);
+        await settle();
+        expect(calls).toEqual([sent, sent, sent]);
+        t.key(key, 'up');
+        await settle();
+        advance(20_000);
+        await settle({ scanRate: 0, engineState: 'playing' });
+        advance(20_000);
+        expect(calls).toEqual([sent, sent, sent, 'play']);
+      }
+    });
+
+    it('plays on after a scan from playing, and pauses after one from paused', async () => {
+      for (const [first, end] of [[{}, 'play'], [{ engineState: 'buffering' }, 'play'], [{ engineState: 'paused' }, 'pause system']] as const) {
+        const { t, calls, settle } = await scan(first);
+        t.key('right', 'up');
+        await settle();
+        expect(calls).toEqual(['fastForward', end]);
+      }
+    });
+
+    it('takes a film under a hold for paused where the disc lets it pause, and for playing where it does not', async () => {
+      for (const [uoMask, sent] of [[[], ['pause system', 'release', 'fastForward', 'pause system']], [['pauseOn'], ['release', 'fastForward', 'play']]] as const) {
+        const a = setup({ uoMask: [...uoMask] });
+        a.byHand();
+        a.engine.held = true;
+        a.t.key('right', 'down');
+        a.t.key('right', 'held');
+        await a.settle({ scanRate: 2, engineState: 'paused' });
+        a.t.key('right', 'up');
+        await a.settle();
+        expect(a.calls).toEqual(sent);
+      }
+    });
+
+    it('sends nothing more when the scan never began', async () => {
+      // a program of the disc took the key, or the engine refused it
+      const a = setup(JAVA);
+      a.byHand();
+      a.t.key('right', 'down');
+      a.t.key('right', 'held');
+      await a.settle();
+      a.advance(10_000);
+      await a.settle();
+      a.t.key('right', 'up');
+      await a.settle();
+      expect(a.calls).toEqual(['fastForward']);
+    });
+
+    it('does nothing more once the scan reached the end, until the key is pressed again', async () => {
+      const { t, calls, now, settle, advance } = await scan();
+      now({ scanRate: 0, engineState: 'playing' });
+      advance(10_000);
+      t.key('right', 'held');
+      t.key('right', 'up');
+      await settle();
+      expect(calls).toEqual(['fastForward']);
+      t.key('right', 'down');
+      t.key('right', 'held');
+      expect(calls).toEqual(['fastForward', 'fastForward']);
+    });
+
+    it('ends a scan let go before its command was carried out', async () => {
+      const { t, calls, byHand, settle, advance } = setup();
+      byHand();
+      t.key('right', 'down');
+      t.key('right', 'held');
+      t.key('right', 'up');
+      advance(5000);
+      expect(calls).toEqual(['fastForward']);
+      await settle({ scanRate: 2, engineState: 'paused' });
+      expect(calls).toEqual(['fastForward', 'play']);
+      await settle({ scanRate: 0, engineState: 'playing' });
+      advance(5000);
+      expect(calls).toEqual(['fastForward', 'play']);
+    });
+
+    it('ends the scan when a menu comes up, and gives the menu nothing on release', async () => {
+      const { t, calls, now, settle, advance } = await scan();
+      now({ menuActive: true });
+      await settle();
+      t.key('right', 'up');
+      advance(10_000);
+      await settle();
+      expect(calls).toEqual(['fastForward', 'play']);
+    });
+
+    it('ends the scan when the panel opens, on Back, and when the question comes up', async () => {
+      const ways: ((t: Transport) => void)[] = [
+        (t) => t.act({ do: 'panel', tab: 'sound' }),
+        (t) => t.back(),
+        (t) => {
+          t.back();
+          t.back();
+          expect(t.view.ask).toBe(true);
+        },
+      ];
+      for (const way of ways) {
+        const { t, calls, settle, advance } = await scan();
+        way(t);
+        await settle();
+        advance(10_000);
+        t.key('right', 'up');
+        await settle();
+        expect(calls).toEqual(['fastForward', 'play']);
+      }
+    });
+
+    it('ends the scan paused when the app leaves the screen; a late release does nothing', async () => {
+      const { t, calls, engine, settle, advance } = await scan();
+      t.away();
+      engine.hold();
+      await settle();
+      t.key('right', 'up');
+      advance(10_000);
+      await settle();
+      expect([calls, engine.held]).toEqual([['fastForward', 'hold', 'pause system'], true]);
+    });
+
+    it('ends the scan paused as it is disposed, and sends nothing after that', async () => {
+      const { t, calls, settle, advance } = await scan();
+      t.dispose();
+      expect(calls).toEqual(['fastForward', 'pause system']);
+      t.key('right', 'up');
+      advance(10_000);
+      await settle();
+      expect(calls).toEqual(['fastForward', 'pause system']);
+    });
+
+    it('ends the scan when its key goes down again without a release, or another does', async () => {
+      for (const key of ['right', 'left', 'up', 'select'] as const) {
+        const { t, calls, settle, advance } = await scan();
+        t.key(key, 'down');
+        await settle();
+        advance(10_000);
+        expect(calls).toEqual(['fastForward', 'play']);
+      }
+    });
+
+    it('leaves a scan to the key it began with', async () => {
+      const { t, calls, settle } = await scan();
+      t.key('left', 'down');
+      await settle();
+      await settle({ scanRate: 0, engineState: 'playing' });
+      t.key('left', 'held');
+      await settle({ scanRate: -2, engineState: 'paused' });
+      t.key('right', 'up');
+      await settle();
+      expect(calls).toEqual(['fastForward', 'play', 'rewind']);
+      t.key('left', 'up');
+      await settle();
+      expect(calls).toEqual(['fastForward', 'play', 'rewind', 'play']);
+    });
+
+    it('remembers that the film was playing when the next scan begins before the last has ended', async () => {
+      const { t, calls, settle } = await scan();
+      t.key('right', 'up');
+      t.key('left', 'down');
+      t.key('left', 'held');
+      await settle({ scanRate: -2 });
+      t.key('left', 'up');
+      await settle();
+      expect(calls).toEqual(['fastForward', 'rewind', 'play']);
+    });
+
+    it('plays with Play/Pause during a scan, once, whatever the film did before', async () => {
+      for (const first of [{}, { engineState: 'paused' }] as const) {
+        const { t, calls, settle } = await scan(first);
+        t.key('playPause', 'down');
+        t.key('right', 'up');
+        await settle();
+        expect(calls).toEqual(['fastForward', 'play']);
+      }
+    });
+
+    it('sends a skip only after the scan before it has ended', async () => {
+      const { t, calls, tap, settle } = await scan();
+      t.key('right', 'up');
+      tap('right');
+      expect(calls).toEqual(['fastForward']);
+      await settle();
+      expect(calls).toEqual(['fastForward', 'play']);
+      await settle({ scanRate: 0, engineState: 'playing' });
+      expect(calls).toEqual(['fastForward', 'play', 'seek 70']);
+    });
+
+    it('scans from where the skips before it lead, and nothing follows it', async () => {
+      const { t, calls, tap, byHand, settle } = setup();
+      byHand();
+      tap('right');
+      tap('right');
+      t.key('right', 'down');
+      t.key('right', 'held');
+      await settle({ scanRate: 2, engineState: 'paused' });
+      expect([calls, t.view.aimUs]).toEqual([['seek 70', 'seek 80', 'fastForward'], null]);
+    });
+
+    it('does not skip on release after a hold, and does not scan in a still', async () => {
+      const a = await scan();
+      a.t.key('right', 'up');
+      await a.settle();
+      expect(a.calls.filter((c) => c.startsWith('seek'))).toEqual([]);
+      const still = setup({ stillHeld: true });
+      still.hold('right');
+      expect([still.calls, still.said, still.t.view.bar]).toEqual([[], [], true]);
+    });
+
+    it('says a masked scan and sends nothing', () => {
+      const { t, calls, said, hold, engine } = setup({ uoMask: ['forwardPlay', 'backwardPlay'] });
+      engine.held = true;
+      hold('right');
+      hold('left');
+      expect([calls, said, t.view.bar]).toEqual([[], ['masked forwardPlay', 'masked backwardPlay'], true]);
+    });
+
+    it('goes no faster once the disc masks it', async () => {
+      const { t, calls, now, advance, settle } = await scan();
+      now({ uoMask: ['forwardPlay'] });
+      advance(10_000);
+      expect(calls).toEqual(['fastForward']);
+      t.key('right', 'up');
+      await settle();
+      expect(calls).toEqual(['fastForward', 'play']);
+    });
+  });
+
   it('sends no waiting skip and tells of no marker after dispose', async () => {
     const { t, calls, seen, tap, byHand, settle, advance } = setup();
     byHand();
@@ -826,6 +1077,6 @@ describe('the transport', () => {
     t.withTime(() => calls.push('command'));
     now({ menuActive: true });
     t.away();
-    expect([calls, said, seen.changes, seen.hushed, t.view.pressed]).toEqual([['pause'], [], changes, 0, false]);
+    expect([calls, said, seen.changes, seen.hushed, t.view.pressed]).toEqual([['pause', 'fastForward'], [], changes, 0, false]);
   });
 });

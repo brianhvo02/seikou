@@ -43,6 +43,19 @@ export const NO_POPUP_MESSAGE = 'There is no pop-up menu here.';
 export const SKIP_US = 10_000_000;
 /** A marker nobody moves is given up after this long (ms). */
 export const MARK_MS = 5000;
+/** While Left or Right is held, the scan goes to its next speed this often (ms); the speeds are the engine's. */
+export const SCAN_STEP_MS = 2000;
+
+/** A scan that was asked for, from the hold of its key until the engine has ended it. */
+interface Scan {
+  readonly key: 'left' | 'right';
+  /** Whether the film plays on afterwards. */
+  playing: boolean;
+  /** Its key was let go, or something came up: it ends as soon as the engine has carried out what was sent. */
+  over: boolean;
+  /** The timer of its next speed. */
+  timer: unknown;
+}
 
 /** A seek that was sent. It is over once the player has started its read and buffers no more, or has buffered too long. */
 interface Seek {
@@ -79,6 +92,8 @@ export class Transport {
   private sentTimer: unknown;
   /** Where to go once that seek is over: each reads the disc, so there is one at a time. */
   private nextUs: number | null = null;
+  /** The scan under way. Nothing else moves the film until it has ended. */
+  private scan: Scan | null = null;
   /** What the last snapshot was read for, so that a menu's end and another playlist are noticed. */
   private seen = { menuUp: false, playlist: null as string | null };
   /** The view as last told of. */
@@ -108,7 +123,10 @@ export class Transport {
     else {
       const press = this.presses.get(key);
       if (!press) return;
-      if (phase === 'up') this.presses.delete(key);
+      if (phase === 'up') {
+        this.presses.delete(key);
+        if (this.scan?.key === key) this.endScan();
+      }
       const place = this.place();
       // what came up since the press may not have been seen in a snapshot yet
       const film = place === 'film' || place === 'bar';
@@ -128,6 +146,7 @@ export class Transport {
     const { controller, engine } = this.deps;
     const place = this.place();
     if (place === 'opening') return this.deps.stop();
+    this.endScan();
     if (place === 'ask') this.ask = false;
     else if (place === 'panel') this.panel = null;
     else if (this.markUs !== null) this.dropMark();
@@ -139,7 +158,7 @@ export class Transport {
       if (engine.held) engine.drawHeld();
     } else {
       this.ask = true;
-      this.presses.clear();
+      this.dropPresses();
     }
     this.tell();
   }
@@ -206,16 +225,20 @@ export class Transport {
   /** The app has left the screen: a key that is down is let go here, as its release may never come. */
   away(): void {
     if (this.disposed) return;
-    this.presses.clear();
+    this.dropPresses(true);
     // the app holds the engine next, which a seek sent later would end
     this.hurry();
     this.tell();
   }
 
-  /** Ends it: from here on nothing is sent or said. */
+  /** Ends it: a scan stops on its picture, and from here on nothing is sent or said. */
   dispose(): void {
+    if (this.disposed) return;
+    this.dropPresses(true);
     this.disposed = true;
-    this.presses.clear();
+    // nothing waits for the engine any more
+    if (this.scan && this.deps.controller.getSnapshot().scanRate !== 0) this.deps.controller.pause(true);
+    this.scan = null;
     this.dropMark();
     this.dropSeek();
   }
@@ -231,6 +254,8 @@ export class Transport {
   private down(key: ActionKey): void {
     // a press whose release never came is over
     this.presses.delete(key);
+    // Play/Pause has a say in how a scan ends
+    if (key !== 'playPause') this.endScan();
     const place = this.place();
     if (place === 'opening') {
       // left while it was opening, the disc is held, and nothing begins until the viewer ends that
@@ -271,8 +296,78 @@ export class Transport {
   /** A key has been held over the film for a while. */
   private heldDown(key: ActionKey): void {
     if (key === 'select') this.openPopup();
-    // a marker moves on by the step of a tap
-    else if ((key === 'left' || key === 'right') && this.markUs !== null) this.skip(key === 'right');
+    else if (key === 'left' || key === 'right') {
+      // a marker moves on by the step of a tap
+      if (this.markUs !== null) this.skip(key === 'right');
+      else this.beginScan(key);
+    }
+  }
+
+  /** Lets every key that is down go: what it began is over, and its release does nothing. */
+  private dropPresses(paused = false): void {
+    this.presses.clear();
+    this.endScan(paused);
+  }
+
+  private beginScan(key: Scan['key']): void {
+    const { controller, engine } = this.deps;
+    this.bar = true;
+    const s = controller.getSnapshot();
+    if (s.stillHeld || !controller.allow(key === 'right' ? 'forwardPlay' : 'backwardPlay')) return;
+    // the engine calls a film that scans paused; and under a hold the pause is only about to be asked for
+    const playing = this.scan?.playing ?? (s.engineState !== 'paused' && (!engine.held || controller.isMasked('pauseOn')));
+    // the scan starts from where the skips lead, and is the last word on where the film goes
+    this.hurry();
+    this.dropSeek();
+    const scan: Scan = { key, playing, over: false, timer: null };
+    this.scan = scan;
+    this.withTime(() => this.scanOn(scan));
+  }
+
+  /** Starts a scan, or has it go to its next speed, for as long as the engine scans. */
+  private scanOn(scan: Scan): void {
+    const { controller, host, settled } = this.deps;
+    const sentMs = host.now();
+    if (scan.key === 'right') controller.fastForward();
+    else controller.rewind();
+    /** Whether it goes on; one a disc's program took, the engine refused or the film's end stopped needs no end. */
+    const goesOn = (): boolean => {
+      if (this.scan !== scan || scan.over) return false;
+      if (controller.getSnapshot().scanRate === 0) this.scan = null;
+      return this.scan !== null;
+    };
+    void settled().then(() => {
+      if (!goesOn()) return;
+      scan.timer = host.setTimer(() => {
+        if (goesOn() && !controller.isMasked(scan.key === 'right' ? 'forwardPlay' : 'backwardPlay')) this.scanOn(scan);
+      }, Math.max(0, SCAN_STEP_MS - (host.now() - sentMs)));
+    });
+  }
+
+  /**
+   * Ends the scan under way, the film playing on if it was playing before and `paused` is not asked for. Only once the
+   * engine has carried out the scan does it tell whether there is one: a disc's program would hear Play as its key.
+   */
+  private endScan(paused = false): void {
+    const { scan } = this;
+    if (!scan) return;
+    const { controller, host, settled } = this.deps;
+    if (paused) scan.playing = false;
+    if (scan.over) return;
+    scan.over = true;
+    host.clearTimer(scan.timer);
+    void settled().then(async () => {
+      if (this.scan !== scan) return;
+      if (controller.getSnapshot().scanRate !== 0) {
+        if (scan.playing) controller.play();
+        else controller.pause(true);
+        await settled();
+        if (this.scan !== scan) return;
+      }
+      this.scan = null;
+      this.follow();
+      this.tell();
+    });
   }
 
   /** Ten seconds on or back: the marker where one is up, else the film, from where it is going. */
@@ -336,6 +431,8 @@ export class Transport {
 
   /** Sends the target that waits once the seek before it is over, and forgets a seek whose place the film has reached. */
   private follow(): void {
+    // it would end the scan with the film paused
+    if (this.scan) return;
     const { controller, host } = this.deps;
     const { sent } = this;
     if (sent) {
@@ -404,7 +501,7 @@ export class Transport {
   private openPanel(panel: NonNullable<TransportView['panel']>): void {
     this.panel = panel;
     this.dropMark();
-    this.presses.clear();
+    this.dropPresses();
   }
 
   /** Takes away what is up over the film, and the presses that began over it. */
@@ -412,7 +509,7 @@ export class Transport {
     this.bar = false;
     this.panel = null;
     this.dropMark();
-    this.presses.clear();
+    this.dropPresses();
   }
 
   private openPopup(): void {
@@ -442,6 +539,10 @@ export class Transport {
   private playPause(): void {
     const { controller, engine } = this.deps;
     const s = controller.getSnapshot();
+    if (this.scan && !this.scan.over && s.scanRate !== 0) {
+      this.scan.playing = true;
+      return this.endScan();
+    }
     const still = s.stillHeld && !menuUp(s);
     if (this.paused() || still) {
       if (engine.held) {
