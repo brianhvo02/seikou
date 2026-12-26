@@ -3,18 +3,24 @@ import SwiftUI
 
 @main
 struct SeikouApp: App {
-    @StateObject private var host = ScriptHost()
+    @StateObject private var host: ScriptHost
     @Environment(\.scenePhase) private var phase
+    private let art: ArtCache
 
     init() {
         // before any script engine exists: it takes much of the address space the system grants
         NativeLoop.reserve()
+        let host = ScriptHost()
+        _host = StateObject(wrappedValue: host)
+        art = ArtCache(fetcher: NasArtFetcher(host: host))
     }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(host)
+                .environment(\.artCache, art)
+                .preferredColorScheme(.dark)
                 .onAppear { if !Launch.testing { host.start(invite: Launch.invite) } }
         }
         .onChange(of: phase) { _, now in host.setActive(now == .active) }
@@ -39,12 +45,18 @@ enum Launch {
     }
 }
 
-/** Names the screen the script has put up. */
+/** The screen the script has put up. */
 struct RootView: View {
     @EnvironmentObject private var host: ScriptHost
 
     var body: some View {
-        Text(host.state.screen).font(.largeTitle)
+        switch host.state {
+        case let .pair(busy, error):
+            PairView(busy: busy, error: error, send: host.send)
+        default:
+            // the screens not drawn yet are only named
+            Text(host.state.screen).font(.largeTitle)
+        }
     }
 }
 

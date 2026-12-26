@@ -17,6 +17,9 @@ targets:
       - sdk: libz.tbd
     sources:
       - Sources
+      # the site's face and its licence, copied into the app; Info.plist registers it
+      - path: Resources/Fonts
+        buildPhase: resources
       # the BD-J C module: exports.c includes the module's other C files, so it alone is compiled, with the native
       # check's flags (tools/bdj-native/native-check.sh) at -O2 whatever the configuration. zlib's inflate side
       # (packages/bdj/native/zlib, unmodified) is compiled as native-check.sh compiles it. Both add Z_PREFIX, which
@@ -79,6 +82,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv
         INFOPLIST_KEY_CFBundleDisplayName: Seikō
+        INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         MARKETING_VERSION: "0.1"
@@ -96,7 +100,8 @@ targets:
       - target: Seikou
     sources:
       - path: Tests
-        excludes: ["*.json"]
+        # Snapshots are read from the source folder, not the test bundle
+        excludes: ["*.json", "Snapshots"]
       - path: Tests/view-states.json
         buildPhase: resources
     settings:

@@ -9,7 +9,8 @@ The Apple TV app, in progress. SwiftUI draws the screens; the site's own TypeScr
   app runs, `java.ts` the one it runs for a disc's Java menus, on a thread of its own. `shims.js` goes before each: the
   browser APIs a bare JavaScriptCore context lacks.
 - `app/`: the Swift app. `Sources/ScriptHost.swift` runs the script, `Sources/Player/` is the native side of the player,
-  and `Sources/Generated/` is written by a tool and committed.
+  and `Sources/Generated/` is written by a tool and committed. `Sources/Design/` is the look (`Theme`, the light that
+  marks focus, pictures and their cache) and `Sources/Views/` the screens.
 - `tools/`: the folder's own tools.
 
 ## Building and running
@@ -48,12 +49,30 @@ after it starts. Only a debug build reaches it, as only that allows plain HTTP, 
 
 ### Tests
 
-`npx vitest run --project tvos` runs the script's tests, among them the built `main.js` in a bare context. The Swift
-tests run in a simulator:
+`npx vitest run --project tvos` runs the script's tests, among them the built `main.js` in a bare context. One holds
+`Theme.swift`'s colours to the dark values of `src/ui/tokens.css`. The Swift tests run in a simulator:
 
 ```sh
-xcodebuild test -project tvos/app/Seikou.xcodeproj -scheme Seikou -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation)'
+xcodebuild test -project tvos/app/Seikou.xcodeproj -scheme Seikou -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation) (at 1080p)' -parallel-testing-enabled NO
 ```
+
+`SnapshotTests` draws screens at 1920×1080 and compares them with the pictures in `app/Tests/Snapshots/`, which were
+recorded on that simulator with tvOS 27.2; another system version may draw text a little differently. They hold made-up
+names and drawn pictures only. After a change that is meant to show, record them again, look at each, and commit them:
+
+```sh
+TEST_RUNNER_SNAPSHOT_RECORD=1 xcodebuild test -project tvos/app/Seikou.xcodeproj -scheme Seikou -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation) (at 1080p)' -parallel-testing-enabled NO -only-testing:SeikouTests/SnapshotTests
+```
+
+A new one is a test calling `Snapshot.assert(view, named:)`, recorded the same way. A picture that fails is written
+beside the test's temporary files, and the failure names it.
+
+## Fonts
+
+`app/Resources/Fonts/InstrumentSans[wdth,wght].ttf` is [Instrument Sans](https://github.com/Instrument/instrument-sans),
+the site's face, under the SIL Open Font License 1.1 (`InstrumentSans-OFL.txt` beside it, copied into the app with it).
+Both files are as published in [google/fonts](https://github.com/google/fonts/tree/main/ofl/instrumentsans), the source
+of the web build the site ships. Japanese is set in the system's face.
 
 ## The contract
 
