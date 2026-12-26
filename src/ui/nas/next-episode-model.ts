@@ -44,7 +44,8 @@ export function mainAction(o: {
     if (items[0]?.kind === 'resume') return { kind: 'film', label: 'Resume' };
     return detail.seasons.some((s) => s.discs.length > 0) ? { kind: 'film', label: 'Play' } : null;
   }
-  // the list is newest first and holds every unfinished place, so an extra's card can lie ahead of the episode's
+  // the list is newest first and holds the unfinished places of every kind, up to the NAS's limit, so an extra's card can
+  // lie ahead of the episode's, and an old place can be missing
   for (const { kind, seasonId, episode } of items) {
     if (episode === null || seasonId === null || !detail.seasons.some((x) => x.id === seasonId)) continue;
     return kind === 'resume'

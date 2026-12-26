@@ -64,9 +64,14 @@ xcrun simctl install booted tvos/app/build/dd/Build/Products/Debug-appletvsimula
 xcrun simctl launch --console booted dev.seikou.tv
 ```
 
-The Xcode project is generated and not committed: run `xcodegen generate` again after adding a file. `build-js.sh` takes
-the address pairing codes are looked up at from `VITE_RENDEZVOUS_URL`, as the site's build does, and uses the public
-site's without it.
+The Xcode project is generated and not committed: run `xcodegen generate` again after adding a file, and after a pull
+that changed `project.yml`. It needs the scripts to be there, so `build-js.sh` comes first in a new checkout; from then
+on every build, Xcode's too, runs it again, so the app never carries an old script. It needs `npm install`; when the
+scripts can't be bundled the build fails and says so.
+
+`build-js.sh` takes the address pairing codes are looked up at from `VITE_RENDEZVOUS_URL`, as the site's build does, and
+uses the public site's without it. As the build runs it, set the variable for `xcodebuild` too: scripts bundled for
+another address beforehand are replaced.
 
 The console names each screen as it comes up (`screen library`). It never shows an address, a token or a pairing code.
 End a running copy (`xcrun simctl terminate booted dev.seikou.tv`) before launching again.
@@ -104,7 +109,8 @@ xcrun simctl launch --console booted dev.seikou.tv --nas http://127.0.0.1:4192/a
 Its titles have posters drawn by `tools/standin-posters.ts`, which the browser tests' own stand-in does not.
 
 It uses the ports of the browser tests, so only one checkout can run either at a time. Its titles appear a few seconds
-after it starts. Only a debug build reaches it, as only that allows plain HTTP, and only to the local network.
+after it starts. Only a debug build takes `--nas` and `--code`, and only it reaches the stand-in, as only that allows plain HTTP, and
+only to the local network.
 
 ### With a state from a file
 

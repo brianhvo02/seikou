@@ -1784,7 +1784,13 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
 - **The title screen draws every row of a season at once, and its left column doesn't scroll.** Fine at the 26 episodes
   tried; a season of hundreds, or a title with many editions and related titles, is unmeasured.
 - **Try again after an edition could not be switched loads the title again, not the switch**: pick the edition again.
-- **Posters kept on disk are never cleared by the app**; tvOS empties that folder when it needs the room.
+- **Posters kept on disk are cleared only when a pairing ends** (as the pairing screen comes up); tvOS empties that
+  folder when it needs the room.
+- **A request the NAS never answers can take 60 seconds to fail while playing is paused.** The site's own, shorter
+  timeout stands still while the player is held; the system's then ends the request. *Revisit if* a paused disc is slow
+  to say that the NAS is gone.
+- **A poster waits for as long as the script is stuck.** Asking the script for a picture's address has no timeout; the
+  card shows its placeholder meanwhile.
 - **The Swift side is tested only on a developer's Mac.** CI runs the script's tests; it has no macOS runner for the
   simulator's.
 - **The app carries the BD-J class library**, which is fine on a developer's own device and not for giving the app to
