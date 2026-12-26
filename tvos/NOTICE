@@ -11,3 +11,14 @@ FFmpeg (https://ffmpeg.org), LGPL-2.1-or-later (LICENSES/LGPL-2.1.txt at the rep
                           ff_bwdif_filter_edge_c) and libavfilter/vf_bwdif.c (filter_slice), FFmpeg n9.0.2, by way
                           of packages/engine/src/deinterlace/gl-shaders.ts
   Deinterlace.metal (the field measurements and the rows pass) is original code; it contains no FFmpeg code.
+
+libbluray (https://www.videolan.org/developers/libbluray.html), LGPL-2.1-or-later
+  (LICENSES/LGPL-2.1.txt at the repository's root)
+  Copyright (C) 2012  libbluray
+  Copyright (C) 2012-2019  Petri Hintukainen <phintuka@users.sourceforge.net>
+  Derived files:
+    Player/Pixels.swift   from src/libbluray/bdj/java/java/awt/BDGraphicsBase.java (applyComposite, alphaBlend and the
+                          pixel loops of drawSpanN)
+    js/bdj-pixels.ts      from src/libbluray/bdj/java/java/awt/BDGraphicsBase.java (drawSpanN, drawImageN,
+                          applyComposite, alphaBlend), Area.java (add) and BDRootWindow.java (isBackBufferClear), by
+                          way of packages/bdj/src/jvm/natives/intrinsics/graphics.ts
