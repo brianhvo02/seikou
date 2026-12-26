@@ -4,16 +4,6 @@ import JavaScriptCore
 import QuartzCore
 import UIKit
 
-/** Writes a line to the app's log. An address or a token in it is left out, whoever wrote the line. */
-func say(_ line: String) {
-    var text = line
-    for (secret, shown) in [("(?i)\\b(https?|wss?)://[^\\s\"'<>]+", "<address>"), ("(?i)\\bbearer\\s+\\S+", "<token>"), ("([?&]t=)[^&\\s]+", "$1<token>")] {
-        text = text.replacingOccurrences(of: secret, with: shown, options: .regularExpression)
-    }
-    print(text)
-    fflush(stdout)
-}
-
 /**
  * The app's script (js/main.ts) on a thread of its own: it decides every screen and runs the player, and this passes
  * its screens out and the viewer's actions in. Both are handed over as they happen, and each wakes its reader.
