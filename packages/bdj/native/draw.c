@@ -5,10 +5,10 @@
  * destination, bdj_fill one colour along a span. They compute what libbluray's Java computes, pixel for pixel,
  * applyComposite's float step included, and write in the order the Java loop and graphics.ts write, so that a source
  * that is the destination array reads each pixel as it stands at that moment. The file also holds the loop's drawing
- * calls: drawSpanN and drawImageN with the dirty area's Area.add, and BDRootWindow.isBackBufferClear.
+ * calls: drawSpanN, fillRect and drawImageN with the dirty area's Area.add, and BDRootWindow.isBackBufferClear.
  *
  * Derived from libbluray, src/libbluray/bdj/java/java/awt/BDGraphicsBase.java (alphaBlend, applyComposite, drawSpanN,
- * drawImageN), Area.java (add) and BDRootWindow.java (isBackBufferClear).
+ * fillRect, drawImageN), Area.java (add) and BDRootWindow.java (isBackBufferClear).
  * Copyright (C) 2012  libbluray
  * Copyright (C) 2012-2019  Petri Hintukainen <phintuka@users.sourceforge.net>
  * Modified for Seikou (2026).
