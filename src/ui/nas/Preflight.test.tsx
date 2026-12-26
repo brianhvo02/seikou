@@ -138,4 +138,45 @@ describe('the NAS pre-flight', () => {
     await waitFor(() => expect(nas.manifest).toHaveBeenCalledTimes(2));
     await waitFor(() => expect((screen.getByTestId('nas-play') as HTMLButtonElement).disabled).toBe(false));
   });
+
+  it('asks for the storage once the engine says this device can buffer', async () => {
+    const manifest = fakeNas(discFiles('disc1')).spec.manifest;
+    const nas = {
+      manifest: vi.fn(async () => manifest),
+      probe: vi.fn(async () => ({ mbps: 0.001 })),
+      playbackPlaces: vi.fn(async () => null),
+      continueWatching: vi.fn(async () => []),
+      levels: vi.fn(async () => ORIGINAL_ONLY),
+    } as unknown as NasClient;
+    let snapshot = { ...INITIAL_SNAPSHOT, readAheadCache: false };
+    const listeners = new Set<() => void>();
+    const controller = {
+      subscribe: (fn: () => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      getSnapshot: () => snapshot,
+    } as unknown as PlayerController;
+    const history = new NasHistory(window);
+    render(
+      <Preflight
+        nas={nas}
+        controller={controller}
+        disc={{ id: 'd1', name: 'A made-up disc', kind: 'folder', sizeBytes: null }}
+        history={history}
+        playingRoute={new PlayingRoute(history, () => 0)}
+        places={{ begin: vi.fn() } as unknown as PlaceSaver}
+        onFacts={() => undefined}
+        onCancel={() => undefined}
+      />,
+    );
+    await screen.findByTestId('nas-buffer-unavailable');
+    act(() => {
+      snapshot = { ...snapshot, readAheadCache: true };
+      for (const fn of listeners) fn();
+    });
+    // jsdom has no storage, so the estimate that comes back holds nothing
+    await screen.findByTestId('nas-buffer-too-big');
+    expect((screen.getByTestId('nas-play') as HTMLButtonElement).disabled).toBe(false);
+  });
 });

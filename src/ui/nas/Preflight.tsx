@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import type { DiscEntry, LevelAt } from '@seikou/nas/nas-api';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
 import { BUFFER_FAILED_COPY, readAheadCacheBytes, storageRoom, tooBigCopy, waitCopy, watchBufferFailure } from './buffer-model';
-import { discBadges, discFacts, formatSize, mainPlaylistId, openFailed, type DiscFacts } from './library-model';
+import { discBadges, formatSize, mainPlaylistId, openFailed, type DiscFacts } from './library-model';
 import { audioStarted } from './encode-launch';
 import { nasDiscSpec } from './disc-spec';
 import { videoCaps, wasmVideoPlayability } from '../video-caps';
@@ -17,8 +17,8 @@ import { LOCAL_DEVICE_NAME, type PlaceSaver } from '../place-saver';
 import { pairingKey } from './nas-store';
 import { ResumePrompt } from './ResumePrompt';
 import { planOpening, playLaunch, resumeLaunch, waitOpening, type Launch, type Opening } from './preflight-model';
-import { PreflightRun, preflightError, type PreflightRunDeps } from './preflight-run';
-import type { EpisodePart } from './resume-model';
+import { PreflightRun, preflightError } from './preflight-run';
+import { GLOBAL_TIMERS, type EpisodePart } from './resume-model';
 
 /** The disc to open: a folder listing's row, or a title's disc, whose size is only known from its manifest. */
 export type PreflightDisc = Pick<DiscEntry, 'id' | 'name' | 'kind'> & { readonly sizeBytes: number | null };
@@ -57,8 +57,6 @@ const LIBRARY: NasRoute = { kind: 'library', shelf: null, q: '', filters: {} };
  */
 const ASK_EVERY_WAIT = new URLSearchParams(globalThis.location?.search ?? '').get('bufferask') === '1';
 
-const TIMERS: PreflightRunDeps['timers'] = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
-
 /** The storage a read-ahead cache can use here, counting what it holds now as free. */
 const cacheRoom = (): Promise<number> => {
   const storage = globalThis.navigator?.storage;
@@ -74,6 +72,9 @@ const cacheRoom = (): Promise<number> => {
 export function Preflight(props: PreflightProps): ReactElement | null {
   const { nas, controller, places, disc, playlistId, part, startTimeS, resume } = props;
   const [run, setRun] = useState<PreflightRun | null>(null);
+  // By its times, so a part written out where the screen is drawn is the same part each time.
+  const partStartS = part?.startS;
+  const partEndS = part?.endS;
   // Another disc, or another place to play it from, is another run. Made before the first paint.
   useLayoutEffect(() => {
     const made = new PreflightRun(
@@ -84,21 +85,21 @@ export function Preflight(props: PreflightProps): ReactElement | null {
         probeVideoDecoder: () => wasmVideoPlayability(() => controller.probeVideoDecoder()),
         storageRoom: cacheRoom,
         canBuffer: () => controller.getSnapshot().readAheadCache !== false,
-        timers: TIMERS,
+        timers: GLOBAL_TIMERS,
         language: globalThis.navigator?.language ?? 'en',
         askEveryWait: ASK_EVERY_WAIT,
       },
       {
         discId: disc.id,
         ...(playlistId !== undefined ? { playlistId } : {}),
-        ...(part !== undefined ? { part } : {}),
+        ...(partStartS !== undefined && partEndS !== undefined ? { part: { startS: partStartS, endS: partEndS } } : {}),
         ...(startTimeS !== undefined ? { startTimeS } : {}),
         ...(resume !== undefined ? { resume } : {}),
       },
     );
     setRun(made);
     return () => made.dispose();
-  }, [nas, controller, places, disc.id, playlistId, part, startTimeS, resume]);
+  }, [nas, controller, places, disc.id, playlistId, partStartS, partEndS, startTimeS, resume]);
   return run && <PreflightScreen {...props} run={run} />;
 }
 
@@ -110,10 +111,9 @@ function PreflightScreen({ nas, controller, disc, title, history, playingRoute, 
   const readError = useSyncExternalStore(run.subscribe, run.error);
   const { manifest, mbps, caps } = inputs;
   const {
-    discKey, offer, playButton, originalMbps, levelAudio: levelAudioNumber, wasmCoding, checkingDevice, levelList,
+    facts, discKey, offer, playButton, originalMbps, levelAudio: levelAudioNumber, wasmCoding, checkingDevice, levelList,
     checkedLevel, rows, lines, selected, cannotBuffer, plan, playsWithPauses, resumeReady, playReady, waitReady,
   } = view;
-  const facts = useMemo<DiscFacts | null>(() => (manifest ? discFacts(manifest) : null), [manifest]);
   /** Why the latest launch failed; null otherwise. */
   const [launchError, setLaunchError] = useState<string | null>(null);
   const error = launchError ?? readError;
@@ -129,7 +129,7 @@ function PreflightScreen({ nas, controller, disc, title, history, playingRoute, 
   // The manifest tells the screen holding this pre-flight about the disc; a new onFacts callback is no new disc.
   useEffect(() => {
     if (facts) onFacts(disc.id, facts);
-  }, [facts]);
+  }, [manifest]);
   /** Whether the address bar is this disc's play route (a link, or Play pressed here). */
   const onPlayRoute = route?.kind === 'play' && (route.discKey === discKey || route.discKey === `d.${disc.id}`);
   /**

@@ -6,7 +6,7 @@ import type { LaunchSettings } from '../place-saver';
 import type { VideoCaps } from '../video-caps';
 import { bufferPlan, playlistFacts, type BufferPlan } from './buffer-model';
 import { ORIGINAL_ONLY, levelAudio, levelRows, placeAudioHint, preflightLevelState, type WasmPlayability } from './level-model';
-import { discFacts, mainPlaylist, mainPlaylistId, playlistOf, preflightLines, wasmVideoCoding } from './library-model';
+import { discFacts, mainPlaylist, mainPlaylistId, playlistOf, preflightLines, wasmVideoCoding, type DiscFacts } from './library-model';
 import { carriedSettings, playlistsOf, resumeOffer, startFromBeginning, type EpisodePart, type ResumeOffer } from './resume-model';
 
 /**
@@ -69,6 +69,8 @@ export interface BufferNeed {
 
 /** What the pre-flight derives from its inputs. */
 export interface PreflightView {
+  /** What the manifest says of the disc (see `discFacts`); null until it is in. */
+  readonly facts: DiscFacts | null;
   /** The disc's link key; null until the manifest is in. */
   readonly discKey: string | null;
   /** What is offered for the disc's places. */
@@ -137,6 +139,54 @@ export interface Launch {
 
 const NO_OFFER: ResumeOffer = { kind: 'none' };
 
+/** What has been read out of one manifest, each part when first asked for. */
+interface ManifestReading {
+  discKey(discId: string): string;
+  playlists(): ReturnType<typeof playlistsOf>;
+  wasmCoding(): 'mpeg2' | 'vc1' | null;
+  mainPlaylistId(): string | null;
+  /** The original version of the playlist asked for (undefined: of the main title). */
+  original(playlistId: string | undefined): OriginalVersion | null;
+  facts(): DiscFacts;
+}
+
+/**
+ * Each manifest is read once: a view is derived again on every change of its inputs, and reading a Blu-ray's manifest
+ * parses every playlist in it.
+ */
+const readings = new WeakMap<DiscManifest, ManifestReading>();
+
+/** `read`, called once for each key. */
+function once<K, V>(read: (key: K) => V): (key: K) => V {
+  const known = new Map<K, V>();
+  return (key) => {
+    if (!known.has(key)) known.set(key, read(key));
+    return known.get(key)!;
+  };
+}
+
+/** `read`, called once. */
+function lazy<V>(read: () => V): () => V {
+  const value = once((_: null) => read());
+  return () => value(null);
+}
+
+function readingOf(manifest: DiscManifest): ManifestReading {
+  let reading = readings.get(manifest);
+  if (!reading) {
+    reading = {
+      discKey: once((discId: string) => discKeyOf(discId, manifest.files)),
+      playlists: lazy(() => playlistsOf(manifest)),
+      wasmCoding: lazy(() => wasmVideoCoding(manifest)),
+      mainPlaylistId: lazy(() => mainPlaylistId(manifest)),
+      original: once((playlistId: string | undefined) => originalOf(manifest, playlistId)),
+      facts: lazy(() => discFacts(manifest)),
+    };
+    readings.set(manifest, reading);
+  }
+  return reading;
+}
+
 function originalOf(manifest: DiscManifest, launchPlaylist: string | undefined): OriginalVersion | null {
   const playlist = (launchPlaylist !== undefined ? playlistOf(manifest, launchPlaylist) : null) ?? mainPlaylist(manifest);
   if (!playlist) return null;
@@ -152,22 +202,23 @@ function needOf(original: OriginalVersion, selected: LevelInfo, mbps: number): B
 /** What the pre-flight knows and decides from `i` (see `PreflightView`). */
 export function preflightView(i: PreflightInputs): PreflightView {
   const { manifest, stored, mbps, levels, caps, wasm } = i;
-  const discKey = manifest ? discKeyOf(i.discId, manifest.files) : null;
+  const reading = manifest ? readingOf(manifest) : null;
+  const discKey = reading?.discKey(i.discId) ?? null;
   // A play link's own time names where to play: no question then, unless it comes from a Continue watching card.
   const offers = i.startTimeS === undefined || i.resume;
-  const offer = offers && stored !== undefined && manifest !== null ? resumeOffer(stored, i.playlistId ?? null, playlistsOf(manifest), i.part) : NO_OFFER;
+  const offer = offers && stored !== undefined && reading !== null ? resumeOffer(stored, i.playlistId ?? null, reading.playlists(), i.part) : NO_OFFER;
   const wantsCarried = i.playlistId !== undefined && stored !== undefined && offer.kind === 'none';
   const playButton = offer.kind === 'none' || offer.kind === 'short';
   const placesReady = stored !== undefined && (!wantsCarried || i.items !== undefined);
   const launchPlaylist = i.playlistId ?? (offer.kind === 'none' || (offer.kind === 'short' && offer.start === null) ? undefined : offer.place.playlistId);
 
-  const original = manifest ? originalOf(manifest, launchPlaylist) : null;
-  const plannedPlaylist = launchPlaylist ?? (manifest ? mainPlaylistId(manifest) : null);
+  const original = reading?.original(launchPlaylist) ?? null;
+  const plannedPlaylist = launchPlaylist ?? reading?.mainPlaylistId() ?? null;
   // A place's audio once the places are in (its PSR1 on its own playlist, its language on another), else the device's.
   const hint = placeAudioHint(placesReady && offer.kind !== 'none' ? offer.place : null, plannedPlaylist);
   const audio = levelAudio(original?.audio ?? [], { ...(hint.psr1 !== undefined ? { psr1: hint.psr1 } : {}), ...(hint.audioLanguage ? { audioLanguage: hint.audioLanguage } : {}), language: i.language });
 
-  const wasmCoding = manifest ? wasmVideoCoding(manifest) : null;
+  const wasmCoding = reading?.wasmCoding() ?? null;
   const originalSlow = wasmCoding !== null && wasm?.[wasmCoding] === 'slow';
   const levelList = levels ?? ORIGINAL_ONLY;
   const checkingDevice = wasmCoding !== null && (wasm === undefined || (original !== null && levels === undefined));
@@ -194,12 +245,12 @@ export function preflightView(i: PreflightInputs): PreflightView {
     quotaBytes: i.quotaBytes ?? Infinity,
   });
   const reencoded = selected.level !== 'original';
-  const peakMbps = manifest ? discFacts(manifest).peakMbps : null;
-  const lines = preflightLines(mbps ?? null, reencoded ? selected.budgetMbps : peakMbps, reencoded ? selected.label : undefined);
+  const facts = reading?.facts() ?? null;
+  const lines = preflightLines(mbps ?? null, reencoded ? selected.budgetMbps : (facts?.peakMbps ?? null), reencoded ? selected.label : undefined);
   const resumeReady = manifest !== null && !estimating && levelsKnown;
 
   return {
-    discKey, offer, playButton, wantsCarried, placesReady, launchPlaylist, plannedPlaylist,
+    facts, discKey, offer, playButton, wantsCarried, placesReady, launchPlaylist, plannedPlaylist,
     original, originalMbps, levelAudio: audio, wasmCoding, originalSlow, checkingDevice, levelState, levelList,
     levelsKnown, selected, need, cannotBuffer, needsStorage, plan, estimating,
     checkedLevel: levelsKnown && selected.available ? selected.level : null, rows, lines,

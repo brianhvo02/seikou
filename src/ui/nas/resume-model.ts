@@ -21,7 +21,8 @@ export interface Timers {
   clearTimeout(handle: unknown): void;
 }
 
-const GLOBAL_TIMERS: Timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
+/** The page's own timers. */
+export const GLOBAL_TIMERS: Timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
 
 /**
  * `promise`'s value, or `fallback` once it fails or `ms` pass: a pre-flight never waits on a stalled request (a WebRTC

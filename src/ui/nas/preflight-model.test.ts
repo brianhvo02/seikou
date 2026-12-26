@@ -4,7 +4,7 @@ import { CodingType } from '@seikou/bdmv/stream-types';
 import type { ContinueItem, DiscManifest, DiscPlaces, LevelInfo, PlaceSettings, PlaybackPlace } from '@seikou/nas/nas-api';
 import { buildMpls } from '../../../tests/helpers/bdmv-builders';
 import { ORIGINAL_ONLY, levelRows } from './level-model';
-import { preflightLines } from './library-model';
+import { discFacts, preflightLines } from './library-model';
 import { bufferRequest, plainLaunch, planOpening, playLaunch, preflightView, resumeLaunch, startOverLaunch, waitOpening, type Launch, type PreflightInputs } from './preflight-model';
 
 const S = 45_000;
@@ -303,5 +303,33 @@ describe('how a launch opens the disc', () => {
     expect(planOpening(null, start)).toEqual({ launch: start, hold: true });
     expect(planOpening({ kind: 'play' }, start)).toEqual({ launch: start, hold: true });
     expect(planOpening({ kind: 'too-big', canHoldBytes: 0, bytes: 10 }, start)).toEqual({ launch: start, hold: true });
+  });
+});
+
+describe('a manifest is read once', () => {
+  it('for every view derived from it', () => {
+    let reads = 0;
+    const m = manifest();
+    const counted: DiscManifest = {
+      ...m,
+      inline: new Proxy(m.inline, {
+        get: (target, key) => (reads++, Reflect.get(target, key)),
+        ownKeys: (target) => (reads++, Reflect.ownKeys(target)),
+      }),
+    };
+    const again = (quotaBytes: number) => view({ manifest: counted, stored: places(place()), mbps: 10, quotaBytes });
+    const first = again(1);
+    const once = reads;
+    expect(once).toBeGreaterThan(0);
+    again(2);
+    expect(reads).toBe(once);
+    for (let i = 3; i <= 10; i++) again(i);
+    expect(reads).toBe(once);
+    expect(again(11).facts).toEqual(first.facts);
+  });
+
+  it("gives what the manifest says of the disc, and nothing before it", () => {
+    expect(view().facts).toEqual(discFacts(MANIFEST));
+    expect(view({ manifest: null }).facts).toBeNull();
   });
 });
