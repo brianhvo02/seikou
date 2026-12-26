@@ -96,7 +96,9 @@ describe('the NAS client on the app', () => {
     expect(app.keyHandles()).not.toEqual(kept);
   });
 
-  it('says there is no route where only WebRTC would do', async () => {
+  it('says there is no route where only WebRTC would do, with no digest to hash the code', async () => {
+    bare();
+    vi.spyOn(crypto.subtle, 'digest').mockRejectedValue(new TypeError('no subtle here'));
     const app = fakeHost({
       fetch: (async (input: string) =>
         input === `${RENDEZVOUS}/codes/lookup`
@@ -105,6 +107,40 @@ describe('the NAS client on the app', () => {
     });
     await expect(makeNasClient(app.host, RENDEZVOUS).pair(CODE, app.host.deviceName)).rejects.toThrow(NAS_MESSAGES.noRoute);
     expect(app.kept.size).toBe(0);
+  });
+
+  it.each(['{', 'null'])('reads the damaged record %s as not paired, and pairs again over it', async (text) => {
+    const app = fakeHost({ fetch: fakeNas().fetch });
+    app.kept.set('pairing', text);
+    const client = makeNasClient(app.host, undefined);
+    expect(await client.pairing()).toBeNull();
+    await client.forget();
+    expect(app.kept.size).toBe(0);
+    app.kept.set('pairing', text);
+    const again = makeNasClient(app.host, undefined);
+    await again.pair(CODE, app.host.deviceName, { nas: BASE });
+    expect(await makeNasClient(app.host, undefined).pairing()).toMatchObject({ deviceId: 'device-1' });
+  });
+
+  it('keeps the old key when the new record cannot be written', async () => {
+    let full = false;
+    const records = fakeHost().host.keep;
+    const app = fakeHost({
+      fetch: fakeNas().fetch,
+      keep: {
+        get: records.get,
+        set: (key, value) => {
+          if (full) throw new Error('disk full');
+          records.set(key, value);
+        },
+      },
+    });
+    await makeNasClient(app.host, undefined).pair(CODE, app.host.deviceName, { nas: BASE });
+    const [old] = app.keyHandles();
+    full = true;
+    await expect(makeNasClient(app.host, undefined).pair(CODE, app.host.deviceName, { nas: BASE })).rejects.toThrow('disk full');
+    expect(app.keyHandles()).toContain(old);
+    expect(JSON.parse(records.get('pairing')!)).toMatchObject({ key: { handle: old } });
   });
 
   it('clears a kept record that has no key handle', async () => {

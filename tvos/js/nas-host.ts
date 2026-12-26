@@ -20,20 +20,32 @@ const keyPair = (handle: string, jwk?: JsonWebKey): CryptoKeyPair =>
 /** The handle of a key pair made by `keyPair`. */
 const handleOf = (pair: CryptoKeyPair): string => (pair.privateKey as unknown as HostKey).handle;
 
+/** The object the JSON `text` holds, or null when it is damaged or holds no object. */
+function parseRecord(text: string): object | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === 'object' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The pairing as JSON under `keep`'s 'pairing', its key only as `{ handle }`. A key leaves the keychain with its
- * pairing: when the pairing is cleared, or replaced by one with another key.
+ * pairing: when the pairing is cleared, or replaced by one with another key. A damaged record reads as not paired.
  */
 export function hostNasStore(host: Host): NasStore {
   const read = (): NasPairing | null => {
     const text = host.keep.get(KEY);
-    if (text === null) return null;
-    const { key, ...rest } = JSON.parse(text) as Omit<NasPairing, 'key'> & { key?: HostKey };
+    const record = text === null ? null : parseRecord(text);
+    if (record === null) return null;
+    const { key, ...rest } = record as Omit<NasPairing, 'key'> & { key?: HostKey };
     return { ...rest, key: (isHostKey(key) ? keyPair(key!.handle) : undefined) as CryptoKeyPair };
   };
-  const forgetKey = (except?: string): void => {
-    const old = read()?.key;
-    if (old && handleOf(old) !== except) host.keys.forget(handleOf(old));
+  /** The handle of the kept pairing's key, if there is one. */
+  const keptHandle = (): string | undefined => {
+    const key = read()?.key;
+    return key && handleOf(key);
   };
   return {
     async get() {
@@ -41,11 +53,14 @@ export function hostNasStore(host: Host): NasStore {
     },
     async put(pairing) {
       const handle = handleOf(pairing.key);
-      forgetKey(handle);
+      const old = keptHandle();
+      // the record first: a failed write must leave the key the kept record names
       host.keep.set(KEY, JSON.stringify({ ...pairing, key: { handle } }));
+      if (old !== undefined && old !== handle) host.keys.forget(old);
     },
     async clear() {
-      forgetKey();
+      const old = keptHandle();
+      if (old !== undefined) host.keys.forget(old);
       host.keep.set(KEY, null);
     },
   };

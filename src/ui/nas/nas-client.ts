@@ -582,8 +582,8 @@ export class NasClient {
     };
     const route = await chooseRoute(target, {
       fetch: this.deps.fetch,
-      // hashed only for a WebRTC connection: pairing over HTTPS needs no digest
-      connect: async (id) => this.connect(id, { inviteHash: (await codeHashOf(code)) ?? undefined }, rv),
+      // hashed only for a WebRTC connection: pairing over HTTPS needs no digest, and a host without one sends no hash
+      connect: async (id) => this.connect(id, { inviteHash: (await codeHashOf(code).catch(() => null)) ?? undefined }, rv),
     });
     let pairing: NasPairing;
     try {
