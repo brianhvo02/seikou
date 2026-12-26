@@ -190,11 +190,11 @@ describe('GraphicsController', () => {
   });
 
   describe('enabling buttons in the selected button’s group, as on a player', () => {
-    /** Page 0: buttons 1 (selected; an auto action when asked) and 4 in one group, button 2 in another. */
-    const shared = (autoAction = false): ReturnType<typeof setup> => {
+    /** Page 0: buttons 1 (selected; an auto action when asked), 4 and 6 in one group, button 2 in another. */
+    const shared = (autoAction = false, libbluray = false): ReturnType<typeof setup> => {
       const spec = menuSpec({}, { autoAction });
-      spec.pages[0]!.bogs[0]!.buttons.push(button(4, 100, 100));
-      const t = setup(spec, false);
+      spec.pages[0]!.bogs[0]!.buttons.push(button(4, 100, 100), button(6, 100, 100));
+      const t = setup(spec, libbluray);
       t.gc.run('initMenu');
       t.take();
       return t;
@@ -227,12 +227,62 @@ describe('GraphicsController', () => {
       expect(draws(take()).at(-1)).toEqual([100, 100, 12]);
     });
 
-    it('the last of several buttons enabled in turn is the one selected', () => {
-      const { gc, regs } = shared();
+    it('a replacing button enabled twice still runs its auto action, once', () => {
+      const spec = menuSpec({}, { autoAction: true });
+      spec.pages[0]!.bogs[0]!.buttons.push(button(4, 100, 100, { autoAction: true }));
+      const { gc } = setup(spec, false);
+      gc.run('initMenu');
       gc.run('enableButton', 4);
+      gc.run('enableButton', 4);
+      expect(gc.run('igEnd').cmds.navCmds).toHaveLength(1);
+      expect(gc.run('igEnd').cmds.navCmds).toBeNull();
+    });
+
+    it('the last of several buttons enabled in turn is the one selected', () => {
+      const { gc, regs, take } = shared(true);
+      gc.run('enableButton', 4);
+      gc.run('enableButton', 6);
+      expect(regs.psrRead(10)).toBe(6);
+      expect(gc.run('igEnd').cmds.navCmds).toBeNull();
+      expect(regs.psrRead(10)).toBe(6);
+      expect(draws(take())).toEqual([[100, 100, 61]]);
+    });
+
+    it.each([
+      ['another button is enabled and then the selected one again', [['enableButton', 4], ['enableButton', 1]]],
+      ['two others are enabled and then the selected one again', [['enableButton', 4], ['enableButton', 6], ['enableButton', 1]]],
+      ['the selected button is disabled and enabled again', [['disableButton', 1], ['enableButton', 1]]],
+      ['the selected button is disabled, another enabled, and then it again', [['disableButton', 1], ['enableButton', 4], ['enableButton', 1]]],
+    ] as const)('an auto action does not run again when %s', (_, steps) => {
+      const { gc, regs, take } = shared(true);
+      for (let round = 0; round < 2; round++) {
+        for (const [ctrl, id] of steps) gc.run(ctrl, id);
+        expect(regs.psrRead(10)).toBe(1);
+        expect(gc.run('igEnd').cmds.navCmds).toBeNull();
+        expect(regs.psrRead(10)).toBe(1);
+      }
+      expect(draws(take()).at(-1)).toEqual([100, 100, 11]);
+    });
+
+    it('enabling the selected button again restarts its animation at its own pace', () => {
+      const spec = menuSpec({}, { selected: [41, 43] });
+      spec.pages[0]!.animationFrameRateCode = 1;
+      const { gc, clock, take } = setup(spec, false);
+      gc.run('initMenu');
+      for (let i = 0; i < 4; i++) {
+        clock.now += 3754;
+        gc.run('nop');
+      }
+      expect(draws(take()).at(-1)).toEqual([100, 100, 43]);
+      clock.now += 90_000; // it has stood on its last picture for a second
       gc.run('enableButton', 1);
       gc.run('igEnd');
-      expect(regs.psrRead(10)).toBe(1);
+      expect(draws(take())).toEqual([[100, 100, 41]]);
+      gc.run('nop');
+      expect(take()).toEqual([]);
+      clock.now += 3754;
+      gc.run('nop');
+      expect(draws(take())).toEqual([[100, 100, 42]]);
     });
 
     it('a replacing button that is disabled again leaves the selection to the page', () => {

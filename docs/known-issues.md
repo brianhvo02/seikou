@@ -521,11 +521,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **Resolved: a menu's commands could read libbluray's mark in the selected-button register (2026-12-26).** When a
   button's commands enable a button in the selected one's overlap group, libbluray writes the new id plus 0x10000 to
   PSR10 until the commands end. A chapter menu that enables its buttons and then works out from PSR10 which picture to
-  show got an id no button has, and showed no picture. In the player PSR10 now holds the new button's id at once, and
-  enabling the button that is already enabled and selected changes nothing. This differs from libbluray on purpose, is
-  off in the comparisons with it (`NavigatorDeps.igAsLibbluray`), and changed no golden. Checked by unit tests on a
-  menu built like the disc's, not on the disc. *Revisit if* a menu relied on enabling its selected auto-action button
-  again to run that button's commands again: they now run only when the button becomes selected.
+  show got an id no button has, and showed no picture. In the player PSR10 now holds the new button's id at once (or
+  0xFFFF while none is selected), and a button that was selected before the commands and is enabled again by them
+  stays selected without its auto action running again. That a player does so is inferred from this one menu. This
+  differs from libbluray on purpose, is off in the comparisons with it (`NavigatorDeps.igAsLibbluray`), and changed no
+  golden. Checked by unit tests on a menu built like the disc's, not on the disc. *Revisit if* a menu relied on its auto-action button's commands enabling
+  that same button again to run them again: they no longer do, with or without disabling it or enabling another button
+  of its group in between.
 - **Fast forward, fast reverse and frame step, first stage (2026-12-04).** Audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program) ([spec](superpowers/specs/2026-12-04-trick-play-design.md)). Fast forward
   and reverse run at 2, 4, 8, 16 and 32 times: playback pauses and pictures are shown in turn, each a seek to where
   the speed has got to by the wall clock, with no sound, at every speed (many players play 2x smoothly, with sound).

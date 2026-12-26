@@ -164,10 +164,11 @@ export class GraphicsController {
   private validMousePosition = false;
   private autoActionTriggered = false;
   /**
-   * A button's commands enabled another button in the selected one's place: PSR10 already holds the new button, which is
-   * selected when the commands end (`updateSelectedButton`). Never set with `deps.libbluray`, which marks PSR10.
+   * The button that was selected before a button's commands disabled it or enabled another in its place; null when they
+   * did neither, or enabled it again. PSR10 already holds the new button, which is selected when the commands end
+   * (`updateSelectedButton`). Never set with `deps.libbluray`, which marks PSR10.
    */
-  private selectionReplaced = false;
+  private replacedButton: number | null = null;
   private bogData: BogData[] = GraphicsController.newBogs();
   private savedBogData: BogData[] | null = null;
   private pageUoMask: UoMask = EMPTY_UO_MASK;
@@ -497,7 +498,7 @@ export class GraphicsController {
 
     // select page
     this.regs.psrWrite(PSR.SELECTED_BUTTON_ID, buttonId);
-    this.selectionReplaced = false;
+    this.replacedButton = null;
     this.autoActionTriggered = false;
   }
 
@@ -537,7 +538,7 @@ export class GraphicsController {
     if (this.igOpen) this.closeOsd();
     this.activating = null;
     this.redrawAfterCommands = false;
-    this.selectionReplaced = false;
+    this.replacedButton = null;
 
     this.popupVisible = false;
     this.validMousePosition = false;
@@ -983,13 +984,20 @@ export class GraphicsController {
         // selected button goes to disabled state
         if (this.deps.libbluray) {
           this.regs.psrWrite(PSR.SELECTED_BUTTON_ID, 0x10000 | buttonId);
+        } else if (buttonId === curBtnId || buttonId === this.replacedButton) {
+          // The selected button, or the one selected before the commands, is enabled again. The latter is not newly
+          // selected, so its auto action does not run again (its own commands would then run without end). The
+          // animation restarts.
+          if (buttonId !== curBtnId) {
+            this.regs.psrWrite(PSR.SELECTED_BUTTON_ID, buttonId);
+            this.replacedButton = null;
+          }
+          this.nextEffectTime = this.deps.nowScr();
         } else {
-          // enabling the button that is already enabled and selected changes nothing
-          if (buttonId === curBtnId) return;
-          // The commands that follow may read PSR10 to work out which buttons to enable, and on a player it always holds
-          // a button id: libbluray's mark would send them to buttons the page lacks.
+          // The commands that follow may read PSR10 to work out which buttons to enable: it holds a button id or 0xFFFF,
+          // never a mark, which would send them to buttons the page lacks.
           this.regs.psrWrite(PSR.SELECTED_BUTTON_ID, buttonId);
-          this.selectionReplaced = true;
+          this.replacedButton ??= curBtnId;
         }
       }
       bog.enabledButton = buttonId;
@@ -997,7 +1005,10 @@ export class GraphicsController {
     } else {
       if (bog.enabledButton === buttonId) bog.enabledButton = 0xffff;
 
-      if (curBtnId === buttonId) this.regs.psrWrite(PSR.SELECTED_BUTTON_ID, 0xffff);
+      if (curBtnId === buttonId) {
+        this.regs.psrWrite(PSR.SELECTED_BUTTON_ID, 0xffff);
+        if (!this.deps.libbluray) this.replacedButton ??= curBtnId;
+      }
     }
   }
 
@@ -1007,7 +1018,7 @@ export class GraphicsController {
     let buttonId = this.regs.psrRead(PSR.SELECTED_BUTTON_ID);
 
     // special case: triggered only after enable button disables selected button
-    if (this.selectionReplaced && buttonId !== 0xffff) {
+    if (this.replacedButton !== null && buttonId !== 0xffff) {
       this.selectButton(buttonId);
       return;
     }

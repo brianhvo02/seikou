@@ -1573,7 +1573,7 @@ describe('Navigator: a menu page whose buttons’ commands read the selected but
   ];
 
   /** Chapter c: auto-action button 2c and highlight button 2c + 1 in one overlap group; pictures 22 (at first) to 25 in another. */
-  function chapterMenu(): Uint8Array[] {
+  function chapterMenu(autoCmds: Uint8Array[]): Uint8Array[] {
     const none: [number, number] = [0xffff, 0xffff];
     const one = (id: number): [number, number] => [id, id];
     const around = (c: number): [number, number, number, number] => [2 * c, 2 * c, 2 * ((c + 2) % 3), 2 * ((c + 1) % 3)];
@@ -1588,7 +1588,7 @@ describe('Navigator: a menu page whose buttons’ commands read the selected but
             ...CHAPTERS.map((c) => ({
               defaultValid: 2 * c,
               buttons: [
-                { id: 2 * c, x: chapterX(c), y: 100, normal: one(plain(c)), selected: one(plain(c)), activated: one(plain(c)), autoAction: true, cmds: showChapter },
+                { id: 2 * c, x: chapterX(c), y: 100, normal: one(plain(c)), selected: one(plain(c)), activated: one(plain(c)), autoAction: true, cmds: autoCmds },
                 { id: 2 * c + 1, x: chapterX(c), y: 100, neighbours: around(c), normal: one(plain(c)), selected: one(highlighted(c)), activated: one(activated(c)), cmds: [asm.set('move', reg(5), imm(c + 1))] },
               ],
             })),
@@ -1605,12 +1605,12 @@ describe('Navigator: a menu page whose buttons’ commands read the selected but
     ];
   }
 
-  async function open(igAsLibbluray: boolean) {
+  async function open(igAsLibbluray: boolean, autoCmds = showChapter) {
     const t = setup({ objects: [{ cmds: [asm.playPl(imm(0))] }, idle], playlists: { '00000': { items: [item({ ig: [IG] })] } }, igAsLibbluray });
     t.port.onOpen = (id, at) => t.nav.playlistStarted(id, at.item ?? 0);
     t.nav.start();
     await flush();
-    for (const data of chapterMenu()) t.nav.pushIg({ data, ptsUs: 0 });
+    for (const data of chapterMenu(autoCmds)) t.nav.pushIg({ data, ptsUs: 0 });
     const run = async (): Promise<void> => {
       for (let i = 0; i < 4; i++) {
         t.nav.tick(0);
@@ -1662,6 +1662,14 @@ describe('Navigator: a menu page whose buttons’ commands read the selected but
     await t.run();
     expect(t.regs.gprRead(5)).toBe(2);
     expect(t.events.filter((e) => e.type === 'error')).toEqual([]);
+  });
+
+  it('a program that enables its button’s neighbour and then its own button again settles', async () => {
+    const t = await open(false, [asm.set('add', reg(6), imm(1)), asm.enableButton(imm(1)), asm.enableButton(imm(0))]);
+    expect(t.regs.gprRead(6)).toBe(1); // it ran once
+    expect(t.selected()).toBe(0);
+    expect(t.events.filter((e) => e.type === 'error')).toEqual([]);
+    expect(t.nav.vmRunning).toBe(false);
   });
 
   it('as libbluray: the commands read its mark in PSR10, so the picture never changes though the highlight and OK work', async () => {
