@@ -7,6 +7,7 @@
 
 import type { FrameMetrics, PictureOp } from './cadence';
 import type { DeinterlaceBackend } from './deinterlacer';
+import { drawPlan, type DrawPlan } from './draw-plan';
 import type { YuvPlanes } from './field-input';
 import { bwdifFragment, type BwdifPlane } from './gl-shaders';
 import { COMB_CELL, COMB_LEVEL } from './metrics-cpu';
@@ -468,32 +469,19 @@ class GlDeinterlaceBackend implements DeinterlaceBackend {
     const cur = this.slotOf(slots.cur);
     if (!cur.format) throw new Error('deinterlace backend: render of an empty slot');
     // A neighbour of another pixel format (a decoder change) can't be read with this frame's programs.
-    const same = (n: number | null): Slot | null => {
-      const s = n !== null ? this.slotOf(n) : null;
-      return s && s.format === cur.format ? s : null;
-    };
-    const prev = same(slots.prev);
-    const next = same(slots.next);
+    const same = (n: number | null): number | null => (n !== null && this.slotOf(n).format === cur.format ? n : null);
+    const plan = drawPlan(op, { prev: same(slots.prev), cur: slots.cur, next: same(slots.next) }, fieldOrder);
     this.collectTimer();
     const query = this.beginTimer();
     try {
-      // The frames that give the even (top) rows and the odd (bottom) rows.
-      let a = cur;
-      let b = cur;
-      if (op.kind === 'match') {
-        // The first parity (top for top field first) comes from cur for `prev` and from the next frame for `next`.
-        const other = op.with === 'prev' ? prev : next;
-        if (other) {
-          const curGivesTop = (op.with === 'prev') === (fieldOrder === 'tff');
-          a = curGivesTop ? cur : other;
-          b = curGivesTop ? other : cur;
-        }
-      } else if (op.kind === 'interpolate') {
-        this.bwdif(op.field === 'top' ? 0 : 1, fieldOrder, prev, cur, next, cheap);
+      if (plan.kind === 'field') {
+        this.bwdif(plan, cheap);
         this.convert(this.lumaTarget.texture, this.lumaTarget.texture, null, matrix);
         return this.canvas;
       }
-      this.convert(a.y, b.y, [a, b], matrix);
+      const even = this.slotOf(plan.even);
+      const odd = this.slotOf(plan.odd);
+      this.convert(even.y, odd.y, [even, odd], matrix);
       return this.canvas;
     } finally {
       if (query) gl.endQuery(TIME_ELAPSED_EXT);
@@ -524,15 +512,12 @@ class GlDeinterlaceBackend implements DeinterlaceBackend {
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 
-  /** bwdif of each plane into the picture targets: field `parity` kept, the other interpolated. */
-  private bwdif(parity: 0 | 1, fieldOrder: 'tff' | 'bff', prev: Slot | null, cur: Slot, next: Slot | null, cheap: boolean): void {
+  /** bwdif of each plane into the picture targets: the plan's field kept, the other interpolated. */
+  private bwdif(plan: Extract<DrawPlan, { readonly kind: 'field' }>, cheap: boolean): void {
     const gl = this.gl;
-    const tff = fieldOrder === 'tff';
-    // A stream's first field has nothing before it (filter_intra); its second field takes its own frame as the
-    // previous one, and the last frame takes itself as the next, as ffmpeg's bwdif does.
-    const intra = prev === null && parity === (tff ? 0 : 1);
-    const p = prev ?? cur;
-    const n = next ?? cur;
+    const p = this.slotOf(plan.prev);
+    const cur = this.slotOf(plan.cur);
+    const n = this.slotOf(plan.next);
     const passes: Array<{ plane: BwdifPlane; target: Target; size: readonly [number, number]; tex: (s: Slot) => WebGLTexture[] }> = [
       { plane: 'luma', target: this.lumaTarget, size: [this.width, this.height], tex: (s) => [s.y] },
       { plane: cur.format === 'I420' ? 'i420' : 'nv12', target: this.chromaTarget, size: [this.cw, this.ch], tex: (s) => s.chroma },
@@ -549,9 +534,9 @@ class GlDeinterlaceBackend implements DeinterlaceBackend {
         pass.tex(slot).forEach((t, i) => this.bind(prog, `${name}${i}`, unit++, t));
       }
       gl.uniform2i(this.loc(prog, 'u_size'), ...pass.size);
-      gl.uniform1i(this.loc(prog, 'u_parity'), parity);
-      gl.uniform1i(this.loc(prog, 'u_dspParity'), parity ^ (tff ? 1 : 0));
-      gl.uniform1i(this.loc(prog, 'u_intra'), intra ? 1 : 0);
+      gl.uniform1i(this.loc(prog, 'u_parity'), plan.parity);
+      gl.uniform1i(this.loc(prog, 'u_dspParity'), plan.dspParity);
+      gl.uniform1i(this.loc(prog, 'u_intra'), plan.intra ? 1 : 0);
       gl.uniform1i(this.loc(prog, 'u_cheap'), cheap ? 1 : 0);
       this.draw();
     }
