@@ -120,6 +120,27 @@ final class KeptPicturesTests: XCTestCase {
         XCTAssertEqual(kept.count, 1)
     }
 
+    func testWhilePausedNothingTimesOutOrFails() throws {
+        let kept = KeptPictures(), sent = try picture()
+        kept.want(1000)
+        let done = expectation(description: "taken")
+        var got: CVPixelBuffer?
+        elsewhere.async {
+            got = kept.take(1000, timeout: 0.1)
+            done.fulfill()
+        }
+        kept.paused = true
+        kept.arrived(1000, nil)
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertTrue(kept.awaits(1000))
+        kept.paused = false
+        // the whole timeout runs from here
+        Thread.sleep(forTimeInterval: 0.05)
+        kept.arrived(1000, sent)
+        wait(for: [done], timeout: 2)
+        XCTAssertTrue(got === sent)
+    }
+
     private func decode(_ units: [InterlacedUnit], into video: VideoOut, keep: Bool) {
         for unit in units { unit.data.withUnsafeBufferPointer { video.decode($0.baseAddress!, $0.count, ptsUs: unit.us, key: unit.key, keep: keep) } }
     }
@@ -170,6 +191,21 @@ final class KeptPicturesTests: XCTestCase {
         kept.want(gop[5].us)
         video.resume()
         XCTAssertNotNil(kept.take(gop[5].us))
+        XCTAssertEqual(kept.count, 0)
+    }
+
+    func testComingBackReachesAPictureFromBeforeTheLastKeyPicture() throws {
+        let units = try InterlacedUnit.all(), kept = KeptPictures(), video = VideoOut()
+        let second = try XCTUnwrap(units.lastIndex { $0.key })
+        video.kept = kept
+        decode(Array(units[..<second]), into: video, keep: true)
+        for unit in units[..<second] { XCTAssertNotNil(kept.take(unit.us)) }
+        // the last picture before the next key picture is lost with the decoder
+        kept.want(units[second - 1].us)
+        decode(Array(units[second...]), into: video, keep: true)
+        for unit in units[second...] { XCTAssertNotNil(kept.take(unit.us)) }
+        video.resume()
+        XCTAssertNotNil(kept.take(units[second - 1].us))
         XCTAssertEqual(kept.count, 0)
     }
 

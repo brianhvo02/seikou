@@ -21,8 +21,8 @@ final class VideoOut {
     private var format: CMVideoFormatDescription?
     private var params: [[UInt8]] = []
     private(set) var about = ""
-    /** The units since the last key picture, each with its time and whether its picture is kept. */
-    private var gop: [(sample: CMSampleBuffer, us: Double, keep: Bool)] = []
+    /** The units since the last key picture, and before it from the one that a picture still awaited needs. */
+    private var gop: [(sample: CMSampleBuffer, us: Double, key: Bool, keep: Bool)] = []
     private var lastPts = 0.0
     private var lastDts = 0.0
     private var parked = false
@@ -135,7 +135,7 @@ final class VideoOut {
             for unit in gop {
                 // of the pictures that are kept, only those lost with the old decoder are wanted again
                 let route: PictureRoute = !unit.keep ? .show : kept?.awaits(unit.us) == true ? .keep : .discard
-                decoder.submit(unit.sample, fmt, ptsUs: unit.us, route: route)
+                decoder.submit(unit.sample, CMSampleBufferGetFormatDescription(unit.sample) ?? fmt, ptsUs: unit.us, route: route)
             }
         }
         decoder.drain()
@@ -222,8 +222,11 @@ final class VideoOut {
         if !keep { askRate(ptsUs, fmt) }
         lastPts = ptsUs
         if parked, let tb = timebase { parked = false; CMTimebaseSetRate(tb, rate: 0); CMTimebaseSetTime(tb, time: CMTime(value: CMTimeValue(ptsUs), timescale: 1_000_000)) }
-        if key { gop.removeAll() }
-        if gop.count < 600 { gop.append((sb, ptsUs, keep)) }
+        if key {
+            let awaited = gop.firstIndex { $0.keep && kept?.awaits($0.us) == true }
+            gop.removeFirst(awaited.map { at in gop[...at].lastIndex { $0.key } ?? 0 } ?? gop.count)
+        }
+        if gop.count < 600 { gop.append((sb, ptsUs, key, keep)) }
         enqueued += 1
         decoder.layer = layer
         decoder.submit(sb, fmt, ptsUs: ptsUs, route: keep ? .keep : .show)

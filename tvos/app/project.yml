@@ -31,7 +31,15 @@ targets:
           - $(SRCROOT)/build/main.js
           - $(SRCROOT)/build/java.js
     sources:
-      - Sources
+      - path: Sources
+        excludes: ["**/*.metal"]
+      # the deinterlacer's shaders, as text: the app compiles them (Sources/Player/Deinterlace.swift), because Xcode's
+      # Metal compiler is a component of its own that not every Mac has
+      - path: Sources/Player/Deinterlace.metal
+        # a copy, as the resources phase would have that compiler run
+        buildPhase:
+          copyFiles:
+            destination: resources
       # the site's face and its licence, copied into the app; Info.plist registers it
       - path: Resources/Fonts
         buildPhase: resources

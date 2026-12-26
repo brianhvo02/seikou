@@ -15,6 +15,7 @@ final class KeptPictures {
     private let changed = NSCondition()
     private var pictures: [Double: State] = [:]
     private var resets = 0
+    private var waits = false
 
     private func locked<T>(_ body: () -> T) -> T {
         changed.lock()
@@ -28,7 +29,7 @@ final class KeptPictures {
     /** The decoder's answer for `us`: its picture, or nil when it failed. Ignored unless wanted. */
     func arrived(_ us: Double, _ picture: CVPixelBuffer?) {
         locked {
-            guard case .awaited = pictures[us] else { return }
+            guard case .awaited = pictures[us], picture != nil || !waits else { return }
             pictures[us] = picture.map { .here($0) } ?? .failed
             changed.broadcast()
         }
@@ -42,9 +43,12 @@ final class KeptPictures {
     func take(_ us: Double, timeout: TimeInterval = 2, era asked: Int? = nil) -> CVPixelBuffer? {
         locked {
             let of = asked ?? resets
-            let until = Date(timeIntervalSinceNow: timeout)
+            var until = Date(timeIntervalSinceNow: timeout)
             while of == resets, case .awaited = pictures[us] {
-                if !changed.wait(until: until) { break }
+                if waits {
+                    changed.wait()
+                    until = Date(timeIntervalSinceNow: timeout)
+                } else if !changed.wait(until: until), !waits { break }
             }
             guard of == resets, case .here(let picture) = pictures.removeValue(forKey: us) else { return nil }
             return picture
@@ -65,6 +69,20 @@ final class KeptPictures {
             pictures.removeAll()
             resets += 1
             changed.broadcast()
+        }
+    }
+
+    /**
+     * Set while the app is off screen, where the system takes the decoder away: a picture that fails is still awaited, to
+     * be decoded again, and `take` waits for as long as it lasts, then its whole timeout.
+     */
+    var paused: Bool {
+        get { locked { waits } }
+        set {
+            locked {
+                waits = newValue
+                changed.broadcast()
+            }
         }
     }
 
