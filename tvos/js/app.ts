@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { MemoryProfileName } from '@seikou/engine/memory-profile';
+import type { VideoCaps } from '../../src/ui/video-caps';
 import { titleCacheOf } from '../../src/ui/nas/title-cache';
 import { AppModel, type PlayTarget, type ScreenFactories } from './app-model';
 import { makeController, type NativeEngine } from './engine-host';
@@ -17,7 +18,8 @@ import type { Action } from './view-state';
 export interface AppOptions {
   /** The engine's memory limits: `constrained` on a television. */
   readonly profile: MemoryProfileName;
-  readonly videoCaps: DeviceCaps;
+  /** What the device decodes. Whether its display shows HDR is the engine's to say, each time. */
+  readonly videoCaps: () => Promise<Omit<VideoCaps, 'hdrDisplay'>>;
   /** The address pairing codes are looked up at; without it a code cannot be used. */
   readonly rendezvousUrl?: string;
 }
@@ -43,12 +45,13 @@ export function makeApp(host: Host, engine: NativeEngine, { profile, videoCaps, 
     launch: (launch, level, run, signal) => playback.open({ disc, launch, level, run, signal }),
     forget: playback.forget,
   });
+  const caps: DeviceCaps = async () => ({ ...(await videoCaps()), hdrDisplay: engine.displayHdr() });
   const make: ScreenFactories = {
     pair: (app, error) => new PairScreen(host, nas, app, make.library, error),
     library: (app) => new LibraryScreen(host, nas, cache, app, make),
     title: (app, titleId) => new TitleScreen(host, nas, cache, app, make, titleId),
     continue: (app, item, under) => new ContinueScreen(host, cache, app, make, item, under),
-    preflight: (app, target, under) => new PreflightScreen(host, nas, app, make, target, under, playerFor(target), videoCaps),
+    preflight: (app, target, under) => new PreflightScreen(host, nas, app, make, target, under, playerFor(target), caps),
   };
   const app = new AppModel(host, nas, make);
   const playback = new Playback(host, nas, makeController(engine, engine.audio, profile), engine, app);

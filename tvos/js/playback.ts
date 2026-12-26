@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { PlayerController, PlayerSnapshot } from '@seikou/engine/controller/player-controller';
-import type { LevelAt, LevelInfo } from '@seikou/nas/nas-api';
+import type { DiscPlaces, LevelAt, LevelInfo, PlaceSettings } from '@seikou/nas/nas-api';
 import { LaunchSettingsApplier } from '../../src/ui/place-apply';
 import { LOCAL_DEVICE_NAME, PlaceSaver } from '../../src/ui/place-saver';
 import { nasDiscSpec } from '../../src/ui/nas/disc-spec';
 import { launchManifest, levelSessionOf, type LevelSession } from '../../src/ui/nas/level-session';
-import { mainPlaylistId, openFailed } from '../../src/ui/nas/library-model';
+import { mainPlaylistId } from '../../src/ui/nas/library-model';
 import { noticeMissingStart } from '../../src/ui/nas/missing-start-notice';
 import type { NasClient } from '../../src/ui/nas/nas-client';
 import { pairingKey } from '../../src/ui/nas/nas-store';
@@ -46,6 +46,10 @@ const isArrow = (k: RemoteKey): k is 'up' | 'down' | 'left' | 'right' => k === '
 /** Whether a menu of the disc is up: one of its own, or what its Java program draws. */
 const menuUp = (s: PlayerSnapshot): boolean => s.menuActive || s.bdjMenuVisible;
 
+/** The text subtitles of a disc's places that have any, by playlist. */
+const textOf = (stored: DiscPlaces | null | undefined): Record<string, PlaceSettings> =>
+  Object.fromEntries(Object.values(stored?.places ?? {}).filter((p) => p.settings.textFiles.length > 0).map((p) => [p.playlistId, p.settings]));
+
 /** The disc that is playing: what is remembered of it from its opening to its stop. */
 interface Session {
   readonly screen: Screen;
@@ -53,8 +57,10 @@ interface Session {
   readonly leave: () => void;
   /** The viewer opened the pop-up menu, so Back closes it. */
   popupAsked: boolean;
+  /** The player failed with no program of the disc's running: once it stands idle, the disc is over. */
+  failed: boolean;
   /** What the last snapshot was read for, so that only a change is acted on. */
-  seen: Pick<PlayerSnapshot, 'notices' | 'levelAudioWanted' | 'currentPlaylistId'> & { readonly menuUp: boolean };
+  seen: Pick<PlayerSnapshot, 'notices' | 'error' | 'levelAudioWanted' | 'currentPlaylistId'> & { readonly menuUp: boolean };
   /** What is said over the picture, and the timer that takes it away. */
   notice: string | null;
   noticeTimer: unknown;
@@ -135,10 +141,11 @@ export class Playback {
     if (k === 'playPause') return this.playPause(session);
     const up = menuUp(controller.getSnapshot());
     if (k === 'back') {
-      if (!session.popupAsked || !up || engine.held) return void this.stop();
+      if (!session.popupAsked || !up) return void this.stop();
       // once: a menu that stays up all the same doesn't keep the viewer here
       session.popupAsked = false;
       controller.menuKey('popup');
+      if (engine.held) engine.drawHeld();
       return;
     }
     // held, the disc's menus stand still too
@@ -186,7 +193,7 @@ export class Playback {
 
   private async launch({ disc, launch, level, run }: PlaybackOpen, current: () => boolean): Promise<void> {
     const { nas, controller, levels } = this;
-    const { manifest, mbps, caps } = run.inputs();
+    const { manifest, stored, mbps, caps } = run.inputs();
     const { discKey, levelList, levelAudio, originalMbps, wasmCoding } = run.view();
     if (manifest === null || discKey === null) throw new Error('This disc has not been read yet.');
     const [base, session, pairing] = await Promise.all([nas.discBase(disc.id), nas.session(), nas.pairing(), controller.startAudio()]);
@@ -213,6 +220,8 @@ export class Playback {
         {
           discKey, discId: disc.id, remote: true, chosen: start?.playlistId ?? null, mainPlaylistId: mainPlaylistId(manifest),
           deviceName: pairing?.deviceName ?? LOCAL_DEVICE_NAME, pairing: pairing ? pairingKey(pairing) : null,
+          // nothing draws text here, so a place saved from here keeps the text subtitles chosen elsewhere
+          keptText: textOf(stored),
         },
         settings,
       );
@@ -246,7 +255,8 @@ export class Playback {
         this.host.clearTimer(session.noticeTimer);
       },
       popupAsked: false,
-      seen: { notices: [], levelAudioWanted: null, currentPlaylistId: null, menuUp: false },
+      failed: false,
+      seen: { notices: [], error: null, levelAudioWanted: null, currentPlaylistId: null, menuUp: false },
       notice: null,
       noticeTimer: null,
       noticeOver: true,
@@ -299,19 +309,24 @@ export class Playback {
 
   /** Each snapshot of the player. */
   private observe(): void {
-    const { session, controller, levels } = this;
+    const { session, controller, levels, engine } = this;
     if (!session || this.stopping) return;
     const s = controller.getSnapshot();
     this.places.observe(s, null);
     this.applier.observe(s);
     const { seen } = session;
-    session.seen = { notices: s.notices, levelAudioWanted: s.levelAudioWanted, currentPlaylistId: s.currentPlaylistId, menuUp: menuUp(s) };
+    session.seen = { notices: s.notices, error: s.error, levelAudioWanted: s.levelAudioWanted, currentPlaylistId: s.currentPlaylistId, menuUp: menuUp(s) };
     if ((seen.menuUp && !menuUp(s)) || seen.currentPlaylistId !== s.currentPlaylistId) session.popupAsked = false;
     if (seen.notices !== s.notices) this.notice(session, s.notices.findLast((n) => !seen.notices.includes(n))?.message);
 
     // the engine closed the disc after a failed switch: the level's viewing goes with it
     if (typeof s.levelSwitch === 'object') levels.end();
-    if (openFailed(s)) return void this.stop({ message: s.error?.message ?? 'This disc cannot be played.' });
+    // a program goes on after a playlist it could not play, which is only said; with none, nothing would come after
+    if (s.error !== null && s.error !== seen.error) {
+      session.failed = !engine.programRuns;
+      this.notice(session, s.error.message);
+    }
+    if (s.engineState === 'error' || (session.failed && s.engineState === 'idle')) return void this.stop({ message: s.error?.message ?? 'This disc cannot be played.' });
     if (s.engineState === 'ended' && !menuUp(s)) return void this.stop({ ended: true });
     if (s.levelAudioWanted && s.levelAudioWanted !== seen.levelAudioWanted) this.followAudio(session, s.levelAudioWanted.stream, s.currentPlaylistId);
     this.changed();

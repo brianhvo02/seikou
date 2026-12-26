@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { readFileSync } from 'node:fs';
-import type { PlayerNatives } from './engine-host';
+import type { JavaNatives, PlayerNatives } from './engine-host';
 import type { NetAnswer } from './engine-parts';
 
 /** What stands in for the app's native side of the player in tests, with what a test looks at. */
@@ -12,13 +12,22 @@ export interface FakeNatives {
   readonly clock: { us: number; playing: boolean };
   /** Frames of sound handed to the output that were not silence. */
   readonly heard: () => number;
+  /** The layer of each palette rectangle drawn, oldest first. */
+  readonly overlays: number[];
+  /** Every line given to `log`. */
+  readonly logged: string[];
+  /** The display as the app reports it; a test changes it. */
+  readonly display: { hdr: boolean };
   /** Moves the clock on. The output plays what it was given. */
   readonly advance: (ms: number) => void;
 }
 
-/** Natives in memory: no picture and no sound comes out, `fetch` answers the network, and time moves with `advance`. */
-export function fakeNatives(fetch: typeof globalThis.fetch): FakeNatives {
+/** Natives in memory: no picture and no sound comes out, `fetch` answers the network, and time moves with `advance`. There is no Java unless `java` is given. */
+export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | null = null): FakeNatives {
   const calls: string[] = [];
+  const overlays: number[] = [];
+  const logged: string[] = [];
+  const display = { hdr: false };
   const clock = { us: 0, playing: false };
   const answers: NetAnswer[] = [];
   const running = new Map<number, AbortController>();
@@ -29,7 +38,8 @@ export function fakeNatives(fetch: typeof globalThis.fetch): FakeNatives {
   const call = (name: string) => () => void calls.push(name);
   const natives: PlayerNatives = {
     now: () => now,
-    log: () => {},
+    log: (line) => void logged.push(line),
+    displayHdr: () => display.hdr,
     readBin: (name) => new Uint8Array(readFileSync(new URL(`../../packages/engine/wasm/audio/${name}`, import.meta.url))),
     netStart(id, url, range, authorization, body, method, contentType) {
       const stop = new AbortController();
@@ -55,7 +65,7 @@ export function fakeNatives(fetch: typeof globalThis.fetch): FakeNatives {
       clock.us = us;
       clock.playing = playing;
     },
-    overlayRect: () => {},
+    overlayRect: (which) => void overlays.push(which),
     overlayArgb: () => {},
     overlayHide: (which) => void calls.push(`hide ${which}`),
     audioPushRing(_ring, _at, available, _capacity, frames) {
@@ -65,11 +75,14 @@ export function fakeNatives(fetch: typeof globalThis.fetch): FakeNatives {
     },
     audioPlayed: () => played,
     audioLatency: () => 0,
-    java: null,
+    java,
   };
   return {
     natives,
     calls,
+    overlays,
+    logged,
+    display,
     clock,
     heard: () => heard,
     advance(ms) {

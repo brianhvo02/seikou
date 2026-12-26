@@ -54,6 +54,8 @@ export interface PlayerNatives extends NetNatives, VideoNatives, OverlayNatives,
   vtClear(): void;
   /** The app is back on the screen: shows again what the system dropped from the decoder meanwhile. */
   vtResume(): void;
+  /** Whether the display shows HDR as things are now: the television, or its mode, can change while the app runs. */
+  displayHdr(): boolean;
   /** Null where Java cannot run: a disc with Java menus then opens to the player's list of titles. */
   readonly java: JavaNatives | null;
 }
@@ -78,10 +80,17 @@ export interface NativeEngine {
   /** Ends a hold: the engine goes on as if no time had passed. */
   release(): void;
   readonly held: boolean;
+  /** While held, draws for a moment what a key changed in a menu; nothing plays on. */
+  drawHeld(): void;
   /** The app is back on the screen. */
   shown(): void;
   /** `player` is what `frame` drives. */
   attach(player: Player): void;
+  /** Whether a program of the disc's (its menus or its Java) runs: it goes on after a playlist it could not play. */
+  readonly programRuns: boolean;
+  /** Whether the display shows HDR now. */
+  displayHdr(): boolean;
+  log(line: string): void;
   /** A disc is opening (true) or has closed (false), which clears the screen. */
   setOpen(open: boolean): void;
 }
@@ -93,6 +102,8 @@ const MAX_PUSH_FRAMES = 24_000;
 const MIN_PUSH_FRAMES = 128;
 /** The playback clock stands still for up to this long (ms) without having stopped: it moves as sound is handed over. */
 const CLOCK_STEP_MS = 400;
+/** How long (ms) `drawHeld` draws: a disc's Java takes its time over a key. */
+const DRAW_HELD_MS = 1000;
 const RING_SECONDS = 2;
 
 /** The app's sound output for the controller: the ring that `frame` drains. The television's own volume is the volume. */
@@ -114,8 +125,8 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   let awayMs = 0;
   /** When the hold began; null while not held. */
   let heldAt: number | null = null;
-  /** The time the engine lives by: the app's, less the time it was held. */
-  const time = (): number => native.now() - awayMs;
+  /** The time the engine lives by: the app's, less the time it was held. It stands still while held. */
+  const time = (): number => (heldAt ?? native.now()) - awayMs;
 
   const timers = new EngineTimers(time);
   const http = new HttpBridge(native);
@@ -125,8 +136,12 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   const views = ringViews(ring);
 
   let player: Player | null = null;
+  /** The player's next tick, with its own guard around it, which `frame` runs. */
+  let tick: (() => void) | null = null;
   let open = false;
   let state = '';
+  /** While held, the engine draws until this time of the app's: what the viewer did to a menu shows. */
+  let drawUntil = 0;
   /** Timers run from the first frame on, and not while held. */
   let live = false;
   /** Frames handed to the output, and the seconds until the last of them is heard. */
@@ -143,8 +158,9 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     videoCodecApi: hardwareVideo(native),
     nowMs: time,
     fetch: http.fetch,
-    // frame() draws
-    requestFrame: () => undefined,
+    requestFrame: (run) => {
+      tick = run;
+    },
     createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(native.readBin('audio.wasm'))),
     createCompositor: () => ({
       resize: () => undefined,
@@ -172,6 +188,12 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     },
   };
 
+  const runTick = (): void => {
+    const run = tick;
+    tick = null;
+    run?.();
+  };
+
   /** Keeps the output AHEAD_FRAMES ahead of what it has played. */
   const pushSound = (): void => {
     const played = native.audioPlayed();
@@ -192,12 +214,15 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       workers?.deliver();
       http.pump();
       live = heldAt === null;
-      if (!live) return;
+      if (!live) {
+        if (open && native.now() < drawUntil) runTick();
+        return;
+      }
       const at = time();
       timers.runDue();
       if (!open || !player) return;
       pushSound();
-      player.tick();
+      runTick();
       const us = (player as unknown as { clock: { nowUs(): number } }).clock.nowUs();
       if (us !== lastUs) movedAt = at;
       lastUs = us;
@@ -213,6 +238,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     hold() {
       if (heldAt !== null) return;
       heldAt = native.now();
+      drawUntil = 0;
       live = false;
       native.vtClock(lastUs - lead * 1e6, false);
     },
@@ -222,6 +248,9 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       heldAt = null;
       pushed = native.audioPlayed();
     },
+    drawHeld() {
+      drawUntil = native.now() + DRAW_HELD_MS;
+    },
     get held() {
       return heldAt !== null;
     },
@@ -229,6 +258,12 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     attach(p) {
       player = p;
     },
+    get programRuns() {
+      const { navigator, bdj } = player as unknown as { navigator: unknown; bdj: unknown };
+      return Boolean(navigator ?? bdj);
+    },
+    displayHdr: () => native.displayHdr(),
+    log: (line) => native.log(line),
     setOpen(next) {
       open = next;
       if (next) {
@@ -260,11 +295,18 @@ export function makeController(native: NativeEngine, audio: AudioOutputLike, pro
       last = give(message as EngineCommand).then(() => before);
     },
   };
+  let failure = '';
+  /** Logs what following the player's events failed with, once in a row. An address's session token is left out. */
+  const failed = (err: unknown): void => {
+    const line = `player event failed: ${err instanceof Error ? err.message : String(err)}`.replace(/([?&]t=)[^&\s]*/g, '$1…');
+    if (line !== failure) native.log(line);
+    failure = line;
+  };
   const player = new Player({
     ...native.deps,
     emit(event: EngineEvent) {
       native.deps.emit(event);
-      void soon(() => worker.onmessage?.({ data: event } as MessageEvent));
+      void soon(() => worker.onmessage?.({ data: event } as MessageEvent)).catch(failed);
     },
   });
   native.attach(player);
@@ -280,7 +322,12 @@ export function makeController(native: NativeEngine, audio: AudioOutputLike, pro
     if (command.type === 'close' && opened === opens) native.setOpen(false);
   };
 
-  const controller = new PlayerController(worker, audio, { nowMs: native.deps.nowMs, visibility: { hidden: () => false, onChange: () => undefined } });
+  const controller = new PlayerController(worker, audio, {
+    nowMs: native.deps.nowMs,
+    visibility: { hidden: () => false, onChange: () => undefined },
+    // asked before each disc opens, and only for this: whether the display shows HDR
+    matchMedia: () => ({ matches: native.displayHdr(), addEventListener: () => undefined, removeEventListener: () => undefined }),
+  });
   controller.setMemoryProfile(profile);
   // the engine draws through the app: the canvas is only what makes it start
   worker.postMessage({ type: 'attachCanvas', canvas: {} as OffscreenCanvas } satisfies EngineCommand, []);

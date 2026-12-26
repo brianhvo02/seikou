@@ -32,7 +32,7 @@ async function setUp() {
   };
   const app = makeApp(h.fh.host, h.engine, {
     profile: 'constrained',
-    videoCaps: async () => ({ hevc: true, hevc10: true, hdrDisplay: false, phone: false }),
+    videoCaps: async () => ({ hevc: true, hevc10: true, phone: false }),
   });
   const last = () => h.fh.shown[h.fh.shown.length - 1]!;
   void app.start();

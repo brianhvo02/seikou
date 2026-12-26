@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Player } from '@seikou/engine/player';
+import type { EngineCommand } from '@seikou/engine/protocol';
 import { fixtureDiscFiles } from '../../tests/helpers/fixture-disc';
 import { fakeNas } from '../../tests/helpers/fake-nas';
 import { createNativeEngine, makeController, settled, type NativeEngine } from './engine-host';
@@ -13,8 +15,14 @@ async function setUp(disc = 'disc1') {
   const engine = createNativeEngine(fake.natives);
   vi.stubGlobal('setTimeout', (fn: () => void, ms?: number) => engine.timers.set(fn, ms));
   vi.stubGlobal('clearTimeout', (id: number) => engine.timers.clear(id));
+  const handled: EngineCommand[] = [];
+  const handle = Player.prototype.handle;
+  vi.spyOn(Player.prototype, 'handle').mockImplementation(function (this: Player, command) {
+    handled.push(command);
+    return handle.call(this, command);
+  });
   const controller = makeController(engine, engine.audio, 'constrained');
-  return { nas, fake, engine, controller };
+  return { nas, fake, engine, controller, handled };
 }
 
 /** `ms` of the app's frame loop. */
@@ -29,7 +37,10 @@ async function run(fake: FakeNatives, engine: NativeEngine, ms: number): Promise
 
 describe('makeController', () => {
   beforeEach(() => void vi.useRealTimers());
-  afterEach(() => void vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it('plays a disc from where it is told to, with the sound’s clock and the picture’s together', async () => {
     const { nas, fake, engine, controller } = await setUp();
@@ -67,6 +78,44 @@ describe('makeController', () => {
     controller.pause();
     await settled(controller);
     expect(controller.getSnapshot().engineState).toBe('paused');
+  });
+
+  it('tells the disc before each open whether the display shows HDR then', async () => {
+    const { nas, fake, engine, controller, handled } = await setUp();
+    const open = () => controller.openRemote(nas.spec, undefined, undefined, undefined, { playlistId: '00000', timeUs: 0, hdmv: null, playback: null });
+    const told = () => handled.filter((c) => c.type === 'setDisplayHdr' || c.type === 'open').map((c) => (c.type === 'setDisplayHdr' ? c.displayHdr : c.type));
+    fake.display.hdr = true;
+    open();
+    await run(fake, engine, 100);
+    expect(told()).toEqual([true, 'open']);
+    fake.display.hdr = false;
+    open();
+    await run(fake, engine, 100);
+    expect(told()).toEqual([true, 'open', false, 'open']);
+  });
+
+  it('ends in the player’s own error when drawing a frame fails', async () => {
+    const { nas, fake, engine, controller } = await setUp();
+    controller.openRemote(nas.spec, undefined, undefined, undefined, { playlistId: '00000', timeUs: 0, hdmv: null, playback: null });
+    await run(fake, engine, 500);
+    expect(controller.getSnapshot().engineState).toBe('playing');
+    const tick = vi.spyOn(Player.prototype, 'tick').mockImplementation(() => {
+      throw new Error('no picture');
+    });
+    await run(fake, engine, 100);
+    tick.mockRestore();
+    expect(controller.getSnapshot()).toMatchObject({ engineState: 'error', error: { code: 'internal', message: 'no picture' } });
+  });
+
+  it('logs what a listener of the player’s throws, with no token in it', async () => {
+    const { nas, fake, engine, controller } = await setUp();
+    controller.openRemote(nas.spec, undefined, undefined, undefined, { playlistId: '00000', timeUs: 0, hdmv: null, playback: null });
+    controller.subscribe(() => {
+      throw new Error('bad address https://nas.example/x?t=tok-7&a=1');
+    });
+    await run(fake, engine, 100);
+    expect(fake.logged).toContain('player event failed: bad address https://nas.example/x?t=…&a=1');
+    expect(fake.logged.join()).not.toContain('tok-7');
   });
 
   it('clears the screen once a disc has closed, and does not play on', async () => {

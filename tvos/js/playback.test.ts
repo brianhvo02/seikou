@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { LevelInfo } from '@seikou/nas/nas-api';
+import type { DiscPlaces, LevelInfo, PlaceSettings, PlaybackPlace } from '@seikou/nas/nas-api';
 import { NAS_LOST_MESSAGE } from '@seikou/engine/disc/http-transport';
 import type { PlayerDeps } from '@seikou/engine/player';
-import type { StartPoint } from '@seikou/engine/protocol';
+import type { EngineEvent, StartPoint } from '@seikou/engine/protocol';
 import { levelSessionOf } from '../../src/ui/nas/level-session';
+import type { Launch } from '../../src/ui/nas/preflight-model';
 import type { PreflightRun } from '../../src/ui/nas/preflight-run';
 import { AppModel, type Result, type Screen, type ScreenFactories } from './app-model';
 import { makeController, type NativeEngine } from './engine-host';
@@ -25,11 +26,14 @@ const under: ViewState = { screen: 'pair', busy: false, error: 'title' };
 let restore = (): void => {};
 
 /** The player over a stand-in for a title's screen, itself over another, with the sheet that launches on top. */
-async function setUp(disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimits'] = undefined) {
+async function setUp(disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimits'] = undefined, stored: DiscPlaces | null = null) {
   const h = playHarness(disc);
   restore = h.installTimers();
   const engine = remoteLimits ? (Object.create(h.engine, { deps: { value: { ...h.engine.deps, remoteLimits } } }) as NativeEngine) : h.engine;
+  const attach = vi.spyOn(h.engine, 'attach');
   const controller = makeController(engine, h.engine.audio, 'constrained');
+  const player = attach.mock.calls[0]![0] as unknown as { deps: PlayerDeps; onNavigatorEvent(e: { type: 'error'; message: string }): void };
+  attach.mockRestore();
   const results: Result[] = [];
   const app = new AppModel(h.fh.host, h.nas, {} as ScreenFactories);
   const screen = (state: ViewState, more: Partial<Screen> = {}): Screen => ({ state: () => state, act: () => {}, ...more });
@@ -38,14 +42,14 @@ async function setUp(disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimit
   app.push(screen(under, { resume: (r) => void results.push(r) }));
   app.push(screen({ screen: 'pair', busy: false, error: 'sheet' }));
   const run = {
-    inputs: () => ({ manifest: h.manifest, mbps: 100, caps: { hevc: true, hevc10: true, hdrDisplay: false, phone: false } }),
+    inputs: () => ({ manifest: h.manifest, stored, mbps: 100, caps: { hevc: true, hevc10: true, hdrDisplay: false, phone: false } }),
     view: () => ({ discKey: 'f.lantern', levelList: [ORIGINAL, FULL], levelAudio: 1, originalMbps: 20, wasmCoding: null }),
   } as unknown as PreflightRun;
   const stop = new AbortController();
-  const open = (at: { start?: Partial<StartPoint>; level?: LevelInfo } = {}): Promise<void> =>
+  const open = (at: { start?: Partial<StartPoint>; level?: LevelInfo; launch?: Partial<Launch> } = {}): Promise<void> =>
     playback.open({
       disc: { id: 'd1', name: 'Lantern Road', kind: 'folder', sizeBytes: null },
-      launch: { settings: undefined, start: { playlistId: '00000', timeUs: 0, hdmv: null, playback: null, ...at.start } },
+      launch: { settings: undefined, ...at.launch, start: { playlistId: '00000', timeUs: 0, hdmv: null, playback: null, ...at.start } },
       level: at.level ?? ORIGINAL,
       run,
       signal: stop.signal,
@@ -59,7 +63,7 @@ async function setUp(disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimit
     await h.until(() => snapshot().engineState === 'playing');
     await opening;
   };
-  return { ...h, controller, app, playback, results, stop, open, start, last, playing, snapshot };
+  return { ...h, player, controller, app, playback, results, stop, open, start, last, playing, snapshot };
 }
 
 afterEach(() => restore());
@@ -196,6 +200,28 @@ describe('the remote', () => {
     expect(t.last()).toEqual(under);
   });
 
+  it('closes the pop-up on Back while held too, and takes it off the screen', async () => {
+    const t = await setUp('disc-menu');
+    await t.start();
+    t.app.act({ do: 'key', key: 'select' });
+    await t.until(() => t.playing().menuUp);
+    await t.run(200);
+    t.playback.setActive(false);
+    t.playback.setActive(true);
+    const at = t.snapshot().timeUs;
+    const drawn = t.fake.overlays.length;
+    t.app.act({ do: 'back' });
+    await t.until(() => !t.playing().menuUp);
+    await t.run(200);
+    expect(t.fake.overlays.slice(drawn)).toContain(1);
+    expect(t.engine.held).toBe(true);
+    expect(t.playing().paused).toBe(true);
+    expect(t.snapshot().timeUs).toBe(at);
+    expect(t.results).toEqual([]);
+    t.app.act({ do: 'back' });
+    await t.until(() => t.results.length > 0);
+  });
+
   it('gives a menu the arrows and Select, and never seeks', async () => {
     const t = await setUp('disc-menu');
     await t.start();
@@ -279,7 +305,67 @@ describe('the end', () => {
   });
 });
 
+/** A place in '00000' whose text subtitle was chosen on the site, saved finished or not. */
+function placeWithText(finished: boolean): PlaybackPlace {
+  const settings: PlaceSettings = {
+    audioLanguage: null, pgLanguage: null, psr1: 1, psr2: 0, psr3: 1, shaderSet: null, volume: 1, muted: false,
+    textFiles: [{ name: 'signal.ass', size: 9, startUs: 0, offsetMs: 200, subtitleId: 'sub-1', language: 'en' }], textOn: true, textScale: 1.25,
+  };
+  return {
+    discKey: 'f.lantern', discId: 'd1', playlistId: '00000', timeUs: 10e6, durationUs: 30e6, finished, mode: 'none', title: null, psrs: [], gprs: null,
+    settings, updatedAt: 1, deviceName: 'Living room iPad',
+  };
+}
+
+describe('text subtitles chosen elsewhere', () => {
+  it.each([
+    ['resumed', false],
+    ['finished, and played anew', true],
+  ])('stay in a place that is %s here', async (_, finished) => {
+    const place = placeWithText(finished);
+    const t = await setUp('disc-textst', undefined, { defaults: place.settings, places: { '00000': place } });
+    await t.start({ launch: { settings: { settings: place.settings, byLanguage: finished } }, start: { timeUs: finished ? 0 : place.timeUs } });
+    await t.run(500);
+    void t.playback.stop();
+    await t.until(() => t.results.length > 0);
+    const { textFiles, textOn, textScale } = place.settings;
+    expect(t.saved.at(-1)!.settings).toMatchObject({ textFiles, textOn, textScale });
+  });
+});
+
 describe('trouble on the way', () => {
+  const failure = (t: Awaited<ReturnType<typeof setUp>>, ...events: EngineEvent[]) => {
+    for (const e of events) t.player.deps.emit(e);
+  };
+  const unreadable: EngineEvent = { type: 'error', code: 'corrupt-disc', message: 'The disc data is damaged.', paths: [] };
+
+  it('says an error the disc’s program goes on after, and stays', async () => {
+    const t = await setUp('disc-menu');
+    await t.start();
+    failure(t, unreadable);
+    await t.until(() => t.playing().message === unreadable.message);
+    await t.run(1000);
+    expect(t.results).toEqual([]);
+    expect(t.snapshot().engineState).toBe('playing');
+  });
+
+  it('stays when that leaves nothing playing while the program still runs', async () => {
+    const t = await setUp('disc-menu');
+    await t.start();
+    failure(t, unreadable, { type: 'state', state: 'idle' });
+    await t.until(() => t.playing().message === unreadable.message);
+    await t.run(1000);
+    expect(t.results).toEqual([]);
+  });
+
+  it('comes back when the program itself has gone', async () => {
+    const t = await setUp('disc-menu');
+    await t.start();
+    t.player.onNavigatorEvent({ type: 'error', message: unreadable.message });
+    await t.until(() => t.results.length > 0);
+    expect(t.results).toEqual([{ message: unreadable.message }]);
+  });
+
   it('comes back with the reason when the NAS is lost, keeping the place for when it is there again', async () => {
     const t = await setUp('disc-textst', SHORT);
     await t.start({ start: { timeUs: 4e6 }, level: FULL });
