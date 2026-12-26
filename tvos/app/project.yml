@@ -35,6 +35,8 @@ targets:
       # the site's face and its licence, copied into the app; Info.plist registers it
       - path: Resources/Fonts
         buildPhase: resources
+      # the icon and top shelf pictures, drawn from the site's logo by ../tools/make-icons.ts
+      - Assets.xcassets
       # the BD-J C module: exports.c includes the module's other C files, so it alone is compiled, with the native
       # check's flags (tools/bdj-native/native-check.sh) at -O2 whatever the configuration. zlib's inflate side
       # (packages/bdj/native/zlib, unmodified) is compiled as native-check.sh compiles it. Both add Z_PREFIX, which
@@ -97,6 +99,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv
         INFOPLIST_KEY_CFBundleDisplayName: Seikō
+        ASSETCATALOG_COMPILER_APPICON_NAME: App Icon & Top Shelf Image
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

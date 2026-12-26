@@ -205,3 +205,7 @@ npm run tvos:states
 
 `npm run tvos:states -- --check` writes nothing and fails when a written file is out of date; the unit tests run it
 (`npx vitest run --project tvos`).
+
+`npx tsx tvos/tools/make-icons.ts` draws the icon and the top shelf pictures (`tvos/app/Assets.xcassets`) from the
+site's logo, `public/favicon.svg`, with installed Google Chrome. Run it after the logo changes and commit what it
+writes.
