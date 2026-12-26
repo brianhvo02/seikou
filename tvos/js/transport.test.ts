@@ -626,6 +626,33 @@ describe('the transport', () => {
       expect([paused.calls, paused.engine.held]).toEqual([['seek 70', 'seek 80', 'pause', 'hold'], true]);
     });
 
+    it('ends a hold for a skip though the seek before it cannot finish under one', () => {
+      const { t, calls, tap, engine, byHand } = setup();
+      byHand();
+      tap('right');
+      tap('right');
+      t.away();
+      engine.hold();
+      calls.length = 0;
+      tap('right');
+      expect([calls, engine.held, t.view.aimUs]).toEqual([['pause system', 'release', 'seek 90'], false, 90e6]);
+    });
+
+    it('ends a hold for a skip though the scan before it cannot end under one', async () => {
+      const { t, calls, tap, engine, byHand, settle } = setup();
+      byHand();
+      t.key('right', 'down');
+      t.key('right', 'held');
+      await settle({ scanRate: 2, engineState: 'paused' });
+      t.away();
+      // the pause that ends the scan is on its way as time stops
+      await settle();
+      engine.hold();
+      expect(calls).toEqual(['fastForward', 'pause system', 'hold']);
+      tap('right');
+      expect([calls.slice(3), engine.held]).toEqual([['release', 'seek 70'], false]);
+    });
+
     it('sends no waiting skip into the menu that was called', async () => {
       const { t, calls, tap, byHand, settle } = setup();
       byHand();
@@ -996,6 +1023,30 @@ describe('the transport', () => {
         await settle();
         expect(calls).toEqual(['fastForward', 'play']);
       }
+    });
+
+    it('plays with Play/Pause just after the release, though the scan has not ended yet', async () => {
+      const { t, calls, tap, byHand, settle } = setup({ engineState: 'paused' });
+      byHand();
+      t.key('right', 'down');
+      t.key('right', 'held');
+      await settle({ scanRate: 2 });
+      t.key('right', 'up');
+      tap('playPause');
+      await settle();
+      expect(calls).toEqual(['fastForward', 'play', 'play']);
+    });
+
+    it('ends on release a scan that a disc’s program began late', async () => {
+      const { t, calls, now, byHand, settle } = setup(JAVA);
+      byHand();
+      t.key('right', 'down');
+      t.key('right', 'held');
+      await settle({ scanRate: 0 });
+      now({ scanRate: 2, engineState: 'paused' });
+      t.key('right', 'up');
+      await settle();
+      expect(calls).toEqual(['fastForward', 'play']);
     });
 
     it('sends a skip only after the scan before it has ended', async () => {

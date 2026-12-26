@@ -542,6 +542,24 @@ describe('the controls over the film', () => {
     }
   });
 
+  it('skips after the app was left with a seek on its way', async () => {
+    const t = await setUp();
+    await t.start();
+    // with sound to throw away, a seek waits for the engine's time
+    await t.until(() => t.fake.heard() > 0);
+    t.tap('right');
+    t.tap('right');
+    t.playback.setActive(false);
+    expect(t.engine.held).toBe(true);
+    await t.run(1000);
+    t.playback.setActive(true);
+    t.tap('left');
+    await t.until(() => near(t, 10e6) && t.snapshot().engineState === 'paused' && !t.engine.held);
+    await t.run(4000);
+    expect(near(t, 10e6)).toBe(true);
+    expect(t.playing()).toMatchObject({ paused: true, bar: { time: '0:10' } });
+  });
+
   it('names the episode, and the disc while its title is not known', async () => {
     const t = await setUp();
     let answer = (_: TitleDetail): void => {};

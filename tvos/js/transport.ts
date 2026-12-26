@@ -330,12 +330,8 @@ export class Transport {
     const sentMs = host.now();
     if (scan.key === 'right') controller.fastForward();
     else controller.rewind();
-    /** Whether it goes on; one a disc's program took, the engine refused or the film's end stopped needs no end. */
-    const goesOn = (): boolean => {
-      if (this.scan !== scan || scan.over) return false;
-      if (controller.getSnapshot().scanRate === 0) this.scan = null;
-      return this.scan !== null;
-    };
+    /** Whether it goes faster; one a disc's program took may still begin, so its key's release looks again. */
+    const goesOn = (): boolean => this.scan === scan && !scan.over && controller.getSnapshot().scanRate !== 0;
     void settled().then(() => {
       if (!goesOn()) return;
       scan.timer = host.setTimer(() => {
@@ -425,7 +421,9 @@ export class Transport {
   private goTo(timeUs: number): boolean {
     if (!this.deps.controller.allow('timeSearch')) return false;
     this.nextUs = this.within(timeUs);
-    this.follow();
+    // under a hold what is on its way may need the time this one starts again
+    if (this.deps.engine.held) this.hurry();
+    else this.follow();
     return true;
   }
 
@@ -539,9 +537,10 @@ export class Transport {
   private playPause(): void {
     const { controller, engine } = this.deps;
     const s = controller.getSnapshot();
-    if (this.scan && !this.scan.over && s.scanRate !== 0) {
+    if (this.scan) {
+      // also of one that is ending: its end comes after what is sent here
       this.scan.playing = true;
-      return this.endScan();
+      if (!this.scan.over && s.scanRate !== 0) return this.endScan();
     }
     const still = s.stillHeld && !menuUp(s);
     if (this.paused() || still) {
