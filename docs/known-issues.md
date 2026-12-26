@@ -1756,8 +1756,9 @@ Fill in from `probe.html` on each device.
 ## Apple TV app (first stage)
 
 What the app does and what it leaves out is in [tvos/README.md](../tvos/README.md); the designs are
-`docs/superpowers/specs/2026-12-25-apple-tv-app-design.md` and, for the controls while something plays,
-`2026-12-26-apple-tv-playback-controls-design.md` beside it.
+`docs/superpowers/specs/2026-12-25-apple-tv-app-design.md` and beside it, for the controls while something plays,
+`2026-12-26-apple-tv-playback-controls-design.md`, and for interlaced video
+`2026-12-26-apple-tv-deinterlacing-design.md`.
 
 - **Little has been measured on a real Apple TV since the screens were built.** The owner has used the app on one
   (2026-12-26): resume, HDR and Java menus work. The rest was checked in the simulator, which has a JIT, no HDR display
@@ -1765,10 +1766,55 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   switch to a film's frame rate or HDR and back when the player closes, and whether the pairing and the places waiting
   to be sent are still there days later (they are in the app's preferences, the only storage tvOS doesn't empty by
   itself). *Revisit with* the rest of the owner's check.
-- **Interlaced video is not deinterlaced.** The site's deinterlacer works on the page's canvas; the app hands the
-  hardware decoder's pictures to the system as they come, both fields in one frame, so 1080i shows combs on moving
-  edges. A quality level below Original avoids it, as the NAS deinterlaces what it re-encodes. *Planned:*
-  [roadmap](roadmap.md#later-bigger-pieces).
+- **Interlaced video is deinterlaced, and no television has shown it yet.** It has run in the simulator only, on two
+  test discs made for it: live video, and film in 3:2 pulldown. An H.264 stream is taken for interlaced by its own
+  parameter set, not by the clip's format as on the site, and the site's deinterlacer then decides everything
+  ("Deinterlacing" above); the app measures and draws the pictures on the GPU. HEVC, progressive video and the levels
+  the NAS re-encodes are shown as decoded. There is no switch to turn it off. The tests' pictures are coded in frames:
+  a disc coded in single fields has not been tried. *Revisit with* the owner's check, listed next.
+- **What only the owner can check of interlaced video, on a television:**
+  - combs gone on live footage (a 1080i concert or documentary), and smooth pans on film carried as 1080i;
+  - the sound in step with the picture through both;
+  - the television's mode following a change of cadence, without going back and forth on a film with video inserts;
+  - a seek and a pause: the picture after a seek is whole, and a paused one does not shimmer;
+  - the background of a still menu on an interlaced disc;
+  - Home and back, playing and paused: there is a picture before Play is pressed;
+  - what the system's display layer does with pictures given to it a second time, or whose time has passed;
+  - a change of format in the middle of a stream;
+  - memory: about 125 MB of pictures are kept at 1080i, by calculation;
+  - what happens when the GPU refuses work because the app has left the screen;
+  - a disc coded in single fields;
+  - what reading each unit for its field flags costs the script, which has no JIT there;
+  - the colours beside a moving edge, which the simulator's decoder gets wrong (below).
+- **The simulator's decoder gives wrong colours beside a moving edge on the interlaced test stream.** Pale patches stand
+  beside the moving bar from frame 51 on. They are in the decoder's own output, before the deinterlacer touches
+  the picture; the brightness equals FFmpeg's. *Revisit with* the owner's check: a television's decoder may not do it.
+- **When deinterlacing fails, the stream goes on with both fields in one picture** until the playlist is opened again.
+  Up to half a second of picture is lost at that moment, and the log says why once.
+- **A still whose deinterlacing fails shows nothing.** Its only picture was kept for the deinterlacer and is dropped with
+  the failure, and no other follows. *Revisit if* a menu on an interlaced disc comes up without its background.
+- **A television that can't keep up gets simpler pictures.** When pictures come late, the missing lines are drawn the
+  cheap way, for the rest of the playlist; if that is not enough, live video is shown at one picture a frame, until the
+  viewer seeks or skips a chapter. A seek the disc then refuses counts as well.
+- **The television is asked for another rate only after ten seconds of it.** Film whose credits are live video stays at
+  24 pictures a second for their first ten seconds. In an interlaced stream whose pictures are progressive, the first
+  change of the television's rate waits ten seconds too, because a film that opens on black looks like that until
+  something moves.
+- **A picture-in-picture window over interlaced video freezes the film's picture.** The app doesn't show such windows, but
+  a disc can still start the second video, and the app then attends only to the decoder made last. *Revisit with*
+  picture-in-picture in the app.
+- **A stream that changes from interlaced to progressive in the middle may show later pictures first** for a moment: the
+  progressive ones don't wait for the last interlaced ones to be drawn. The player normally opens the playlist again
+  where the video's format changes, so this should be rare.
+- **A seek between two key pictures of interlaced video makes the GPU work on pictures nobody sees**: those from the key
+  picture up to the time asked for are measured and drawn too.
+- **After Home, a paused progressive film may have no picture until Play** when it has gone more than 600 pictures
+  (25 seconds of film) without a key picture that stands alone, as discs with open groups of pictures can. To make the
+  picture again the app decodes from the last such key picture, and it keeps no more than the first 600 units after it.
+  An interlaced stream can begin again at any group of pictures and doesn't have this.
+- **After a seek on a paused film the picture can be up to 0.35 s before the time shown**, and a change of quality while
+  paused shows an earlier picture than the one paused at. The picture's clock is held back by the sound's lead. Seen in
+  the simulator on progressive and interlaced discs alike; left as it is.
 - **Background stills of a disc's Java never show.** A Java menu can put a still picture (`HBackgroundImage`) behind
   itself, which the engine decodes through the BD-J provider's `decodeImage`. The site gives it one
   (`src/engine-worker.ts`); `tvos/js/engine-host.ts` gives none, so the still is refused, and the app's compositor
@@ -1874,6 +1920,10 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   simulator's.
 - **The app carries the BD-J class library**, which is fine on a developer's own device and not for giving the app to
   anyone else (its licence, `CLAUDE.md`). *Revisit when* that is wanted: it must come from the NAS.
+- **The text of the LGPL 2.1 is not in the app**, though one of the deinterlacer's shaders and FFmpeg's audio decoders,
+  among others, are under it; it is in the repository (`LICENSES/LGPL-2.1.txt`). An app its owner builds for themself
+  doesn't need it inside. TestFlight, or any other way of giving the app out, does, with the notices, the source and a
+  way to relink.
 
 ## Packages
 

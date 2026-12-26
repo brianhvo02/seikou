@@ -1,6 +1,7 @@
 # Deinterlacing in the Apple TV app
 
-Date: 2026-12-26. Status: approved under the owner's delegation for the night of 2026-12-26 ("approve your own
+Date: 2026-12-26. Status: built, and seen only in the tvOS simulator; what a television has to show is in
+`docs/known-issues.md`, "Apple TV app". Approved under the owner's delegation for the night of 2026-12-26 ("approve your own
 recommendations until the morning"); every call made here without the owner is listed in section 10. Corrected the
 same night against the code, while the plan was written (`docs/superpowers/plans/2026-12-26-apple-tv-deinterlacing.md`):
 sections 3, 5, 6, 7 and 8 say what the code allows, and calls 7 to 13 of section 10 are the decisions that came of it.
@@ -76,9 +77,11 @@ C. **A native deinterlacer with its own cadence logic** (or the system's: VideoT
 The stand-in decides per stream, from the stream itself: an H.264 stream whose sequence parameter set has
 `frame_mbs_only_flag` 0 is interlaced (`avcIsInterlaced` in `@seikou/bdmv/codecs/h264`, on the parameter set
 `analyzeAvc` finds in the unit's own bytes, which the stand-in's chunk still holds). The decision is taken at each
-unit that carries a parameter set. HEVC and progressive H.264 take today's path. A quality level below Original
+key unit with a new parameter set; the other units are not searched for one, as that means reading the whole unit in a
+script without a JIT. HEVC and progressive H.264 take today's path. A quality level below Original
 arrives progressive from the NAS and takes today's path. The app must also say it can (`vtCanDeinterlace`: a Metal
-device and its shaders).
+device and its shaders, which are compiled with the app; the first interlaced stream has the device make its pipelines
+from them).
 
 ### 5.2 The script side (`tvos/js/`)
 
@@ -113,14 +116,17 @@ decoder stand-in uses it when a stream is interlaced.
   next unit: the decoder session goes on, its later pictures go to the layer as they come, and the pictures kept
   but not shown are dropped (up to half a second of picture). It is logged once.
 - The script asks the television for the pictures' rate (`vtRate`), from the steps between the times of the pictures
-  it shows: once thirty steps in a row are the same (film is found only after some frames have gone out as video,
-  so the first thirty pictures of a film do not say its rate), and for another rate only once every step of ten
-  seconds has been that other one, so that a film with video-rate inserts does not make the television change mode
-  back and forth.
+  it shows: once thirty steps in a row are the same while the detector says video or film (film is found only after some
+  frames have gone out as video, so the first thirty pictures of a film do not say its rate), and for another rate only
+  once every step of ten seconds has been that other one, so that a film with video-rate inserts does not make the
+  television change mode back and forth. While the detector says progressive the first rate waits the ten seconds too: a
+  film that opens on black passes for progressive until something moves, and would have the television change mode twice.
 
 ### 5.3 The app side (`tvos/app/Sources/Player/`)
 
-A new `Deinterlace.swift` (the slots, the queue, the pixel buffer pool) and a Metal shader file.
+A new `Deinterlace.swift` (the slots, the queue, the pixel buffer pool) and two Metal files, `Deinterlace.metal` (the
+measurements and the rows pass) and `DeinterlaceBwdif.metal` (the field pass). Xcode compiles both into the app's
+default library, so building the app needs Xcode's Metal Toolchain component.
 
 - A slot holds a decoded `CVPixelBuffer` (8-bit 4:2:0 biplanar, video range), its two planes seen as Metal textures
   through a texture cache, with no copy. The decoder gives whatever format it likes today (only an IOSurface is
@@ -137,9 +143,10 @@ A new `Deinterlace.swift` (the slots, the queue, the pixel buffer pool) and a Me
   it exactly as it would the source.
 - The drawn buffer goes to the display layer with the picture's time and duration. The rate asked of the television
   is the script's to say for a kept stream (5.2); the count of units' times is not used for it.
-- Coming back on screen (`vtResume`), the system has taken the decoder away: the units since the last key picture
-  are decoded again, those whose pictures are still wanted kept and the others thrown away unseen, and the drawn
-  pictures not yet due, with the last one that was, are sent to the layer again.
+- Coming back on screen (`vtResume`), the system has taken the decoder away: the units are decoded again from the group
+  before the one a picture still awaited needs, those whose pictures are still wanted kept and the others thrown away
+  unseen, and the drawn pictures not yet due, with those that were due in the last tenth of a second and the one before
+  them, are sent to the layer again (the clock is set back a little when playback stops).
 - Shaders ported from `gl-shaders.ts` keep its licence (LGPL-2.1-or-later, ported from FFmpeg's bwdif) and its
   upstream lines; the file is recorded as the repo's licence rules require.
 
@@ -162,18 +169,19 @@ first, then one picture a frame. `returnToFieldRate` follows the viewer's seek a
 
 ## 7. What can go wrong
 
-- The decoder in the simulator may not decode interlaced H.264, or may give another pixel format. Then the Metal
-  code is tested on made frames only, the end-to-end check is left to the television, and the documents say so.
+- The decoder in the simulator might not have decoded interlaced H.264, or have given another pixel format. It decodes
+  it, in the format asked for, so the end-to-end run covers it; but its colours beside a moving edge are wrong on the
+  test stream, in the decoder's own output (known issues).
 - A stream that changes between interlaced and progressive parameter sets: the decision is taken again at each new
   parameter set, and the deinterlacer is flushed first.
 - Memory: the ring keeps at most ten decoded pictures (the constrained profile's `deinterlaceRing`) beyond the
   decoder's own, the app up to six more that the script has not bound yet, and the layer the drawn pictures not yet
-  due (two a frame for video).
+  due (two a frame for video): about 125 MB of 1080 pictures in all, by calculation.
 - A stream coded in field pictures (PAFF): the fixture is coded in frames (x264 writes MBAFF only), so this is not
   tested. A Blu-ray unit holds both fields, the decoder is given it as one sample, and the first field's `pic_struct`
   (1 or 2) names the field order; the owner's check on a disc settles it.
-- The texture cache, whole-number render targets or the copy to a readable buffer may not work in the simulator as
-  on a television. The plan's first Swift step finds out, and names the way round for each.
+- The texture cache, render targets on a picture's planes and the readable buffer of counts all work in the simulator,
+  so no way round was built. A television has not been tried.
 - Stills and the end of a stream: every held frame must come out, or a menu's background would never show.
 
 ## 8. Tests
@@ -186,8 +194,10 @@ first, then one picture a frame. `returnToFieldRate` follows the viewer's seek a
   made frames (a tool writes the frames and the expected counts, committed as a fixture), equal number for number;
   each drawing operation against `bwdif-cpu.ts`'s output and `drawPlan`'s rows for the same frames, byte for byte
   (the shaders work in whole numbers, as the site's do); the output buffer's attachments.
-- End to end (`sim-e2e.ts`): `fixtures/synthetic/disc-interlaced` plays and the status line says which mode the
-  detector took, where the simulator decodes it.
+- End to end (`sim-e2e.ts`): two discs of 40 seconds, live video and film in 3:2 pulldown, which
+  `tvos/tools/interlaced-discs.ts` makes from the clips of `fixtures/synthetic/disc-interlaced`. That disc itself cannot
+  be opened in the app: it has no program, and its playlists last four seconds. The remote's tests look for combs on the
+  screen, and the script's `deinterlace: …` lines in the app's log say which mode the detector took.
 
 ## 9. Documents
 
@@ -205,8 +215,9 @@ Each is reversible; the cost if wrong is in brackets.
    the timing native).
 4. The ring is ten slots (a constant).
 5. Only H.264 (HEVC interlaced does not occur on discs the app plays).
-6. If the simulator cannot decode interlaced video, the end-to-end proof waits for the television (the owner's
-   check: combs gone on live footage, smooth pans on film, sound in step).
+6. If the simulator could not decode interlaced video, the end-to-end proof would have waited for the television. It
+   can; the owner's check on a television is still to come (combs gone on live footage, smooth pans on film, sound in
+   step).
 7. The choice of rows and frames for a picture moves out of the site's WebGL backend into a function both backends
    call (`drawPlan`), so that no such rule is written a second time or in Swift; the site draws what it drew (its
    tests and `deinterlace.spec.ts` say so). `Deinterlacer` itself is not changed.
@@ -219,6 +230,7 @@ Each is reversible; the cost if wrong is in brackets.
     picture lost once, in place of up to a second of standing picture).
 12. The television is asked for a rate once thirty pictures in a row are evenly spaced, and for another only after
     ten seconds of it (two constants; a film whose credits are video stays at the film's rate for their first ten
-    seconds).
+    seconds). A first rate asked while the content passes for progressive waits the ten seconds too (progressive
+    pictures in an interlaced stream get their rate ten seconds late).
 13. The derived shader is recorded in a new `tvos/NOTICE`, which `scripts/licence-check.sh` learns to read, and the
     check learns to read `.metal` headers (the check knew only packages and `.ts`, `.tsx` and `.c`).

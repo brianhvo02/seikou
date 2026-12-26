@@ -16,7 +16,9 @@ system. It is a first stage, installed from Xcode on a developer's own Apple TV;
   one that suits the connection picked. With nothing to ask, playing starts at once.
 - **Playing.** Blu-rays with H.264 or HEVC video, PG subtitles, and the disc's own menus, HDMV and BD-J. The remote
   skips, scans and scrubs, and brings up a bar and a panel ([below](#the-remote-while-something-plays)). Leaving the app
-  pauses, and it stays paused. Places are saved on the NAS and are the same as the site's.
+  pauses, and it stays paused. Places are saved on the NAS and are the same as the site's. Interlaced H.264 (1080i, 480i,
+  576i) is deinterlaced as on the site: live footage to a picture a field, film back to its own 24 a second, with the
+  television asked for that rate. This has run in the simulator only, not yet on a television.
 - **A Blu-ray in MPEG-2 or VC-1** plays only at a level the NAS re-encodes, as the app has no decoder for those. DVDs,
   HD DVDs, Video CDs and Super Audio CDs are listed with "Not playable on Apple TV yet".
 - **Settings** holds who the Apple TV is paired as, Unpair and the version.
@@ -69,8 +71,7 @@ one they are the player's:
 - A title list for a disc whose menus cannot run: it says so and goes back.
 - What a disc's Java saves (its bookmarks and settings) lasts until the disc stops.
 - Surround and lossless sound: it plays in stereo, from the cores of TrueHD and DTS-HD. No night mode.
-- Deinterlacing: interlaced video (1080i) is shown as it is, so moving edges can look like combs.
-  A quality level below Original is deinterlaced by the NAS.
+- A switch to turn deinterlacing off, and anything on screen that says what it is doing.
 - The still pictures a disc's Java puts behind its menu (`HBackgroundImage`): the menu shows without them.
 - A disc's picture-in-picture window, 3D output and shaders.
 - Library filters, the music shelf, the Encodes library, browsing by folder, choosing one copy of a disc held twice.
@@ -86,16 +87,27 @@ one they are the player's:
   (`playback.ts`) on the app's natives (`engine-host.ts`), joined by `makeApp` (`app.ts`). `main.ts` is the script the
   app runs, `java.ts` the one it runs for a disc's Java menus, on a thread of its own. `shims.js` goes before each: the
   browser APIs a bare JavaScriptCore context lacks.
+- `NOTICE`: the files derived from others' code, which `npm run licence-check` reads.
 - `app/`: the Swift app. `Sources/ScriptHost.swift` runs the script, `Sources/Player/` is the native side of the player,
-  and `Sources/Generated/` is written by a tool and committed. `Sources/Design/` is the look (`Theme`, the light that
-  marks focus, pictures and their cache) and `Sources/Views/` the screens. Moving the focus sends the script no action
-  and runs nothing in it for each move; what it may be asked for is the address of a picture not in the cache yet: a
-  poster that comes on screen, and the large one once the focus has rested on its card.
+  and `Sources/Generated/` is written by a tool and committed. What `js/deinterlace.ts` and the engine decide for
+  interlaced video, `Player/Deinterlace.swift` carries out with the shaders in `Deinterlace.metal` (the measurements,
+  and rows taken from two pictures) and `DeinterlaceBwdif.metal` (one field made whole; from FFmpeg). `Sources/Design/`
+  is the look (`Theme`, the light that marks focus, pictures and their cache) and `Sources/Views/` the screens. Moving
+  the focus sends the script no action and runs nothing in it for each move; what it may be asked for is the address of
+  a picture not in the cache yet: a poster that comes on screen, and the large one once the focus has rested on its
+  card.
 - `tools/`: the folder's own tools.
 
 ## Building and running
 
-You need Xcode with the tvOS simulator and `xcodegen` (`brew install xcodegen`). From the repository's root:
+You need Xcode with the tvOS simulator, `xcodegen` (`brew install xcodegen`) and Xcode's Metal Toolchain, a component of
+its own that compiles the deinterlacer's shaders into the app. Without it the build fails. Once:
+
+```sh
+xcodebuild -downloadComponent MetalToolchain
+```
+
+From the repository's root:
 
 ```sh
 sh tvos/build-js.sh
@@ -136,7 +148,8 @@ xcrun devicectl device install app --device "<the Apple TV's name>" tvos/app/bui
 file and prints when each screen came up. It presses no keys: someone holds the remote.
 
 The app carries the BD-J class library (`packages/bdj-classlib`, GPLv2 with the Classpath Exception) for a developer's
-own device. It is not to be given to anyone else like that.
+own device. It is not to be given to anyone else like that. The LGPL 2.1's text isn't in the app either, which
+[anyone given a copy would need](../docs/known-issues.md#apple-tv-app-first-stage).
 
 ### With a NAS
 
@@ -149,7 +162,10 @@ xcrun simctl launch --console booted dev.seikou.tv --nas http://127.0.0.1:4192/a
 ```
 
 Its titles have posters drawn by `tools/standin-posters.ts`, which the browser tests' own stand-in does not. It also
-holds one title more than theirs, Amber Signal, with two sounds, two subtitles and quality levels for the panel.
+holds one title more than theirs, Amber Signal, with two sounds, two subtitles and quality levels for the panel, and two
+interlaced discs of 40 seconds under Willow Gate Dawn: Vol.1 is live video, Vol.2 film in 3:2 pulldown.
+`tools/interlaced-discs.ts` makes them from the clips of `fixtures/synthetic/disc-interlaced`, because the app can't open
+that disc as it is: it has no program, and its playlists last four seconds.
 
 It uses the ports of the browser tests, so only one checkout can run either at a time. Its titles appear a few seconds
 after it starts. Only a debug build takes `--nas` and `--code`, and only it reaches the stand-in, as only that allows plain HTTP, and
@@ -183,7 +199,10 @@ keys pressed. The first run types a wrong code and then a real one on the system
 player's bar, panel and question on a disc, and comes back to the title; the second starts the app again, is offered
 Resume, and plays on. After each it checks the screens the app logged and the places the NAS holds, and that the app
 wrote neither the code nor a token to its log. A third run has the other remote tests that need a NAS (`NAS_TESTS` in
-the script), among them the controls on films that play (`ControlsRemoteTests`). It takes about eleven minutes, needs
+the script), among them the controls on films that play (`ControlsRemoteTests`) and the two interlaced discs
+(`DeinterlaceRemoteTests`): they look for combs in the picture while it plays, after a pause, a skip and a return from
+Home, and the script checks that the app's log names live video and film as what they are (`deinterlace: video, top
+field first`). It takes over ten minutes, needs
 ffmpeg and the stand-in's ports (4191, 4192 and UDP 47990) free, and leaves the scripts built for the public site again.
 
 ### Tests
@@ -215,6 +234,16 @@ test that is not `async`, as the screen's own tasks would otherwise wait for it 
 `RemoteReaderTests` has what a press, a hold and a swipe tell the script, `PlayerBarTests` and `PlayerPanelTests` the bar,
 the panel and the question: their pictures, their focus, the hiding and VoiceOver's words. No test swipes on a remote:
 the swipes are tested by handing their movements to the code that reads them.
+
+`DeinterlaceMeasureTests` and `DeinterlaceDrawTests` hold the shaders to the counts and pictures of the engine's own CPU
+versions, number for number, on made frames in `app/Tests/deinterlace-fixture.{json,bin}`; after a change to those
+versions, `npm run tvos:deinterlace-fixture` writes them again (`-- --check` only compares). The tests that decode real
+interlaced units skip without a file of them, which is not committed:
+
+```sh
+npx tsx tvos/tools/interlaced-units.ts 00000 /tmp/interlaced-units.bin
+TEST_RUNNER_INTERLACED_UNITS=/tmp/interlaced-units.bin xcodebuild test -project tvos/app/Seikou.xcodeproj -scheme Seikou -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation) (at 1080p)' -parallel-testing-enabled NO
+```
 
 `LibraryTests` also scrolls 1,500 titles from end to end and prints what the frames and the memory did (`LIBRARY SCROLL`).
 
@@ -248,6 +277,8 @@ The simulator has a JIT, no touch surface and no HDR, so these wait for someone 
 - **Looks.** The bar and the panel over an HDR film; dimmed names and "Loading…" over a bright one.
 - **Real discs.** Whether a Java program leaves something drawn during the film, which keeps the bar away; how Fast
   forward and Pause behave where a program takes them; a quality change, up and down.
+- **Interlaced video.** Whether combs are gone, film pans smoothly and the television changes its mode as asked: the list
+  is in [the known issues](../docs/known-issues.md#apple-tv-app-first-stage).
 - **VoiceOver**, by ear, the question before stopping included, and Reduce Motion, both switched on.
 
 ## Fonts
