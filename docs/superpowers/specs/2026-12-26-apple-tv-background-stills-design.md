@@ -1,10 +1,24 @@
 # Background stills of a disc's Java in the Apple TV app
 
-Date: 2026-12-26. Status: approved under the owner's delegation for the night of 2026-12-26 ("approve your own
-recommendations until the morning"); every call made here without the owner is listed in section 10. Written against
-the code as it stood on the branch `tvos-deinterlace` that night; the plan
-(`docs/superpowers/plans/2026-12-26-apple-tv-background-stills.md`) is carried out after the deinterlacing plan, on
-top of it.
+Date: 2026-12-26. Status: built, and tested in parts in the tvOS simulator; no run has shown a still through the whole
+app with a Java disc, and what a television has to show is in `docs/known-issues.md`, "Apple TV app". Approved under
+the owner's delegation for the night of 2026-12-26 ("approve your own recommendations until the morning"); every call
+made here without the owner is listed in section 10. Written against the code as it stood on the branch
+`tvos-deinterlace` that night; the plan (`docs/superpowers/plans/2026-12-26-apple-tv-background-stills.md`) is carried
+out after the deinterlacing plan, on top of it.
+
+What building it showed:
+
+- In the simulator (tvOS 27.2, Xcode 27.3) the video's layer lets the still through in its bars and once its picture is
+  removed, so the way round that section 7 allows for was not needed. A television may differ.
+- The units of interlaced video go to the app by a call of their own (`vtKeep`). They too tell the script that a stream
+  has begun (`unitGiven`, section 5.2), so an ended interlaced film's last picture is taken away under a still as a
+  progressive one's is.
+- tvOS gives a picture for a file that is cut short, where sections 5.2 and 5.3 expect a refusal.
+- A file whose horizontal and vertical dots per inch differ is decoded directly, as the call that turns a picture
+  squeezes it; one that also has an EXIF turn is still squeezed.
+- The engine's report of a refused still (section 5.2) does not reach the app's log, whose filter passes only lines with
+  "error", "exception" or "fail".
 
 ## 1. Why
 

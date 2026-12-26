@@ -19,6 +19,8 @@ system. It is a first stage, installed from Xcode on a developer's own Apple TV;
   pauses, and it stays paused. Places are saved on the NAS and are the same as the site's. Interlaced H.264 (1080i, 480i,
   576i) is deinterlaced as on the site: live footage to a picture a field, film back to its own 24 a second, with the
   television asked for that rate. This has run in the simulator only, not yet on a television.
+- **Behind a disc's Java menu** the app shows the still picture the menu asks for, and plays the film in the part of the
+  screen the menu gives it. This too waits for a look on a television.
 - **A Blu-ray in MPEG-2 or VC-1** plays only at a level the NAS re-encodes, as the app has no decoder for those. DVDs,
   HD DVDs, Video CDs and Super Audio CDs are listed with "Not playable on Apple TV yet".
 - **Settings** holds who the Apple TV is paired as, Unpair and the version.
@@ -72,7 +74,9 @@ one they are the player's:
 - What a disc's Java saves (its bookmarks and settings) lasts until the disc stops.
 - Surround and lossless sound: it plays in stereo, from the cores of TrueHD and DTS-HD. No night mode.
 - A switch to turn deinterlacing off, and anything on screen that says what it is doing.
-- The still pictures a disc's Java puts behind its menu (`HBackgroundImage`): the menu shows without them.
+- The clip region of a film that a Java menu places, which is the part of the picture it wants seen: the whole picture is
+  fitted into the place. And a still behind such a menu that takes more than 16 MB decoded, as one of 3840×2160 does:
+  the menu shows without it.
 - A disc's picture-in-picture window, 3D output and shaders.
 - Library filters, the music shelf, the Encodes library, browsing by folder, choosing one copy of a disc held twice.
 - Buffering first, the WebRTC route, and playing on into the next episode by itself.
@@ -91,7 +95,9 @@ one they are the player's:
 - `app/`: the Swift app. `Sources/ScriptHost.swift` runs the script, `Sources/Player/` is the native side of the player,
   and `Sources/Generated/` is written by a tool and committed. What `js/deinterlace.ts` and the engine decide for
   interlaced video, `Player/Deinterlace.swift` carries out with the shaders in `Deinterlace.metal` (the measurements,
-  and rows taken from two pictures) and `DeinterlaceBwdif.metal` (one field made whole; from FFmpeg). `Sources/Design/`
+  and rows taken from two pictures) and `DeinterlaceBwdif.metal` (one field made whole; from FFmpeg). The still behind a
+  disc's Java menu goes the same way: `js/stills.ts` passes on what the engine decides, and `Player/Still.swift` decodes
+  the file, keeps the picture and shows it on a layer under the video's. `Sources/Design/`
   is the look (`Theme`, the light that marks focus, pictures and their cache) and `Sources/Views/` the screens. Moving
   the focus sends the script no action and runs nothing in it for each move; what it may be asked for is the address of
   a picture not in the cache yet: a poster that comes on screen, and the large one once the focus has rested on its
@@ -279,6 +285,7 @@ The simulator has a JIT, no touch surface and no HDR, so these wait for someone 
   forward and Pause behave where a program takes them; a quality change, up and down.
 - **Interlaced video.** Whether combs are gone, film pans smoothly and the television changes its mode as asked: the list
   is in [the known issues](../docs/known-issues.md#apple-tv-app-first-stage).
+- **The still behind a Java menu**, and the film in the menu's window: that list is there too.
 - **VoiceOver**, by ear, the question before stopping included, and Reduce Motion, both switched on.
 
 ## Fonts

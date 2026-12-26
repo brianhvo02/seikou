@@ -1757,8 +1757,9 @@ Fill in from `probe.html` on each device.
 
 What the app does and what it leaves out is in [tvos/README.md](../tvos/README.md); the designs are
 `docs/superpowers/specs/2026-12-25-apple-tv-app-design.md` and beside it, for the controls while something plays,
-`2026-12-26-apple-tv-playback-controls-design.md`, and for interlaced video
-`2026-12-26-apple-tv-deinterlacing-design.md`.
+`2026-12-26-apple-tv-playback-controls-design.md`, for interlaced video
+`2026-12-26-apple-tv-deinterlacing-design.md`, and for the still behind a Java menu
+`2026-12-26-apple-tv-background-stills-design.md`.
 
 - **Little has been measured on a real Apple TV since the screens were built.** The owner has used the app on one
   (2026-12-26): resume, HDR and Java menus work. The rest was checked in the simulator, which has a JIT, no HDR display
@@ -1823,11 +1824,43 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
 - **After a seek on a paused film the picture can be up to 0.35 s before the time shown**, and a change of quality while
   paused shows an earlier picture than the one paused at. The picture's clock is held back by the sound's lead. Seen in
   the simulator on progressive and interlaced discs alike; left as it is.
-- **Background stills of a disc's Java never show.** A Java menu can put a still picture (`HBackgroundImage`) behind
-  itself, which the engine decodes through the BD-J provider's `decodeImage`. The site gives it one
-  (`src/engine-worker.ts`); `tvos/js/engine-host.ts` gives none, so the still is refused, and the app's compositor
-  has nowhere to draw one (no `setBackground`) either. The menu draws over nothing. The app's JPEG decoder is for the pictures Java loads itself, on Java's thread, and does not reach this.
-  *Revisit with* a disc whose menu lacks its background.
+- **The still behind a disc's Java menu is shown, and no television has shown it yet.** Which still shows, where, whether
+  it fits the memory and when it goes is the engine's to decide (`BackgroundStill`, `packages/bdj/src/background.ts`), as
+  on the site. The app decodes the file, keeps the picture and puts it on a layer under the video's
+  (`tvos/js/stills.ts`, `Still.swift`), and it puts the film in the part of the screen Java gives it. In the simulator
+  (tvOS 27.2) a still shows in the bars beside a 4:3 picture and once the film's picture is removed; a television's
+  display layer may differ. *Revisit with* the owner's check, listed below.
+- **No run has shown a still through the whole app with a Java disc.** The script's tests run the engine, Java and a test
+  disc on a stand-in for the app in memory; the Swift tests call the app's functions directly. No end-to-end run exists
+  against the NAS stand-in, whose titles don't include that disc.
+- **What was left out of the stills behind a Java menu:**
+  - the clip region of a film Java places: the whole picture is fitted into the place, so its proportions can differ from
+    the window the menu drew. The log says `BD-J: the clip region of the video is not applied`, once a disc;
+  - a gain under an HDR film: a still is drawn as the menu is, so the two should be equally bright;
+  - a still over the engine's budget, 16 MB decoded on the app's memory profile: two of 1920×1080 fit, one of 3840×2160
+    doesn't, and the menu then shows without it;
+  - files other than PNG, JPEG and GIF, and any picture of a GIF after its first;
+  - decoding on a thread of its own: a still is decoded on the script's thread, which waits for it. The sound is kept
+    0.35 s ahead, which should cover it.
+- **The log doesn't say that a still was refused.** The engine reports one that can't be decoded or is over the budget,
+  but the app keeps only those lines of a disc's Java that hold "error", "exception" or "fail" (`bdjLog` in
+  `tvos/js/engine-host.ts`), and these don't. *Revisit when* a menu lacks its background.
+- **The last picture of a playlist that has ended goes only when a still is up.** With a still behind the menu and no
+  playlist playing, the film's last picture is removed so that the still is seen, for progressive and interlaced film
+  alike. Without a still it stays on the screen under the menu, where the site paints black.
+- **A damaged still may show in part.** tvOS gives a picture for a file that is cut short (seen with half a PNG), where a
+  refusal, and so no still, was expected.
+- **A still that is both turned and marked with pixels that aren't square is squeezed.** A file whose horizontal and
+  vertical dots per inch differ is shown at its right size, but not when its EXIF data also turns it. *Revisit if* a disc
+  has such a file.
+- **What only the owner can check of the stills, on a television:**
+  - a real disc's Java menu with a still behind it: the still is there, in its place, with the menu over it;
+  - a menu that plays the film in a window: the film is in the window, the still around it, the proportions right;
+  - going back to such a menu after a film, progressive or interlaced: the still, not the film's last picture;
+  - a still under an HDR film in a window: neither glaring nor grey beside the menu;
+  - leaving the app and coming back with a still up: it is still there;
+  - stopping the disc and opening another: nothing of the still is left, and the film fills the screen;
+  - whether the sound or the menu stalls at the moment a still appears.
 - **The JPEG pictures a disc's Java loads have not been seen end to end.** The app decodes them with the system's
   decoder (`Jpeg.swift`, through `java.ts`). Each half is tested, but no test disc loads a JPEG, so the whole path from
   Java to the screen has not run on a disc known to use it.
