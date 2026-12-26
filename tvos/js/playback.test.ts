@@ -1439,6 +1439,7 @@ describe('choosing in the panel', () => {
       await openPanel(t, 'quality');
       const { title } = t.playing().bar!;
       const at = t.snapshot().timeUs;
+      const before = t.fh.shown.length;
       t.app.act({ do: 'level', level: 'phone-720' });
       await t.until(() => t.snapshot().levelSwitch === 'switching');
       expect(t.playing().busy).toBe('Switching quality…');
@@ -1447,6 +1448,11 @@ describe('choosing in the panel', () => {
       expect(Math.abs(t.snapshot().timeUs - at)).toBeLessThan(1e6);
       expect(t.playing()).toMatchObject({ paused, message: null, bar: { title }, panel: { tab: 'quality' } });
       expect(inUse(t, 'quality')).toEqual(['level:phone-720']);
+      // the player empties what it knows of the playlist meanwhile, and nothing of that is seen
+      for (const s of t.fh.shown.slice(before) as Playing[]) {
+        expect(s).toMatchObject({ paused, bar: { title, time: '0:03', length: '0:10', chapter: { name: 'Chapter 1' }, mayHide: false } });
+        expect(s.panel!.tabs.map((tab) => tab.groups.length)).toEqual([1, 1, 1, 1]);
+      }
       await t.run(300);
       expect(t.snapshot().engineState).toBe(paused ? 'paused' : 'playing');
       expect(deleted(t)).toEqual([VIEWING]);

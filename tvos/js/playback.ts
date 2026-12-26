@@ -110,6 +110,8 @@ interface Session {
   originalAudio: { readonly playlistId: string; readonly tracks: readonly OriginalAudioTrack[] } | null;
   /** The version of the disc last asked for, until the player has it or it is refused: the next pick is a change to it. */
   asked: LevelAt | null;
+  /** The last snapshot with no switch of the quality under way. */
+  settled: PlayerSnapshot | null;
   /** What the last playlist that could not be played failed with, until one plays; the timer waits for that. */
   trouble: string | null;
   troubleTimer: number | null;
@@ -289,7 +291,7 @@ export class Playback {
     const { session, controller, engine } = this;
     const panel = this.transport()?.view.panel;
     if (!session || !panel) return;
-    const s = controller.getSnapshot();
+    const s = this.drawn(session);
     const key = a.do === 'level' ? `level:${a.level}` : `${a.do}:${a.track ?? 'off'}`;
     const row = this.panel(session, s, panel).tabs.flatMap((tab) => tab.groups).flatMap((group) => group.rows).find((r) => r.key === key);
     if (!row) return;
@@ -405,6 +407,7 @@ export class Playback {
       detail: null,
       originalAudio: null,
       asked: null,
+      settled: null,
       trouble: null,
       troubleTimer: null,
       troubleWaitMs: 0,
@@ -479,9 +482,19 @@ export class Playback {
     });
   }
 
+  /**
+   * What the viewer is shown of the player. While it changes the quality it lets go of the playlist and opens it again
+   * where it was, so what was shown before stays.
+   */
+  private drawn({ settled: before }: Session): PlayerSnapshot {
+    const s = this.controller.getSnapshot();
+    return s.levelSwitch === 'switching' && before ? { ...before, levelSwitch: s.levelSwitch } : s;
+  }
+
   private state(session: Session): PlayingState {
     const { notice, noticeOver, busyShown } = session;
-    const s = this.controller.getSnapshot();
+    const s = this.drawn(session);
+    const switching = s.levelSwitch === 'switching';
     const view = session.over ? null : session.transport.view;
     const nothing = s.currentPlaylistId === null && !menuUp(s);
     // the engine calls a film that scans paused
@@ -490,9 +503,9 @@ export class Playback {
       screen: 'playing',
       paused,
       menuUp: menuUp(s),
-      busy: s.levelSwitch === 'switching' ? SWITCHING_TEXT : busyShown ? this.waitedFor(session, s) : null,
+      busy: switching ? SWITCHING_TEXT : busyShown ? this.waitedFor(session, s) : null,
       message: noticeOver && !nothing ? null : notice,
-      bar: view?.bar ? playerBar({ s, view, paused, title: this.title(session, s) }) : null,
+      bar: view?.bar ? playerBar({ s: switching ? { ...s, engineState: 'buffering' } : s, view, paused, title: this.title(session, s) }) : null,
       panel: view?.panel ? this.panel(session, s, view.panel) : null,
       ask: view?.ask ? askFor(this.title(session, s).title) : null,
     };
@@ -547,6 +560,7 @@ export class Playback {
     const { session, controller, levels } = this;
     if (!session || this.stopping) return;
     const s = controller.getSnapshot();
+    if (s.levelSwitch !== 'switching') session.settled = s;
     this.places.observe(s, null);
     this.applier.observe(s);
     const { seen } = session;
