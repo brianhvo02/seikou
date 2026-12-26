@@ -192,8 +192,10 @@ not a disc's own jumps, as on the site. The step-downs' thresholds are the engin
   `deinterlaceRing`), and at most fourteen more wait for a slot (six for display order, eight for the ring), however far
   the GPU falls behind. If the engine fed on regardless, the feed would fail at thirty waiting for the ring, 36 in all.
   The drawn pictures not yet due are the larger part: a unit is fed about a second before its picture is seen, and live
-  video has two for each frame, about 75 in the script's tests. That makes about 270 MB of 1080 pictures (3.1 MB each)
-  in all, by calculation.
+  video has two for each frame, about 75 in the script's tests. At 3.1 MB for a 1080 picture that makes about 307 MB
+  at worst (24 and 75 pictures), by calculation, and about 270 MB in normal playback, where the two are not at their most
+  together. It is bounded, because the engine feeds only so far ahead of its clock: the length of the disc, a slow GPU
+  and a pause don't make it grow.
 - A stream coded in field pictures (PAFF): the fixture is coded in frames (x264 writes MBAFF only), so this is not
   tested. A Blu-ray unit holds both fields, the decoder is given it as one sample, and the first field's `pic_struct`
   (1 or 2) names the field order; the owner's check on a disc settles it.

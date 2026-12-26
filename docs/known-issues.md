@@ -1783,8 +1783,9 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
     to the display layer doesn't stop the app;
   - what the system's display layer does with pictures given to it a second time, or whose time has passed;
   - a change of format in the middle of a stream;
-  - memory: about 270 MB of pictures at 1080i, by calculation: at most 24 decoded ones that the deinterlacer holds or
-    is still to take, and about 75 drawn ones waiting for their time;
+  - memory: about 270 MB of pictures at 1080i in normal playback and about 307 MB at worst, by calculation: at most 24
+    decoded ones that the deinterlacer holds or is still to take, and about 75 drawn ones waiting for their time. It
+    doesn't grow with the length of the disc, a slow GPU or a pause;
   - what happens when the GPU refuses work because the app has left the screen;
   - a disc coded in single fields;
   - what reading each unit for its field flags costs the script, which has no JIT there;
