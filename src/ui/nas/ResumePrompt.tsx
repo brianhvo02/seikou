@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { PlaybackPlace } from '@seikou/nas/nas-api';
 import { promptLines } from '../place-model';
-import { DISC_CHANGED_COPY } from './resume-model';
+import { DISC_CHANGED_COPY, START_OVER_LABEL } from './resume-model';
 
 interface ResumePromptProps {
   readonly place: PlaybackPlace;
@@ -36,7 +36,7 @@ export function ResumePrompt({ place, changed, disabled, nowMs, onResume, onStar
           </button>
         )}
         <button type="button" data-testid="resume-start-over" disabled={disabled} onClick={onStartOver}>
-          Start from beginning
+          {START_OVER_LABEL}
         </button>
       </div>
     </div>

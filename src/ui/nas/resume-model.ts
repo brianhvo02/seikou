@@ -12,6 +12,9 @@ import { manifestPlaylistIds, playlistOf } from './library-model';
 
 /** The copy shown for a place `resumeStart` can't use: its playlist is gone or its time is past the playlist's end. */
 export const DISC_CHANGED_COPY = 'This disc has changed since you stopped.';
+
+/** The button that leaves a saved place for the beginning. */
+export const START_OVER_LABEL = 'Start from beginning';
 /** A Continue watching card whose title the NAS doesn't name, and whose disc has no name either. */
 export const UNTITLED_DISC = 'Untitled disc';
 

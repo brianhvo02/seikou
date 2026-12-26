@@ -305,6 +305,9 @@ export interface Opening {
   readonly hold: boolean;
 }
 
+/** What Play's own button says, by `PreflightView.playsWithPauses`. */
+export const playLabel = (playsWithPauses: boolean): string => (playsWithPauses ? 'Play now with pauses' : 'Play');
+
 /** Buffer first: the bytes held ahead, from where what plays starts. */
 export function bufferRequest(bytes: number, launch: Launch): BufferRequest {
   const { start } = launch;

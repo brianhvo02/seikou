@@ -16,7 +16,7 @@ import type { PlayingRoute } from './playing-route';
 import { LOCAL_DEVICE_NAME, type PlaceSaver } from '../place-saver';
 import { pairingKey } from './nas-store';
 import { ResumePrompt } from './ResumePrompt';
-import { planOpening, playLaunch, resumeLaunch, waitOpening, type Launch, type Opening } from './preflight-model';
+import { planOpening, playLabel, playLaunch, resumeLaunch, waitOpening, type Launch, type Opening } from './preflight-model';
 import { PreflightRun, preflightError } from './preflight-run';
 import { GLOBAL_TIMERS, type EpisodePart } from './resume-model';
 import type { PreflightDisc } from './title-screen-model';
@@ -371,7 +371,7 @@ function PreflightScreen({ nas, controller, disc, title, history, playingRoute, 
                 disabled={!playReady || opening !== 'idle'}
                 onClick={() => go(playLaunch(inputs, view))}
               >
-                {playsWithPauses ? 'Play now with pauses' : 'Play'}
+                {playLabel(playsWithPauses)}
               </button>
             )}
             <button type="button" onClick={cancel}>

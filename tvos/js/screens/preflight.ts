@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import type { LevelInfo } from '@seikou/nas/nas-api';
+import { promptLines } from '../../../src/ui/place-model';
+import { busyMessage, levelRows } from '../../../src/ui/nas/level-model';
+import { NAS_MESSAGES, NasBusyError, type NasClient } from '../../../src/ui/nas/nas-client';
+import { playLabel, playLaunch, resumeLaunch, type Launch, type PreflightView } from '../../../src/ui/nas/preflight-model';
+import { PreflightRun, UNKNOWN_PLAYABILITY, preflightError } from '../../../src/ui/nas/preflight-run';
+import { DISC_CHANGED_COPY, START_OVER_LABEL } from '../../../src/ui/nas/resume-model';
+import type { VideoCaps } from '../../../src/ui/video-caps';
+import type { Navigator, PlayTarget, Screen, ScreenFactories } from '../app-model';
+import type { Host } from '../host';
+import { nasErrorText } from '../nas-host';
+import { NOT_PLAYABLE_TEXT } from '../playable';
+import type { Action, ViewState } from '../view-state';
+
+type SheetState = Extract<ViewState, { screen: 'preflight' }>;
+type Choice = SheetState['choices'][number];
+
+/** The parts of the NAS client the sheet asks. */
+export type PreflightNas = Pick<NasClient, 'manifest' | 'probe' | 'playbackPlaces' | 'continueWatching' | 'levels' | 'deletePlace' | 'onUnpaired'>;
+
+/**
+ * Starts playing what the sheet decided on. It resolves once the disc is opening and rejects when it cannot be opened.
+ * The sheet then takes itself off the top of the stack, so nothing is put on the stack before this resolves. `run`
+ * ends when the sheet leaves.
+ */
+export type LaunchPlayback = (launch: Launch, level: LevelInfo, run: PreflightRun) => Promise<void>;
+
+/**
+ * What this television plays and shows, as the level rule reads it: HEVC and 10-bit HEVC decoding, whether the display
+ * is HDR, and whether the screen is to be treated as a phone's. It never rejects.
+ */
+export type DeviceCaps = () => Promise<VideoCaps>;
+
+/** A Blu-ray whose video is MPEG-2 or VC-1 has no picture at Original here: the television has no decoder for it. */
+const noPicture = (view: PreflightView): boolean => view.wasmCoding !== null && view.selected.level === 'original';
+
+/** The level list's rows for a device that keeps no read-ahead cache. */
+function qualityRows(view: PreflightView, connectionMbps: number | null | undefined): SheetState['quality'] {
+  const rows = levelRows(view.levelList, {
+    durationS: view.original?.durationS ?? 0,
+    originalBytes: view.original?.playlistBytes ?? 0,
+    connectionMbps: connectionMbps ?? Infinity,
+    quotaBytes: 0,
+  });
+  return rows.map((row, i) => ({
+    level: row.level,
+    label: row.label,
+    // the site's words for this one speak of a browser
+    detail: view.levelList[i]!.reason === 'unplayable' ? NOT_PLAYABLE_TEXT : row.note,
+    shown: row.level === view.checkedLevel,
+    available: row.available,
+  }));
+}
+
+/**
+ * The sheet before something plays, over the screen it was opened from: where to start, at what quality. It asks from
+ * the moment it is made, and shows that screen unchanged until it knows whether there is anything to ask or say. With
+ * nothing, it launches at once and is never drawn.
+ */
+export class PreflightScreen implements Screen {
+  private run!: PreflightRun;
+  private drawn = false;
+  private opening = false;
+  /** Why the latest launch failed. */
+  private failure: string | null = null;
+  private disposed = false;
+  private readonly unsubscribe: () => void;
+
+  constructor(
+    private readonly host: Host,
+    private readonly nas: PreflightNas,
+    private readonly app: Navigator,
+    private readonly make: Pick<ScreenFactories, 'pair'>,
+    private readonly target: PlayTarget,
+    private readonly under: () => ViewState,
+    private readonly launch: LaunchPlayback,
+    private readonly videoCaps: DeviceCaps,
+  ) {
+    this.unsubscribe = nas.onUnpaired(() => this.toPair());
+    this.start();
+  }
+
+  state(): ViewState {
+    const under = this.under();
+    if (!this.drawn) return under;
+    const view = this.run.view();
+    const settled = this.settled();
+    const error = this.run.error();
+    const listed = settled && error === null;
+    return {
+      screen: 'preflight',
+      under,
+      heading: this.target.heading,
+      sub: this.target.sub,
+      choices: listed ? this.choices(view) : [],
+      quality: listed ? qualityRows(view, this.run.inputs().mbps) : [],
+      status: this.opening ? 'opening' : settled ? 'ready' : 'checking',
+      message: this.failure ?? (error !== null ? nasErrorText(error) : settled ? this.warning(view) : null),
+    };
+  }
+
+  /** Takes a choice the sheet offers, or a level; `retry` asks again. */
+  act(a: Action): void {
+    if (this.disposed || !this.drawn || this.opening) return;
+    if (a.do === 'retry') return this.retry();
+    if (!this.settled() || this.run.error() !== null) return;
+    const view = this.run.view();
+    if (a.do === 'level') {
+      const level = view.levelList.find((l) => l.level === a.level && l.available);
+      if (!level) return;
+      this.failure = null;
+      this.run.pick(level.level);
+      return;
+    }
+    if (!this.choices(view).some((c) => c.action.do === a.do)) return;
+    const inputs = this.run.inputs();
+    if (a.do === 'play') void this.open(playLaunch(inputs, view));
+    else if (a.do === 'resume') void this.open(resumeLaunch(inputs, view));
+    else if (a.do === 'startOver') void this.open(this.run.startOver());
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.unsubscribe();
+    this.run.dispose();
+  }
+
+  private start(): void {
+    this.run = new PreflightRun(
+      {
+        nas: this.nas,
+        // a place on the NAS is kept there alone
+        places: {
+          forget: (place) =>
+            this.nas.deletePlace(place.discKey, place.playlistId).catch((err: unknown) => this.host.log(`forgetting the place failed: ${nasErrorText(err)}`)),
+        },
+        videoCaps: this.videoCaps,
+        // there is no MPEG-2 or VC-1 decoder here
+        probeVideoDecoder: () => Promise.resolve(UNKNOWN_PLAYABILITY),
+        storageRoom: () => Promise.resolve(0),
+        canBuffer: () => false,
+        timers: { setTimeout: this.host.setTimer, clearTimeout: this.host.clearTimer },
+        language: this.host.language,
+        askEveryWait: false,
+      },
+      this.target,
+    );
+    this.run.subscribe(() => this.changed());
+  }
+
+  private toPair(): void {
+    if (!this.disposed) this.app.replaceAll(this.make.pair(this.app, NAS_MESSAGES.unpaired));
+  }
+
+  /** Whether everything the sheet decides from is in, or the disc could not be read. */
+  private settled(): boolean {
+    if (this.run.error() !== null) return true;
+    const view = this.run.view();
+    if (view.playReady) return true;
+    // every level is in, and none can play
+    return view.facts !== null && view.placesReady && view.levelState.ready && !view.levelState.playable && view.original !== null;
+  }
+
+  /** What is said above the choices. */
+  private warning(view: PreflightView): string | null {
+    if (!view.levelsKnown) return busyMessage(view.levelList) ?? NOT_PLAYABLE_TEXT;
+    if (noPicture(view)) return NOT_PLAYABLE_TEXT;
+    const changed = view.offer.kind === 'changed' ? DISC_CHANGED_COPY : null;
+    const slow = view.cannotBuffer ? `This connection is too slow for ${view.selected.label}.` : null;
+    return [changed, slow ?? busyMessage(view.levelList)].filter((s) => s !== null).join(' ') || null;
+  }
+
+  /**
+   * The buttons, the one in focus first: on a connection too slow for the level, the next one down; then Play, or
+   * Resume and Start from beginning.
+   */
+  private choices(view: PreflightView): Choice[] {
+    if (!view.levelsKnown || noPicture(view)) return [];
+    const choices: Choice[] = [];
+    if (view.cannotBuffer) {
+      const at = view.levelList.findIndex((l) => l.level === view.selected.level);
+      const lower = qualityRows(view, this.run.inputs().mbps).slice(at + 1).find((row) => row.available);
+      if (lower) choices.push({ label: lower.label, detail: lower.detail, action: { do: 'level', level: lower.level } });
+    }
+    const { offer } = view;
+    if (view.playButton) return [...choices, { label: playLabel(view.playsWithPauses), detail: null, action: { do: 'play' } }];
+    if (offer.kind === 'ask') {
+      const lines = promptLines(offer.place, this.host.now());
+      choices.push({ label: lines.resumeLabel, detail: lines.line, action: { do: 'resume' } });
+    }
+    return [...choices, { label: START_OVER_LABEL, detail: null, action: { do: 'startOver' } }];
+  }
+
+  /** Draws the sheet once there is something to ask or say, and launches when there is nothing. */
+  private changed(): void {
+    if (this.run.error() === NAS_MESSAGES.unpaired) return this.toPair();
+    if (!this.drawn) {
+      if (this.opening) return;
+      const view = this.run.view();
+      if (this.settled()) {
+        const nothingToAsk =
+          this.run.error() === null && view.playButton && view.levelsKnown && view.levelList.filter((l) => l.available).length === 1 && this.warning(view) === null;
+        if (nothingToAsk) return void this.open(playLaunch(this.run.inputs(), view));
+      } else if (view.offer.kind !== 'ask' && view.offer.kind !== 'changed') {
+        return;
+      }
+      this.drawn = true;
+    }
+    this.app.refresh();
+  }
+
+  /** Launches, and leaves the stack once that has succeeded; a failure is said on the sheet. */
+  private async open(launch: Launch): Promise<void> {
+    const { run } = this;
+    this.opening = true;
+    this.failure = null;
+    this.app.refresh();
+    try {
+      await this.launch(launch, run.view().selected, run);
+    } catch (err) {
+      if (this.disposed) return;
+      const message = nasErrorText(preflightError(err));
+      if (message === NAS_MESSAGES.unpaired) return this.toPair();
+      this.host.log(`launch failed: ${message}`);
+      this.opening = false;
+      this.failure = message;
+      this.drawn = true;
+      if (err instanceof NasBusyError) run.retryLevels();
+      this.app.refresh();
+      return;
+    }
+    if (this.disposed) return;
+    this.dispose();
+    this.app.pop();
+  }
+
+  /** After a disc that could not be read, a new run; else the levels again. */
+  private retry(): void {
+    this.failure = null;
+    if (this.run.error() === null) {
+      this.run.retryLevels();
+      return;
+    }
+    this.run.dispose();
+    this.start();
+    this.app.refresh();
+  }
+}
