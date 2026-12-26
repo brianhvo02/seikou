@@ -7,6 +7,7 @@ import { buildMpls } from '../../../tests/helpers/bdmv-builders';
 import type { VideoCaps } from '../video-caps';
 import { ORIGINAL_ONLY, type WasmPlayability } from './level-model';
 import { NasHttpError, PLACES_READ_TIMEOUT_MS } from './nas-client';
+import { resumeLaunch } from './preflight-model';
 import { LEVELS_TIMEOUT_MS, PreflightRun, type PreflightRunDeps, type PreflightTarget } from './preflight-run';
 
 const S = 45_000;
@@ -444,5 +445,29 @@ describe('PreflightRun start over', () => {
     const launch = h.run.startOver();
     expect(launch.start).toMatchObject({ playlistId: '00002', timeUs: 0 });
     expect(h.forgotten).toEqual([]);
+  });
+});
+
+describe('PreflightRun wait', () => {
+  it('resumes a place offered, plays with none, and starts over on a changed disc', async () => {
+    const offered = harness({}, { playlistId: '00002' });
+    await offered.answer('manifest', MANIFEST);
+    await offered.answer('places', places(place({ discKey: 'other' })));
+    expect(offered.run.view().offer.kind).toBe('ask');
+    expect(offered.run.waitLaunch()).toEqual(resumeLaunch(offered.run.inputs(), offered.run.view()));
+
+    const none = harness();
+    await none.answer('manifest', MANIFEST);
+    await none.answer('places', null);
+    expect(none.run.waitLaunch()).toEqual({ start: undefined, settings: undefined });
+    expect(none.forgotten).toEqual([]);
+
+    const stored = place({ playlistId: '00009' });
+    const changed = harness();
+    await changed.answer('manifest', MANIFEST);
+    await changed.answer('places', places(stored));
+    expect(changed.run.view().offer.kind).toBe('changed');
+    expect(changed.run.waitLaunch()).toEqual({ start: undefined, settings: undefined, forget: stored });
+    expect(changed.forgotten).toEqual([stored]);
   });
 });

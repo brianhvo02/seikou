@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import type { ContinueItem, DiscManifest, DiscPlaces, LevelInfo, PlaceSettings, PlaybackPlace } from '@seikou/nas/nas-api';
 import { buildMpls } from '../../../tests/helpers/bdmv-builders';
-import { ORIGINAL_ONLY } from './level-model';
-import { plainLaunch, playLaunch, preflightView, resumeLaunch, startOverLaunch, type PreflightInputs } from './preflight-model';
+import { ORIGINAL_ONLY, levelRows } from './level-model';
+import { preflightLines } from './library-model';
+import { bufferRequest, plainLaunch, planOpening, playLaunch, preflightView, resumeLaunch, startOverLaunch, waitOpening, type Launch, type PreflightInputs } from './preflight-model';
 
 const S = 45_000;
 const GB = 1_000_000_000;
@@ -81,12 +82,6 @@ describe('preflightView with no stored place', () => {
     expect(v.originalMbps).toBeCloseTo(27.78, 2);
     expect(v.levelsKnown).toBe(true);
     expect(plainLaunch(inputs())).toEqual({ start: undefined, settings: undefined });
-  });
-
-  it('gives the same original for the same manifest and playlist, so requests keyed on it run once', () => {
-    expect(view({ mbps: 1 }).original).toBe(view({ mbps: 2 }).original);
-    expect(view({ mbps: 1 }).need).toBe(view({ mbps: 1, quotaBytes: 5 }).need);
-    expect(view({ playlistId: '00002' }).original).not.toBe(view().original);
   });
 
   it("asks for the device language's audio", () => {
@@ -237,5 +232,76 @@ describe('the buffer plan', () => {
 
   it('has no plan on a device that cannot buffer', () => {
     expect(view({ mbps: 10, canBuffer: false })).toMatchObject({ plan: null, cannotBuffer: true, needsStorage: false, estimating: false });
+  });
+});
+
+describe('the buttons', () => {
+  it('are ready once the disc, the places and a level are known', () => {
+    expect(view()).toMatchObject({ resumeReady: true, playReady: true, waitReady: true, playsWithPauses: false });
+  });
+
+  it('are not ready before the manifest or without a level', () => {
+    for (const over of [{ manifest: null }, { auto: null }]) expect(view(over)).toMatchObject({ resumeReady: false, playReady: false, waitReady: false });
+  });
+
+  it('wait for the places, which an offer to resume already implies', () => {
+    expect(view({ playlistId: '00002', items: undefined })).toMatchObject({ resumeReady: true, playReady: false, waitReady: false });
+  });
+
+  it('wait for the storage estimate, except Wait', () => {
+    expect(view({ mbps: 10 })).toMatchObject({ resumeReady: false, playReady: false, waitReady: true });
+  });
+
+  it('say Play comes with pauses when the plan asks, cannot fit or cannot buffer', () => {
+    expect(view({ mbps: 10, quotaBytes: 100 * GB }).playsWithPauses).toBe(true);
+    expect(view({ mbps: 10, quotaBytes: 0 }).playsWithPauses).toBe(true);
+    expect(view({ mbps: 10, canBuffer: false }).playsWithPauses).toBe(true);
+    expect(view({ mbps: 30, quotaBytes: 100 * GB }).playsWithPauses).toBe(false);
+  });
+});
+
+describe('the level list and the connection lines', () => {
+  it('checks the selected level once one can be chosen', () => {
+    expect(view({ levels: LEVELS, picked: 'h264-1080' }).checkedLevel).toBe('h264-1080');
+    expect(view({ levels: LEVELS, auto: null }).checkedLevel).toBeNull();
+    expect(view({ levels: LEVELS.map((l) => ({ ...l, available: false })) }).checkedLevel).toBeNull();
+  });
+
+  it('prices the rows against the original, the connection and the storage', () => {
+    const v = view({ levels: LEVELS, mbps: 10, quotaBytes: GB });
+    expect(v.rows).toEqual(levelRows(LEVELS, { durationS: 2880, originalBytes: 10 * GB, connectionMbps: 10, quotaBytes: GB }));
+    expect(view({ levels: LEVELS, mbps: undefined }).rows).toEqual(levelRows(LEVELS, { durationS: 2880, originalBytes: 10 * GB, connectionMbps: Infinity, quotaBytes: Infinity }));
+  });
+
+  it("compare a re-encoded level by its budget, naming it", () => {
+    expect(view({ mbps: 5 }).lines).not.toEqual([]);
+    const lines = view({ levels: LEVELS, picked: 'h264-1080', mbps: 5 }).lines;
+    expect(lines).toEqual(preflightLines(5, 10, '1080p'));
+  });
+});
+
+describe('how a launch opens the disc', () => {
+  const at: Launch = { start: { playlistId: '00002', timeUs: 90.5e6, hdmv: null, playback: null }, settings: undefined };
+  const start: Launch = { start: undefined, settings: undefined };
+
+  it('buffers from where what plays starts', () => {
+    expect(bufferRequest(10.5, at)).toEqual({ fromSeconds: 90, targetBytes: 11, playlistId: '00002' });
+    expect(bufferRequest(10, start)).toEqual({ fromSeconds: 0, targetBytes: 10 });
+  });
+
+  it('holds the disc for a wait', () => {
+    expect(waitOpening(10, start)).toEqual({ launch: start, buffer: bufferRequest(10, start), hold: true });
+    expect(planOpening({ kind: 'silent', waitS: 30, bytes: 10 }, start)).toEqual(waitOpening(10, start));
+  });
+
+  it('plays at once with a fill behind it when the wait is long or cannot be held', () => {
+    expect(planOpening({ kind: 'ask', waitS: 600, bytes: 10 }, start)).toEqual({ launch: start, buffer: bufferRequest(10, start), hold: false });
+    expect(planOpening({ kind: 'too-big', canHoldBytes: 4, bytes: 10 }, start)).toEqual({ launch: start, buffer: bufferRequest(4, start), hold: false });
+  });
+
+  it('plays at once with no fill otherwise', () => {
+    expect(planOpening(null, start)).toEqual({ launch: start, hold: true });
+    expect(planOpening({ kind: 'play' }, start)).toEqual({ launch: start, hold: true });
+    expect(planOpening({ kind: 'too-big', canHoldBytes: 0, bytes: 10 }, start)).toEqual({ launch: start, hold: true });
   });
 });

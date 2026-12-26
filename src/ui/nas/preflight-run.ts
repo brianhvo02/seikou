@@ -5,7 +5,7 @@ import type { PlaceSaver } from '../place-saver';
 import type { VideoCaps } from '../video-caps';
 import { ORIGINAL_ONLY, levelsQuery, type WasmPlayability } from './level-model';
 import { NasHttpError, PLACES_READ_TIMEOUT_MS, type NasClient } from './nas-client';
-import { preflightView, startOverLaunch, type Launch, type PreflightInputs, type PreflightView } from './preflight-model';
+import { playLaunch, preflightView, resumeLaunch, startOverLaunch, type Launch, type PreflightInputs, type PreflightView } from './preflight-model';
 import { within, type EpisodePart, type Timers } from './resume-model';
 
 /**
@@ -159,6 +159,16 @@ export class PreflightRun {
     const launch = startOverLaunch(this.inputs(), this.view());
     if (launch.forget) void this.deps.places.forget(launch.forget);
     return launch;
+  }
+
+  /**
+   * Where Wait opens the disc: as Resume with a place offered, as Start from beginning (forgetting the place) when the
+   * disc has changed since, else as Play.
+   */
+  waitLaunch(): Launch {
+    const view = this.view();
+    if (view.offer.kind === 'ask') return resumeLaunch(this.inputs(), view);
+    return view.offer.kind === 'changed' ? this.startOver() : playLaunch(this.inputs(), view);
   }
 
   /** Ends the run: nothing more is asked, and no later answer changes anything. */

@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { discKeyOf } from '@seikou/nas/disc-key';
 import type { ContinueItem, DiscManifest, DiscPlaces, LevelId, LevelInfo, PlaybackPlace } from '@seikou/nas/nas-api';
-import type { StartPoint } from '@seikou/engine/protocol';
+import type { BufferRequest, StartPoint } from '@seikou/engine/protocol';
 import type { LaunchSettings } from '../place-saver';
 import type { VideoCaps } from '../video-caps';
 import { bufferPlan, playlistFacts, type BufferPlan } from './buffer-model';
-import { ORIGINAL_ONLY, levelAudio, placeAudioHint, preflightLevelState, type WasmPlayability } from './level-model';
-import { mainPlaylist, mainPlaylistId, playlistOf, wasmVideoCoding } from './library-model';
+import { ORIGINAL_ONLY, levelAudio, levelRows, placeAudioHint, preflightLevelState, type WasmPlayability } from './level-model';
+import { discFacts, mainPlaylist, mainPlaylistId, playlistOf, preflightLines, wasmVideoCoding } from './library-model';
 import { carriedSettings, playlistsOf, resumeOffer, startFromBeginning, type EpisodePart, type ResumeOffer } from './resume-model';
 
 /**
  * What the pre-flight of a NAS disc decides, pure: `preflightView` derives what it shows and asks for from what is known
- * so far, and the launch functions say where each of its buttons opens the disc.
+ * so far, the launch functions say where each of its buttons opens the disc, and the opening functions how.
  */
 
 /** What is known so far about a disc about to play: what was asked for, the NAS's answers and this device's. */
@@ -83,10 +83,7 @@ export interface PreflightView {
   readonly launchPlaylist: string | undefined;
   /** The playlist the levels are asked for: what plays, else the main title. */
   readonly plannedPlaylist: string | null;
-  /**
-   * The original version of what plays (else of the main title); null without a playlist. The same object for the same
-   * manifest and `launchPlaylist`.
-   */
+  /** The original version of what plays (else of the main title); null without a playlist. */
   readonly original: OriginalVersion | null;
   /** The original's average rate; 0 when unknown. */
   readonly originalMbps: number;
@@ -106,10 +103,7 @@ export interface PreflightView {
   readonly levelsKnown: boolean;
   /** The level Play opens. */
   readonly selected: LevelInfo;
-  /**
-   * What plays at the selected level against this connection; null until both are known. The same object while the
-   * original, the selected level and the connection are the same.
-   */
+  /** What plays at the selected level against this connection; null until both are known. */
   readonly need: BufferNeed | null;
   /** The connection is slower than the title, and this device can't keep a read-ahead cache. */
   readonly cannotBuffer: boolean;
@@ -119,6 +113,20 @@ export interface PreflightView {
   readonly plan: BufferPlan | null;
   /** The storage estimate is wanted and not in yet. */
   readonly estimating: boolean;
+  /** The level the list shows as chosen; null while none can be. */
+  readonly checkedLevel: LevelId | null;
+  /** The list's rows, one for each of `levelList`. */
+  readonly rows: ReturnType<typeof levelRows>;
+  /** What is said of this connection against the disc, or against the re-encoded level selected. */
+  readonly lines: ReturnType<typeof preflightLines>;
+  /** Play's own button opens the disc with pauses: the wait is long, can't be held or can't be buffered. */
+  readonly playsWithPauses: boolean;
+  /** Resume and Start from beginning can be pressed (a launch already under way is the screen's own to tell). */
+  readonly resumeReady: boolean;
+  /** The same for Play's own button. */
+  readonly playReady: boolean;
+  /** The same for Wait. */
+  readonly waitReady: boolean;
 }
 
 /** Where a launch opens the disc (undefined: as the disc starts), and the settings the player applies once it plays. */
@@ -129,79 +137,37 @@ export interface Launch {
 
 const NO_OFFER: ResumeOffer = { kind: 'none' };
 
-interface ManifestFacts {
-  readonly discKey: string;
-  readonly playlists: ReturnType<typeof playlistsOf>;
-  readonly wasmCoding: 'mpeg2' | 'vc1' | null;
-  readonly mainPlaylistId: string | null;
-  /** By the playlist asked for (undefined: the main title). */
-  readonly originals: Map<string | undefined, OriginalVersion | null>;
-}
-
-/** What each manifest says, read once: a view is derived again on every change of its inputs. */
-const manifestFacts = new WeakMap<DiscManifest, Map<string, ManifestFacts>>();
-
-function factsOf(discId: string, manifest: DiscManifest): ManifestFacts {
-  let byDisc = manifestFacts.get(manifest);
-  if (!byDisc) manifestFacts.set(manifest, (byDisc = new Map()));
-  let facts = byDisc.get(discId);
-  if (!facts) {
-    facts = {
-      discKey: discKeyOf(discId, manifest.files),
-      playlists: playlistsOf(manifest),
-      wasmCoding: wasmVideoCoding(manifest),
-      mainPlaylistId: mainPlaylistId(manifest),
-      originals: new Map(),
-    };
-    byDisc.set(discId, facts);
-  }
-  return facts;
-}
-
-function originalOf(manifest: DiscManifest, facts: ManifestFacts, launchPlaylist: string | undefined): OriginalVersion | null {
-  let original = facts.originals.get(launchPlaylist);
-  if (original !== undefined) return original;
+function originalOf(manifest: DiscManifest, launchPlaylist: string | undefined): OriginalVersion | null {
   const playlist = (launchPlaylist !== undefined ? playlistOf(manifest, launchPlaylist) : null) ?? mainPlaylist(manifest);
-  if (playlist) {
-    const sizes = new Map(manifest.files.map((f) => [f.path, f.size]));
-    original = { ...playlistFacts(playlist.playItems, sizes), audio: (playlist.playItems[0]?.stn.audio ?? []).map((a) => ({ language: a.lang })) };
-  } else {
-    original = null;
-  }
-  facts.originals.set(launchPlaylist, original);
-  return original;
+  if (!playlist) return null;
+  const sizes = new Map(manifest.files.map((f) => [f.path, f.size]));
+  return { ...playlistFacts(playlist.playItems, sizes), audio: (playlist.playItems[0]?.stn.audio ?? []).map((a) => ({ language: a.lang })) };
 }
-
-const needs = new WeakMap<OriginalVersion, { readonly selected: LevelInfo; readonly need: BufferNeed }>();
 
 function needOf(original: OriginalVersion, selected: LevelInfo, mbps: number): BufferNeed {
-  const last = needs.get(original);
-  if (last && last.selected === selected && last.need.connectionMbps === mbps) return last.need;
   const playlistBytes = selected.level === 'original' ? original.playlistBytes : ((selected.budgetMbps * 1e6) / 8) * original.durationS;
-  const need = { durationS: original.durationS, playlistBytes, connectionMbps: mbps };
-  needs.set(original, { selected, need });
-  return need;
+  return { durationS: original.durationS, playlistBytes, connectionMbps: mbps };
 }
 
 /** What the pre-flight knows and decides from `i` (see `PreflightView`). */
 export function preflightView(i: PreflightInputs): PreflightView {
   const { manifest, stored, mbps, levels, caps, wasm } = i;
-  const facts = manifest ? factsOf(i.discId, manifest) : null;
+  const discKey = manifest ? discKeyOf(i.discId, manifest.files) : null;
   // A play link's own time names where to play: no question then, unless it comes from a Continue watching card.
   const offers = i.startTimeS === undefined || i.resume;
-  const offer = offers && stored !== undefined && facts !== null ? resumeOffer(stored, i.playlistId ?? null, facts.playlists, i.part) : NO_OFFER;
+  const offer = offers && stored !== undefined && manifest !== null ? resumeOffer(stored, i.playlistId ?? null, playlistsOf(manifest), i.part) : NO_OFFER;
   const wantsCarried = i.playlistId !== undefined && stored !== undefined && offer.kind === 'none';
   const playButton = offer.kind === 'none' || offer.kind === 'short';
   const placesReady = stored !== undefined && (!wantsCarried || i.items !== undefined);
   const launchPlaylist = i.playlistId ?? (offer.kind === 'none' || (offer.kind === 'short' && offer.start === null) ? undefined : offer.place.playlistId);
 
-  const original = manifest && facts ? originalOf(manifest, facts, launchPlaylist) : null;
-  const plannedPlaylist = launchPlaylist ?? facts?.mainPlaylistId ?? null;
+  const original = manifest ? originalOf(manifest, launchPlaylist) : null;
+  const plannedPlaylist = launchPlaylist ?? (manifest ? mainPlaylistId(manifest) : null);
   // A place's audio once the places are in (its PSR1 on its own playlist, its language on another), else the device's.
   const hint = placeAudioHint(placesReady && offer.kind !== 'none' ? offer.place : null, plannedPlaylist);
   const audio = levelAudio(original?.audio ?? [], { ...(hint.psr1 !== undefined ? { psr1: hint.psr1 } : {}), ...(hint.audioLanguage ? { audioLanguage: hint.audioLanguage } : {}), language: i.language });
 
-  const wasmCoding = facts?.wasmCoding ?? null;
+  const wasmCoding = manifest ? wasmVideoCoding(manifest) : null;
   const originalSlow = wasmCoding !== null && wasm?.[wasmCoding] === 'slow';
   const levelList = levels ?? ORIGINAL_ONLY;
   const checkingDevice = wasmCoding !== null && (wasm === undefined || (original !== null && levels === undefined));
@@ -221,10 +187,24 @@ export function preflightView(i: PreflightInputs): PreflightView {
   const plan: BufferPlan | null =
     need === null ? (mbps === null ? { kind: 'play' } : null) : keepsUp ? { kind: 'play' } : cannotBuffer || i.quotaBytes === undefined ? null : bufferPlan({ ...need, quotaBytes: i.quotaBytes, ...(i.askEveryWait ? { silentBelowS: 0 } : {}) });
 
+  const rows = levelRows(levelList, {
+    durationS: original?.durationS ?? 0,
+    originalBytes: original?.playlistBytes ?? 0,
+    connectionMbps: typeof mbps === 'number' ? mbps : Infinity,
+    quotaBytes: i.quotaBytes ?? Infinity,
+  });
+  const reencoded = selected.level !== 'original';
+  const peakMbps = manifest ? discFacts(manifest).peakMbps : null;
+  const lines = preflightLines(mbps ?? null, reencoded ? selected.budgetMbps : peakMbps, reencoded ? selected.label : undefined);
+  const resumeReady = manifest !== null && !estimating && levelsKnown;
+
   return {
-    discKey: facts?.discKey ?? null, offer, playButton, wantsCarried, placesReady, launchPlaylist, plannedPlaylist,
+    discKey, offer, playButton, wantsCarried, placesReady, launchPlaylist, plannedPlaylist,
     original, originalMbps, levelAudio: audio, wasmCoding, originalSlow, checkingDevice, levelState, levelList,
     levelsKnown, selected, need, cannotBuffer, needsStorage, plan, estimating,
+    checkedLevel: levelsKnown && selected.available ? selected.level : null, rows, lines,
+    playsWithPauses: plan?.kind === 'ask' || plan?.kind === 'too-big' || cannotBuffer,
+    resumeReady, playReady: resumeReady && placesReady, waitReady: manifest !== null && placesReady && levelsKnown,
   };
 }
 
@@ -263,4 +243,35 @@ export function startOverLaunch(i: PreflightInputs, v: PreflightView): Launch & 
   const start = startFromBeginning(offer.place, i.playlistId ?? null, i.part);
   if (start !== null) return { start, settings: { settings: offer.place.settings, byLanguage: false } };
   return { start: undefined, settings: undefined, forget: offer.place };
+}
+
+/** How a launch opens the disc. */
+export interface Opening {
+  readonly launch: Launch;
+  /** The read-ahead fill asked for; absent to open with none. */
+  readonly buffer?: BufferRequest;
+  /** The disc opens once the cache holds the fill's target; false opens it at once, the fill going on behind it. */
+  readonly hold: boolean;
+}
+
+/** Buffer first: the bytes held ahead, from where what plays starts. */
+export function bufferRequest(bytes: number, launch: Launch): BufferRequest {
+  const { start } = launch;
+  return { fromSeconds: start ? Math.floor(start.timeUs / 1e6) : 0, targetBytes: Math.ceil(bytes), ...(start ? { playlistId: start.playlistId } : {}) };
+}
+
+/** Wait: the disc opens once the cache holds `bytes`. */
+export function waitOpening(bytes: number, launch: Launch): Opening {
+  return { launch, buffer: bufferRequest(bytes, launch), hold: true };
+}
+
+/**
+ * Play, Resume or Start from beginning as the buffer plan says: a short wait is buffered silently; a long one (or one
+ * the device can't hold) plays at once, with a fill ahead of playback (the plan's lead, or what the device can hold)
+ * for fewer pauses; else it plays at once.
+ */
+export function planOpening(plan: BufferPlan | null, launch: Launch): Opening {
+  if (plan?.kind === 'silent') return waitOpening(plan.bytes, launch);
+  const lead = plan?.kind === 'ask' ? plan.bytes : plan?.kind === 'too-big' ? plan.canHoldBytes : 0;
+  return lead > 0 ? { launch, buffer: bufferRequest(lead, launch), hold: false } : { launch, hold: true };
 }

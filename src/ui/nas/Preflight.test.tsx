@@ -101,4 +101,41 @@ describe('the NAS pre-flight', () => {
     expect((await screen.findByTestId('resume-at')).textContent).toBe('Resume at 0:03');
     expect(screen.getByTestId('resume-start-over').textContent).toBe('Start from beginning');
   });
+
+  it('asks again for another playlist of the disc, and not when it is only drawn again', async () => {
+    const manifest = fakeNas(discFiles('disc1')).spec.manifest;
+    const nas = {
+      manifest: vi.fn(async () => manifest),
+      probe: vi.fn(async () => ({ mbps: 500 })),
+      playbackPlaces: vi.fn(async () => null),
+      continueWatching: vi.fn(async () => []),
+      levels: vi.fn(async () => ORIGINAL_ONLY),
+    } as unknown as NasClient;
+    const controller = { subscribe: () => () => undefined, getSnapshot: () => INITIAL_SNAPSHOT } as unknown as PlayerController;
+    const history = new NasHistory(window);
+    const playingRoute = new PlayingRoute(history, () => 0);
+    const places = { begin: vi.fn() } as unknown as PlaceSaver;
+    const onFacts = vi.fn();
+    const screenFor = (playlistId: string) => (
+      <Preflight
+        nas={nas}
+        controller={controller}
+        disc={{ id: 'd1', name: 'A made-up disc', kind: 'folder', sizeBytes: null }}
+        playlistId={playlistId}
+        history={history}
+        playingRoute={playingRoute}
+        places={places}
+        onFacts={(...args) => onFacts(...args)}
+        onCancel={() => undefined}
+      />
+    );
+    const { rerender } = render(screenFor('00001'));
+    await waitFor(() => expect((screen.getByTestId('nas-play') as HTMLButtonElement).disabled).toBe(false));
+    rerender(screenFor('00001'));
+    expect(nas.manifest).toHaveBeenCalledTimes(1);
+    expect(onFacts).toHaveBeenCalledTimes(1);
+    rerender(screenFor('00002'));
+    await waitFor(() => expect(nas.manifest).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect((screen.getByTestId('nas-play') as HTMLButtonElement).disabled).toBe(false));
+  });
 });
