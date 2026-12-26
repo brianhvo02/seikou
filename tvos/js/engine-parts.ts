@@ -29,6 +29,43 @@ export interface VideoNatives {
   vtDrain(): void;
 }
 
+/** A measurement's answer: its id, the ten counts in the order `metricsFromCounts` reads them (null when it failed), and the luma's pixels. */
+export type MeasureAnswer = readonly [id: number, counts: Uint32Array | null, pixels: number];
+/**
+ * What the app's deinterlacer has to tell since the last call: the measurements answered, why it stopped ('' while it
+ * works), the pictures it sent to the layer, and how late the latest of them was in microseconds (0 when on time).
+ */
+export type DeinterlaceNews = readonly [answers: readonly MeasureAnswer[], failure: string, shown: number, lateUs: number];
+
+/**
+ * The app's side of deinterlacing. Pictures are named by their time in microseconds, slots by number from 0. But for
+ * `vtCanDeinterlace`, `vtKeep` and `vtDeinterlaceTake`, a call is queued and done in order on the app's own thread;
+ * none waits.
+ */
+export interface DeinterlaceNatives {
+  /** Whether the app can deinterlace: a Metal device, and its shaders built. */
+  vtCanDeinterlace(): boolean;
+  /** Takes one H.264 access unit, as `vtDecode` does, whose picture is kept under its time and not shown. */
+  vtKeep(data: Uint8Array, us: number, key: boolean): void;
+  /** Puts the kept picture of `us` into `slot`, in place of what it held. Waits in the app, up to 2 s, for the decoder. */
+  vtBind(slot: number, us: number): void;
+  /** The kept picture of `us` is not wanted. */
+  vtForget(us: number): void;
+  /** Measures the luma of slot `cur` against `prev` and `next`; answered under `id`. */
+  vtMeasure(id: number, prev: number, cur: number, next: number): void;
+  /** Draws a picture: rows 0, 2, … of each plane from slot `even`, rows 1, 3, … from `odd`. */
+  vtDrawRows(even: number, odd: number): void;
+  /** Draws a picture of one field of `cur`, as `DrawPlan`'s `field` says; with `cheap` the other rows are line averages. */
+  vtDrawField(prev: number, cur: number, next: number, parity: number, dspParity: number, intra: boolean, cheap: boolean): void;
+  /** Sends the picture drawn last to the screen for `us`, lasting `durationUs`. */
+  vtShow(us: number, durationUs: number): void;
+  /** Asks the television for `fps` pictures a second. */
+  vtRate(fps: number): void;
+  /** Drops every kept picture, every slot and every call still queued. */
+  vtDeinterlaceReset(): void;
+  vtDeinterlaceTake(): DeinterlaceNews;
+}
+
 /** The app's layers over the picture: 0 subtitles, 1 the disc's menu, 2 what Java draws. */
 export interface OverlayNatives {
   /** A changed rectangle of a palette plane: four bytes a pixel (Y, Cr, Cb, transparency), in BT.601 or BT.709. */

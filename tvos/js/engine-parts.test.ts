@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { Control, createRing, ringViews } from '@seikou/engine/audio/ring';
 import { createGraphicsPlane, GraphicsPlaneReader, GraphicsPlaneWriter } from '@seikou/bdj/graphics-plane';
 import { OverlayPlane } from '@seikou/pg';
+import type { FrameMetrics } from '@seikou/engine/deinterlace/cadence';
+import { metricsFromCounts } from '@seikou/engine/deinterlace/gl-backend';
+import { simMetrics, telecine, videoFrames } from '@seikou/engine/deinterlace/metric-sequences';
 import { BdjPlaneView, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, pushFromRing, type NetAnswer } from './engine-parts';
+import { countsFor, fakeNatives, FAKE_PIXELS } from './fake-natives';
 
 const flush = async () => {
   for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -138,6 +142,59 @@ describe('hardwareVideo', () => {
     decoder.reset();
     expect(calls.at(-1)).toBe('flush');
     expect(await api.isConfigSupported({ codec: 'avc1.640028' })).toMatchObject({ supported: true });
+  });
+});
+
+describe('the app’s deinterlacer in memory', () => {
+  it('turns counts back into the metrics they came from', () => {
+    for (const m of simMetrics([...telecine(0, 10), ...videoFrames(10, 5)])) {
+      const back = metricsFromCounts(countsFor(m, FAKE_PIXELS), { prev: true, next: true, fieldOrder: 'tff' }, FAKE_PIXELS);
+      for (const k of Object.keys(m) as (keyof FrameMetrics)[]) expect(back[k]).toBeCloseTo(m[k], 4);
+    }
+  });
+
+  it('binds, measures and shows as it is told', () => {
+    const { natives: n, deinterlace: d } = fakeNatives(fetch);
+    n.vtKeep(new Uint8Array(1), 100, true);
+    n.vtBind(0, 100);
+    n.vtMeasure(7, 0, 0, 0);
+    n.vtDrawRows(0, 0);
+    n.vtShow(100, 33_367);
+    expect(n.vtDeinterlaceTake()).toEqual([[[7, d.counts(0, 0, 0), FAKE_PIXELS]], '', 1, 0]);
+    expect(n.vtDeinterlaceTake()).toEqual([[], '', 0, 0]);
+    expect(d.shown).toEqual([{ drawn: 'vtDrawRows 0 0', us: 100, durationUs: 33_367 }]);
+    n.vtBind(1, 200);
+    expect(n.vtDeinterlaceTake()[1]).toBe('no picture for 200');
+  });
+
+  it('fails a picture let go, a picture bound twice and a show with nothing drawn, and forgets everything at a reset', () => {
+    const { natives: n, deinterlace: d } = fakeNatives(fetch);
+    for (const us of [100, 200, 300]) n.vtKeep(new Uint8Array(1), us, us === 100);
+    n.vtForget(100);
+    n.vtBind(0, 100);
+    expect(n.vtDeinterlaceTake()[1]).toBe('no picture for 100');
+    n.vtBind(0, 200);
+    n.vtBind(1, 200);
+    expect(n.vtDeinterlaceTake()[1]).toBe('no picture for 200');
+    n.vtDrawField(0, 0, 0, 0, 1, true, false);
+    d.lateUs = 9;
+    n.vtShow(200, 1);
+    n.vtShow(201, 1);
+    expect(n.vtDeinterlaceTake()).toEqual([[], 'nothing drawn', 1, 9]);
+    d.answering = false;
+    n.vtMeasure(1, 0, 0, 0);
+    expect(n.vtDeinterlaceTake()[0]).toEqual([]);
+    n.vtDeinterlaceReset();
+    d.answering = true;
+    expect(n.vtDeinterlaceTake()).toEqual([[], '', 0, 0]);
+    expect(d.slots.size).toBe(0);
+    n.vtBind(0, 300);
+    expect(n.vtDeinterlaceTake()[1]).toBe('no picture for 300');
+    n.vtKeep(new Uint8Array(1), 400, true);
+    n.vtBind(2, 400);
+    expect(d.indexOf(2)).toBe(0);
+    expect(d.kept).toEqual([100, 200, 300, 400]);
+    expect(d.calls.slice(0, 5)).toEqual(['vtKeep 1 100 true', 'vtKeep 1 200 false', 'vtKeep 1 300 false', 'vtForget 100', 'vtBind 0 100']);
   });
 });
 

@@ -34,6 +34,31 @@ func installPlayerNatives(_ ctx: JSContext) {
     set("displayHdr", hdr)
     set("hostHevc", hevc)
 
+    // `DeinterlaceNatives` in js/engine-parts.ts: the app has no deinterlacer yet, and the script asks nothing of one
+    // that says it cannot
+    let can: @convention(block) () -> Bool = { false }
+    let keep: @convention(block) (JSValue, Double, Bool) -> Void = { _, _, _ in }
+    let bind: @convention(block) (Int, Double) -> Void = { _, _ in }
+    let forget: @convention(block) (Double) -> Void = { _ in }
+    let measure: @convention(block) (Int, Int, Int, Int) -> Void = { _, _, _, _ in }
+    let drawRows: @convention(block) (Int, Int) -> Void = { _, _ in }
+    let drawField: @convention(block) (Int, Int, Int, Int, Int, Bool, Bool) -> Void = { _, _, _, _, _, _, _ in }
+    let show: @convention(block) (Double, Double) -> Void = { _, _ in }
+    let rate: @convention(block) (Double) -> Void = { _ in }
+    let reset: @convention(block) () -> Void = {}
+    let take: @convention(block) () -> [Any] = { [[Any](), "", 0, 0] }
+    set("vtCanDeinterlace", can)
+    set("vtKeep", keep)
+    set("vtBind", bind)
+    set("vtForget", forget)
+    set("vtMeasure", measure)
+    set("vtDrawRows", drawRows)
+    set("vtDrawField", drawField)
+    set("vtShow", show)
+    set("vtRate", rate)
+    set("vtDeinterlaceReset", reset)
+    set("vtDeinterlaceTake", take)
+
     let rect: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int, Bool) -> Void = { which, pixels, x, y, w, h, planeW, planeH, bt601 in
         guard Overlay.planes.indices.contains(which), w > 0, h > 0, let b = typedArrayBytes(pixels), b.count >= w * h * 4, let at = b.bindMemory(to: UInt8.self).baseAddress else { return }
         Overlay.planes[which].update(at, x: x, y: y, w: w, h: h, planeW: planeW, planeH: planeH, bt601: bt601)
