@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DiscPlaces, LevelInfo, PlaceSettings, PlaybackPlace } from '@seikou/nas/nas-api';
 import { NAS_LOST_MESSAGE } from '@seikou/engine/disc/http-transport';
 import type { PlayerDeps } from '@seikou/engine/player';
-import type { EngineEvent, StartPoint } from '@seikou/engine/protocol';
+import type { EngineEvent, NoticeCode, StartPoint } from '@seikou/engine/protocol';
 import { dvdTitleId } from '@seikou/dvd/model';
+import { buildIndex } from '../../tests/helpers/bdmv-builders';
 import { asm, buildMovieObjects, imm } from '../../tests/helpers/hdmv-builders';
 import { levelSessionOf } from '../../src/ui/nas/level-session';
 import type { Launch } from '../../src/ui/nas/preflight-model';
@@ -13,8 +14,9 @@ import { AppModel, type Result, type Screen, type ScreenFactories } from './app-
 import { createGraphicsPlane } from '@seikou/bdj/graphics-plane';
 import { makeController, type JavaNatives, type NativeEngine } from './engine-host';
 import { playHarness } from './play-harness';
-import { EPISODE_MISSING_NOTICE } from '../../src/ui/nas/missing-start-notice';
-import { MENU_MESSAGE, NOTHING_MESSAGE, Playback } from './playback';
+import { javaInProcess, type JavaInProcess } from './java-harness';
+import { EPISODE_MISSING } from '../../src/ui/nas/missing-start-notice';
+import { ENDED_SETTLE_MS, MENU_MESSAGE, NOTHING_MESSAGE, Playback } from './playback';
 import { JAVA_START_MS } from './engine-parts';
 import type { ViewState } from './view-state';
 
@@ -34,7 +36,7 @@ let restore = (): void => {};
 
 /** The player over a stand-in for a title's screen, itself over another, with the sheet that launches on top. */
 async function setUp(
-  disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimits'] = undefined, stored: DiscPlaces | null = null, change?: Parameters<typeof playHarness>[1], java: JavaNatives | null = null,
+  disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimits'] = undefined, stored: DiscPlaces | null = null, change?: Parameters<typeof playHarness>[1], java: JavaNatives | JavaInProcess | null = null,
 ) {
   const h = playHarness(disc, change, java);
   restore = h.installTimers();
@@ -317,6 +319,83 @@ describe('the end', () => {
   });
 });
 
+describe('a playlist’s end with more to come', () => {
+  let java: JavaInProcess | null = null;
+  afterEach(() => {
+    java?.close();
+    java = null;
+    vi.unstubAllGlobals();
+  });
+  /** disc-bdj-mixed with its First Play an HDMV program, `first`. Its title 2 is a BD-J one that plays playlist 00001. */
+  const hdmvFirst = (first: Uint8Array[]) => (files: Map<string, Uint8Array<ArrayBuffer>>): void => {
+    const program = { kind: 'hdmv', movieObjectId: 0 } as const;
+    files.set('BDMV/index.bdmv', buildIndex({ firstPlay: program, topMenu: program, titles: [program, { kind: 'bdj', name: '00001', playbackType: 3 }] }));
+    files.set('BDMV/MovieObject.bdmv', new Uint8Array(buildMovieObjects([{ cmds: first }])));
+  };
+  /** Follows what the player says of itself: each playlist at its beginning and its end. */
+  const story = (t: Awaited<ReturnType<typeof setUp>>): string[] => {
+    const told: string[] = [];
+    t.controller.subscribe(() => {
+      const s = t.snapshot();
+      const now = s.currentPlaylistId !== null && (s.engineState === 'playing' || s.engineState === 'ended') ? `${s.engineState} ${s.currentPlaylistId}` : null;
+      if (now && now !== told.at(-1)) told.push(now);
+    });
+    return told;
+  };
+
+  it('goes on into a BD-J title the disc’s program jumps to', async () => {
+    vi.stubGlobal('SharedArrayBuffer', ArrayBuffer);
+    java = javaInProcess();
+    const t = await setUp('disc-bdj-mixed', undefined, null, hdmvFirst([asm.playPl(imm(0)), asm.jumpTitle(imm(2))]), java);
+    const told = story(t);
+    void t.open({ start: null });
+    await t.until(() => told.includes('ended 00000'));
+    await t.until(() => told.includes('playing 00001'), 120_000);
+    expect(t.snapshot().bdjActive).toBe(true);
+    expect(t.results).toEqual([]);
+    expect(t.last().screen).toBe('playing');
+  }, 180_000);
+
+  it('goes on past a playlist the disc’s program tries and has not, and comes back once the program has ended', async () => {
+    const t = await setUp('disc-bdj-mixed', undefined, null, hdmvFirst([asm.playPl(imm(0)), asm.playPl(imm(99)), asm.playPl(imm(1))]));
+    const told = story(t);
+    void t.open({ start: null });
+    await t.until(() => told.includes('playing 00001'));
+    expect(t.results).toEqual([]);
+    await t.until(() => told.includes('ended 00001'));
+    await t.until(() => t.results.length > 0, ENDED_SETTLE_MS + 200);
+    expect(told).toEqual(['playing 00000', 'ended 00000', 'playing 00001', 'ended 00001']);
+    expect(t.results).toEqual([{ ended: true }]);
+  });
+
+  it('waits for no longer than a moment at an ordinary end, in the engine’s time', async () => {
+    const t = await setUp();
+    await t.start({ start: { timeUs: 28e6 } });
+    await t.until(() => t.snapshot().engineState === 'ended', 10_000);
+    t.engine.hold();
+    await t.run(ENDED_SETTLE_MS * 3);
+    expect(t.results).toEqual([]);
+    t.engine.release();
+    await t.until(() => t.results.length > 0, ENDED_SETTLE_MS + 200);
+    expect(t.results).toEqual([{ ended: true }]);
+  });
+
+  it('waits on while Java runs or a menu is coming up', async () => {
+    const t = await setUp();
+    await t.start({ start: { timeUs: 28e6 } });
+    await t.until(() => t.snapshot().engineState === 'ended', 10_000);
+    t.player.deps.emit({ type: 'bdjActive', active: true });
+    await t.run(10_000);
+    expect(t.results).toEqual([]);
+    t.player.deps.emit({ type: 'bdjMenu', visible: true });
+    t.player.deps.emit({ type: 'bdjActive', active: false });
+    await t.run(1000);
+    t.player.deps.emit({ type: 'bdjMenu', visible: false });
+    await t.until(() => t.results.length > 0, 3000);
+    expect(t.results).toEqual([{ ended: true }]);
+  });
+});
+
 /** A place in '00000' whose text subtitle was chosen on the site, saved finished or not. */
 function placeWithText(finished: boolean): PlaybackPlace {
   const settings: PlaceSettings = {
@@ -538,11 +617,40 @@ describe('trouble on the way', () => {
     expect(t.asked).toContain(VIEWING);
   });
 
+  it('never gives a notice that explains no stop as the reason, whichever came last', async () => {
+    const passing = [
+      'uo-masked', 'nas-waiting', 'element-failed', 'no-picture', 'bdj-tap-ignored', 'bdj-storage', 'bdj-verify', 'audio-disabled', 'decoder-recovered',
+      'subtitle-file', 'subtitle-fonts', 'subtitle-memory', 'stereo-failed', 'stereo-slow', 'stereo-restart',
+    ] as const satisfies readonly NoticeCode[];
+    for (const code of passing) {
+      const t = await setUp('disc-vcd');
+      void t.open({ start: null });
+      await t.until(() => t.snapshot().playlists.length > 0);
+      t.player.deps.emit({ type: 'notice', code, message: `about ${code}` });
+      if (code === 'nas-waiting') t.player.deps.emit({ type: 'noticeCleared', code });
+      await t.until(() => t.results.length > 0);
+      expect(t.results).toEqual([{ message: NOTHING_MESSAGE }]);
+      restore();
+    }
+  });
+
+  it('gives too little memory for the menus as the reason, though something else was said after it', async () => {
+    const t = await setUp('disc-vcd');
+    void t.open({ start: null });
+    await t.until(() => t.snapshot().playlists.length > 0);
+    t.player.deps.emit({ type: 'notice', code: 'menu-memory', message: 'The menus need more memory.' });
+    t.player.deps.emit({ type: 'notice', code: 'uo-masked', message: 'The disc does not allow that.' });
+    await t.until(() => t.results.length > 0);
+    expect(t.results).toEqual([{ message: 'The menus need more memory.' }]);
+  });
+
   it('gives the missing playlist as the reason when a disc with no menu has not the one asked for', async () => {
     const t = await setUp('disc-vcd');
     void t.open({ start: { playlistId: '99999' } });
     await t.until(() => t.results.length > 0);
-    expect(t.results).toEqual([{ message: EPISODE_MISSING_NOTICE }]);
+    expect(EPISODE_MISSING).toBe("This episode isn't on this disc");
+    expect(t.fh.shown).toContainEqual(expect.objectContaining({ screen: 'playing', message: `${EPISODE_MISSING}.` }));
+    expect(t.results).toEqual([{ message: `${EPISODE_MISSING}.` }]);
   });
 
   it('comes back when Java cannot boot, or is not there at all', async () => {

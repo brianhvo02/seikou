@@ -6,6 +6,7 @@ import type { NasClient } from '../../src/ui/nas/nas-client';
 import { createNativeEngine, type JavaNatives, type NativeEngine } from './engine-host';
 import { fakeHost, type FakeHost } from './fake-host';
 import { fakeNatives, type FakeNatives } from './fake-natives';
+import type { JavaInProcess } from './java-harness';
 import { makeNasClient } from './nas-host';
 
 const API = 'https://nas.example/bluray/api/';
@@ -46,8 +47,11 @@ export interface PlayHarness {
 
 const nextTurn = globalThis.setImmediate;
 
-/** Sets the harness up on `fixtures/synthetic/<disc>`, its files (by path) changed by `change` first, with `java` when given. */
-export function playHarness(disc: string, change: (files: Map<string, Uint8Array<ArrayBuffer>>) => void = () => {}, java: JavaNatives | null = null): PlayHarness {
+/**
+ * Sets the harness up on `fixtures/synthetic/<disc>`, its files (by path) changed by `change` first, with `java` when
+ * given. Java in this process takes its turn with the app's frame loop; whoever made it closes it.
+ */
+export function playHarness(disc: string, change: (files: Map<string, Uint8Array<ArrayBuffer>>) => void = () => {}, java: JavaNatives | JavaInProcess | null = null): PlayHarness {
   const files = fixtureDiscFiles(disc);
   change(files);
   const { manifest } = fakeNas(files).spec;
@@ -82,7 +86,9 @@ export function playHarness(disc: string, change: (files: Map<string, Uint8Array
     return served.other(path, method) ?? new Response(null, { status: 404 });
   };
 
-  const fake = fakeNatives(((url: string, init?: RequestInit) => answer(String(url), init)) as typeof globalThis.fetch, java);
+  const fetch = ((url: string, init?: RequestInit) => answer(String(url), init)) as typeof globalThis.fetch;
+  const inProcess = java && 'turn' in java ? java : null;
+  const fake = fakeNatives(fetch, java && 'turn' in java ? java.natives : java);
   const engine = createNativeEngine(fake.natives);
   const fh = fakeHost({ fetch: engine.fetch });
   const { handle } = fh.host.keys.make();
@@ -92,6 +98,7 @@ export function playHarness(disc: string, change: (files: Map<string, Uint8Array
   const step = async (): Promise<void> => {
     fake.advance(16);
     fh.advance(16);
+    inProcess?.turn(fetch);
     engine.idle();
     engine.frame();
     await new Promise<void>((resolve) => nextTurn(resolve));

@@ -1,7 +1,10 @@
 import { openFailed } from './library-model';
 
-/** Shown when an episode's playlist isn't on the disc it was filed on. */
-export const EPISODE_MISSING_NOTICE = "This episode isn't on this disc; it opened normally.";
+/** What is wrong when an episode's playlist isn't on the disc it was filed on, as words with no full stop. */
+export const EPISODE_MISSING = "This episode isn't on this disc";
+
+/** Shown when that happens. */
+export const EPISODE_MISSING_NOTICE = `${EPISODE_MISSING}; it opened normally.`;
 
 /** What `noticeMissingStart` needs of the `PlayerController`. */
 export interface StartingController {
