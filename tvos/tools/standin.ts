@@ -4,8 +4,9 @@
 // the app takes. It runs until it is stopped. The stand-in's ports are one set for every checkout of the repository, so
 // it refuses to start while something else has them.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NAS_ENV, NAS_PORT, RENDEZVOUS_PORT, SERVER } from '../../tests/e2e/nas-server';
@@ -33,13 +34,17 @@ if (!existsSync(SERVER)) quit('server/dist/server.mjs is missing: run npm run se
 for (const port of [NAS_PORT, RENDEZVOUS_PORT]) if (await taken(port)) quit(`port ${port} is in use, perhaps by another checkout's tests: try again when they are done`);
 
 const posters = `--import=${new URL('standin-posters.ts', import.meta.url).href}`;
+const folder = mkdtempSync(join(tmpdir(), 'seikou-standin-'));
 const server = spawn(process.execPath, ['--import', 'tsx', 'tests/e2e/nas-server.ts'], {
   cwd: root,
-  env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} ${posters}`.trim() },
+  env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} ${posters}`.trim(), STANDIN_POSTERS: folder },
   stdio: ['ignore', 'ignore', 'inherit'],
 });
 server.on('exit', (code) => process.exit(code ?? 1));
-process.on('exit', () => server.kill());
+process.on('exit', () => {
+  server.kill();
+  rmSync(folder, { recursive: true, force: true });
+});
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => server.kill(signal));
 
 const deadline = Date.now() + 60_000;

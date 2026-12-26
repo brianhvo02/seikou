@@ -50,9 +50,12 @@ final class IdleCycle {
         self.clock = clock
     }
 
-    /** Whether the cycle may run: only on the library itself, in front, with motion allowed. */
-    static func runs(inFront: Bool, tab: LibraryTab, active: Bool, reduceMotion: Bool) -> Bool {
-        inFront && tab == .library && active && !reduceMotion
+    /**
+     * Whether the cycle may run: only on the library itself, in front, with motion allowed. Never under VoiceOver, whose
+     * listener is told of the card in focus and has to get that one from select.
+     */
+    static func runs(inFront: Bool, tab: LibraryTab, active: Bool, reduceMotion: Bool, voiceOver: Bool) -> Bool {
+        inFront && tab == .library && active && !reduceMotion && !voiceOver
     }
 
     /** The title after the one on show, for its picture to be fetched ahead. */

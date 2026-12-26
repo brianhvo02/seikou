@@ -13,6 +13,16 @@ extension Launch {
             return nil
         }
     }()
+
+    /** With `--sent <path>` beside `--state-file`, adds `action` to that file, one a line. */
+    static func note(_ action: Action) {
+        guard shownState != nil, let path = value("--sent"), let line = try? JSONEncoder().encode(action) else { return }
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+        guard let file = FileHandle(forWritingAtPath: path) else { return }
+        _ = try? file.seekToEnd()
+        try? file.write(contentsOf: line + Data("\n".utf8))
+        try? file.close()
+    }
 }
 
 /** Pictures for a state from a file: a gradient of its own for each id, encoded, so that it costs what a poster does. */

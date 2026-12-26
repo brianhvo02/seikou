@@ -33,11 +33,23 @@ final class LibraryTests: XCTestCase {
     }
 
     func testDeepInTheTitlesWithEveryLetter() async throws {
-        let state = try long(300, focus: 150, letters: ["#"] + (65...90).map { String(UnicodeScalar(UInt8($0))) })
+        let state = try long(300, focus: "t150", letters: ["#"] + (65...90).map { String(UnicodeScalar(UInt8($0))) })
         let cache = ArtCache(fetcher: DrawnPosters(), directory: directory())
         for index in 130..<175 { _ = await cache.image("p\(index)", large: false) }
         _ = await cache.image("p150", large: true)
         Snapshot.assert(view(state).environment(\.artCache, cache), named: "library-titles", after: 1.5)
+    }
+
+    /** A title or a person with only a Japanese name: 直, 骨 and 角 are drawn differently in Japanese and Chinese. */
+    func testNamesOnlyInJapanese() {
+        let lead = Lead(titleId: "t1", name: "直角の骨", nameJa: nil, facts: ["2021"], badges: [], left: nil, art: nil)
+        Snapshot.assert(HStack(spacing: 0) {
+            LeadWords(lead: lead).padding(.leading, Theme.margin).frame(width: 960, alignment: .leading)
+            Settings(who: "直角").frame(width: 960).clipped()
+        }
+        .background(Theme.night)
+        // where a name that is not said to be Japanese is drawn in Chinese forms
+        .typesettingLanguage(.init(identifier: "zh-Hans")), named: "library-japanese")
     }
 
     func testSettings() {
@@ -45,11 +57,12 @@ final class LibraryTests: XCTestCase {
     }
 
     private struct Settings: View {
+        var who = "Mika"
         @FocusState private var focus: Bool?
         var body: some View {
             ZStack(alignment: .topLeading) {
                 Backdrop()
-                SettingsView(who: "Mika", unpair: {}, focus: $focus, place: true).padding(.leading, Theme.margin).padding(.top, 200)
+                SettingsView(who: who, unpair: {}, focus: $focus, place: true).padding(.leading, Theme.margin).padding(.top, 200)
             }
         }
     }
@@ -68,7 +81,7 @@ final class LibraryTests: XCTestCase {
         let state = try long(1500)
         let position = LibraryPosition()
         var sent = 0
-        let rows = try show(LibraryView(state: state, position: position) { _ in sent += 1 }, key: false)
+        let rows = try show(LibraryView(state: state, inFront: true, position: position) { _ in sent += 1 }, key: false)
         for index in stride(from: 0, to: 1500, by: 75) {
             position.move(to: state.titles[index].id, .titles, index: index)
             run(0.05)
@@ -87,9 +100,9 @@ final class LibraryTests: XCTestCase {
     }
 
     private func opens(focusable: Bool) throws {
-        let state = try long(1500, focus: 1001)
+        let state = try long(1500, focus: "t1001")
         let position = LibraryPosition()
-        let rows = try show(LibraryView(state: state, position: position) { _ in }, key: focusable)
+        let rows = try show(LibraryView(state: state, inFront: true, position: position) { _ in }, key: focusable)
         run(1)
         XCTAssertEqual(position.card, state.titles[1001].id)
         XCTAssertEqual(position.row, .titles(143))
@@ -97,10 +110,49 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(rows.contentOffset.y, top, accuracy: 2)
     }
 
+    /** The row of Continue watching holds more than it shows, and a card out of sight has to be brought in first. */
+    func testOpensAtACardFarAlongContinueWatching() throws {
+        let position = LibraryPosition()
+        _ = try show(LibraryView(state: try long(50, focus: "c14", continuing: 50), inFront: true, position: position) { _ in })
+        run(1.5)
+        XCTAssertEqual(position.card, "c14")
+        XCTAssertNil(position.way, "every card can be moved to")
+        let row = try XCTUnwrap(scrolls(try XCTUnwrap(window)).first { $0.contentSize.width > $0.bounds.width })
+        let left = Theme.margin + 14 * (Theme.cardSize.width + 30)
+        XCTAssertGreaterThanOrEqual(left, row.contentOffset.x)
+        XCTAssertLessThanOrEqual(left + Theme.cardSize.width, row.contentOffset.x + row.bounds.width)
+    }
+
+    /** The card to come back to cannot have the focus, as in a window that has none: no other card stays shut for it. */
+    func testACardThatCannotHaveTheFocusShutsNoOther() throws {
+        let position = LibraryPosition()
+        _ = try show(LibraryView(state: try long(50, focus: "c14", continuing: 50), inFront: true, position: position) { _ in }, key: false)
+        position.leave()
+        XCTAssertEqual(position.way, "c14")
+        run(2)
+        XCTAssertNil(position.way)
+    }
+
+    /** A swipe up to a tab or to Try again changes no card and presses no key. */
+    func testGoingToTheTopOfTheScreenEndsTheIdleCycle() throws {
+        let clock = SteppedClock()
+        let (cycle, position) = (IdleCycle(clock: clock), LibraryPosition())
+        _ = try show(LibraryView(state: try long(50), inFront: true, cycle: cycle, position: position) { _ in }, key: false)
+        run(1.5)
+        cycle.run(true)
+        clock.go(to: 8)
+        XCTAssertEqual(cycle.showing, "t1")
+        position.leave()
+        run(0.1)
+        XCTAssertNil(cycle.showing)
+        clock.go(to: 15.9)
+        XCTAssertNil(cycle.showing)
+    }
+
     /** Fifteen hundred titles scrolled from end to end: next to no frame more than two frames' time late, and memory that levels off. */
     func testScrollsThroughFifteenHundredTitles() throws {
         let cache = ArtCache(fetcher: DrawnPosters(), directory: directory())
-        let rows = try show(LibraryView(state: try long(1500)) { _ in }.environment(\.artCache, cache))
+        let rows = try show(LibraryView(state: try long(1500), inFront: true) { _ in }.environment(\.artCache, cache))
         run(1)
         let before = FrameWatch.memory
         let scroller = Scroller(rows, speed: 3000)
@@ -142,17 +194,19 @@ final class LibraryTests: XCTestCase {
         }
     }
 
-    private func view(_ state: LibraryState) -> some View { LibraryView(state: state) { _ in } }
+    private func view(_ state: LibraryState) -> some View { LibraryView(state: state, inFront: true) { _ in } }
 
     private func recorded(_ name: String) throws -> LibraryState {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "library-states", withExtension: "json"))
         return try XCTUnwrap(LibraryState(try XCTUnwrap(JSONDecoder().decode([String: ViewState].self, from: Data(contentsOf: url))[name])))
     }
 
-    private func long(_ count: Int, focus: Int? = nil, letters: [String] = ["L"]) throws -> LibraryState {
+    private func long(_ count: Int, focus: String? = nil, letters: [String] = ["L"], continuing: Int = 0) throws -> LibraryState {
         let cards = (0..<count).map { Card(id: "t\($0)", name: "Lantern Road \($0)", nameJa: nil, poster: Art(id: "p\($0)"), action: .openTitle(id: "t\($0)")) }
         let leads = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, Lead(titleId: $0.id, name: $0.name, nameJa: nil, facts: ["2021"], badges: [], left: nil, art: $0.poster)) })
-        return try XCTUnwrap(LibraryState(.library(who: "Mika", message: nil, continuing: [], titles: cards, letters: letters.enumerated().map { LibraryLetter(letter: $1, index: Double($0 * count / letters.count)) }, leads: leads, idle: [], focus: focus.map { "t\($0)" })))
+        let left = (0..<continuing).map { Card(id: "c\($0)", name: "Signal Fires \($0)", nameJa: nil, poster: Art(id: "p\($0)"), action: .continue(discKey: "d\($0)", playlistId: "00001")) }
+        let leftLeads = left.map { ($0.id, Lead(titleId: "t0", name: $0.name, nameJa: nil, facts: [], badges: [], left: nil, art: $0.poster)) }
+        return try XCTUnwrap(LibraryState(.library(who: "Mika", message: nil, continuing: left, titles: cards, letters: letters.enumerated().map { LibraryLetter(letter: $1, index: Double($0 * count / letters.count)) }, leads: leads.merging(leftLeads) { a, _ in a }, idle: ["t1", "t2"], focus: focus)))
     }
 
     private func directory() -> URL {
@@ -182,7 +236,10 @@ final class LibraryTests: XCTestCase {
         if key { window.makeKeyAndVisible() } else { window.isHidden = false }
         self.window = window
         run(0.5)
-        func scrolls(_ view: UIView) -> [UIScrollView] { (view as? UIScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
         return try XCTUnwrap(scrolls(window).max { $0.contentSize.height < $1.contentSize.height })
+    }
+
+    private func scrolls(_ view: UIView) -> [UIScrollView] {
+        ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls)
     }
 }

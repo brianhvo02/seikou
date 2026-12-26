@@ -10,7 +10,9 @@ The Apple TV app, in progress. SwiftUI draws the screens; the site's own TypeScr
   browser APIs a bare JavaScriptCore context lacks.
 - `app/`: the Swift app. `Sources/ScriptHost.swift` runs the script, `Sources/Player/` is the native side of the player,
   and `Sources/Generated/` is written by a tool and committed. `Sources/Design/` is the look (`Theme`, the light that
-  marks focus, pictures and their cache) and `Sources/Views/` the screens.
+  marks focus, pictures and their cache) and `Sources/Views/` the screens. Moving the focus sends the script no action
+  and runs nothing in it for each move; what it may be asked for is the address of a picture not in the cache yet: a
+  poster that comes on screen, and the large one once the focus has rested on its card.
 - `tools/`: the folder's own tools.
 
 ## Building and running
@@ -54,8 +56,8 @@ after it starts. Only a debug build reaches it, as only that allows plain HTTP, 
 A debug build launched with `--state-file <path>` shows the view state in that JSON file and never starts the script, so
 a screen can be looked at without a NAS; its pictures are drawn gradients. `tools/library-state.ts` prints the library as
 the script would send it for any number of made-up titles (1,500 unless told). `--frames <path>` beside it writes a line a
-second there: frames drawn, frames dropped singly, frames later than that, the longest, the app's memory, and how many calls the
-script would have had. Do not commit either file.
+second there: frames drawn, frames dropped singly, frames later than that, the longest, the app's memory, and how many
+calls the script would have had. `--sent <path>` adds each action chosen to that file. Do not commit any of them.
 
 ```sh
 npx tsx tvos/tools/library-state.ts 1500 > /tmp/library.json
@@ -85,7 +87,8 @@ beside the test's temporary files, and the failure names it.
 `LibraryTests` also scrolls 1,500 titles from end to end and prints what the frames and the memory did (`LIBRARY SCROLL`).
 
 The scheme `SeikouRemoteTests` presses the remote's keys in the running app, on a state from a file. It is not part of the
-tests above and skips without `STATE_FILE`; `SHOTS` names a folder for screenshots and the frame counts:
+tests above and skips without `STATE_FILE`; `SHOTS` names a folder for screenshots, the frame counts and the actions sent
+(a temporary folder without it):
 
 ```sh
 TEST_RUNNER_STATE_FILE=/tmp/library.json TEST_RUNNER_SHOTS=/tmp/shots xcodebuild test -project tvos/app/Seikou.xcodeproj -scheme SeikouRemoteTests -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation) (at 1080p)' -parallel-testing-enabled NO

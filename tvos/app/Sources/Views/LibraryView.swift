@@ -22,8 +22,11 @@ struct LibraryState {
     /** The card to focus first: the one the script names, else the first there is. */
     var firstFocus: String? {
         if let focus, has(focus) { return focus }
-        return (continuing.first ?? titles.first)?.id
+        return top
     }
+
+    /** The first card of all. */
+    var top: String? { (continuing.first ?? titles.first)?.id }
 
     func has(_ id: String) -> Bool {
         continuing.contains { $0.id == id } || titles.contains { $0.id == id }
@@ -65,6 +68,15 @@ final class LibraryPosition {
      * comes back to where it was then, or to a letter's title, whatever else is nearer.
      */
     private(set) var way: String?
+    /** Counts what moved the focus, also where it comes back to the same card. */
+    private(set) var moves = 0
+    /** The card of Continue watching its row is to bring on screen, numbered so that one can be asked for again. */
+    private(set) var sought: Sought?
+
+    struct Sought: Equatable {
+        let card: String
+        let number: Int
+    }
 
     enum Row: Equatable {
         case continuing
@@ -89,6 +101,16 @@ final class LibraryPosition {
         if self.index != index { self.index = index }
         let way = area == .letters ? card : nil
         if self.way != way { self.way = way }
+        moves += 1
+    }
+
+    func seek(_ card: String) {
+        sought = Sought(card: card, number: (sought?.number ?? 0) + 1)
+    }
+
+    /** The card the focus was to come back to cannot have it: any will do. */
+    func free() {
+        way = nil
     }
 
     /** At the card to focus first. */
@@ -102,6 +124,7 @@ final class LibraryPosition {
     func leave() {
         if area == .letters { area = .titles }
         way = card
+        moves += 1
     }
 }
 
@@ -138,17 +161,20 @@ enum LibraryLayout {
 struct LibraryView: View {
     let state: LibraryState
     /** False while another screen lies over this one. */
-    var inFront = true
+    let inFront: Bool
     let send: (Action) -> Void
 
     @State private var tab = LibraryTab.library
     @State private var position: LibraryPosition
     @State private var cycle: IdleCycle
+    /** Counts the calls back to the top. */
+    @State private var toTop = 0
     @FocusState private var focus: LibraryPlace?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(state: LibraryState, inFront: Bool = true, cycle: IdleCycle? = nil, position: LibraryPosition? = nil, send: @escaping (Action) -> Void) {
+    init(state: LibraryState, inFront: Bool, cycle: IdleCycle? = nil, position: LibraryPosition? = nil, send: @escaping (Action) -> Void) {
         self.state = state
         self.inFront = inFront
         self.send = send
@@ -160,7 +186,7 @@ struct LibraryView: View {
     }
 
     private var isEmpty: Bool { state.continuing.isEmpty && state.titles.isEmpty }
-    private var cycleRuns: Bool { IdleCycle.runs(inFront: inFront, tab: tab, active: phase == .active, reduceMotion: reduceMotion) }
+    private var cycleRuns: Bool { IdleCycle.runs(inFront: inFront, tab: tab, active: phase == .active, reduceMotion: reduceMotion, voiceOver: voiceOver) }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -192,6 +218,7 @@ struct LibraryView: View {
         // the whole screen, whatever the television leaves at its edges: a screen is always this many points
         .frame(width: LibraryLayout.screen.width, height: LibraryLayout.screen.height, alignment: .topLeading)
         .ignoresSafeArea()
+        .modifier(MenuToTop(position: position, top: tab == .library ? state.top : nil) { toTop += 1 })
         .background { KeyWatch(onDown: cycle.pressed, onUp: cycle.released) }
         .onAppear { cycle.take(state.idle) }
         .onChange(of: state.idle) { _, ids in cycle.take(ids) }
@@ -226,6 +253,7 @@ struct LibraryView: View {
                     }
                 }
                 .onAppear { place(state.firstFocus, scroll) }
+                .onChange(of: toTop) { place(state.top, scroll, always: true) }
             }
         }
     }
@@ -321,8 +349,11 @@ struct LibraryView: View {
         }
     }
 
-    /** Gives the card `id` the focus, wherever it is in the rows. */
-    private func place(_ id: String?, _ scroll: ScrollViewProxy) {
+    /**
+     * Gives the card `id` the focus, wherever it is in the rows. A viewer who is at the top of the screen stays there,
+     * unless `always`.
+     */
+    private func place(_ id: String?, _ scroll: ScrollViewProxy, always: Bool = false) {
         guard let id else { return }
         let away = position.way != nil && position.area != .letters
         if let index = state.titles.firstIndex(where: { $0.id == id }) {
@@ -330,9 +361,9 @@ struct LibraryView: View {
             bring(index, scroll)
         } else {
             position.move(to: id, .continuing)
+            position.seek(id)
         }
-        // a viewer who is at the top of the screen stays there
-        let stays = away || tab != .library
+        let stays = !always && (away || tab != .library)
         if stays { position.leave() }
         Task {
             // a scroll to rows that did not exist yet went by a guess of where they would be
@@ -340,10 +371,12 @@ struct LibraryView: View {
             if position.card == id, let index = position.index { bring(index, scroll) }
             if stays { return }
             // a card far down exists only once it has been scrolled to
-            for _ in 0..<20 where focus != .card(id) {
+            for _ in 0..<20 {
                 focus = .card(id)
                 try? await Task.sleep(for: .milliseconds(50))
+                if focus == .card(id) { return }
             }
+            if position.way == id { position.free() }
         }
     }
 }
@@ -367,6 +400,7 @@ private struct LibraryLead: View {
             ZStack(alignment: .topLeading) {
                 if let id, let lead {
                     LeadWords(lead: lead)
+                        .accessibilityIdentifier("lead")
                         .id(id)
                         .transition(.opacity)
                 }
@@ -389,9 +423,24 @@ private struct PositionFollower: View {
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
-            .onChange(of: position.card) { onMove() }
+            .onChange(of: position.moves) { onMove() }
             .onChange(of: position.row) { old, row in onRow(old, row) }
             .onChange(of: position.card.map { leads[$0] == nil } ?? false) { _, gone in if gone { onGone() } }
+    }
+}
+
+/**
+ * Menu goes back to the first card, and from there leaves the app as the system has it. Apart, so that no move redraws
+ * the screen.
+ */
+private struct MenuToTop: ViewModifier {
+    let position: LibraryPosition
+    /** The first card; nil where Menu is the system's. */
+    let top: String?
+    let go: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onExitCommand(perform: top == nil || position.card == top ? nil : go)
     }
 }
 
@@ -402,17 +451,23 @@ private struct ContinueRow: View {
     let choose: (Card) -> Void
 
     var body: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 30) {
-                ForEach(cards, id: \.id) { card in
-                    CardButton(card: card, position: position) { choose(card) } onFocus: { position.move(to: card.id, .continuing) }
-                        .focused(focus, equals: .card(card.id))
+        ScrollViewReader { scroll in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 30) {
+                    ForEach(cards, id: \.id) { card in
+                        CardButton(card: card, position: position) { choose(card) } onFocus: { position.move(to: card.id, .continuing) }
+                            .focused(focus, equals: .card(card.id))
+                    }
                 }
+                .padding(.horizontal, Theme.margin)
             }
-            .padding(.horizontal, Theme.margin)
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            // a card further along exists, and can have the focus, only once it has been scrolled to
+            .onChange(of: position.sought, initial: true) { _, sought in
+                if let sought { scroll.scrollTo(sought.card, anchor: .center) }
+            }
         }
-        .scrollIndicators(.hidden)
-        .scrollClipDisabled()
         .frame(height: Theme.cardSize.height)
         .focusSection()
     }

@@ -14,7 +14,7 @@ struct SettingsView<Focus: Hashable>: View {
         VStack(alignment: .leading, spacing: 0) {
             if !who.isEmpty {
                 Text("Paired as").font(Theme.font(Theme.body)).foregroundStyle(Theme.mist)
-                Text(verbatim: who).font(Theme.font(Theme.title, weight: 600)).foregroundStyle(Theme.ice).padding(.top, 6)
+                Text(verbatim: who).font(Theme.font(Theme.title, weight: 600)).foregroundStyle(Theme.ice).japanese(ifIn: who).padding(.top, 6)
             }
             Button("Unpair") { asking = true }
                 .buttonStyle(LightButtonStyle())

@@ -130,15 +130,17 @@ final class IdleCycleTests: XCTestCase {
         XCTAssertNil(cycle.showing)
     }
 
-    func testItRunsOnlyInFrontWithMotion() {
+    func testItRunsOnlyInFrontWithMotionAndWithoutVoiceOver() {
         for inFront in [true, false] {
             for tab in LibraryTab.allCases {
                 for active in [true, false] {
                     for reduceMotion in [true, false] {
-                        XCTAssertEqual(
-                            IdleCycle.runs(inFront: inFront, tab: tab, active: active, reduceMotion: reduceMotion),
-                            inFront && tab == .library && active && !reduceMotion
-                        )
+                        for voiceOver in [true, false] {
+                            XCTAssertEqual(
+                                IdleCycle.runs(inFront: inFront, tab: tab, active: active, reduceMotion: reduceMotion, voiceOver: voiceOver),
+                                inFront && tab == .library && active && !reduceMotion && !voiceOver
+                            )
+                        }
                     }
                 }
             }

@@ -13,6 +13,7 @@ struct LeadWords: View {
                 .foregroundStyle(Theme.ice)
                 .lineLimit(2)
                 .minimumScaleFactor(0.6)
+                .japanese(ifIn: lead.name)
             if let nameJa = lead.nameJa {
                 Text(verbatim: nameJa)
                     .font(Theme.font(Theme.heading))

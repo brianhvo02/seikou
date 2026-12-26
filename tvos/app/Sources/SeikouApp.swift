@@ -64,12 +64,19 @@ enum Launch {
 struct RootView: View {
     @EnvironmentObject private var host: ScriptHost
 
+    private func send(_ action: Action) {
+        #if DEBUG
+        Launch.note(action)
+        #endif
+        host.send(action)
+    }
+
     var body: some View {
         switch host.state {
         case let .pair(busy, error):
             PairView(busy: busy, error: error, send: host.send, group: host.groupedCode)
         case .library:
-            if let state = LibraryState(host.state) { LibraryView(state: state, send: host.send) }
+            if let state = LibraryState(host.state) { LibraryView(state: state, inFront: true, send: send) }
         default:
             // the screens not drawn yet are only named
             Text(host.state.screen).font(.largeTitle)
