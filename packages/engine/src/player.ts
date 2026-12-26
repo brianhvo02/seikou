@@ -4340,7 +4340,10 @@ export class Player {
     const offered = sacd ? this.sacdOffered(sacd, mpls) : null;
     if (!video && !audioOnly) {
       this.deps.emit({ type: 'error', code: 'no-video', message: 'This playlist has no video stream.', paths: [] });
-      if (viaNavigator) return false;
+      if (viaNavigator) {
+        this.setState('idle'); // nothing loads any more, and the program may end here
+        return false;
+      }
       this.setState('error');
       return true;
     }

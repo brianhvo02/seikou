@@ -2625,6 +2625,15 @@ describe('Player with HDMV navigation', () => {
       expect(h.events.some((e) => e.type === 'error' && e.code === 'internal')).toBe(false);
     });
 
+    it('stands idle when the program ends after a playlist with no video stream', async () => {
+      const h = await nav([{ cmds: [asm.playPl(imm(1))] }, idle, idle], {
+        mutateFiles: (files) => void files.set('BDMV/PLAYLIST/00001.mpls', buildMpls({ playItems: [{ clipId: '00002', inTime: 0, outTime: 45_000 }] })),
+      });
+      await h.play(500);
+      expect(h.events).toContainEqual(expect.objectContaining({ type: 'error', code: 'no-video' }));
+      expect(lastState(h)).toBe('idle');
+    });
+
     it('plays a program-started playlist of undecodable video without a picture, as a picked one', async () => {
       const h = await nav([{ cmds: [asm.playPl(imm(1))] }, idle, idle], {
         playlists: [
