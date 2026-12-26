@@ -161,6 +161,8 @@ final class ControlsRemoteTests: RemoteTestCase {
         press(.playPause)
         playsOn()
 
+        // back to its start: the film has twelve seconds, and must have some left to play on after the scan
+        press(.left)
         // the test's Home is not taken while a key is down, so another app comes up instead
         var during = ""
         hold(.right, 2.5, lookingAt: 1.2) {
