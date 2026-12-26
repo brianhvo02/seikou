@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { LevelId, LevelInfo } from '@seikou/nas/nas-api';
+import type { LevelInfo } from '@seikou/nas/nas-api';
 import type { PlaceSaver } from '../../../src/ui/place-saver';
 import { promptLines } from '../../../src/ui/place-model';
 import { busyMessage, levelRows } from '../../../src/ui/nas/level-model';
@@ -11,7 +11,7 @@ import type { VideoCaps } from '../../../src/ui/video-caps';
 import type { Navigator, PlayTarget, Screen, ScreenFactories } from '../app-model';
 import type { Host } from '../host';
 import { nasErrorText } from '../nas-host';
-import { NOT_PLAYABLE_TEXT } from '../playable';
+import { NOT_PLAYABLE_TEXT, pictureless } from '../playable';
 import type { Action, ViewState } from '../view-state';
 
 type SheetState = Extract<ViewState, { screen: 'preflight' }>;
@@ -38,9 +38,8 @@ export interface SheetPlayer extends Pick<PlaceSaver, 'forget'> {
  */
 export type DeviceCaps = () => Promise<VideoCaps>;
 
-/** A Blu-ray whose video is MPEG-2 or VC-1 has no picture at Original here: the television has no decoder for it. */
-const pictureless = (view: PreflightView, level: LevelId): boolean => view.wasmCoding !== null && level === 'original';
-const noPicture = (view: PreflightView): boolean => pictureless(view, view.selected.level);
+/** The version the sheet would play has no picture. */
+const noPicture = (view: PreflightView): boolean => pictureless(view.wasmCoding, view.selected.level);
 
 /** What is said while the sheet asks what it decides from, and while the disc opens. */
 const CHECKING_TEXT = 'Checking the disc…';
@@ -58,7 +57,7 @@ function qualityRows(view: PreflightView, connectionMbps: number | null | undefi
     quotaBytes: 0,
   });
   return rows.map((row, i) => {
-    const blank = pictureless(view, row.level);
+    const blank = pictureless(view.wasmCoding, row.level);
     return {
       level: row.level,
       label: row.label,
@@ -129,7 +128,7 @@ export class PreflightScreen implements Screen {
     if (!this.settled() || this.run.error() !== null) return;
     const view = this.run.view();
     if (a.do === 'level') {
-      const level = view.levelList.find((l) => l.level === a.level && l.available && !pictureless(view, l.level));
+      const level = view.levelList.find((l) => l.level === a.level && l.available && !pictureless(view.wasmCoding, l.level));
       if (!level) return;
       this.failure = null;
       this.run.pick(level.level);
@@ -231,7 +230,7 @@ export class PreflightScreen implements Screen {
       const view = this.run.view();
       if (this.settled()) {
         const nothingToAsk =
-          this.run.error() === null && view.playButton && view.levelsKnown && view.levelList.filter((l) => l.available && !pictureless(view, l.level)).length === 1 && this.warning(view) === null;
+          this.run.error() === null && view.playButton && view.levelsKnown && view.levelList.filter((l) => l.available && !pictureless(view.wasmCoding, l.level)).length === 1 && this.warning(view) === null;
         if (nothingToAsk) return void this.open(playLaunch(this.run.inputs(), view));
       } else if (view.offer.kind !== 'ask' && view.offer.kind !== 'changed') {
         return;
