@@ -92,6 +92,8 @@ final class Deinterlace {
         }
     }
 
+    /** More than the clock is set back when playback stops, short of a script that has stood still, in microseconds. */
+    private static let setBackUs = 100_000.0
     /** The words of a measurement, in the order `metricsFromCounts` in the engine reads them. */
     private static let words = 10
     /** The sides of the blocks and cells the first two kernels count in, in pixels, and the words of each. */
@@ -134,7 +136,7 @@ final class Deinterlace {
     private var last: Drawing?
     /** Pictures asked to be shown that have not gone to the layer, in the order asked: the first waits for the GPU, the others for it. */
     private var leaving: [Drawing] = []
-    /** The pictures the layer has: those not yet due, and the last that was. */
+    /** The pictures the layer has: those not yet due, and the last that were (`forgetPast`). */
     private var shown: [(us: Double, sample: CMSampleBuffer)] = []
     /** What `status` tells. */
     private var tally = (bound: 0, drawn: 0, shown: 0, late: 0, worstMs: 0.0)
@@ -448,12 +450,15 @@ final class Deinterlace {
         }
     }
 
-    /** Leaves of the pictures shown the last that was due at `now` and those after it. */
+    /**
+     * Leaves of the pictures shown the last that was due a moment before `now` and those after it. A pause sets the clock
+     * back to the engine's last frame, further than a field lasts, and one that is due then has to be there still.
+     */
     private func forgetPast(_ now: Double) {
-        if let due = shown.lastIndex(where: { $0.us <= now }) { shown.removeFirst(due) }
+        if let due = shown.lastIndex(where: { $0.us <= now - Self.setBackUs }) { shown.removeFirst(due) }
     }
 
-    /** The layer has dropped what it held: the pictures shown and not yet due, with the last that was, go to it again. */
+    /** The layer has dropped what it held: the pictures shown and not yet due, with the last that were, go to it again. */
     func showAgain() {
         locked {
             forgetPast(clock().us)

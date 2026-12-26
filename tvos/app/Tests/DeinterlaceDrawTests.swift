@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import CoreMedia
 import CoreVideo
 import Metal
 import XCTest
@@ -145,6 +146,38 @@ final class DeinterlaceDrawTests: XCTestCase {
         XCTAssertEqual(given, 2)
         XCTAssertEqual(d.take().failure, "")
         XCTAssertTrue(bytes(of: try XCTUnwrap(d.drawn)) == bytes(of: f.buffer(at: p.offset)))
+    }
+
+    /** The picture behind the refused one is finished first, and each still goes out with its own time, in the order asked. */
+    func testARefusedDrawDoneBehindALaterOneKeepsItsPlaceAndTime() throws {
+        let f = try Fixture.load(), d = try bound(f), a = try picture("top-mid", f), b = try picture("bottom-mid", f)
+        d.settle()
+        let lock = NSLock()
+        var shown: [CMSampleBuffer] = [], given = 0
+        d.present = { sample in lock.withLock { shown.append(sample) } }
+        d.clock = { (0, false) }
+        let asked = DispatchSemaphore(value: 0), refused = expectation(description: "refused")
+        d.succeeded = { [unowned d] work in
+            given += 1
+            if given > 1 { return work.status == .completed }
+            asked.wait()
+            d.setOnScreen(false)
+            refused.fulfill()
+            return false
+        }
+        try draw(a, with: d)
+        d.show(us: 1_000_000, durationUs: 16_683)
+        try draw(b, with: d)
+        d.show(us: 1_016_683, durationUs: 16_683)
+        Thread.sleep(forTimeInterval: 0.2)
+        asked.signal()
+        wait(for: [refused], timeout: 5)
+        d.setOnScreen(true)
+        d.settle()
+        XCTAssertEqual(given, 3)
+        XCTAssertEqual(d.take().failure, "")
+        XCTAssertEqual(shown.map { CMSampleBufferGetPresentationTimeStamp($0).value }, [1_000_000, 1_016_683])
+        for (sample, p) in zip(shown, [a, b]) { XCTAssertTrue(bytes(of: try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))) == bytes(of: f.buffer(at: p.offset)), p.name) }
     }
 
     /** The time of a picture of a television's size, for the record; the simulator's says nothing of a television. */

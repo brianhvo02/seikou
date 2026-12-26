@@ -170,7 +170,8 @@ final class VideoOut {
             }
         }
         decoder.drain()
-        deinterlace?.showAgain()
+        // of a stream no longer kept, the pictures made before that are long past
+        if gop.last?.keep == true { deinterlace?.showAgain() }
     }
 
     private var metrics = "no picture counts yet"
@@ -250,7 +251,11 @@ final class VideoOut {
             let dict = unsafeBitCast(CFArrayGetValueAtIndex(atts, 0), to: CFMutableDictionary.self)
             CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
-        if layer.status == .failed { layer.flush() }
+        if layer.status == .failed {
+            layer.flush()
+            // up to most of a second of pictures already made was in there
+            if keep { deinterlace?.showAgain() }
+        }
         // a kept unit's time says how often frames come, not the pictures made of them; the units after it, should the
         // deinterlacer stop, would ask for a rate the pictures so far did not have
         if keep { rateAsked = true } else { askRate(ptsUs, fmt) }

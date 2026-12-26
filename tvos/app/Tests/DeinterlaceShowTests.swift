@@ -129,6 +129,23 @@ final class DeinterlaceShowTests: XCTestCase {
         XCTAssertEqual(d.take().shown, 4, "a picture counts once")
     }
 
+    /** A pause or the way out sets the clock back to the engine's last frame, more than a field before the picture shown last. */
+    func testComingBackHasAPictureThatIsDueAlthoughTheClockWasSetBack() throws {
+        let (d, screen) = try bound(try Fixture.load())
+        d.settle()
+        let times = (0..<30).map { 1 + Double($0) / 59.94 }
+        screen.clock(1_400_000, running: true)
+        show(times, with: d)
+        d.settle()
+        XCTAssertEqual(screen.samples.count, 30)
+        screen.clear()
+        screen.clock(1_370_000, running: false)
+        d.showAgain()
+        XCTAssertLessThanOrEqual(try XCTUnwrap(screen.times.first), 1.37)
+        XCTAssertEqual(try XCTUnwrap(screen.times.last), try XCTUnwrap(times.last), accuracy: 1e-5)
+        XCTAssertLessThan(screen.samples.count, 15, "those long past are forgotten")
+    }
+
     func testWhatIsFinishedOffScreenWaitsForTheLayerToBeFilledAgain() throws {
         let (d, screen) = try bound(try Fixture.load())
         show([1, 2], with: d)
@@ -292,6 +309,22 @@ final class DeinterlaceShowTests: XCTestCase {
         XCTAssertEqual(screen.samples.count, 2)
         d.setOnScreen(true)
         XCTAssertTrue(video.status().contains("; deinterlacer: "), video.status())
+    }
+
+    /** A stream that has gone on as decoded pictures does not come back with one made before that. */
+    func testComingBackToAStreamNoLongerKeptShowsNoOldPicture() throws {
+        let units = try InterlacedUnit.all(), video = VideoOut(), (d, screen) = try bound(try Fixture.load())
+        video.deinterlace = d
+        video.flush()
+        decode(Array(units[..<12]), into: video, keep: true)
+        d.bind(slot: 0, us: units[0].us)
+        d.drawRows(even: 0, odd: 0)
+        d.show(us: units[0].us, durationUs: 16_683)
+        d.settle()
+        XCTAssertEqual(screen.samples.count, 1)
+        decode(Array(units[24...]), into: video, keep: false)
+        video.resume()
+        XCTAssertEqual(screen.samples.count, 1)
     }
 }
 
