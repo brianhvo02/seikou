@@ -65,7 +65,7 @@ interface Seek {
 }
 
 /** Whether a menu of the disc is up: one of its own, or what its Java program draws. */
-const menuUp = (s: PlayerSnapshot): boolean => s.menuActive || s.bdjMenuVisible;
+export const menuUp = (s: Pick<PlayerSnapshot, 'menuActive' | 'bdjMenuVisible'>): boolean => s.menuActive || s.bdjMenuVisible;
 
 /** Whose a key is: the topmost of what is up. While the disc is still `opening` it is nobody's. */
 type Place = 'opening' | 'ask' | 'menu' | 'panel' | 'bar' | 'film';

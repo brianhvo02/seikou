@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { PlayerController, PlayerSnapshot } from '@seikou/engine/controller/player-controller';
 import type { NoticeCode } from '@seikou/engine/protocol';
-import type { LevelAt, LevelInfo } from '@seikou/nas/nas-api';
+import type { LevelAt, LevelInfo, TitleDetail } from '@seikou/nas/nas-api';
 import { LaunchSettingsApplier } from '../../src/ui/place-apply';
 import { LOCAL_DEVICE_NAME, PlaceSaver } from '../../src/ui/place-saver';
 import { nasDiscSpec } from '../../src/ui/nas/disc-spec';
-import { launchManifest, levelSessionOf, type LevelSession } from '../../src/ui/nas/level-session';
+import { launchManifest, levelSessionOf, type LevelSession, type OriginalAudioTrack } from '../../src/ui/nas/level-session';
 import { mainPlaylistId } from '../../src/ui/nas/library-model';
 import { EPISODE_MISSING, noticeMissingStart } from '../../src/ui/nas/missing-start-notice';
 import type { NasClient } from '../../src/ui/nas/nas-client';
 import { pairingKey } from '../../src/ui/nas/nas-store';
-import type { Launch } from '../../src/ui/nas/preflight-model';
+import type { Launch, PreflightView } from '../../src/ui/nas/preflight-model';
 import type { PreflightRun } from '../../src/ui/nas/preflight-run';
+import type { TitleCache } from '../../src/ui/nas/title-cache';
 import type { PreflightDisc } from '../../src/ui/nas/title-screen-model';
+import { discTitle, type PlayerTitle } from '../../src/ui/player-title';
 import { JAVA_START_MS } from './engine-parts';
 import type { Navigator, Result, Screen } from './app-model';
 import { settled, type NativeEngine } from './engine-host';
@@ -20,18 +22,23 @@ import type { Host } from './host';
 import { keepPlaceStore } from './keep-place-store';
 import { KeptTexts, textOf } from './kept-text';
 import { nasErrorText } from './nas-host';
-import type { Action, ViewState } from './view-state';
+import { playerBar, type TransportView } from './player-bar';
+import { playerPanel } from './player-panel';
+import { Transport, menuUp } from './transport';
+import type { Action, PlayerAsk, PlayerPanel, ViewState } from './view-state';
 
 type PlayingState = Extract<ViewState, { screen: 'playing' }>;
 
-/** A button of the remote while something plays. */
-export type RemoteKey = Extract<Action, { do: 'key' }>['key'] | 'back';
+/** A button of the remote while something plays, apart from Back. */
+export type RemoteKey = Extract<Action, { do: 'key' }>['key'];
 /** What a button of the remote does: it goes down, has been held for a while, or comes up. */
 export type KeyPhase = Extract<Action, { do: 'key' }>['phase'];
 
 /** What to play, as the sheet decided it. */
 export interface PlaybackOpen {
   readonly disc: PreflightDisc;
+  /** The catalogue title it was opened from; null when the library names none. */
+  readonly title: { readonly id: string; readonly name: string } | null;
   readonly launch: Launch;
   readonly level: LevelInfo;
   /** What the sheet knows of the disc: its manifest, its levels and the audio a level is asked with. */
@@ -70,19 +77,29 @@ export const BUSY_MS = 500;
 /** Coming back waits this long (ms) for the NAS to take the place, so that the screen behind shows it. */
 const PLACE_WAIT_MS = 1500;
 
-/** The remote's buttons that a disc's menus take as they are. */
-const isArrow = (k: RemoteKey): k is 'up' | 'down' | 'left' | 'right' => k === 'up' || k === 'down' || k === 'left' || k === 'right';
-
-/** Whether a menu of the disc is up: one of its own, or what its Java program draws. */
-const menuUp = (s: PlayerSnapshot): boolean => s.menuActive || s.bdjMenuVisible;
+/** The question before what plays is stopped, over the bar's `title`. */
+const askFor = (title: string): PlayerAsk => ({
+  heading: 'Stop playing?',
+  line: title || null,
+  choices: [
+    { key: 'stop', label: 'Stop', action: { do: 'stop' } },
+    { key: 'keepPlaying', label: 'Keep playing', action: { do: 'keepPlaying' } },
+  ],
+});
 
 /** The disc that is playing: what is remembered of it from its opening to its stop. */
 interface Session {
   readonly screen: Screen;
   /** Stops following the controller. */
   readonly leave: () => void;
-  /** The viewer opened the pop-up menu, so Back closes it. */
-  popupAsked: boolean;
+  /** What is up over the film, and what the remote's keys mean. */
+  readonly transport: Transport;
+  /** What was launched. */
+  readonly opened: Pick<PlaybackOpen, 'disc' | 'title'> & Pick<PreflightView, 'wasmCoding'>;
+  /** What the catalogue says of its title; null until that is known. */
+  detail: TitleDetail | null;
+  /** The original disc's sound tracks of the playlist last asked about. */
+  originalAudio: { readonly playlistId: string; readonly tracks: readonly OriginalAudioTrack[] } | null;
   /** What the last playlist that could not be played failed with, until one plays; the timer waits for that. */
   trouble: string | null;
   troubleTimer: number | null;
@@ -90,14 +107,14 @@ interface Session {
   troubleWaitMs: number;
   /** The disc's Java has shown a menu or played something since it began. */
   javaShown: boolean;
-  /** Something has played or a menu has been up since the disc opened. */
+  /** Something has played or a menu has been up since the disc opened: from then on Back asks before it stops. */
   anyShown: boolean;
   /** The last of `REASON_NOTICES` since the disc opened, in the words said here. */
   reason: string | null;
   /** A playlist played to its end with no menu up, and nothing has played since. */
   playedOut: boolean;
   /** What the last snapshot was read for, so that only a change is acted on. */
-  seen: Pick<PlayerSnapshot, 'engineState' | 'notices' | 'error' | 'levelAudioWanted' | 'currentPlaylistId'> & { readonly menuUp: boolean };
+  seen: Pick<PlayerSnapshot, 'engineState' | 'notices' | 'error' | 'levelAudioWanted'>;
   /** What is said over the picture, and the timer that takes it away. */
   notice: string | null;
   noticeTimer: unknown;
@@ -136,6 +153,7 @@ export class Playback {
     private readonly controller: PlayerController,
     private readonly engine: NativeEngine,
     private readonly app: Navigator,
+    private readonly cache: Pick<TitleCache, 'title'>,
   ) {
     this.levels = levelSessionOf(nas);
     const log = (this.log = (message: string, err: unknown): void => host.log(`${message}: ${nasErrorText(err)}`));
@@ -181,27 +199,28 @@ export class Playback {
   /** Forgets a place, on the NAS and here; it never rejects. */
   forget: PlaceSaver['forget'] = (place) => this.places.forget(place);
 
-  /** Takes a button of the remote, which counts as it goes down. It does nothing with nothing playing. */
+  /** Takes a button of the remote: it goes down, has been held for a while, or comes up. It does nothing with nothing playing. */
   key(k: RemoteKey, phase: KeyPhase = 'down'): void {
-    const { session, controller, engine } = this;
-    if (!session || this.stopping || phase !== 'down') return;
-    if (k === 'playPause') return this.playPause(session);
-    const up = menuUp(controller.getSnapshot());
-    if (k === 'back') {
-      if (!session.popupAsked || !up) return void this.stop();
-      // once: a menu that stays up all the same doesn't keep the viewer here
-      session.popupAsked = false;
-      controller.menuKey('popup');
-      if (engine.held) engine.drawHeld();
-      return;
-    }
-    // held, the disc's menus stand still too
-    if (engine.held) return;
-    if (isArrow(k)) controller.menuKey(k);
-    else if (up) controller.menuKey('ok');
-    else {
-      session.popupAsked = true;
-      controller.menuKey('popup');
+    this.transport()?.key(k, phase);
+  }
+
+  /** An action of the player's screen. */
+  act(a: Action): void {
+    switch (a.do) {
+      case 'key':
+        return this.key(a.key, a.phase);
+      case 'scrub':
+      case 'seek':
+      case 'endScrub':
+      case 'skipChapter':
+      case 'chapter':
+      case 'panel':
+      case 'popup':
+      case 'topMenu':
+      case 'hideControls':
+      case 'stop':
+      case 'keepPlaying':
+        this.transport()?.act(a);
     }
   }
 
@@ -213,6 +232,8 @@ export class Playback {
     this.active = on;
     if (!this.session || this.stopping) return;
     if (on) return this.engine.shown();
+    // what it still sends has to run before time stands still
+    this.session.transport.away();
     this.engine.hold();
     void this.places.flushNow({ keepalive: true });
     this.controller.flushSaves();
@@ -238,7 +259,12 @@ export class Playback {
     return this.stopping;
   }
 
-  private async launch({ disc, launch, level, run }: PlaybackOpen, current: () => boolean): Promise<void> {
+  /** The controls of what plays; null with nothing playing, and while it stops. */
+  private transport(): Transport | null {
+    return this.stopping ? null : (this.session?.transport ?? null);
+  }
+
+  private async launch({ disc, title, launch, level, run }: PlaybackOpen, current: () => boolean): Promise<void> {
     const { nas, controller, levels } = this;
     const { manifest, stored, mbps, caps } = run.inputs();
     const { discKey, levelList, levelAudio, originalMbps, wasmCoding } = run.view();
@@ -273,7 +299,7 @@ export class Playback {
         },
         settings,
       );
-      this.show(start ? noticeMissingStart(controller) : () => undefined);
+      this.show({ disc, title, wasmCoding }, start ? noticeMissingStart(controller) : () => undefined);
     } catch (err) {
       this.places.end();
       controller.closeDisc();
@@ -283,16 +309,15 @@ export class Playback {
   }
 
   /** Puts the player's screen up over the disc just opened. */
-  private show(letGo: () => void): void {
-    const unsubscribe = this.controller.subscribe(() => this.observe());
+  private show(opened: Session['opened'], letGo: () => void): void {
+    const { controller, engine, host } = this;
+    const unsubscribe = controller.subscribe(() => this.observe());
     const session: Session = {
       screen: {
         state: () => this.state(session),
-        act: (a) => {
-          if (a.do === 'key') this.key(a.key, a.phase);
-        },
+        act: (a) => this.act(a),
         back: () => {
-          this.key('back');
+          this.transport()?.back();
           return true;
         },
         dispose: () => this.taken(session),
@@ -300,11 +325,26 @@ export class Playback {
       leave: () => {
         unsubscribe();
         letGo();
-        this.host.clearTimer(session.noticeTimer);
-        this.host.clearTimer(session.busyTimer?.handle);
+        session.transport.dispose();
+        host.clearTimer(session.noticeTimer);
+        host.clearTimer(session.busyTimer?.handle);
         this.stopWaiting(session);
       },
-      popupAsked: false,
+      transport: new Transport({
+        controller, engine, host,
+        settled: () => settled(controller),
+        begun: () => session.anyShown,
+        changed: () => this.changed(),
+        say: (message) => {
+          this.notice(session, message);
+          this.changed();
+        },
+        hush: () => (session.noticeOver = true),
+        stop: () => void this.stop(),
+      }),
+      opened,
+      detail: null,
+      originalAudio: null,
       trouble: null,
       troubleTimer: null,
       troubleWaitMs: 0,
@@ -312,7 +352,7 @@ export class Playback {
       anyShown: false,
       reason: null,
       playedOut: false,
-      seen: { engineState: 'idle', notices: [], error: null, levelAudioWanted: null, currentPlaylistId: null, menuUp: false },
+      seen: { engineState: 'idle', notices: [], error: null, levelAudioWanted: null },
       notice: null,
       noticeTimer: null,
       noticeOver: true,
@@ -321,9 +361,20 @@ export class Playback {
       shown: '',
     };
     this.session = session;
-    if (!this.active) this.engine.hold();
+    if (!this.active) engine.hold();
     this.timeBusy(session);
     this.app.replaceTop(session.screen);
+    if (opened.title) void this.nameEpisodes(session, opened.title.id);
+  }
+
+  /** Has the bar name the episode once the title's details are here. Nothing waits for them, and without them it names the disc. */
+  private async nameEpisodes(session: Session, titleId: string): Promise<void> {
+    try {
+      session.detail = await this.cache.title(titleId);
+      if (this.session === session && !this.stopping) this.changed();
+    } catch (err) {
+      this.log('the title of what plays did not come', err);
+    }
   }
 
   /** The player's screen has left the stack: after a stop there is nothing more to do, else the disc closes. */
@@ -370,17 +421,34 @@ export class Playback {
   private state(session: Session): PlayingState {
     const { notice, noticeOver, busyShown } = session;
     const s = this.controller.getSnapshot();
+    const { view } = session.transport;
     const nothing = s.currentPlaylistId === null && !menuUp(s);
+    // the engine calls a film that scans paused
+    const paused = this.engine.held || (s.engineState === 'paused' && s.scanRate === 0);
     return {
       screen: 'playing',
-      paused: this.engine.held || s.engineState === 'paused',
+      paused,
       menuUp: menuUp(s),
       busy: busyShown ? this.waitedFor(session, s) : null,
       message: noticeOver && !nothing ? null : notice,
-      bar: null,
-      panel: null,
-      ask: null,
+      bar: view.bar ? playerBar({ s, view, paused, title: this.title(session, s) }) : null,
+      panel: view.panel && this.panel(session, s, view.panel),
+      ask: view.ask ? askFor(this.title(session, s).title) : null,
     };
+  }
+
+  /** What the bar says plays: the title and its episode, or the disc's name. */
+  private title({ opened: { disc, title }, detail }: Session, s: PlayerSnapshot): PlayerTitle {
+    const at = { playlistId: s.currentPlaylistId, timeS: s.timeUs / 1e6 };
+    return discTitle({ discName: disc.name, discId: disc.id, title }, detail, at) ?? { title: disc.name, line: null };
+  }
+
+  private panel(session: Session, s: PlayerSnapshot, view: NonNullable<TransportView['panel']>): PlayerPanel {
+    const levels = this.levels.get();
+    const id = s.currentPlaylistId;
+    // read from the disc's files, and the panel is made anew with every snapshot
+    if (id !== null && session.originalAudio?.playlistId !== id) session.originalAudio = { playlistId: id, tracks: this.levels.originalAudio(id) };
+    return playerPanel({ s, view, levels, originalAudio: id === null ? [] : session.originalAudio!.tracks, wasmCoding: session.opened.wasmCoding });
   }
 
   /**
@@ -421,8 +489,7 @@ export class Playback {
     this.places.observe(s, null);
     this.applier.observe(s);
     const { seen } = session;
-    session.seen = { engineState: s.engineState, notices: s.notices, error: s.error, levelAudioWanted: s.levelAudioWanted, currentPlaylistId: s.currentPlaylistId, menuUp: menuUp(s) };
-    if ((seen.menuUp && !menuUp(s)) || seen.currentPlaylistId !== s.currentPlaylistId) session.popupAsked = false;
+    session.seen = { engineState: s.engineState, notices: s.notices, error: s.error, levelAudioWanted: s.levelAudioWanted };
     const fresh = seen.notices === s.notices ? [] : s.notices.filter((n) => !seen.notices.includes(n));
     const notice = fresh.at(-1);
     const said = notice && words(notice);
@@ -440,6 +507,7 @@ export class Playback {
     if (s.engineState === 'error') return void this.stop({ message: s.error?.message ?? 'This disc cannot be played.' });
     if (s.engineState === 'playing') session.playedOut = false;
     else if (s.engineState === 'ended' && !menuUp(s)) session.playedOut = true;
+    session.transport.observe(s);
     if (s.levelAudioWanted && s.levelAudioWanted !== seen.levelAudioWanted) this.followAudio(session, s.levelAudioWanted.stream, s.currentPlaylistId);
     this.changed();
   }
@@ -518,25 +586,5 @@ export class Playback {
         this.notice(session, `Couldn't switch quality: ${nasErrorText(err)}`);
         this.changed();
       });
-  }
-
-  private playPause(session: Session): void {
-    const { controller, engine } = this;
-    const paused = controller.getSnapshot().engineState === 'paused';
-    if (engine.held || paused) {
-      engine.release();
-      if (paused) controller.play();
-      return this.changed();
-    }
-    controller.pause();
-    void settled(controller).then(() => {
-      if (this.session !== session || this.stopping || engine.held) return;
-      const { engineState } = controller.getSnapshot();
-      if (engineState !== 'playing' && engineState !== 'buffering') return;
-      // the disc refused the pause, or took the button for itself
-      engine.hold();
-      session.noticeOver = true;
-      this.changed();
-    });
   }
 }

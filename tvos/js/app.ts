@@ -47,8 +47,8 @@ export interface TvApp {
 export function makeApp(host: Host, engine: NativeEngine, { profile, videoCaps, rendezvousUrl }: AppOptions): TvApp {
   const nas = makeNasClient(host, rendezvousUrl);
   const cache = titleCacheOf(nas);
-  const playerFor = ({ disc }: PlayTarget): SheetPlayer => ({
-    launch: (launch, level, run, signal) => playback.open({ disc, launch, level, run, signal }),
+  const playerFor = ({ disc, title }: PlayTarget): SheetPlayer => ({
+    launch: (launch, level, run, signal) => playback.open({ disc, title: title ?? null, launch, level, run, signal }),
     forget: playback.forget,
   });
   const caps: DeviceCaps = async () => ({ ...(await videoCaps()), hdrDisplay: engine.displayHdr() });
@@ -60,7 +60,7 @@ export function makeApp(host: Host, engine: NativeEngine, { profile, videoCaps, 
     preflight: (app, target, under) => new PreflightScreen(host, nas, app, make, target, under, playerFor(target), caps),
   };
   const app = new AppModel(host, nas, make);
-  const playback = new Playback(host, nas, makeController(engine, engine.audio, profile), engine, app);
+  const playback = new Playback(host, nas, makeController(engine, engine.audio, profile), engine, app, cache);
   return {
     async start(invite) {
       if (invite) {

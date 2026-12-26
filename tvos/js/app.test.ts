@@ -41,7 +41,12 @@ async function setUp() {
     return s?.screen === 'library' && s.titles.length > 0;
   });
   const shows = (screen: string) => h.until(() => last().screen === screen);
-  return { ...h, app, continuing, last, shows };
+  /** Leaves the film: Back, and Stop as the answer to the question. */
+  const leave = (): void => {
+    app.act({ do: 'back' });
+    app.act({ do: 'stop' });
+  };
+  return { ...h, app, continuing, last, shows, leave };
 }
 
 describe('makeApp', () => {
@@ -55,7 +60,11 @@ describe('makeApp', () => {
     t.app.act({ do: 'episode', key: `${SEASON}#1` });
     await t.shows('playing');
     await t.until(() => t.fake.heard() > 0);
+    t.app.act({ do: 'key', key: 'up', phase: 'down' });
+    // the app's own cache knows the episode
+    await t.until(() => (t.last() as { bar?: { line: string } | null }).bar?.line === 'Episode 1: Signal 1');
     t.app.act({ do: 'back' });
+    t.leave();
     await t.shows('title');
     expect(t.last()).toMatchObject({ focus: `${SEASON}#1`, message: null });
     expect(t.fh.shown.some((s) => s.screen === 'preflight')).toBe(false);

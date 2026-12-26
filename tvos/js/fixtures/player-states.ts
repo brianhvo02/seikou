@@ -153,7 +153,7 @@ async function playerStates(): Promise<Readonly<Record<string, ViewState>>> {
     const controller = makeController(h.engine, h.engine.audio, 'constrained');
     const app = new AppModel(h.fh.host, h.nas, {} as ScreenFactories);
     const below: Screen = { state: () => ({ screen: 'starting', message: null }), act: () => undefined };
-    const playback = new Playback(h.fh.host, h.nas, controller, h.engine, app);
+    const playback = new Playback(h.fh.host, h.nas, controller, h.engine, app, { title: () => Promise.reject(new Error('no title is asked for')) });
     app.replaceAll(below);
     app.push(below);
     const run = {
@@ -171,6 +171,7 @@ async function playerStates(): Promise<Readonly<Record<string, ViewState>>> {
     for (const clip of clips) h.served.held.add(clip);
     const opening = playback.open({
       disc: { id: 'd1', name: 'Lantern Road', kind: 'folder', sizeBytes: null },
+      title: null,
       launch: { settings: undefined, start: { playlistId: '00000', timeUs: 0, hdmv: null, playback: null } },
       level: ORIGINAL, run, signal: new AbortController().signal,
     });
@@ -184,12 +185,15 @@ async function playerStates(): Promise<Readonly<Record<string, ViewState>>> {
     await h.until(() => playing()?.message != null);
     states['message'] = shown();
     await h.until(() => playing()?.message === null);
+    // Play/Pause shows the bar, which Back closes
     playback.key('playPause');
-    await h.until(() => playing()?.paused === true);
+    app.act({ do: 'back' });
+    await h.until(() => playing()?.paused === true && playing()?.bar === null);
     states['paused'] = shown();
     playback.key('playPause');
-    await h.until(() => playing()?.paused === false);
-    playback.key('select');
+    app.act({ do: 'back' });
+    await h.until(() => playing()?.paused === false && playing()?.bar === null);
+    for (const phase of ['down', 'held', 'up'] as const) playback.key('select', phase);
     await h.until(() => playing()?.menuUp === true);
     states['menu'] = shown();
     playback.setActive(false);

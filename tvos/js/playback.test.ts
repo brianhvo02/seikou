@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DiscPlaces, LevelInfo, PlaceSettings, PlaybackPlace } from '@seikou/nas/nas-api';
+import type { DiscPlaces, LevelInfo, PlaceSettings, PlaybackPlace, TitleDetail } from '@seikou/nas/nas-api';
 import { NAS_LOST_MESSAGE } from '@seikou/engine/disc/http-transport';
 import type { PlayerDeps } from '@seikou/engine/player';
 import type { EngineEvent, NoticeCode, StartPoint } from '@seikou/engine/protocol';
@@ -14,10 +14,12 @@ import type { PreflightRun } from '../../src/ui/nas/preflight-run';
 import { AppModel, type Result, type Screen, type ScreenFactories } from './app-model';
 import { createGraphicsPlane } from '@seikou/bdj/graphics-plane';
 import { makeController, type JavaNatives, type NativeEngine } from './engine-host';
+import { episodeRef, seasonDetail, titleDetail } from './fixtures/titles';
 import { playHarness } from './play-harness';
 import { javaInProcess, type JavaInProcess } from './java-harness';
 import { EPISODE_MISSING } from '../../src/ui/nas/missing-start-notice';
-import { BUSY_MS, ENDED_SETTLE_MS, LOADING_TEXT, MENU_MESSAGE, NOTHING_MESSAGE, OPENING_TEXT, Playback } from './playback';
+import { BUSY_MS, ENDED_SETTLE_MS, LOADING_TEXT, MENU_MESSAGE, NOTHING_MESSAGE, OPENING_TEXT, Playback, type KeyPhase, type PlaybackOpen, type RemoteKey } from './playback';
+import { SCAN_STEP_MS } from './transport';
 import { JAVA_START_MS } from './engine-parts';
 import type { ViewState } from './view-state';
 
@@ -35,6 +37,11 @@ type Playing = Extract<ViewState, { screen: 'playing' }>;
 const under: ViewState = { screen: 'pair', busy: false, error: 'title' };
 let restore = (): void => {};
 
+/** Has disc-textst's playlist forbid a pause, in the mask its file carries. It counts only where the disc's own program plays it. */
+const noPause = (files: Map<string, Uint8Array<ArrayBuffer>>): void => {
+  files.get('BDMV/PLAYLIST/00000.mpls')![49]! |= 0x80;
+};
+
 /** The player over a stand-in for a title's screen, itself over another, with the sheet that launches on top. */
 async function setUp(
   disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimits'] = undefined, stored: DiscPlaces | null = null, change?: Parameters<typeof playHarness>[1], java: JavaNatives | JavaInProcess | null = null,
@@ -49,7 +56,9 @@ async function setUp(
   const results: Result[] = [];
   const app = new AppModel(h.fh.host, h.nas, {} as ScreenFactories);
   const screen = (state: ViewState, more: Partial<Screen> = {}): Screen => ({ state: () => state, act: () => {}, ...more });
-  const playback = new Playback(h.fh.host, h.nas, controller, h.engine, app);
+  /** What the catalogue says of a title: nothing, until a test answers. */
+  const titles = { title: vi.fn((_: string): Promise<TitleDetail> => Promise.reject(new Error('no such title'))) };
+  const playback = new Playback(h.fh.host, h.nas, controller, h.engine, app, titles);
   app.replaceAll(screen({ screen: 'pair', busy: false, error: 'library' }));
   app.push(screen(under, { resume: (r) => void results.push(r) }));
   app.push(screen({ screen: 'pair', busy: false, error: 'sheet' }));
@@ -58,9 +67,10 @@ async function setUp(
     view: () => ({ discKey: 'f.lantern', levelList: [ORIGINAL, FULL], levelAudio: 1, originalMbps: 20, wasmCoding: null }),
   } as unknown as PreflightRun;
   const stop = new AbortController();
-  const open = (at: { start?: Partial<StartPoint> | null; level?: LevelInfo; launch?: Partial<Launch> } = {}): Promise<void> =>
+  const open = (at: { start?: Partial<StartPoint> | null; level?: LevelInfo; launch?: Partial<Launch>; title?: PlaybackOpen['title'] } = {}): Promise<void> =>
     playback.open({
       disc: { id: 'd1', name: 'Lantern Road', kind: 'folder', sizeBytes: null },
+      title: at.title ?? null,
       launch: { settings: undefined, ...at.launch, start: at.start === null ? undefined : { playlistId: '00000', timeUs: 0, hdmv: null, playback: null, ...at.start } },
       level: at.level ?? ORIGINAL,
       run,
@@ -72,10 +82,18 @@ async function setUp(
   /** Opens, and runs until it plays. */
   const start = async (at: Parameters<typeof open>[0] = {}) => {
     const opening = open(at);
-    await h.until(() => snapshot().engineState === 'playing');
+    await h.until(() => snapshot().engineState === 'playing' && last().screen === 'playing');
     await opening;
   };
-  return { ...h, player, controller, app, playback, results, stop, open, start, last, playing, snapshot };
+  const press = (key: RemoteKey, phase: KeyPhase): void => app.act({ do: 'key', key, phase });
+  const tap = (key: RemoteKey): void => (['down', 'up'] as const).forEach((phase) => press(key, phase));
+  const hold = (key: RemoteKey): void => (['down', 'held', 'up'] as const).forEach((phase) => press(key, phase));
+  /** Leaves the film with nothing up: Back, and Stop as the answer to the question. */
+  const leave = (): void => {
+    app.act({ do: 'back' });
+    app.act({ do: 'stop' });
+  };
+  return { ...h, player, controller, app, playback, titles, results, stop, open, start, last, playing, snapshot, press, tap, hold, leave };
 }
 
 afterEach(() => {
@@ -144,7 +162,7 @@ describe('opening and stopping', () => {
     const t = await setUp();
     await t.start({ level: FULL });
     vi.spyOn(PlaceSaver.prototype, 'flushNow').mockRejectedValueOnce(new Error('the outbox is broken'));
-    t.playback.key('back');
+    t.leave();
     await t.until(() => t.results.length > 0);
     expect(t.last()).toEqual(under);
     expect(t.fh.logged).toContain('closing the disc failed: the outbox is broken');
@@ -152,7 +170,7 @@ describe('opening and stopping', () => {
     expect(t.snapshot().currentPlaylistId).toBeNull();
     t.app.push({ state: () => ({ screen: 'pair', busy: false, error: 'sheet' }), act: () => {} });
     await t.start();
-    t.playback.key('back');
+    t.leave();
     await t.until(() => t.results.length > 1);
     expect(t.last()).toEqual(under);
   });
@@ -234,42 +252,47 @@ describe('a launch given up', () => {
 });
 
 describe('the remote', () => {
-  it('opens the pop-up on Select, closes it on Back without stopping, and stops on the next Back', async () => {
+  it('opens the pop-up on a hold of Select, closes it on Back without stopping, and asks on the next Back', async () => {
     const t = await setUp('disc-menu');
     await t.start();
     const keys = vi.spyOn(t.controller, 'menuKey');
-    t.app.act({ do: 'key', key: 'select', phase: 'down' });
+    t.hold('select');
     await t.until(() => t.playing().menuUp);
     t.app.act({ do: 'back' });
     await t.until(() => !t.playing().menuUp);
     expect(keys.mock.calls).toEqual([['popup'], ['popup']]);
     expect(t.snapshot().engineState).toBe('playing');
-    expect(t.results).toEqual([]);
+    expect(t.playing()).toMatchObject({ bar: null, ask: null });
     t.app.act({ do: 'back' });
+    await t.until(() => t.playing().ask !== null);
+    expect(t.results).toEqual([]);
+    t.app.act({ do: 'stop' });
     await t.until(() => t.results.length > 0);
     expect(t.last()).toEqual(under);
   });
 
-  it('takes a button as it goes down, and nothing more while it is held and as it comes up', async () => {
+  it('shows the bar on a tap of Select, as it comes up, and does nothing with a release whose press it never had', async () => {
     const t = await setUp('disc-menu');
     await t.start();
     const keys = vi.spyOn(t.controller, 'menuKey');
-    t.app.act({ do: 'key', key: 'select', phase: 'held' });
-    t.app.act({ do: 'key', key: 'select', phase: 'up' });
-    t.app.act({ do: 'key', key: 'playPause', phase: 'up' });
+    t.press('select', 'held');
+    t.press('select', 'up');
+    t.press('playPause', 'up');
     await t.run(200);
+    expect(t.playing()).toMatchObject({ paused: false, menuUp: false, bar: null });
+    t.press('select', 'down');
+    await t.run(100);
+    expect(t.playing().bar).toBeNull();
+    t.press('select', 'up');
+    await t.until(() => t.playing().bar !== null);
     expect(keys.mock.calls).toEqual([]);
     expect(t.playing()).toMatchObject({ paused: false, menuUp: false });
-    t.app.act({ do: 'key', key: 'select', phase: 'down' });
-    t.app.act({ do: 'key', key: 'select', phase: 'up' });
-    await t.until(() => t.playing().menuUp);
-    expect(keys.mock.calls).toEqual([['popup']]);
   });
 
   it('closes the pop-up on Back while held too, and takes it off the screen', async () => {
     const t = await setUp('disc-menu');
     await t.start();
-    t.app.act({ do: 'key', key: 'select', phase: 'down' });
+    t.hold('select');
     await t.until(() => t.playing().menuUp);
     await t.run(200);
     t.playback.setActive(false);
@@ -285,46 +308,360 @@ describe('the remote', () => {
     expect(t.snapshot().timeUs).toBe(at);
     expect(t.results).toEqual([]);
     t.app.act({ do: 'back' });
+    await t.until(() => t.playing().ask !== null);
+    t.app.act({ do: 'stop' });
     await t.until(() => t.results.length > 0);
   });
 
-  it('gives a menu the arrows and Select, and never seeks', async () => {
+  it('gives a menu the arrows and Select as they go down', async () => {
     const t = await setUp('disc-menu');
     await t.start();
     const keys = vi.spyOn(t.controller, 'menuKey');
-    t.app.act({ do: 'key', key: 'right', phase: 'down' });
-    t.app.act({ do: 'key', key: 'select', phase: 'down' });
+    t.hold('select');
     await t.until(() => t.playing().menuUp);
-    t.app.act({ do: 'key', key: 'select', phase: 'down' });
-    expect(keys.mock.calls).toEqual([['right'], ['popup'], ['ok']]);
+    t.press('right', 'down');
+    t.press('select', 'down');
+    expect(keys.mock.calls).toEqual([['popup'], ['right'], ['ok']]);
   });
 
-  it('pauses and plays', async () => {
+  it('pauses and plays, and shows the bar', async () => {
     const t = await setUp();
     await t.start();
-    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
+    t.tap('playPause');
     await t.until(() => t.playing().paused);
     expect(t.snapshot().engineState).toBe('paused');
+    expect(t.playing().bar).toMatchObject({ mayHide: false });
     const at = t.snapshot().timeUs;
     await t.run(500);
     expect(t.snapshot().timeUs).toBe(at);
-    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
+    t.tap('playPause');
     await t.until(() => !t.playing().paused && t.snapshot().timeUs > at);
+    expect(t.playing().bar).toMatchObject({ mayHide: true });
   });
 
   it('holds a disc that refuses to pause', async () => {
-    const t = await setUp();
-    await t.start();
-    vi.spyOn(t.controller, 'pause').mockImplementation(() => {});
-    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
+    const t = await setUp('disc-textst', undefined, null, noPause);
+    await t.start({ start: null });
+    expect(t.snapshot().uoMask).toEqual(['pauseOn']);
+    t.tap('playPause');
     await t.until(() => t.playing().paused);
     expect(t.engine.held).toBe(true);
+    // for the viewer it is a pause like any other
+    expect(t.playing()).toMatchObject({ message: null, bar: { mayHide: false } });
     const at = t.snapshot().timeUs;
     await t.run(500);
     expect(t.snapshot().timeUs).toBe(at);
-    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
+    t.tap('playPause');
     await t.until(() => !t.playing().paused && t.snapshot().timeUs > at);
     expect(t.engine.held).toBe(false);
+  });
+});
+
+describe('the controls over the film', () => {
+  let java: JavaInProcess | null = null;
+  afterEach(() => {
+    java?.close();
+    java = null;
+    vi.unstubAllGlobals();
+  });
+  const near = (t: { snapshot(): { timeUs: number } }, us: number): boolean => Math.abs(t.snapshot().timeUs - us) < 1e6;
+
+  it('skips ten seconds, and the bar and the player agree on where', async () => {
+    const t = await setUp();
+    await t.start();
+    t.tap('right');
+    await t.run(16);
+    expect(t.playing().bar).toMatchObject({ time: '0:10', title: 'Lantern Road', line: null });
+    await t.until(() => near(t, 10e6) && t.snapshot().engineState === 'playing');
+    expect(t.playing().bar!.time).toBe('0:10');
+  });
+
+  it('adds quick skips up into one more seek', async () => {
+    const t = await setUp();
+    await t.start();
+    const seeks = vi.spyOn(t.controller, 'seek');
+    for (const key of ['right', 'right', 'right', 'left'] as const) t.tap(key);
+    await t.run(16);
+    expect(t.playing().bar!.time).toBe('0:20');
+    await t.until(() => near(t, 20e6) && t.snapshot().engineState === 'playing');
+    await t.run(4000);
+    expect(seeks).toHaveBeenCalledTimes(2);
+    expect(Math.abs(seeks.mock.calls[1]![0] - 20e6)).toBeLessThan(1e6);
+    expect(t.snapshot().timeUs).toBeGreaterThan(23e6);
+  });
+
+  it('goes to a chapter and closes what was up', async () => {
+    const t = await setUp();
+    await t.start();
+    t.tap('select');
+    t.app.act({ do: 'panel', tab: 'chapters' });
+    await t.until(() => t.playing().panel !== null);
+    const { bar, panel } = t.playing();
+    expect(bar).not.toBeNull();
+    expect(panel).toMatchObject({ tab: 'chapters', inList: true });
+    expect(panel!.tabs.map((tab) => tab.tab)).toEqual(['chapters', 'sound', 'subtitles', 'quality']);
+    const row = panel!.tabs[0]!.groups[0]!.rows[1]!;
+    expect(row).toMatchObject({ label: 'Chapter 2', detail: '0:10', available: true, action: { do: 'chapter', index: 1 } });
+    t.app.act(row.action);
+    await t.until(() => near(t, 10e6));
+    expect(t.playing()).toMatchObject({ bar: null, panel: null });
+  });
+
+  it('stays paused through a skip', async () => {
+    const t = await setUp();
+    await t.start();
+    t.tap('playPause');
+    await t.until(() => t.playing().paused);
+    t.tap('right');
+    await t.until(() => near(t, 10e6));
+    await t.run(4000);
+    expect(near(t, 10e6)).toBe(true);
+    expect(t.snapshot().engineState).toBe('paused');
+    expect(t.playing()).toMatchObject({ paused: true, bar: { time: '0:10' } });
+  });
+
+  it('scans, says so, is not paused meanwhile, and plays on at the release', async () => {
+    const t = await setUp();
+    await t.start();
+    t.press('right', 'down');
+    t.press('right', 'held');
+    await t.until(() => t.playing().bar?.scan != null);
+    expect(t.playing()).toMatchObject({ paused: false, bar: { scan: { forward: true, rate: '×2' }, mayHide: false } });
+    await t.run(SCAN_STEP_MS + 200);
+    expect(t.playing()).toMatchObject({ paused: false, bar: { scan: { forward: true, rate: '×4' } } });
+    t.press('right', 'up');
+    await t.until(() => t.playing().bar!.scan === null && t.snapshot().engineState === 'playing');
+    const at = t.snapshot().timeUs;
+    expect(at).toBeGreaterThan(4e6);
+    await t.run(SCAN_STEP_MS + 1000);
+    expect(t.snapshot()).toMatchObject({ engineState: 'playing', scanRate: 0 });
+    expect(t.snapshot().timeUs - at).toBeLessThan(4e6);
+  });
+
+  it('stays paused after a scan of a paused film, and ends a scan let go at once', async () => {
+    const t = await setUp();
+    await t.start({ start: { timeUs: 20e6 } });
+    t.tap('playPause');
+    await t.until(() => t.playing().paused);
+    t.press('left', 'down');
+    t.press('left', 'held');
+    await t.until(() => t.playing().bar?.scan != null);
+    expect(t.playing()).toMatchObject({ paused: false, bar: { scan: { forward: false, rate: '×2' } } });
+    await t.run(1000);
+    t.press('left', 'up');
+    await t.until(() => t.playing().paused);
+    expect(t.snapshot().timeUs).toBeLessThan(20e6);
+    t.hold('right');
+    await t.run(500);
+    expect(t.snapshot()).toMatchObject({ engineState: 'paused', scanRate: 0 });
+  });
+
+  it('ends a scan paused as the app leaves the screen', async () => {
+    const t = await setUp();
+    await t.start();
+    t.press('right', 'down');
+    t.press('right', 'held');
+    await t.until(() => t.snapshot().scanRate !== 0);
+    t.playback.setActive(false);
+    await t.run(200);
+    t.playback.setActive(true);
+    await t.run(1000);
+    expect(t.snapshot().scanRate).toBe(0);
+    expect(t.playing()).toMatchObject({ paused: true, bar: { scan: null } });
+    const at = t.snapshot().timeUs;
+    t.tap('playPause');
+    await t.until(() => t.snapshot().timeUs > at + 500_000);
+  });
+
+  it('says what the disc forbids and leaves the time alone', async () => {
+    const t = await setUp('disc-menu');
+    // the disc's masks count once its own program plays the film: its menu's first button
+    await t.start({ start: null });
+    await t.until(() => t.playing().menuUp);
+    t.tap('select');
+    await t.until(() => t.snapshot().currentPlaylistId === '00000' && t.snapshot().engineState === 'playing' && !t.playing().menuUp);
+    const seeks = vi.spyOn(t.controller, 'seek');
+    t.tap('right');
+    await t.until(() => t.playing().message !== null);
+    expect(t.playing()).toMatchObject({ message: "The disc doesn't allow this here.", bar: { canSeek: false, time: '0:00' } });
+    await t.run(500);
+    expect(seeks).not.toHaveBeenCalled();
+    expect(t.snapshot().timeUs).toBeLessThan(2e6);
+  });
+
+  it('opens the pop-up from its button, and the top menu from the last one', async () => {
+    const t = await setUp('disc-menu');
+    await t.start();
+    t.tap('select');
+    await t.until(() => t.playing().bar !== null);
+    const { buttons } = t.playing().bar!;
+    expect(buttons.map((b) => b.key)).toEqual(['popup', 'chapters', 'sound', 'subtitles', 'quality', 'topMenu']);
+    t.app.act(buttons[0]!.action);
+    await t.until(() => t.playing().menuUp);
+    expect(t.playing().bar).toBeNull();
+    t.app.act({ do: 'back' });
+    await t.until(() => !t.playing().menuUp);
+    t.tap('select');
+    t.app.act(buttons.at(-1)!.action);
+    await t.until(() => t.playing().menuUp && t.snapshot().currentPlaylistId === '00001');
+    expect(t.playing().bar).toBeNull();
+  });
+
+  it('says why the pop-up will not open while paused', async () => {
+    const t = await setUp('disc-menu');
+    await t.start();
+    t.tap('playPause');
+    await t.until(() => t.playing().paused);
+    t.hold('select');
+    await t.until(() => t.playing().message !== null);
+    expect(t.playing()).toMatchObject({ paused: true, menuUp: false, message: "Disc menus don't respond while paused. Press Play first." });
+  });
+
+  it('says that there is no pop-up menu on a disc without one', async () => {
+    const t = await setUp();
+    await t.start();
+    t.hold('select');
+    await t.until(() => t.playing().message !== null);
+    expect(t.playing()).toMatchObject({ menuUp: false, message: 'There is no pop-up menu here.' });
+  });
+
+  it('skips under a hold: paused where the disc lets it, playing on where not', async () => {
+    for (const [change, paused] of [[undefined, true], [noPause, false]] as const) {
+      const t = await setUp('disc-textst', undefined, null, change);
+      await t.start({ start: null });
+      t.playback.setActive(false);
+      t.playback.setActive(true);
+      expect(t.engine.held).toBe(true);
+      t.tap('right');
+      await t.until(() => near(t, 10e6));
+      await t.run(3000);
+      expect(t.engine.held).toBe(false);
+      expect(t.playing()).toMatchObject({ paused, message: null });
+      expect(near(t, 10e6)).toBe(paused);
+      restore();
+    }
+  });
+
+  it('names the episode, and the disc while its title is not known', async () => {
+    const t = await setUp();
+    let answer = (_: TitleDetail): void => {};
+    t.titles.title.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    await t.start({ title: { id: 'anilist:1', name: 'Starfall Wanderer' } });
+    expect(t.titles.title.mock.calls).toEqual([['anilist:1']]);
+    t.tap('select');
+    await t.until(() => t.playing().bar !== null);
+    expect(t.playing().bar).toMatchObject({ title: 'Starfall Wanderer', line: 'Lantern Road' });
+    answer(titleDetail({ seasons: [seasonDetail('one', 1), seasonDetail('two', 2, { episodes: [episodeRef(5, 'd1', '00000')] })] }));
+    await t.until(() => t.playing().bar!.line !== 'Lantern Road');
+    expect(t.playing().bar!.line).toBe('Season 2, Episode 5: Signal 5');
+    t.app.act({ do: 'back' });
+    t.app.act({ do: 'back' });
+    await t.until(() => t.playing().ask !== null);
+    expect(t.playing().ask).toEqual({
+      heading: 'Stop playing?', line: 'Starfall Wanderer',
+      choices: [{ key: 'stop', label: 'Stop', action: { do: 'stop' } }, { key: 'keepPlaying', label: 'Keep playing', action: { do: 'keepPlaying' } }],
+    });
+  });
+
+  it('names the disc when its title’s details do not come, and only logs that', async () => {
+    const t = await setUp();
+    await t.start({ title: { id: 'anilist:1', name: 'Starfall Wanderer' } });
+    t.tap('select');
+    await t.until(() => t.playing().bar !== null);
+    expect(t.playing()).toMatchObject({ message: null, bar: { title: 'Starfall Wanderer', line: 'Lantern Road' } });
+    expect(t.fh.logged).toContain('the title of what plays did not come: no such title');
+  });
+
+  it('keeps the bar away from a Java menu', async () => {
+    vi.stubGlobal('SharedArrayBuffer', ArrayBuffer);
+    java = javaInProcess();
+    const t = await setUp('disc-bdj-menu', undefined, null, undefined, java);
+    const keys = vi.spyOn(t.controller, 'menuKey');
+    void t.open({ start: null });
+    await t.until(() => t.snapshot().bdjMenuVisible, 120_000);
+    for (const key of ['down', 'up'] as const) t.tap(key);
+    await t.run(200);
+    expect(keys.mock.calls).toEqual([['down'], ['up']]);
+    expect(t.playing()).toMatchObject({ menuUp: true, bar: null, panel: null });
+    // its Play button; from there on the film is the viewer's
+    t.tap('select');
+    await t.until(() => t.snapshot().currentPlaylistId === '00000' && !t.snapshot().bdjMenuVisible, 120_000);
+    keys.mockClear();
+    t.tap('up');
+    await t.until(() => t.playing().bar !== null);
+    expect(keys).not.toHaveBeenCalled();
+  }, 180_000);
+
+  it('sends no state for the time with nothing up', async () => {
+    const t = await setUp();
+    await t.start();
+    await t.run(200);
+    const shown = t.fh.shown.length;
+    const at = t.snapshot().timeUs;
+    await t.run(3000);
+    expect(t.snapshot().timeUs).toBeGreaterThan(at + 2.5e6);
+    expect(t.fh.shown).toHaveLength(shown);
+  });
+});
+
+describe('the question before stopping', () => {
+  it('is asked every time once something has played, and the film plays on meanwhile', async () => {
+    const t = await setUp();
+    await t.start();
+    for (const answer of ['back', 'keepPlaying'] as const) {
+      t.app.act({ do: 'back' });
+      await t.until(() => t.playing().ask !== null);
+      const at = t.snapshot().timeUs;
+      await t.run(500);
+      expect(t.snapshot().timeUs).toBeGreaterThan(at);
+      t.app.act({ do: answer });
+      await t.until(() => t.playing().ask === null);
+    }
+    expect(t.results).toEqual([]);
+  });
+
+  it('is asked between two playlists too', async () => {
+    const t = await setUp();
+    await t.start();
+    // the player stays out of the events below
+    t.controller.pause();
+    await t.run(100);
+    for (const e of [{ type: 'bdjActive', active: true }, { type: 'playlistCleared' }, { type: 'state', state: 'idle' }] satisfies EngineEvent[]) t.player.deps.emit(e);
+    await t.run(100);
+    expect(t.snapshot()).toMatchObject({ engineState: 'idle', currentPlaylistId: null });
+    t.app.act({ do: 'back' });
+    await t.until(() => t.playing().ask !== null);
+    await t.run(1000);
+    expect(t.results).toEqual([]);
+    t.app.act({ do: 'stop' });
+    await t.until(() => t.results.length > 0);
+    expect(t.last()).toEqual(under);
+  });
+
+  it('is not asked while the disc is still opening: Back leaves at once', async () => {
+    const t = await setUp();
+    t.served.held.add('GET discs/d1/files/BDMV/STREAM/00000.M2TS');
+    void t.open({ level: FULL });
+    await t.until(() => t.last().screen === 'playing');
+    t.app.act({ do: 'back' });
+    await t.until(() => t.results.length > 0);
+    expect(t.last()).toEqual(under);
+    expect(t.asked).toContain(VIEWING);
+    expect(t.fh.shown.some((s) => s.screen === 'playing' && s.ask !== null)).toBe(false);
+  });
+
+  it('goes with the film once that has ended or failed', async () => {
+    for (const failed of [false, true]) {
+      const t = await setUp();
+      await t.start({ start: { timeUs: 28e6 } });
+      t.app.act({ do: 'back' });
+      await t.until(() => t.playing().ask !== null);
+      if (failed) for (const e of [{ type: 'error', code: 'corrupt-disc', message: 'The disc data is damaged.', paths: [] }, { type: 'state', state: 'error' }] satisfies EngineEvent[]) t.player.deps.emit(e);
+      await t.until(() => t.results.length > 0, 10_000);
+      expect(t.results).toEqual([failed ? { message: 'The disc data is damaged.' } : { ended: true }]);
+      expect(t.last()).toEqual(failed ? { ...under, error: 'The disc data is damaged.' } : under);
+      restore();
+    }
   });
 });
 
@@ -342,9 +679,11 @@ describe('leaving the app', () => {
     await t.run(1000);
     expect(t.playing().paused).toBe(true);
     expect(t.snapshot().timeUs).toBe(at);
-    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
+    expect(t.playing().bar).toBeNull();
+    t.tap('playPause');
     await t.until(() => t.snapshot().timeUs > at);
     expect(t.playing().paused).toBe(false);
+    expect(t.playing().bar).not.toBeNull();
   });
 
   it('opens held when the app was left while the disc was opening', async () => {
@@ -357,6 +696,9 @@ describe('leaving the app', () => {
     await t.run(1000);
     expect(t.playing().paused).toBe(true);
     expect(t.fake.heard()).toBe(0);
+    t.tap('playPause');
+    await t.until(() => t.snapshot().engineState === 'playing' && t.fake.heard() > 0);
+    expect(t.playing().paused).toBe(false);
   });
 });
 
