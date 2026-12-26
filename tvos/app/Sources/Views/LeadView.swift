@@ -98,6 +98,8 @@ struct LeadArt: View {
     let fade: Double?
     /** The picture likely to be shown next, fetched ahead. */
     var next: Art? = nil
+    /** Without the picture itself: for a screen with words where it would be. */
+    var coloursOnly = false
 
     @Environment(\.artCache) private var cache
     @State private var shown: Shown?
@@ -149,16 +151,7 @@ struct LeadArt: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                Color.clear
-                    .frame(width: 860)
-                    .overlay(alignment: .top) {
-                        // a poster's subject is above its middle, and its title below
-                        Image(uiImage: shown.image).resizable().scaledToFill().frame(width: 860).offset(y: -90)
-                    }
-                    .clipped()
-                    .mask {
-                        LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.85), location: 0.55)], startPoint: .leading, endPoint: .trailing)
-                    }
+                if !coloursOnly { poster(shown) }
             }
             .clipped()
             .mask {
@@ -167,6 +160,19 @@ struct LeadArt: View {
             .overlay {
                 LinearGradient(stops: [.init(color: Theme.night, location: 0.1), .init(color: Theme.night.opacity(0), location: 0.7)], startPoint: .leading, endPoint: .trailing)
                     .mask { LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom) }
+            }
+    }
+
+    private func poster(_ shown: Shown) -> some View {
+        Color.clear
+            .frame(width: 860)
+            .overlay(alignment: .top) {
+                // a poster's subject is above its middle, and its title below
+                Image(uiImage: shown.image).resizable().scaledToFill().frame(width: 860).offset(y: -90)
+            }
+            .clipped()
+            .mask {
+                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.85), location: 0.55)], startPoint: .leading, endPoint: .trailing)
             }
     }
 }

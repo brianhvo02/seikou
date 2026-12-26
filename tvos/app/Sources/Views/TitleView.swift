@@ -43,6 +43,22 @@ struct TitleState {
         return places.isEmpty ? [.words] : places
     }
 
+    /** Anything on the right: the seasons, the tabs or the list. */
+    var hasRight: Bool { !seasons.isEmpty || showsTabs || !rows.isEmpty }
+
+    /** What up from the left column leads to: the tab in view, or with no tabs the season. */
+    var above: TitlePlace? {
+        showsTabs ? .tab(tab) : seasons.first(where: \.shown).map { .season($0.id) }
+    }
+
+    var hasButtons: Bool { notPlayable == nil && (main != nil || second != nil) }
+
+    /** What coming into the left column from the right at its top leads to: what stands nearest. */
+    var leftFirst: TitlePlace? {
+        if hasButtons { return second == nil ? .main : .second }
+        return editions.first(where: \.shown).map { .edition($0.key) } ?? related.first.map { .related($0.id) }
+    }
+
     /** One tab is no choice. */
     var showsTabs: Bool { tabs.count > 1 }
 
@@ -57,6 +73,30 @@ struct TitleState {
         let order: [TitlePlace?] = [named, .main, .second, rows.first.map { .row($0) }, .retry, related.first.map { .related($0.id) }, seasons.first.map { .season($0.id) }]
         return order.compactMap { $0 }.first(where: places.contains) ?? .words
     }
+
+    /** What of a state may move the focus. */
+    struct Follow: Equatable {
+        let named: TitlePlace?
+        let start: TitlePlace
+        let season: String?
+        let tab: SeasonTab
+        let places: Set<TitlePlace>
+
+        /**
+         * Where the focus goes when this comes after `old`, with `last` the last thing in focus; nil where it stays.
+         * Another season or tab brings a named row into its list; a related title was there all along, and takes the
+         * focus only as it is named.
+         */
+        func place(after old: Follow, last: TitlePlace?) -> TitlePlace? {
+            if let named, named != old.named { return named }
+            if case .row = named, (old.season, old.tab) != (season, tab) { return named }
+            return last.map(places.contains) ?? false ? nil : start
+        }
+    }
+
+    var follow: Follow {
+        Follow(named: named, start: start, season: seasons.first(where: \.shown)?.id, tab: tab, places: places)
+    }
 }
 
 /** Everything of a title's screen that can be in focus. */
@@ -69,6 +109,12 @@ enum TitlePlace: Hashable {
     case row(String)
     case retry
     case words
+    /**
+     * Never in focus for longer than it takes to pass it on: a line above the topmost thing on the left, which the focus
+     * engine comes to where nothing else is in that direction. The seasons and tabs are beside it, and through a long
+     * list they are many rows away.
+     */
+    case passage
 }
 
 /** The measures of a title's screen, in the points of a 1920×1080 screen. */
@@ -83,6 +129,10 @@ enum TitleLayout {
     static let spill = Theme.margin
     /** The same above and below, where the light reaches further. */
     static let spillDown: CGFloat = 140
+    /** Above what has something to focus over it, which the focus engine does not find under what scrolls. */
+    static let spillUp: CGFloat = 40
+    /** The height over which a row that is scrolled away fades out below the tabs. */
+    static let fadeTop: CGFloat = 44
 }
 
 /**
@@ -99,26 +149,16 @@ struct TitleView: View {
     @FocusState private var focus: TitlePlace?
     /** What was last in focus. */
     @State private var last: TitlePlace?
+    /** The row of the list that was last in focus, for the way back into it. */
+    @State private var lastRow: TitlePlace?
     @State private var placing: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /** What of a state may move the focus. */
-    private struct Follow: Equatable {
-        let named: TitlePlace?
-        let season: String?
-        let tab: SeasonTab
-        let places: Set<TitlePlace>
-    }
-
-    private var follow: Follow {
-        Follow(named: state.named, season: state.seasons.first(where: \.shown)?.id, tab: state.tab, places: state.places)
-    }
 
     var body: some View {
         ScrollViewReader { scroll in
             ZStack(alignment: .topLeading) {
                 Backdrop()
-                LeadArt(art: state.lead.art, fade: reduceMotion ? nil : 0.3)
+                LeadArt(art: state.lead.art, fade: reduceMotion ? nil : 0.3, coloursOnly: state.hasRight)
                     .overlay { shade }
                 if state.isBlank { blank } else { columns }
             }
@@ -126,20 +166,21 @@ struct TitleView: View {
             .frame(width: LibraryLayout.screen.width, height: LibraryLayout.screen.height, alignment: .topLeading)
             .ignoresSafeArea()
             .onAppear { place(state.start, scroll) }
-            .onChange(of: follow) { old, new in
-                let asked = (old.named, old.season, old.tab) != (new.named, new.season, new.tab)
-                if asked, let named = new.named {
-                    place(named, scroll)
-                } else if last.map({ !new.places.contains($0) }) ?? true {
-                    place(state.start, scroll)
-                }
+            .onChange(of: state.follow) { old, new in
+                if (old.season, old.tab) != (new.season, new.tab) { lastRow = nil }
+                if let next = new.place(after: old, last: last) { place(next, scroll) }
             }
         }
         .onChange(of: focus) { old, now in
+            if now == .passage { return focus = through }
             onFocus(now)
             if let now { last = now }
             // coming into a row of choices from outside it lands on the one that is shown, not on the nearest
             if let now, let shown = shown(beside: now), shown != now, old.flatMap(shown(beside:)) != shown { focus = shown }
+            // and into the list on the row that was left, not on the nearest
+            if case .row = now {
+                if let lastRow, lastRow != now, state.places.contains(lastRow), !isRow(old) { focus = lastRow } else { lastRow = now }
+            }
         }
         .onExitCommand { send(.back) }
         .onDisappear { placing?.cancel() }
@@ -155,9 +196,28 @@ struct TitleView: View {
         }
     }
 
+    private func isRow(_ place: TitlePlace?) -> Bool {
+        if case .row = place { true } else { false }
+    }
+
+    private func isLeft(_ place: TitlePlace?) -> Bool {
+        switch place {
+        case .main, .second, .edition, .related: true
+        default: false
+        }
+    }
+
+    /** Where the passage leads: from the left column to the seasons and tabs, from elsewhere into the left column if anything is there. */
+    private var through: TitlePlace? {
+        isLeft(last) ? state.above : state.leftFirst ?? state.above
+    }
+
     /** Gives `place` the focus, first bringing a row into the part of the list that shows. */
     private func place(_ place: TitlePlace, _ scroll: ScrollViewProxy) {
-        if case .row = place { scroll.scrollTo(place, anchor: .center) }
+        if case .row = place {
+            lastRow = place
+            scroll.scrollTo(place, anchor: .center)
+        }
         placing?.cancel()
         placing = Task {
             // what a new state brings can have the focus only once it is on screen
@@ -169,10 +229,10 @@ struct TitleView: View {
         }
     }
 
-    /** The list is read against the picture; with no list the picture is seen. */
+    /** What is on the right is read against the poster's colours alone, and those dark; with nothing there the poster is seen. */
     private var shade: some View {
-        LinearGradient(stops: [.init(color: Theme.night.opacity(0.3), location: 0.3), .init(color: Theme.night.opacity(0.72), location: 0.5)], startPoint: .leading, endPoint: .trailing)
-            .opacity(state.rows.isEmpty ? 0 : 1)
+        LinearGradient(stops: [.init(color: Theme.night, location: 0), .init(color: Theme.night.opacity(0.86), location: 0.46), .init(color: Theme.night.opacity(0.6), location: 1)], startPoint: .leading, endPoint: .trailing)
+            .opacity(state.hasRight ? 1 : 0)
     }
 
     /** Before the title has come, or where it could not. */
@@ -210,12 +270,21 @@ struct TitleView: View {
             LeadWords(lead: state.lead, inColumn: true)
                 .focusable(state.places == [.words])
                 .focused($focus, equals: .words)
+            if state.above != nil {
+                Color.clear
+                    .frame(height: 1)
+                    .focusable()
+                    .focused($focus, equals: .passage)
+                    .accessibilityHidden(true)
+                    // it takes no room
+                    .padding(.bottom, -1)
+            }
             if let notPlayable = state.notPlayable {
                 Text(verbatim: notPlayable)
                     .font(Theme.font(Theme.body, weight: 600))
                     .foregroundStyle(Theme.amber)
                     .padding(.top, 40)
-            } else if state.main != nil || state.second != nil {
+            } else if state.hasButtons {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 24) { buttons }
                     VStack(alignment: .leading, spacing: 20) { buttons }
@@ -268,11 +337,13 @@ struct TitleView: View {
                 }
             }
             .padding(.horizontal, TitleLayout.spill)
-            .padding(.vertical, TitleLayout.spillDown)
+            .padding(.top, TitleLayout.spillUp)
+            .padding(.bottom, TitleLayout.spillDown)
         }
         .scrollIndicators(.never)
         .padding(.horizontal, -TitleLayout.spill)
-        .padding(.vertical, -TitleLayout.spillDown)
+        .padding(.top, -TitleLayout.spillUp)
+        .padding(.bottom, -TitleLayout.spillDown)
         .focusSection()
     }
 
@@ -290,7 +361,6 @@ struct TitleView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .focusSection()
-                .padding(.bottom, 12)
             }
             if !state.rows.isEmpty { list }
         }
@@ -313,14 +383,17 @@ struct TitleView: View {
                     }
                 }
             }
-            .padding(.top, 24)
-            .padding(.bottom, 70)
             .padding(.horizontal, TitleLayout.spill)
         }
+        // insets and not padding: the focus engine keeps what is in focus inside them, clear of the fades
+        .contentMargins(.top, TitleLayout.fadeTop, for: .scrollContent)
+        .contentMargins(.bottom, 70, for: .scrollContent)
         .scrollIndicators(.never)
         .mask {
             VStack(spacing: 0) {
-                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 24)
+                // nothing right under the tabs, then in slowly
+                LinearGradient(stops: [.init(color: .clear, location: 0.3), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: TitleLayout.fadeTop)
                 Color.black
                 LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 70)
             }

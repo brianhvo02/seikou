@@ -25,14 +25,14 @@ struct EpisodeRowView: View {
                     .lineLimit(1)
                     .fixedSize()
                     .frame(minWidth: 48, alignment: .trailing)
+                // only the name steps back: the rest is quiet already and has to stay readable. In focus all is in full
                 RowWords(name: row.name, note: row.note, percent: row.percent)
+                    .opacity(row.seen && !focused ? 0.7 : 1)
                 if row.seen {
                     Image(systemName: "checkmark").font(.system(size: 24, weight: .semibold)).foregroundStyle(Theme.mist)
                 }
                 Text(verbatim: row.length).font(Theme.font(26).monospacedDigit()).foregroundStyle(Theme.mist).fixedSize()
             }
-            // in focus everything is read in full
-            .opacity(row.seen && !focused ? 0.7 : 1)
         }
     }
 }

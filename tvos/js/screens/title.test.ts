@@ -491,12 +491,20 @@ describe('editions', () => {
     expect(last().message).toBe('The edition couldn’t be changed. No.');
   });
 
+  it('says of a pick the NAS was not there to take what every screen says of a lost NAS', async () => {
+    const { last, act, picks } = await setUp({ detail: editions('a') });
+    picks.mockRejectedValue(new Error(NAS_MESSAGES.unreachable));
+    await act({ do: 'edition', key: 'b' });
+    expect(last().message).toBe(`The edition couldn’t be changed. ${NAS_LOST_MESSAGE}`);
+    expect(last().discs[0]!.key).toBe('disc-a');
+  });
+
   it('keeps what is shown when the title does not reload, and retries', async () => {
     const { last, act, served } = await setUp({ detail: editions('a') });
     served.detail = 'lost';
     await act({ do: 'edition', key: 'b' });
     expect(last().discs[0]!.key).toBe('disc-a');
-    expect(last().message).toBe(`Your edition is saved, but the title couldn’t reload. ${NAS_MESSAGES.unreachable}`);
+    expect(last().message).toBe(`Your edition is saved, but the title couldn’t reload. ${NAS_LOST_MESSAGE}`);
     served.detail = editions('b');
     await act({ do: 'retry' });
     expect(last().discs[0]!.key).toBe('disc-b');

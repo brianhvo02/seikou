@@ -47,8 +47,9 @@ export async function titleState(served: Served, actions: readonly Action[] = []
       host,
       nas,
       titleCacheOf(nas),
-      { push: stop, pop: stop, replaceTop: stop, replaceAll: () => reject(new Error('the title went to pairing')), refresh: resolve },
-      { pair: stop, title: stop, preflight: stop },
+      // a related title opens over this one, whose state is the one asked for
+      { push: actions.some((a) => a.do === 'openTitle') ? () => {} : stop, pop: stop, replaceTop: stop, replaceAll: () => reject(new Error('the title went to pairing')), refresh: resolve },
+      { pair: stop, title: () => screen, preflight: stop },
       title.id,
     );
   });
@@ -124,9 +125,14 @@ export const TITLE_CASES = {
       detail: orchard({
         seasons: [seasonDetail('tmdb:7#film', 1, { label: '', number: null, seasonNumber: null, discs: [discSlot(1, 'orchard-1'), discSlot(2, 'orchard-2')] })],
         extras: [discSlot(3, 'orchard-x', { number: null, label: 'Bonus disc' })],
-        related: [namedTitle('tmdb:8', 'Salt Road', null, { kind: 'movie', year: 2021 }), namedTitle('anilist:5', 'Lantern Road', '灯籠の道', { year: null }), namedTitle('anilist:6', 'Signal Fires', null, { year: 2023 })],
+        related: RELATED,
       }),
     }),
+  /** A series back from a title that belongs with it, which the script still names. */
+  related: () => titleState({ detail: series(second(8), { related: RELATED }), ...watching(5) }, [{ do: 'openTitle', id: 'tmdb:8' }]),
+  /** The same once the viewer has gone on to the discs. */
+  relatedDiscs: () =>
+    titleState({ detail: series(second(8), { related: RELATED }), ...watching(5) }, [{ do: 'openTitle', id: 'tmdb:8' }, { do: 'tab', tab: 'discs' }]),
   /** A film of one disc. */
   oneDisc: () => titleState({ detail: orchard() }),
   /** A series with nothing the television plays. */
@@ -148,6 +154,12 @@ export const TITLE_CASES = {
   /** A NAS that was never there. */
   closed: () => titleState({ detail: series(second(8)), lost: 'start' }),
 } as const satisfies Readonly<Record<string, () => Promise<ViewState>>>;
+
+const RELATED = [
+  namedTitle('tmdb:8', 'Salt Road', null, { kind: 'movie', year: 2021 }),
+  namedTitle('anilist:5', 'Lantern Road', '灯籠の道', { year: null }),
+  namedTitle('anilist:6', 'Signal Fires', null, { year: 2023 }),
+];
 
 const EDITIONS = [
   editionSummary('uhd', { label: 'UHD, 2023', languages: { audio: ['jpn', 'eng'], subtitles: ['eng'] }, preferred: true, shown: true }),

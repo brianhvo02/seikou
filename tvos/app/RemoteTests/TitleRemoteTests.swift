@@ -65,6 +65,89 @@ final class TitleRemoteTests: RemoteTestCase {
         XCTAssertTrue(focused.label.contains(" min"), "\(focused.label) is an episode")
     }
 
+    /** From far down a long season: left, up. And down again to the row that was left. */
+    func testTheTabsAreTwoMovesFromAnywhereInTheList() throws {
+        try start("long")
+        isInFocus("22, ")
+        press(.left)
+        isInFocus("Play from episode 1")
+        press(.up)
+        isInFocus("Episodes")
+        shot("title-long-tabs")
+        press(.down)
+        isInFocus("22, ")
+        press(.left, 2)
+        isInFocus("Resume episode 22")
+        press(.up)
+        isInFocus("Episodes")
+        press(.left)
+        isInFocus("Play from episode 1")
+        press(.up)
+        press(.up)
+        isInFocus("Season 2")
+        press(.down)
+        isInFocus("Episodes")
+        press(.right)
+        isInFocus("Discs")
+        press(.down)
+        isInFocus("22, ")
+        XCTAssertEqual(try sent().count, 0)
+        // one row up at a time, each is wholly below the fade
+        for number in (15...21).reversed() {
+            press(.up)
+            isInFocus("\(number), ")
+            XCTAssertGreaterThan(focused.frame.minY, 270, "\(number)")
+        }
+        shot("title-long-up")
+    }
+
+    func testTheTabsAreAboveTheButtonsWithAMessageToo() throws {
+        try start("lost")
+        press(.left)
+        isInFocus("UHD, 2023")
+        press(.up)
+        XCTAssertTrue(focused.label.contains("episode"), focused.label)
+        press(.up)
+        isInFocus("Episodes")
+        press(.up)
+        isInFocus("Season 2")
+        press(.up)
+        isInFocus("Try again")
+        press(.down)
+        isInFocus("Season 2")
+        XCTAssertEqual(try sent().count, 0)
+    }
+
+    /** With no buttons the first of what is on the left leads up to the tabs. */
+    func testTheTabsAreReachedFromTheLeftWithNothingToPlay() throws {
+        func unplayable(_ state: inout [String: Any]) {
+            (state["main"], state["second"], state["notPlayable"]) = (NSNull(), NSNull(), "Not playable on Apple TV yet")
+        }
+        try start("editions", unplayable)
+        press(.left)
+        isInFocus("UHD, 2023")
+        press(.down)
+        isInFocus("Blu-ray, 2021")
+        press(.up)
+        isInFocus("UHD, 2023")
+        press(.up)
+        isInFocus("Episodes")
+
+        try start("related") { unplayable(&$0); $0["focus"] = "anilist:1#two#8" }
+        press(.left)
+        XCTAssertTrue(["Salt", "Lant", "Sign"].contains(String(focused.label.prefix(4))), focused.label)
+        press(.up)
+        isInFocus("Episodes")
+
+        // with nothing on the left at all, left from the list does
+        try start("long") { unplayable(&$0); $0["focus"] = "anilist:1#two#22" }
+        isInFocus("22, ")
+        press(.left)
+        isInFocus("Episodes")
+        press(.down)
+        isInFocus("22, ")
+    }
+
     func testTheTabsAndSeasonsAreReachedAndChosenBySelectAlone() throws {
         try start("episodes")
         press(.up, 5)
@@ -119,6 +202,10 @@ final class TitleRemoteTests: RemoteTestCase {
         isInFocus("Play")
         press(.down)
         isInFocus("Salt Road, Movie")
+        press(.up)
+        isInFocus("Play")
+        press(.down)
+        isInFocus("Salt Road, Movie")
         press(.right)
         shot("title-related")
         isInFocus("Lantern Road, Series")
@@ -166,6 +253,8 @@ final class TitleRemoteTests: RemoteTestCase {
         XCTAssertTrue(app.staticTexts["All titles"].waitForExistence(timeout: 40))
         sleep(3)
         let title = "Starfall Wanderer"
+        // what other tests played is in Continue watching, where choosing it plays on
+        if app.staticTexts["Continue watching"].exists { press(.down) }
         for _ in 0..<12 where !focused.label.hasPrefix(title) {
             for _ in 0..<6 where !focused.label.hasPrefix(title) { press(.right) }
             if focused.label.hasPrefix(title) { break }
@@ -181,7 +270,9 @@ final class TitleRemoteTests: RemoteTestCase {
         XCTAssertTrue(discs.waitForExistence(timeout: 20))
         sleep(3)
         shot("nas-episodes")
-        XCTAssertTrue(focused.label.hasPrefix("1, "), "the first episode is in focus: \(focused.label)")
+        // with something begun the title starts at its Resume button
+        if !focused.label.hasPrefix("1, ") { press(.right) }
+        isInFocus("1, ")
         for _ in 0..<10 where focused.label != "Episodes" { press(.up) }
         press(.right)
         isInFocus("Discs")

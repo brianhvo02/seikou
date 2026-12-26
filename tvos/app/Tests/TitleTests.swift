@@ -8,13 +8,21 @@ import XCTest
 final class TitleTests: XCTestCase {
     private var window: UIWindow?
     private var cache: ArtCache?
+    /** The same with a poster that is almost white. */
+    private var brightCache: ArtCache?
 
     override func setUp() async throws {
+        cache = try await filled(gradientPoster())
+        brightCache = try await filled(brightPoster())
+    }
+
+    /** A cache in which every title of the states has `poster`. */
+    private func filled(_ poster: UIImage) async throws -> ArtCache {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        let cache = ArtCache(fetcher: FixedFetcher(data: try XCTUnwrap(gradientPoster().pngData())), directory: directory)
+        let cache = ArtCache(fetcher: FixedFetcher(data: try XCTUnwrap(poster.pngData())), directory: directory)
         for n in 1...4 { _ = await cache.image(String(repeating: "0", count: 31) + String(n), large: true) }
-        self.cache = cache
+        return cache
     }
 
     override func tearDown() async throws {
@@ -32,10 +40,53 @@ final class TitleTests: XCTestCase {
     func testEditions() throws { try draw("editions") }
     func testLongSeason() throws { try draw("long") }
     func testLostNasWithRowsKept() throws { try draw("lost") }
+    func testSeriesWithRelatedTitles() throws { try draw("related") }
     func testLostNasWithNothing() throws { try draw("closed") }
 
     /** 直, 骨 and 角 are drawn differently in Japanese and Chinese. */
     func testNamesOnlyInJapanese() throws { try draw("japanese", language: "zh-Hans") }
+
+    /** The poster that is hardest to read over: the seasons, the tabs and the first rows stand where it is brightest. */
+    func testBrightPoster() throws {
+        let view = TitleView(state: try recorded("episodes")) { _ in }.environment(\.artCache, brightCache)
+        Snapshot.assert(view, named: "title-bright", after: 1.5, focused: true)
+    }
+
+    /** What is read in the right column stands out from what is behind it by 4.5 to 1, WCAG's measure for text. */
+    func testTheListReadsOverABrightPoster() throws {
+        let view = TitleView(state: try recorded("episodes")) { _ in }.environment(\.artCache, brightCache)
+        let pixels = Snapshot.pixels(Snapshot.render(view, after: 1.5, focused: true))
+        let places: [(String, CGRect)] = [
+            ("season not shown", CGRect(x: 960, y: 112, width: 118, height: 32)),
+            ("tab not shown", CGRect(x: 1152, y: 192, width: 72, height: 30)),
+            ("watched row's number", CGRect(x: 1010, y: 290, width: 28, height: 36)),
+            ("watched row's name", CGRect(x: 1056, y: 290, width: 180, height: 36)),
+            ("watched row's tick", CGRect(x: 1670, y: 290, width: 28, height: 36)),
+            ("watched row's length", CGRect(x: 1720, y: 290, width: 84, height: 36)),
+        ]
+        for (what, box) in places {
+            let contrast = contrast(pixels, box)
+            print("TITLE CONTRAST \(what): \(String(format: "%.2f", contrast))")
+            XCTAssertGreaterThanOrEqual(contrast, 4.5, what)
+        }
+    }
+
+    /** The contrast of light words in `box` with what is behind them: its lightest pixel against its middling one. */
+    private func contrast(_ pixels: [UInt8], _ box: CGRect) -> Double {
+        var light: [Double] = []
+        for y in Int(box.minY)..<Int(box.maxY) {
+            for x in Int(box.minX)..<Int(box.maxX) {
+                let at = (y * 1920 + x) * 4
+                let linear = (0..<3).map { i -> Double in
+                    let c = Double(pixels[at + i]) / 255
+                    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+                }
+                light.append(0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2])
+            }
+        }
+        light.sort()
+        return (light[light.count - 1] + 0.05) / (light[light.count / 2] + 0.05)
+    }
 
     /** Not in an async test: the screen's own tasks, which place the focus, would wait for the test to end. */
     private func draw(_ name: String, language: String = "en", line: UInt = #line) throws {
@@ -62,10 +113,28 @@ final class TitleTests: XCTestCase {
     func testAnotherSeasonOrTabTakesTheFocusOnlyWhereTheStateNamesOne() throws {
         let stage = try show("episodes")
         stage.go(to: try recorded("discs"))
-        XCTAssertNotEqual(stage.focus, .row("anilist:1#two#5"), "it is not in the list any more")
+        XCTAssertEqual(stage.focus, .main, "the row is not in the list any more, and nothing in it is named")
         stage.go(to: try recorded("episodes"))
         XCTAssertEqual(stage.focus, .row("anilist:1#two#5"))
         XCTAssertEqual(stage.sent.count, 0)
+    }
+
+    /** Back from a related title the focus is on it; another tab or season then leaves the focus where it was chosen. */
+    func testARelatedTitleTheScriptStillNamesTakesTheFocusOnlyOnce() throws {
+        XCTAssertEqual(try show("related").focus, .related("tmdb:8"))
+        let (episodes, discs) = (try recorded("related").follow, try recorded("relatedDiscs").follow)
+        XCTAssertEqual(episodes.named, .related("tmdb:8"))
+        XCTAssertEqual(discs.named, .related("tmdb:8"))
+        XCTAssertNil(discs.place(after: episodes, last: .tab(.discs)))
+        XCTAssertNil(episodes.place(after: discs, last: .tab(.episodes)))
+        let first = try altered("related") { state in
+            state["seasons"] = (state["seasons"] as? [[String: Any]])?.enumerated().map { i, season in season.merging(["shown": i == 0]) { $1 } }
+        }.follow
+        XCTAssertNotEqual(first.season, episodes.season)
+        XCTAssertNil(first.place(after: episodes, last: .season("anilist:1#one")))
+        // and once the script names it anew
+        let before = try altered("related") { $0["focus"] = NSNull() }.follow
+        XCTAssertEqual(episodes.place(after: before, last: .main), .related("tmdb:8"))
     }
 
     /** The row in focus went with its season, and nothing is named in the new one. */

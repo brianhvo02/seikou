@@ -98,3 +98,17 @@ func gradientPoster() -> UIImage {
         context.cgContext.fillEllipse(in: CGRect(x: 270, y: 110, width: 100, height: 100))
     }
 }
+
+/** A made-up poster that is almost white, with a dark figure that would be seen wherever the picture itself is drawn. */
+func brightPoster() -> UIImage {
+    let size = CGSize(width: 460, height: 690)
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    format.preferredRange = .standard
+    return UIGraphicsImageRenderer(size: size, format: format).image { context in
+        UIColor(white: 0.97, alpha: 1).setFill()
+        context.fill(CGRect(origin: .zero, size: size))
+        UIColor(red: 0.1, green: 0.1, blue: 0.14, alpha: 1).setFill()
+        context.cgContext.fillEllipse(in: CGRect(x: 200, y: 110, width: 60, height: 60))
+    }
+}

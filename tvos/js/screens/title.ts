@@ -525,8 +525,10 @@ export class TitleScreen implements Screen {
       this.take(next);
     } catch (err) {
       if (this.disposed) return;
-      if (nasErrorText(err instanceof EditionReloadError ? err.reason : err) === NAS_MESSAGES.unpaired) return this.toPair();
-      this.message = editionPickFailure(err);
+      const why = nasErrorText(err instanceof EditionReloadError ? err.reason : err);
+      if (why === NAS_MESSAGES.unpaired) return this.toPair();
+      const said = new Error(why);
+      this.message = editionPickFailure(err instanceof EditionReloadError ? new EditionReloadError(said) : said);
       this.host.log(`edition failed: ${this.message}`);
     } finally {
       this.picking = false;
