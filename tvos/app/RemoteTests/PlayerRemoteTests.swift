@@ -68,6 +68,17 @@ final class PlayerRemoteTests: RemoteTestCase {
         }
     }
 
+    /** A key kept down is told as held; in a disc's menu it is not. */
+    func testAHeldKeyIsTold() throws {
+        for (name, phases) in [("playing", ["down", "held", "up"]), ("menu", ["down", "up"])] {
+            try start("player", name)
+            for key in [XCUIRemote.Button.right, .select] { remote.press(key, forDuration: 1.5) }
+            sleep(1)
+            let told = try sent().map { [$0["key"] ?? $0["do"], $0["phase"]].compactMap { $0 as? String }.joined(separator: " ") }
+            XCTAssertEqual(told, ["right", "select"].flatMap { key in phases.map { "\(key) \($0)" } }, name)
+        }
+    }
+
     // MARK: with the script running
 
     /** From the library to a picture and back, then on from there, with the script and the player running. */

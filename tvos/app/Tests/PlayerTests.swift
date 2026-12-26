@@ -147,7 +147,7 @@ final class PlayerTests: XCTestCase {
         }
     }
 
-    /** Each key goes down and comes up, and Menu is Back as it goes down; a swipe is a key pressed and let go. */
+    /** Each key goes down and comes up, and Menu is Back as it goes down; the end of a press the system cancels is not told, as it would be a tap. */
     func testEveryButtonOfTheRemoteIsTheScripts() throws {
         let controller = PlayerController()
         var sent: [String] = []
@@ -175,16 +175,59 @@ final class PlayerTests: XCTestCase {
         sent = []
         controller.pressesBegan([Press(.rightArrow)], with: nil)
         controller.pressesCancelled([Press(.rightArrow)], with: nil)
-        XCTAssertEqual(sent, ["right down", "right up"])
-        let swipes: [(UISwipeGestureRecognizer.Direction, String)] = [(.up, "up"), (.down, "down"), (.left, "left"), (.right, "right")]
-        for (direction, key) in swipes {
-            sent = []
-            let swipe = UISwipeGestureRecognizer()
-            swipe.direction = direction
-            controller.swiped(swipe)
-            XCTAssertEqual(sent, ["\(key) down", "\(key) up"])
-        }
-        XCTAssertNil(Remote.key(for: [.up, .left]))
+        XCTAssertEqual(sent, ["right down"])
+        controller.pressesBegan([Press(.rightArrow)], with: nil)
+        run(0.7)
+        XCTAssertEqual(sent, ["right down", "right down", "right held"])
+        controller.pressesCancelled([Press(.rightArrow)], with: nil)
+        XCTAssertEqual(sent, ["right down", "right down", "right held", "right up"])
+    }
+
+    func testNothingStaysDownWhenThePictureLeaves() throws {
+        let controller = PlayerController()
+        var sent: [String] = []
+        controller.send = { if case let .key(key, phase) = $0 { sent.append("\(key.rawValue) \(phase.rawValue)") } }
+        let window = try put(controller)
+        run(0.3)
+        controller.pressesBegan([Press(.rightArrow)], with: nil)
+        run(0.7)
+        controller.pressesBegan([Press(.select)], with: nil)
+        window.rootViewController = UIViewController()
+        run(1)
+        XCTAssertFalse(controller.reader.pressing)
+        XCTAssertEqual(sent, ["right down", "right held", "select down", "right up"])
+        sent = []
+        controller.pressesBegan([Press(.leftArrow)], with: nil)
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        run(0.7)
+        XCTAssertFalse(controller.reader.pressing)
+        XCTAssertEqual(sent, ["left down"])
+    }
+
+    /** A thumb that slips off a key that is down would take the focus from the picture, and the press with it. */
+    func testThePictureKeepsTheFocusWhileAKeyIsDown() {
+        let controller = PlayerController()
+        let picture = controller.view
+        XCTAssertFalse(controller.keepsFocus(from: picture))
+        controller.pressesBegan([Press(.rightArrow)], with: nil)
+        XCTAssertTrue(controller.keepsFocus(from: picture))
+        XCTAssertFalse(controller.keepsFocus(from: UIButton()))
+        controller.pressesEnded([Press(.rightArrow)], with: nil)
+        XCTAssertFalse(controller.keepsFocus(from: picture))
+    }
+
+    /** The reader knows the bar and the menu the script has put up. */
+    func testTheReaderFollowsTheState() throws {
+        let host = Shown(try decoded(recorded("player", "bar")))
+        let window = try put(host.view)
+        run(0.3)
+        let controller = try XCTUnwrap(sequence(first: try XCTUnwrap(surfaces(window).first) as UIResponder, next: \.next).lazy.compactMap { $0 as? PlayerController }.first)
+        XCTAssertEqual(controller.reader.bar?.timeUs, 6_000_000)
+        XCTAssertFalse(controller.reader.menuUp)
+        host.state = try decoded(recorded("player", "menu"))
+        run(0.3)
+        XCTAssertNil(controller.reader.bar)
+        XCTAssertTrue(controller.reader.menuUp)
     }
 
     // MARK: help
@@ -240,12 +283,14 @@ final class PlayerTests: XCTestCase {
         return stage
     }
 
-    private func put(_ view: some View) throws -> UIWindow {
+    private func put(_ view: some View) throws -> UIWindow { try put(UIHostingController(rootView: view)) }
+
+    private func put(_ controller: UIViewController) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         window?.isHidden = true
         window?.rootViewController = nil
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: view)
+        window.rootViewController = controller
         window.makeKeyAndVisible()
         self.window = window
         return window

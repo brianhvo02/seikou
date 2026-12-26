@@ -30,7 +30,7 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             Color.black
-            Screen(send: send)
+            Screen(state: state, send: send)
             PlayerWords(state: state).allowsHitTesting(false)
         }
         .frame(width: LibraryLayout.screen.width, height: LibraryLayout.screen.height)
@@ -41,10 +41,14 @@ struct PlayerView: View {
     }
 
     private struct Screen: UIViewControllerRepresentable {
+        let state: PlayingState
         let send: (Action) -> Void
 
         func makeUIViewController(context: Context) -> PlayerController { PlayerController() }
-        func updateUIViewController(_ controller: PlayerController, context: Context) { controller.send = send }
+        func updateUIViewController(_ controller: PlayerController, context: Context) {
+            controller.send = send
+            (controller.reader.menuUp, controller.reader.bar) = (state.menuUp, state.bar)
+        }
     }
 }
 
