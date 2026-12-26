@@ -6,7 +6,7 @@ import { NAS_MESSAGES, type NasClient } from '../../../src/ui/nas/nas-client';
 import { continueCard, continueTarget, needsDiscName } from '../../../src/ui/nas/resume-model';
 import type { TitleCache } from '../../../src/ui/nas/title-cache';
 import { ENGLISH_KEYS, englishKey, firstOfEach } from '../../../src/ui/nas/title-index';
-import { displayName, emptyLibraryText, seasonCountText, secondaryName, watchable } from '../../../src/ui/nas/title-model';
+import { displayName, emptyLibraryText, isWatchable, seasonCountText, secondaryName, watchable } from '../../../src/ui/nas/title-model';
 import { isGateClosed } from '../../../src/ui/nas/title-screen-model';
 import type { Navigator, Screen, ScreenFactories } from '../app-model';
 import type { Host } from '../host';
@@ -56,7 +56,7 @@ const NOTHING: Rows = { who: '', continuing: [], titles: [], letters: [], leads:
 /**
  * The library: Continue watching, then every series and film A to Z, each card with its lead. It loads when made; a
  * load that failed leaves what was shown, and `retry` loads again. Each time the screen is uncovered it asks Continue
- * watching again. A NAS that has forgotten this device gives way to pairing.
+ * watching again, and for the titles too while it has none. A NAS that has forgotten this device gives way to pairing.
  */
 export class LibraryScreen implements Screen {
   private rows = NOTHING;
@@ -64,7 +64,7 @@ export class LibraryScreen implements Screen {
   private focus: string | null = null;
   /** The series and films the rows were made from; null until a load has succeeded. */
   private listed: readonly TitleSummary[] | null = null;
-  /** The Continue watching list as the NAS last gave it. */
+  /** The Continue watching list as the NAS last gave it, without music. */
   private items: readonly ContinueItem[] = [];
   private loading = false;
   /** Counts what has been asked of the NAS, so that only the latest answer is shown. */
@@ -91,7 +91,7 @@ export class LibraryScreen implements Screen {
   /** Opens a title or a Continue watching card, which keeps the focus; `retry` loads again. */
   act(a: Action): void | Promise<void> {
     if (this.disposed) return;
-    if (a.do === 'retry') return this.load();
+    if (a.do === 'retry') return this.retry();
     if (a.do === 'openTitle') {
       this.focus = a.id;
       this.app.push(this.make.title(this.app, a.id));
@@ -106,6 +106,21 @@ export class LibraryScreen implements Screen {
     }
   }
 
+  /** Loads again, with nothing said meanwhile, so that failing the same way shows as a new attempt. */
+  private retry(): Promise<void> {
+    if (!this.loading) {
+      this.message = null;
+      this.app.refresh();
+    }
+    return this.reload();
+  }
+
+  /** Loads, asking for the titles anew when there are none: a list that came empty is kept as any other. */
+  private reload(): Promise<void> {
+    if (!this.loading && !this.listed?.length) this.cache.forgetTitles();
+    return this.load();
+  }
+
   /** Asks the NAS for the rows and shows them; one that is asked for while loading is the load under way. */
   async load(): Promise<void> {
     if (this.disposed || this.loading) return;
@@ -114,7 +129,8 @@ export class LibraryScreen implements Screen {
     try {
       const loaded = await this.read();
       if (this.disposed) return;
-      ({ rows: this.rows, message: this.message, listed: this.listed, items: this.items } = loaded);
+      this.show(loaded.rows);
+      ({ message: this.message, listed: this.listed, items: this.items } = loaded);
     } catch (err) {
       if (this.disposed) return;
       const message = nasErrorText(err);
@@ -130,19 +146,40 @@ export class LibraryScreen implements Screen {
 
   /**
    * Asks Continue watching again, as what was opened from here may have changed it, and shows the rows anew if it did.
-   * The titles are not asked for, the focus stays, and as on the site a list that doesn't come changes nothing.
+   * The titles are not asked for, but by a library that has none, which loads again. As on the site, a list that
+   * doesn't come changes nothing.
    */
   async resume(): Promise<void> {
     const { listed } = this;
-    if (this.disposed || this.loading || listed === null) return;
+    if (this.disposed || this.loading) return;
+    if (!listed?.length) return this.reload();
     const ask = ++this.asks;
-    const items = await this.nas.continueWatching().catch(() => null);
+    const items = await this.continuing().catch(() => null);
     if (items === null || this.disposed || ask !== this.asks || JSON.stringify(items) === JSON.stringify(this.items)) return;
     const rows = await this.build(this.rows.who, listed, items);
     if (this.disposed || ask !== this.asks) return;
-    this.rows = rows;
+    this.show(rows);
     this.items = items;
     this.app.refresh();
+  }
+
+  /**
+   * Takes new rows. When the card in focus is not among them (a place's card is named for the place), the focus goes to
+   * its title's card, in Continue watching first, else to the first card.
+   */
+  private show(rows: Rows): void {
+    const { focus } = this;
+    if (focus !== null && !rows.leads[focus]) {
+      const titleId = this.rows.leads[focus]?.titleId;
+      const place = titleId ? rows.continuing.find((c) => rows.leads[c.id]!.titleId === titleId) : undefined;
+      this.focus = (place ?? rows.titles.find((c) => c.id === titleId) ?? rows.continuing[0] ?? rows.titles[0])?.id ?? null;
+    }
+    this.rows = rows;
+  }
+
+  /** Continue watching as the NAS has it now, but for music, which the titles leave out too. */
+  private async continuing(): Promise<readonly ContinueItem[]> {
+    return (await this.nas.continueWatching()).filter((i) => i.kindOfTitle === null || isWatchable(i.kindOfTitle));
   }
 
   dispose(): void {
@@ -165,7 +202,7 @@ export class LibraryScreen implements Screen {
         throw err;
       }),
       // as on the site, a list that doesn't come is no error
-      this.nas.continueWatching().catch(() => this.items),
+      this.continuing().catch(() => this.items),
     ]);
     const listed = watchable(titles ?? []);
 

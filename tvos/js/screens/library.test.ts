@@ -176,6 +176,16 @@ describe('the library screen', () => {
     expect(state.idle).toEqual(['t2']);
   });
 
+  it('leaves music out of Continue watching, as out of the titles', async () => {
+    const concert = continueItem({ kindOfTitle: 'music', titleId: 'm1', titleName: 'Salt Road', discKey: 'f.concert', episode: null });
+    const untitled = continueItem({ kindOfTitle: null, titleId: null, titleName: null, discKey: 'f.nameless', episode: null });
+    const { last, served, libraries } = await setUp({ continuing: [concert, continueItem(), untitled] });
+    expect(last().continuing.map((c) => c.id)).toEqual(['f.lantern/00001', 'f.nameless/00001']);
+    served.continuing = [concert];
+    await libraries[0]!.resume();
+    expect(libraries[0]!.state()).toMatchObject({ continuing: [] });
+  });
+
   it('names a card the NAS does not title after its disc, and opens an Up next card by disc id', async () => {
     const item = continueItem({ kind: 'up-next', discKey: 'f.nameless', titleId: null, titleName: null, poster: null, seasonNumber: null, episode: null });
     const { app, last, continued, settle } = await setUp({ continuing: [item] });
@@ -259,6 +269,37 @@ describe('the library screen', () => {
     expect(last().titles).toHaveLength(1);
   });
 
+  it('asks for the titles again on retry when it has none', async () => {
+    const { app, served, asked, last, settle } = await setUp({ titles: [] });
+    served.titles = [titleSummary()];
+    asked.length = 0;
+    app.act({ do: 'retry' });
+    await settle();
+    expect(asked).toContain('titles');
+    expect(last().titles).toHaveLength(1);
+    expect(last().message).toBeNull();
+  });
+
+  it('asks for the titles again on being uncovered when it has none', async () => {
+    const { app, served, last, settle } = await setUp({ titles: [], continuing: [continueItem()] });
+    app.act(last().continuing[0]!.action);
+    await settle();
+    served.titles = [titleSummary()];
+    app.act({ do: 'back' });
+    await settle();
+    expect(last().titles).toHaveLength(1);
+    expect(last().message).toBeNull();
+    expect(last().focus).toBe('f.lantern/00001');
+  });
+
+  it('shows that a retry is under way: the message goes, and an identical failure brings it back', async () => {
+    const { app, fh, settle } = await setUp({ titles: 'lost' });
+    const before = fh.shown.length;
+    app.act({ do: 'retry' });
+    await settle();
+    expect(fh.shown.slice(before).map((s) => (s as LibraryState).message)).toEqual([null, NAS_LOST_MESSAGE]);
+  });
+
   it('keeps what it shows when a reload fails', async () => {
     const { served, libraries, cache, last, settle } = await setUp({ continuing: [continueItem()] });
     const before = last();
@@ -303,6 +344,34 @@ describe('the library screen', () => {
     expect(last().leads['anilist:1']!.left).toBeNull();
   });
 
+  it('moves the focus with the title when the card it was on has changed or gone', async () => {
+    const other = continueItem({ discKey: 'f.salt', titleId: 't2', titleName: 'Salt Road' });
+    const { app, served, last, settle } = await setUp({ titles: [titleSummary(), namedTitle('t2', 'Salt Road')], continuing: [other, continueItem()] });
+    const visit = async (continuing: readonly ContinueItem[]) => {
+      app.act(last().continuing.at(-1)!.action);
+      await settle();
+      served.continuing = continuing;
+      app.act({ do: 'back' });
+      await settle();
+      return last().focus;
+    };
+    // another place of the same title
+    expect(await visit([other, continueItem({ playlistId: '00002' })])).toBe('f.lantern/00002');
+    // the title has no place any more
+    expect(await visit([other])).toBe('anilist:1');
+  });
+
+  it('focuses the first card when the one it was on has gone with its title', async () => {
+    const untitled = continueItem({ kindOfTitle: null, titleId: null, titleName: null, discKey: 'f.nameless', episode: null });
+    const { app, served, last, settle } = await setUp({ continuing: [untitled] });
+    app.act(last().continuing[0]!.action);
+    await settle();
+    served.continuing = [];
+    app.act({ do: 'back' });
+    await settle();
+    expect(last().focus).toBe('anilist:1');
+  });
+
   it('shows nothing anew when Continue watching is as it was, or does not come', async () => {
     const { fh, served, libraries, last, settle } = await setUp({ continuing: [continueItem()] });
     const before = last();
@@ -324,13 +393,13 @@ describe('the library screen', () => {
     expect(last().continuing).toHaveLength(1);
   });
 
-  it('makes no rows on being uncovered before its titles have loaded', async () => {
-    const { served, libraries, asked, settle } = await setUp({ titles: 'lost' });
+  it('loads on being uncovered when no load has succeeded', async () => {
+    const { served, libraries, last, settle } = await setUp({ titles: 'lost' });
     served.titles = [titleSummary()];
-    asked.length = 0;
     await libraries[0]!.resume();
     await settle();
-    expect(asked).toEqual([]);
+    expect(last().titles).toHaveLength(1);
+    expect(last().message).toBeNull();
   });
 
   it('does nothing with a Continue list that arrives after it has left', async () => {

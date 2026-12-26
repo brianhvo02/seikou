@@ -36,9 +36,14 @@ export function shelf(titles: readonly TitleSummary[], kind: TitleKind): TitleSu
   return titles.filter((t) => t.kind === kind).sort(byName);
 }
 
-/** The library's own list: its series and movies together, by name (music has its shelf). */
+/** Whether the library's own list holds titles of this kind: music has its shelf. */
+export function isWatchable(kind: TitleKind): boolean {
+  return kind === 'series' || kind === 'movie';
+}
+
+/** The library's own list: its series and movies together, by name. */
 export function watchable(titles: readonly TitleSummary[]): TitleSummary[] {
-  return titles.filter((t) => t.kind === 'series' || t.kind === 'movie').sort(byName);
+  return titles.filter((t) => isWatchable(t.kind)).sort(byName);
 }
 
 /** What the library's own list is called, by what it holds. */
