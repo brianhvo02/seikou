@@ -227,6 +227,8 @@ describe('the transport', () => {
     const before = seen.changes;
     t.away();
     expect([t.view.pressed, seen.changes]).toEqual([false, before + 1]);
+    // with the bar closed, the release would show it
+    t.back();
     t.key('select', 'down');
     t.away();
     t.key('select', 'up');
