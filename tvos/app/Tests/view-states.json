@@ -205,7 +205,252 @@
       "paused": true,
       "menuUp": true,
       "busy": "Loading…",
-      "message": "Lost the NAS."
+      "message": "Lost the NAS.",
+      "bar": {
+        "title": "Starfall Wanderer",
+        "line": "Season 2, Episode 5: The Long Tunnel",
+        "timeUs": 761000000,
+        "time": "12:41",
+        "durationUs": 1443000000,
+        "length": "24:03",
+        "chapterStarts": [
+          0,
+          492000000,
+          725000000
+        ],
+        "canSeek": true,
+        "chapter": {
+          "name": "Chapter 3",
+          "back": true,
+          "forward": true
+        },
+        "scrub": {
+          "timeUs": 500000000,
+          "time": "8:20",
+          "chapter": "Chapter 2"
+        },
+        "scan": {
+          "forward": true,
+          "rate": "×4"
+        },
+        "buttons": [
+          {
+            "key": "popup",
+            "label": "Pop-up menu",
+            "available": true,
+            "action": {
+              "do": "popup"
+            }
+          },
+          {
+            "key": "chapters",
+            "label": "Chapters",
+            "available": true,
+            "action": {
+              "do": "panel",
+              "tab": "chapters"
+            }
+          },
+          {
+            "key": "sound",
+            "label": "Sound",
+            "available": true,
+            "action": {
+              "do": "panel",
+              "tab": "sound"
+            }
+          },
+          {
+            "key": "subtitles",
+            "label": "Subtitles",
+            "available": true,
+            "action": {
+              "do": "panel",
+              "tab": "subtitles"
+            }
+          },
+          {
+            "key": "quality",
+            "label": "Quality",
+            "available": true,
+            "action": {
+              "do": "panel",
+              "tab": "quality"
+            }
+          },
+          {
+            "key": "topMenu",
+            "label": "Top menu",
+            "available": false,
+            "action": {
+              "do": "topMenu"
+            }
+          }
+        ],
+        "mayHide": true
+      },
+      "panel": {
+        "tab": "sound",
+        "inList": true,
+        "tabs": [
+          {
+            "tab": "chapters",
+            "label": "Chapters",
+            "empty": "No chapters here.",
+            "groups": [
+              {
+                "heading": "On the disc",
+                "rows": [
+                  {
+                    "key": "1",
+                    "label": "Chapters 1",
+                    "detail": "0:00",
+                    "shown": true,
+                    "available": true,
+                    "action": {
+                      "do": "chapter",
+                      "index": 1
+                    }
+                  },
+                  {
+                    "key": "2",
+                    "label": "Chapters 2",
+                    "detail": "The disc doesn't allow this here",
+                    "shown": false,
+                    "available": false,
+                    "action": {
+                      "do": "chapter",
+                      "index": 1
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tab": "sound",
+            "label": "Sound",
+            "empty": "No sound tracks here.",
+            "groups": [
+              {
+                "heading": "On the disc",
+                "rows": [
+                  {
+                    "key": "1",
+                    "label": "Sound 1",
+                    "detail": "0:00",
+                    "shown": true,
+                    "available": true,
+                    "action": {
+                      "do": "sound",
+                      "track": 2
+                    }
+                  },
+                  {
+                    "key": "2",
+                    "label": "Sound 2",
+                    "detail": "The disc doesn't allow this here",
+                    "shown": false,
+                    "available": false,
+                    "action": {
+                      "do": "sound",
+                      "track": 2
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tab": "subtitles",
+            "label": "Subtitles",
+            "empty": "No subtitles here.",
+            "groups": [
+              {
+                "heading": "On the disc",
+                "rows": [
+                  {
+                    "key": "1",
+                    "label": "Subtitles 1",
+                    "detail": "0:00",
+                    "shown": true,
+                    "available": true,
+                    "action": {
+                      "do": "subtitle",
+                      "track": 1
+                    }
+                  },
+                  {
+                    "key": "2",
+                    "label": "Subtitles 2",
+                    "detail": "The disc doesn't allow this here",
+                    "shown": false,
+                    "available": false,
+                    "action": {
+                      "do": "subtitle",
+                      "track": 1
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tab": "quality",
+            "label": "Quality",
+            "empty": "No other quality here.",
+            "groups": [
+              {
+                "heading": "On the disc",
+                "rows": [
+                  {
+                    "key": "1",
+                    "label": "Quality 1",
+                    "detail": "0:00",
+                    "shown": true,
+                    "available": true,
+                    "action": {
+                      "do": "level",
+                      "level": "original"
+                    }
+                  },
+                  {
+                    "key": "2",
+                    "label": "Quality 2",
+                    "detail": "The disc doesn't allow this here",
+                    "shown": false,
+                    "available": false,
+                    "action": {
+                      "do": "level",
+                      "level": "original"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "ask": {
+        "heading": "Stop playing?",
+        "line": "Starfall Wanderer",
+        "choices": [
+          {
+            "key": "stop",
+            "label": "Stop",
+            "action": {
+              "do": "stop"
+            }
+          },
+          {
+            "key": "keepPlaying",
+            "label": "Keep playing",
+            "action": {
+              "do": "keepPlaying"
+            }
+          }
+        ]
+      }
     },
     {
       "screen": "starting",
@@ -313,7 +558,10 @@
       "paused": false,
       "menuUp": false,
       "busy": null,
-      "message": null
+      "message": null,
+      "bar": null,
+      "panel": null,
+      "ask": null
     }
   ],
   "actions": [
@@ -374,7 +622,54 @@
     },
     {
       "do": "key",
-      "key": "playPause"
+      "key": "playPause",
+      "phase": "down"
+    },
+    {
+      "do": "scrub",
+      "timeUs": 500000000
+    },
+    {
+      "do": "seek",
+      "timeUs": 500000000
+    },
+    {
+      "do": "endScrub"
+    },
+    {
+      "do": "skipChapter",
+      "forward": true
+    },
+    {
+      "do": "chapter",
+      "index": 1
+    },
+    {
+      "do": "sound",
+      "track": 2
+    },
+    {
+      "do": "subtitle",
+      "track": 1
+    },
+    {
+      "do": "panel",
+      "tab": "subtitles"
+    },
+    {
+      "do": "popup"
+    },
+    {
+      "do": "topMenu"
+    },
+    {
+      "do": "hideControls"
+    },
+    {
+      "do": "stop"
+    },
+    {
+      "do": "keepPlaying"
     }
   ]
 }

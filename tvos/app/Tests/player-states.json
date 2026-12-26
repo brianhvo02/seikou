@@ -2715,42 +2715,60 @@
    "paused": false,
    "menuUp": false,
    "busy": "Opening…",
-   "message": null
+   "message": null,
+   "bar": null,
+   "panel": null,
+   "ask": null
   },
   "playing": {
    "screen": "playing",
    "paused": false,
    "menuUp": false,
    "busy": null,
-   "message": null
+   "message": null,
+   "bar": null,
+   "panel": null,
+   "ask": null
   },
   "message": {
    "screen": "playing",
    "paused": false,
    "menuUp": false,
    "busy": null,
-   "message": "The quality stays as it is."
+   "message": "The quality stays as it is.",
+   "bar": null,
+   "panel": null,
+   "ask": null
   },
   "paused": {
    "screen": "playing",
    "paused": true,
    "menuUp": false,
    "busy": null,
-   "message": null
+   "message": null,
+   "bar": null,
+   "panel": null,
+   "ask": null
   },
   "menu": {
    "screen": "playing",
    "paused": false,
    "menuUp": true,
    "busy": null,
-   "message": null
+   "message": null,
+   "bar": null,
+   "panel": null,
+   "ask": null
   },
   "pausedMenu": {
    "screen": "playing",
    "paused": true,
    "menuUp": true,
    "busy": null,
-   "message": null
+   "message": null,
+   "bar": null,
+   "panel": null,
+   "ask": null
   }
  }
 }

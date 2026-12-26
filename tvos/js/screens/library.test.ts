@@ -260,7 +260,7 @@ describe('the library screen', () => {
     expect(last().message).toBe(NAS_LOST_MESSAGE);
     expect(last().titles).toEqual([]);
     served.titles = [titleSummary()];
-    app.act({ do: 'key', key: 'select' });
+    app.act({ do: 'key', key: 'select', phase: 'down' });
     await settle();
     expect(last().message).toBe(NAS_LOST_MESSAGE);
     app.act({ do: 'retry' });

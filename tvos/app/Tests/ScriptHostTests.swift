@@ -74,7 +74,7 @@ final class ScriptHostTests: XCTestCase {
         host.start()
         host.setActive(false)
         host.setActive(true)
-        host.send(.key(key: .playPause))
+        host.send(.key(key: .playPause, phase: .down))
         host.send(.back)
         try await wait(host, for: .pair(busy: false, error: "play away active key back"))
     }
@@ -155,7 +155,7 @@ final class ScriptHostTests: XCTestCase {
         try await sleep(1)
         XCTAssertTrue(try same(host.state, .starting(message: nil)))
         let slow = try await stalling(1.2, patience: 0.3)
-        slow.send(.key(key: .playPause))
+        slow.send(.key(key: .playPause, phase: .down))
         try await sleep(0.8)
         XCTAssertTrue(try same(slow.state, .pair(busy: false, error: "play")))
     }

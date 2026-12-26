@@ -52,13 +52,99 @@ struct DiscRow: Codable {
     let note: String?
 }
 
+struct PlayerBar: Codable {
+    let title: String
+    let line: String?
+    let timeUs: Double
+    let time: String
+    let durationUs: Double
+    let length: String
+    let chapterStarts: [Double]
+    let canSeek: Bool
+    let chapter: PlayerBarChapter?
+    let scrub: PlayerBarScrub?
+    let scan: PlayerBarScan?
+    let buttons: [PlayerBarButton]
+    let mayHide: Bool
+}
+
+struct PlayerBarChapter: Codable {
+    let name: String
+    let back: Bool
+    let forward: Bool
+}
+
+struct PlayerBarScrub: Codable {
+    let timeUs: Double
+    let time: String
+    let chapter: String?
+}
+
+struct PlayerBarScan: Codable {
+    let forward: Bool
+    let rate: String
+}
+
+struct PlayerBarButton: Codable {
+    let key: String
+    let label: String
+    let available: Bool
+    let action: Action
+}
+
+enum PanelTab: String, Codable {
+    case chapters
+    case sound
+    case subtitles
+    case quality
+}
+
+struct PanelRow: Codable {
+    let key: String
+    let label: String
+    let detail: String?
+    let shown: Bool
+    let available: Bool
+    let action: Action
+}
+
+struct PlayerPanel: Codable {
+    let tab: PanelTab
+    let inList: Bool
+    let tabs: [PlayerPanelTab]
+}
+
+struct PlayerPanelTab: Codable {
+    let tab: PanelTab
+    let label: String
+    let empty: String?
+    let groups: [PlayerPanelTabGroup]
+}
+
+struct PlayerPanelTabGroup: Codable {
+    let heading: String?
+    let rows: [PanelRow]
+}
+
+struct PlayerAsk: Codable {
+    let heading: String
+    let line: String?
+    let choices: [PlayerAskChoice]
+}
+
+struct PlayerAskChoice: Codable {
+    let key: String
+    let label: String
+    let action: Action
+}
+
 indirect enum ViewState: Codable {
     case starting(message: String?)
     case pair(busy: Bool, error: String?)
     case library(who: String, message: String?, continuing: [Card], titles: [Card], letters: [LibraryLetter], leads: [String: Lead], idle: [String], focus: String?)
     case title(lead: Lead, main: TitleMain?, second: TitleSecond?, notPlayable: String?, seasons: [TitleSeason], related: [TitleRelated], tabs: [SeasonTab], tab: SeasonTab, episodes: [EpisodeRow], discs: [DiscRow], editions: [TitleEdition], focus: String?, message: String?)
     case preflight(under: ViewState, heading: String, sub: String, choices: [PreflightChoice], focus: String?, quality: [PreflightQuality], status: PreflightStatus, busy: String?, message: String?)
-    case playing(paused: Bool, menuUp: Bool, busy: String?, message: String?)
+    case playing(paused: Bool, menuUp: Bool, busy: String?, message: String?, bar: PlayerBar?, panel: PlayerPanel?, ask: PlayerAsk?)
 
     private enum CodingKeys: String, CodingKey {
         case screen
@@ -91,6 +177,9 @@ indirect enum ViewState: Codable {
         case status
         case paused
         case menuUp
+        case bar
+        case panel
+        case ask
     }
 
     init(from decoder: Decoder) throws {
@@ -150,7 +239,10 @@ indirect enum ViewState: Codable {
                 paused: try values.decode(Bool.self, forKey: .paused),
                 menuUp: try values.decode(Bool.self, forKey: .menuUp),
                 busy: try values.decodeIfPresent(String.self, forKey: .busy),
-                message: try values.decodeIfPresent(String.self, forKey: .message)
+                message: try values.decodeIfPresent(String.self, forKey: .message),
+                bar: try values.decodeIfPresent(PlayerBar.self, forKey: .bar),
+                panel: try values.decodeIfPresent(PlayerPanel.self, forKey: .panel),
+                ask: try values.decodeIfPresent(PlayerAsk.self, forKey: .ask)
             )
         default:
             throw DecodingError.dataCorruptedError(forKey: .screen, in: values, debugDescription: "unknown screen: \(tag)")
@@ -203,12 +295,15 @@ indirect enum ViewState: Codable {
             try values.encode(status, forKey: .status)
             try values.encode(busy, forKey: .busy)
             try values.encode(message, forKey: .message)
-        case let .playing(paused, menuUp, busy, message):
+        case let .playing(paused, menuUp, busy, message, bar, panel, ask):
             try values.encode("playing", forKey: .screen)
             try values.encode(paused, forKey: .paused)
             try values.encode(menuUp, forKey: .menuUp)
             try values.encode(busy, forKey: .busy)
             try values.encode(message, forKey: .message)
+            try values.encode(bar, forKey: .bar)
+            try values.encode(panel, forKey: .panel)
+            try values.encode(ask, forKey: .ask)
         }
     }
 }
@@ -284,7 +379,20 @@ enum Action: Codable {
     case level(level: String)
     case back
     case retry
-    case key(key: ActionKey)
+    case key(key: ActionKey, phase: KeyPhase)
+    case scrub(timeUs: Double)
+    case seek(timeUs: Double)
+    case endScrub
+    case skipChapter(forward: Bool)
+    case chapter(index: Double)
+    case sound(track: Double)
+    case subtitle(track: Double?)
+    case panel(tab: PanelTab)
+    case popup
+    case topMenu
+    case hideControls
+    case stop
+    case keepPlaying
 
     private enum CodingKeys: String, CodingKey {
         case `do`
@@ -295,6 +403,11 @@ enum Action: Codable {
         case discKey
         case playlistId
         case level
+        case phase
+        case timeUs
+        case forward
+        case index
+        case track
     }
 
     init(from decoder: Decoder) throws {
@@ -352,8 +465,49 @@ enum Action: Codable {
             self = .retry
         case "key":
             self = .key(
-                key: try values.decode(ActionKey.self, forKey: .key)
+                key: try values.decode(ActionKey.self, forKey: .key),
+                phase: try values.decode(KeyPhase.self, forKey: .phase)
             )
+        case "scrub":
+            self = .scrub(
+                timeUs: try values.decode(Double.self, forKey: .timeUs)
+            )
+        case "seek":
+            self = .seek(
+                timeUs: try values.decode(Double.self, forKey: .timeUs)
+            )
+        case "endScrub":
+            self = .endScrub
+        case "skipChapter":
+            self = .skipChapter(
+                forward: try values.decode(Bool.self, forKey: .forward)
+            )
+        case "chapter":
+            self = .chapter(
+                index: try values.decode(Double.self, forKey: .index)
+            )
+        case "sound":
+            self = .sound(
+                track: try values.decode(Double.self, forKey: .track)
+            )
+        case "subtitle":
+            self = .subtitle(
+                track: try values.decodeIfPresent(Double.self, forKey: .track)
+            )
+        case "panel":
+            self = .panel(
+                tab: try values.decode(PanelTab.self, forKey: .tab)
+            )
+        case "popup":
+            self = .popup
+        case "topMenu":
+            self = .topMenu
+        case "hideControls":
+            self = .hideControls
+        case "stop":
+            self = .stop
+        case "keepPlaying":
+            self = .keepPlaying
         default:
             throw DecodingError.dataCorruptedError(forKey: .`do`, in: values, debugDescription: "unknown do: \(tag)")
         }
@@ -402,9 +556,43 @@ enum Action: Codable {
             try values.encode("back", forKey: .`do`)
         case .retry:
             try values.encode("retry", forKey: .`do`)
-        case let .key(key):
+        case let .key(key, phase):
             try values.encode("key", forKey: .`do`)
             try values.encode(key, forKey: .key)
+            try values.encode(phase, forKey: .phase)
+        case let .scrub(timeUs):
+            try values.encode("scrub", forKey: .`do`)
+            try values.encode(timeUs, forKey: .timeUs)
+        case let .seek(timeUs):
+            try values.encode("seek", forKey: .`do`)
+            try values.encode(timeUs, forKey: .timeUs)
+        case .endScrub:
+            try values.encode("endScrub", forKey: .`do`)
+        case let .skipChapter(forward):
+            try values.encode("skipChapter", forKey: .`do`)
+            try values.encode(forward, forKey: .forward)
+        case let .chapter(index):
+            try values.encode("chapter", forKey: .`do`)
+            try values.encode(index, forKey: .index)
+        case let .sound(track):
+            try values.encode("sound", forKey: .`do`)
+            try values.encode(track, forKey: .track)
+        case let .subtitle(track):
+            try values.encode("subtitle", forKey: .`do`)
+            try values.encode(track, forKey: .track)
+        case let .panel(tab):
+            try values.encode("panel", forKey: .`do`)
+            try values.encode(tab, forKey: .tab)
+        case .popup:
+            try values.encode("popup", forKey: .`do`)
+        case .topMenu:
+            try values.encode("topMenu", forKey: .`do`)
+        case .hideControls:
+            try values.encode("hideControls", forKey: .`do`)
+        case .stop:
+            try values.encode("stop", forKey: .`do`)
+        case .keepPlaying:
+            try values.encode("keepPlaying", forKey: .`do`)
         }
     }
 }
@@ -416,4 +604,10 @@ enum ActionKey: String, Codable {
     case right
     case select
     case playPause
+}
+
+enum KeyPhase: String, Codable {
+    case down
+    case held
+    case up
 }

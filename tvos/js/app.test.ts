@@ -98,7 +98,7 @@ describe('makeApp', () => {
     t.app.setActive(false);
     await t.until(() => (t.last() as { paused?: boolean }).paused === true);
     t.app.setActive(true);
-    t.app.act({ do: 'key', key: 'playPause' });
+    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
     await t.until(() => (t.last() as { paused?: boolean }).paused === false);
   });
 });

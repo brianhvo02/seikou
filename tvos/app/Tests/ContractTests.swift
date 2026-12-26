@@ -42,7 +42,9 @@ final class ContractTests: XCTestCase {
         let made: [Action] = [
             .pair(code: "ABCD-EFGH"), .unpair, .openTitle(id: "t1"), .season(id: "s1"), .tab(tab: .discs), .edition(key: "x"),
             .episode(key: "e1"), .disc(key: "d1"), .continue(discKey: "d1", playlistId: "00001"), .resume, .startOver, .play,
-            .level(level: "original"), .back, .retry, .key(key: .playPause),
+            .level(level: "original"), .back, .retry, .key(key: .playPause, phase: .down), .scrub(timeUs: 500_000_000),
+            .seek(timeUs: 500_000_000), .endScrub, .skipChapter(forward: true), .chapter(index: 1), .sound(track: 2),
+            .subtitle(track: 1), .panel(tab: .subtitles), .popup, .topMenu, .hideControls, .stop, .keepPlaying,
         ]
         let expected = try samples("actions")
         XCTAssertEqual(made.map(name), expected.compactMap { $0["do"] as? String })
@@ -51,6 +53,12 @@ final class ContractTests: XCTestCase {
             XCTAssertEqual(written, sample as NSDictionary)
             XCTAssertEqual(name(try roundTrip(Action.self, sample)), name(action))
         }
+    }
+
+    /** The script tells no subtitles from a track by the null, which must not be left out. */
+    func testNoSubtitlesIsWrittenAsNull() throws {
+        let written = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Action.subtitle(track: nil))) as? NSDictionary
+        XCTAssertEqual(written, ["do": "subtitle", "track": NSNull()])
     }
 
     private func name(_ action: Action) -> String {
@@ -71,6 +79,19 @@ final class ContractTests: XCTestCase {
         case .back: "back"
         case .retry: "retry"
         case .key: "key"
+        case .scrub: "scrub"
+        case .seek: "seek"
+        case .endScrub: "endScrub"
+        case .skipChapter: "skipChapter"
+        case .chapter: "chapter"
+        case .sound: "sound"
+        case .subtitle: "subtitle"
+        case .panel: "panel"
+        case .popup: "popup"
+        case .topMenu: "topMenu"
+        case .hideControls: "hideControls"
+        case .stop: "stop"
+        case .keepPlaying: "keepPlaying"
         }
     }
 }

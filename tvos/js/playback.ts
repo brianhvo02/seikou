@@ -26,6 +26,8 @@ type PlayingState = Extract<ViewState, { screen: 'playing' }>;
 
 /** A button of the remote while something plays. */
 export type RemoteKey = Extract<Action, { do: 'key' }>['key'] | 'back';
+/** What a button of the remote does: it goes down, has been held for a while, or comes up. */
+export type KeyPhase = Extract<Action, { do: 'key' }>['phase'];
 
 /** What to play, as the sheet decided it. */
 export interface PlaybackOpen {
@@ -179,10 +181,10 @@ export class Playback {
   /** Forgets a place, on the NAS and here; it never rejects. */
   forget: PlaceSaver['forget'] = (place) => this.places.forget(place);
 
-  /** Takes a button of the remote. It does nothing with nothing playing. */
-  key(k: RemoteKey): void {
+  /** Takes a button of the remote, which counts as it goes down. It does nothing with nothing playing. */
+  key(k: RemoteKey, phase: KeyPhase = 'down'): void {
     const { session, controller, engine } = this;
-    if (!session || this.stopping) return;
+    if (!session || this.stopping || phase !== 'down') return;
     if (k === 'playPause') return this.playPause(session);
     const up = menuUp(controller.getSnapshot());
     if (k === 'back') {
@@ -287,7 +289,7 @@ export class Playback {
       screen: {
         state: () => this.state(session),
         act: (a) => {
-          if (a.do === 'key') this.key(a.key);
+          if (a.do === 'key') this.key(a.key, a.phase);
         },
         back: () => {
           this.key('back');
@@ -375,6 +377,9 @@ export class Playback {
       menuUp: menuUp(s),
       busy: busyShown ? this.waitedFor(session, s) : null,
       message: noticeOver && !nothing ? null : notice,
+      bar: null,
+      panel: null,
+      ask: null,
     };
   }
 

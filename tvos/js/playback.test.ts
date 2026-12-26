@@ -87,7 +87,7 @@ describe('opening and stopping', () => {
   it('begins where it is told to, and saves the place it stops at before it gives the viewing back', async () => {
     const t = await setUp();
     await t.start({ start: { timeUs: 20e6 }, level: FULL });
-    expect(t.last()).toEqual({ screen: 'playing', paused: false, menuUp: false, busy: null, message: null });
+    expect(t.last()).toEqual({ screen: 'playing', paused: false, menuUp: false, busy: null, message: null, bar: null, panel: null, ask: null });
     expect(Math.abs(t.snapshot().timeUs - 20e6)).toBeLessThan(1e6);
     await t.run(1500);
     const at = t.snapshot().timeUs;
@@ -227,7 +227,7 @@ describe('the remote', () => {
     const t = await setUp('disc-menu');
     await t.start();
     const keys = vi.spyOn(t.controller, 'menuKey');
-    t.app.act({ do: 'key', key: 'select' });
+    t.app.act({ do: 'key', key: 'select', phase: 'down' });
     await t.until(() => t.playing().menuUp);
     t.app.act({ do: 'back' });
     await t.until(() => !t.playing().menuUp);
@@ -239,10 +239,26 @@ describe('the remote', () => {
     expect(t.last()).toEqual(under);
   });
 
+  it('takes a button as it goes down, and nothing more while it is held and as it comes up', async () => {
+    const t = await setUp('disc-menu');
+    await t.start();
+    const keys = vi.spyOn(t.controller, 'menuKey');
+    t.app.act({ do: 'key', key: 'select', phase: 'held' });
+    t.app.act({ do: 'key', key: 'select', phase: 'up' });
+    t.app.act({ do: 'key', key: 'playPause', phase: 'up' });
+    await t.run(200);
+    expect(keys.mock.calls).toEqual([]);
+    expect(t.playing()).toMatchObject({ paused: false, menuUp: false });
+    t.app.act({ do: 'key', key: 'select', phase: 'down' });
+    t.app.act({ do: 'key', key: 'select', phase: 'up' });
+    await t.until(() => t.playing().menuUp);
+    expect(keys.mock.calls).toEqual([['popup']]);
+  });
+
   it('closes the pop-up on Back while held too, and takes it off the screen', async () => {
     const t = await setUp('disc-menu');
     await t.start();
-    t.app.act({ do: 'key', key: 'select' });
+    t.app.act({ do: 'key', key: 'select', phase: 'down' });
     await t.until(() => t.playing().menuUp);
     await t.run(200);
     t.playback.setActive(false);
@@ -265,23 +281,23 @@ describe('the remote', () => {
     const t = await setUp('disc-menu');
     await t.start();
     const keys = vi.spyOn(t.controller, 'menuKey');
-    t.app.act({ do: 'key', key: 'right' });
-    t.app.act({ do: 'key', key: 'select' });
+    t.app.act({ do: 'key', key: 'right', phase: 'down' });
+    t.app.act({ do: 'key', key: 'select', phase: 'down' });
     await t.until(() => t.playing().menuUp);
-    t.app.act({ do: 'key', key: 'select' });
+    t.app.act({ do: 'key', key: 'select', phase: 'down' });
     expect(keys.mock.calls).toEqual([['right'], ['popup'], ['ok']]);
   });
 
   it('pauses and plays', async () => {
     const t = await setUp();
     await t.start();
-    t.app.act({ do: 'key', key: 'playPause' });
+    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
     await t.until(() => t.playing().paused);
     expect(t.snapshot().engineState).toBe('paused');
     const at = t.snapshot().timeUs;
     await t.run(500);
     expect(t.snapshot().timeUs).toBe(at);
-    t.app.act({ do: 'key', key: 'playPause' });
+    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
     await t.until(() => !t.playing().paused && t.snapshot().timeUs > at);
   });
 
@@ -289,13 +305,13 @@ describe('the remote', () => {
     const t = await setUp();
     await t.start();
     vi.spyOn(t.controller, 'pause').mockImplementation(() => {});
-    t.app.act({ do: 'key', key: 'playPause' });
+    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
     await t.until(() => t.playing().paused);
     expect(t.engine.held).toBe(true);
     const at = t.snapshot().timeUs;
     await t.run(500);
     expect(t.snapshot().timeUs).toBe(at);
-    t.app.act({ do: 'key', key: 'playPause' });
+    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
     await t.until(() => !t.playing().paused && t.snapshot().timeUs > at);
     expect(t.engine.held).toBe(false);
   });
@@ -315,7 +331,7 @@ describe('leaving the app', () => {
     await t.run(1000);
     expect(t.playing().paused).toBe(true);
     expect(t.snapshot().timeUs).toBe(at);
-    t.app.act({ do: 'key', key: 'playPause' });
+    t.app.act({ do: 'key', key: 'playPause', phase: 'down' });
     await t.until(() => t.snapshot().timeUs > at);
     expect(t.playing().paused).toBe(false);
   });

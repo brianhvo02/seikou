@@ -52,6 +52,70 @@ export interface DiscRow {
   readonly note: string | null;
 }
 
+/** The bar over what plays: where the film is, and the buttons under it. */
+export interface PlayerBar {
+  readonly title: string;
+  /** What of the title plays: "Season 2, Episode 5: The Long Tunnel". */
+  readonly line: string | null;
+  /** Where the marker stands, and that time as words. */
+  readonly timeUs: number;
+  readonly time: string;
+  readonly durationUs: number;
+  readonly length: string;
+  readonly chapterStarts: readonly number[];
+  readonly canSeek: boolean;
+  /** The chapter that plays, and whether one can be skipped either way; null for a playlist without chapters. */
+  readonly chapter: { readonly name: string; readonly back: boolean; readonly forward: boolean } | null;
+  /** What the marker under the thumb stands on, and where, for a marker the arrows moved. */
+  readonly scrub: { readonly timeUs: number; readonly time: string; readonly chapter: string | null } | null;
+  /** A scan under way: its direction, and its speed as words. */
+  readonly scan: { readonly forward: boolean; readonly rate: string } | null;
+  /**
+   * The row of buttons. Their keys are `popup`, `chapters`, `sound`, `subtitles`, `quality` and `topMenu`; the four in
+   * the middle are the tabs they open.
+   */
+  readonly buttons: readonly { readonly key: string; readonly label: string; readonly available: boolean; readonly action: Action }[];
+  /** The bar may hide by itself now. */
+  readonly mayHide: boolean;
+}
+
+/** The lists of the panel. */
+export type PanelTab = 'chapters' | 'sound' | 'subtitles' | 'quality';
+
+/** One row of a list in the panel. */
+export interface PanelRow {
+  readonly key: string;
+  readonly label: string;
+  /** A chapter's time, a track's mark, or why the row can't be chosen. */
+  readonly detail: string | null;
+  /** The row in use. */
+  readonly shown: boolean;
+  readonly available: boolean;
+  readonly action: Action;
+}
+
+/** The panel of lists over what plays, every tab with its rows. */
+export interface PlayerPanel {
+  /** The tab it opens at. */
+  readonly tab: PanelTab;
+  /** Opened by a button of the bar: the focus starts in the list, not on the tabs. */
+  readonly inList: boolean;
+  readonly tabs: readonly {
+    readonly tab: PanelTab;
+    readonly label: string;
+    /** What is said in place of the rows; null when there are some. */
+    readonly empty: string | null;
+    readonly groups: readonly { readonly heading: string | null; readonly rows: readonly PanelRow[] }[];
+  }[];
+}
+
+/** The question before what plays is stopped. */
+export interface PlayerAsk {
+  readonly heading: string;
+  readonly line: string | null;
+  readonly choices: readonly { readonly key: string; readonly label: string; readonly action: Action }[];
+}
+
 /** Everything a screen shows, worded and ordered; `screen` names which. */
 export type ViewState =
   /** The app's own, before the script's first screen; `message` when the script could not start, and there will be none. */
@@ -112,6 +176,10 @@ export type ViewState =
       /** What is being waited for with nothing moving on the screen, once that has taken a moment. */
       readonly busy: string | null;
       readonly message: string | null;
+      /** Each of these is null while it is not up. */
+      readonly bar: PlayerBar | null;
+      readonly panel: PlayerPanel | null;
+      readonly ask: PlayerAsk | null;
     };
 
 /** What the viewer did; `do` names it. */
@@ -132,4 +200,23 @@ export type Action =
   | { readonly do: 'back' }
   /** Ask again after a failed load. */
   | { readonly do: 'retry' }
-  | { readonly do: 'key'; readonly key: 'up' | 'down' | 'left' | 'right' | 'select' | 'playPause' };
+  /** A button of the remote while something plays: it goes down, has been held for a while, and comes up. */
+  | { readonly do: 'key'; readonly key: 'up' | 'down' | 'left' | 'right' | 'select' | 'playPause'; readonly phase: 'down' | 'held' | 'up' }
+  /** The marker under the thumb has moved; the film has not. */
+  | { readonly do: 'scrub'; readonly timeUs: number }
+  /** The film goes to where the marker was put. */
+  | { readonly do: 'seek'; readonly timeUs: number }
+  /** The marker is given up, and the film stays where it is. */
+  | { readonly do: 'endScrub' }
+  | { readonly do: 'skipChapter'; readonly forward: boolean }
+  | { readonly do: 'chapter'; readonly index: number }
+  | { readonly do: 'sound'; readonly track: number }
+  /** Null turns the subtitles off. */
+  | { readonly do: 'subtitle'; readonly track: number | null }
+  | { readonly do: 'panel'; readonly tab: PanelTab }
+  | { readonly do: 'popup' }
+  | { readonly do: 'topMenu' }
+  /** The bar has been left alone long enough to hide. */
+  | { readonly do: 'hideControls' }
+  | { readonly do: 'stop' }
+  | { readonly do: 'keepPlaying' };

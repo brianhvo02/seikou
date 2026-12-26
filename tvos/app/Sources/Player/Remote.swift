@@ -4,27 +4,29 @@ import UIKit
 
 /** What the remote's buttons and swipes are to the script. */
 enum Remote {
-    /** The action of a button; nil for one that is the system's. */
-    static func action(for button: UIPress.PressType) -> Action? {
+    /** The key of a button; nil for Menu, which is Back, and for one that is the system's. */
+    static func key(for button: UIPress.PressType) -> ActionKey? {
         switch button {
-        case .upArrow: .key(key: .up)
-        case .downArrow: .key(key: .down)
-        case .leftArrow: .key(key: .left)
-        case .rightArrow: .key(key: .right)
-        case .select: .key(key: .select)
-        case .playPause: .key(key: .playPause)
-        case .menu: .back
+        case .upArrow: .up
+        case .downArrow: .down
+        case .leftArrow: .left
+        case .rightArrow: .right
+        case .select: .select
+        case .playPause: .playPause
         default: nil
         }
     }
 
+    /** Whether a button is the script's, and not the system's. */
+    static func takes(_ button: UIPress.PressType) -> Bool { button == .menu || key(for: button) != nil }
+
     /** Which way a swipe on the touch surface moves, or nil: one that is no single direction. */
-    static func action(for swipe: UISwipeGestureRecognizer.Direction) -> Action? {
+    static func key(for swipe: UISwipeGestureRecognizer.Direction) -> ActionKey? {
         switch swipe {
-        case .up: .key(key: .up)
-        case .down: .key(key: .down)
-        case .left: .key(key: .left)
-        case .right: .key(key: .right)
+        case .up: .up
+        case .down: .down
+        case .left: .left
+        case .right: .right
         default: nil
         }
     }
@@ -49,6 +51,8 @@ final class PlayerSurface: UIView {
 /** Holds the picture and hands on what the remote does. */
 final class PlayerController: UIViewController {
     var send: (Action) -> Void = { _ in }
+    /** The keys that are down: the script has been told so, and is told when each comes up. */
+    private var down: Set<ActionKey> = []
 
     override func loadView() {
         view = PlayerSurface()
@@ -64,20 +68,25 @@ final class PlayerController: UIViewController {
 
     override var preferredFocusEnvironments: [any UIFocusEnvironment] { [view] }
 
-    @objc private func swiped(_ swipe: UISwipeGestureRecognizer) {
-        if let action = Remote.action(for: swipe.direction) { send(action) }
+    @objc func swiped(_ swipe: UISwipeGestureRecognizer) {
+        guard let key = Remote.key(for: swipe.direction) else { return }
+        send(.key(key: key, phase: .down))
+        send(.key(key: key, phase: .up))
     }
 
     /**
-     * Each button counts when it goes down, once. Menu is taken here as well and not by a SwiftUI exit command, which
-     * would take the arrows away from this view. What the script has no use for stays the system's.
+     * A key is told to the script as it goes down and as it comes up; Menu is Back once, as it goes down. Menu is taken
+     * here as well and not by a SwiftUI exit command, which would take the arrows away from this view. What the script
+     * has no use for stays the system's.
      */
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        let left = presses.filter { press in
-            guard let action = Remote.action(for: press.type) else { return true }
-            send(action)
-            return false
+        for press in presses {
+            if press.type == .menu { send(.back) }
+            guard let key = Remote.key(for: press.type) else { continue }
+            down.insert(key)
+            send(.key(key: key, phase: .down))
         }
+        let left = systems(presses)
         if !left.isEmpty { super.pressesBegan(left, with: event) }
     }
 
@@ -88,14 +97,24 @@ final class PlayerController: UIViewController {
 
     // the system would act on the end of a Menu press it saw no beginning of
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        release(presses)
         let left = systems(presses)
         if !left.isEmpty { super.pressesEnded(left, with: event) }
     }
 
+    // a press the system takes away is over too: the script would wait for its end for ever
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        release(presses)
         let left = systems(presses)
         if !left.isEmpty { super.pressesCancelled(left, with: event) }
     }
 
-    private func systems(_ presses: Set<UIPress>) -> Set<UIPress> { presses.filter { Remote.action(for: $0.type) == nil } }
+    /** Says that keys came up, of those the script knows to be down. */
+    private func release(_ presses: Set<UIPress>) {
+        for press in presses {
+            if let key = Remote.key(for: press.type), down.remove(key) != nil { send(.key(key: key, phase: .up)) }
+        }
+    }
+
+    private func systems(_ presses: Set<UIPress>) -> Set<UIPress> { presses.filter { !Remote.takes($0.type) } }
 }

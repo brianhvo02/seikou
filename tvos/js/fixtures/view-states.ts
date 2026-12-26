@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { Action, Card, Lead, ViewState } from '../view-state';
+import type { Action, Card, Lead, PanelTab, PlayerPanel, ViewState } from '../view-state';
 
 type States = { readonly [S in ViewState['screen']]: Extract<ViewState, { screen: S }> };
 
@@ -14,6 +14,20 @@ const lead: Lead = {
   art: { id: 'a1' },
 };
 const card: Card = { id: 't1', name: 'Starfall Wanderer', nameJa: '星降る旅人', poster: { id: 'a2' }, action: open };
+
+/** A tab of the panel with a row that can be chosen and one that the disc masks. */
+const panelTab = (tab: PanelTab, label: string, empty: string, action: Action): PlayerPanel['tabs'][number] => ({
+  tab,
+  label,
+  empty,
+  groups: [{
+    heading: 'On the disc',
+    rows: [
+      { key: '1', label: `${label} 1`, detail: '0:00', shown: true, available: true, action },
+      { key: '2', label: `${label} 2`, detail: 'The disc doesn\'t allow this here', shown: false, available: false, action },
+    ],
+  }],
+});
 
 /**
  * One state of each screen, with made-up names and nothing left null or empty: a property either side of the contract
@@ -61,7 +75,53 @@ export const sampleStates: States = {
     busy: 'Opening…',
     message: 'The connection is slow.',
   },
-  playing: { screen: 'playing', paused: true, menuUp: true, busy: 'Loading…', message: 'Lost the NAS.' },
+  playing: {
+    screen: 'playing',
+    paused: true,
+    menuUp: true,
+    busy: 'Loading…',
+    message: 'Lost the NAS.',
+    bar: {
+      title: 'Starfall Wanderer',
+      line: 'Season 2, Episode 5: The Long Tunnel',
+      timeUs: 761_000_000,
+      time: '12:41',
+      durationUs: 1_443_000_000,
+      length: '24:03',
+      chapterStarts: [0, 492_000_000, 725_000_000],
+      canSeek: true,
+      chapter: { name: 'Chapter 3', back: true, forward: true },
+      scrub: { timeUs: 500_000_000, time: '8:20', chapter: 'Chapter 2' },
+      scan: { forward: true, rate: '×4' },
+      buttons: [
+        { key: 'popup', label: 'Pop-up menu', available: true, action: { do: 'popup' } },
+        { key: 'chapters', label: 'Chapters', available: true, action: { do: 'panel', tab: 'chapters' } },
+        { key: 'sound', label: 'Sound', available: true, action: { do: 'panel', tab: 'sound' } },
+        { key: 'subtitles', label: 'Subtitles', available: true, action: { do: 'panel', tab: 'subtitles' } },
+        { key: 'quality', label: 'Quality', available: true, action: { do: 'panel', tab: 'quality' } },
+        { key: 'topMenu', label: 'Top menu', available: false, action: { do: 'topMenu' } },
+      ],
+      mayHide: true,
+    },
+    panel: {
+      tab: 'sound',
+      inList: true,
+      tabs: [
+        panelTab('chapters', 'Chapters', 'No chapters here.', { do: 'chapter', index: 1 }),
+        panelTab('sound', 'Sound', 'No sound tracks here.', { do: 'sound', track: 2 }),
+        panelTab('subtitles', 'Subtitles', 'No subtitles here.', { do: 'subtitle', track: 1 }),
+        panelTab('quality', 'Quality', 'No other quality here.', { do: 'level', level: 'original' }),
+      ],
+    },
+    ask: {
+      heading: 'Stop playing?',
+      line: 'Starfall Wanderer',
+      choices: [
+        { key: 'stop', label: 'Stop', action: { do: 'stop' } },
+        { key: 'keepPlaying', label: 'Keep playing', action: { do: 'keepPlaying' } },
+      ],
+    },
+  },
 };
 
 /** The same screens with every value null, and every list empty, that may be. */
@@ -97,7 +157,7 @@ export const bareStates: States = {
     busy: null,
     message: null,
   },
-  playing: { screen: 'playing', paused: false, menuUp: false, busy: null, message: null },
+  playing: { screen: 'playing', paused: false, menuUp: false, busy: null, message: null, bar: null, panel: null, ask: null },
 };
 
 /** One action of each kind; the type makes a kind without one an error. */
@@ -117,5 +177,18 @@ export const sampleActions: { readonly [D in Action['do']]: Extract<Action, { do
   level: { do: 'level', level: 'original' },
   back: { do: 'back' },
   retry: { do: 'retry' },
-  key: { do: 'key', key: 'playPause' },
+  key: { do: 'key', key: 'playPause', phase: 'down' },
+  scrub: { do: 'scrub', timeUs: 500_000_000 },
+  seek: { do: 'seek', timeUs: 500_000_000 },
+  endScrub: { do: 'endScrub' },
+  skipChapter: { do: 'skipChapter', forward: true },
+  chapter: { do: 'chapter', index: 1 },
+  sound: { do: 'sound', track: 2 },
+  subtitle: { do: 'subtitle', track: 1 },
+  panel: { do: 'panel', tab: 'subtitles' },
+  popup: { do: 'popup' },
+  topMenu: { do: 'topMenu' },
+  hideControls: { do: 'hideControls' },
+  stop: { do: 'stop' },
+  keepPlaying: { do: 'keepPlaying' },
 };

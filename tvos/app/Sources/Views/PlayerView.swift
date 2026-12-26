@@ -8,10 +8,14 @@ struct PlayingState {
     let menuUp: Bool
     let busy: String?
     let message: String?
+    let bar: PlayerBar?
+    let panel: PlayerPanel?
+    let ask: PlayerAsk?
 
     init?(_ state: ViewState) {
-        guard case let .playing(paused, menuUp, busy, message) = state else { return nil }
+        guard case let .playing(paused, menuUp, busy, message, bar, panel, ask) = state else { return nil }
         (self.paused, self.menuUp, self.busy, self.message) = (paused, menuUp, busy, message)
+        (self.bar, self.panel, self.ask) = (bar, panel, ask)
     }
 }
 

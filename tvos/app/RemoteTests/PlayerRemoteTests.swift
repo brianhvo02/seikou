@@ -56,12 +56,14 @@ final class PlayerRemoteTests: RemoteTestCase {
         wait(for: [left], timeout: 15)
     }
 
-    /** Each button once, whatever is on the screen; Menu too, which must not leave the app. */
+    /** Each button once, down and then up, whatever is on the screen; Menu too, which must not leave the app. */
     func testEveryButtonReachesThePlayer() throws {
         for name in ["opening", "playing", "pausedMenu"] {
             try start("player", name)
             for key in [XCUIRemote.Button.up, .down, .left, .right, .select, .playPause, .menu, .up, .menu] { press(key) }
-            XCTAssertEqual(try kinds(), ["up", "down", "left", "right", "select", "playPause", "back", "up", "back"], name)
+            let told = try sent().map { [$0["key"] ?? $0["do"], $0["phase"]].compactMap { $0 as? String }.joined(separator: " ") }
+            let keys = ["up", "down", "left", "right", "select", "playPause"].flatMap { ["\($0) down", "\($0) up"] }
+            XCTAssertEqual(told, keys + ["back", "up down", "up up", "back"], name)
             XCTAssertEqual(app.state, .runningForeground, name)
         }
     }

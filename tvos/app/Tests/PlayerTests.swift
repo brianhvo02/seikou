@@ -147,24 +147,54 @@ final class PlayerTests: XCTestCase {
         }
     }
 
+    /** Each key goes down and comes up, and Menu is Back as it goes down; a swipe is a key pressed and let go. */
     func testEveryButtonOfTheRemoteIsTheScripts() throws {
-        let buttons: [(UIPress.PressType, String)] = [
-            (.upArrow, "up"), (.downArrow, "down"), (.leftArrow, "left"), (.rightArrow, "right"), (.select, "select"), (.playPause, "playPause"),
+        let controller = PlayerController()
+        var sent: [String] = []
+        controller.send = { action in
+            switch action {
+            case let .key(key, phase): sent.append("\(key.rawValue) \(phase.rawValue)")
+            case .back: sent.append("back")
+            default: sent.append("?")
+            }
+        }
+        let buttons: [(UIPress.PressType, [String])] = [
+            (.upArrow, ["up down", "up up"]), (.downArrow, ["down down", "down up"]), (.leftArrow, ["left down", "left up"]),
+            (.rightArrow, ["right down", "right up"]), (.select, ["select down", "select up"]),
+            (.playPause, ["playPause down", "playPause up"]), (.menu, ["back"]),
         ]
-        for (button, key) in buttons {
-            guard case let .key(sent) = Remote.action(for: button) else { return XCTFail("\(key) is not sent") }
-            XCTAssertEqual(sent.rawValue, key)
+        for (button, expected) in buttons {
+            sent = []
+            controller.pressesBegan([Press(button)], with: nil)
+            XCTAssertEqual(sent, [expected[0]], "it counts as it goes down")
+            controller.pressesEnded([Press(button)], with: nil)
+            XCTAssertEqual(sent, expected)
+            controller.pressesEnded([Press(button)], with: nil)
+            XCTAssertEqual(sent, expected, "the end of a press that began elsewhere is not told")
         }
-        guard case .back = Remote.action(for: .menu) else { return XCTFail("Menu is not back") }
-        let swipes: [(UISwipeGestureRecognizer.Direction, ActionKey)] = [(.up, .up), (.down, .down), (.left, .left), (.right, .right)]
-        for (swipe, key) in swipes {
-            guard case let .key(sent) = Remote.action(for: swipe) else { return XCTFail("\(key) is not sent") }
-            XCTAssertEqual(sent, key)
+        sent = []
+        controller.pressesBegan([Press(.rightArrow)], with: nil)
+        controller.pressesCancelled([Press(.rightArrow)], with: nil)
+        XCTAssertEqual(sent, ["right down", "right up"])
+        let swipes: [(UISwipeGestureRecognizer.Direction, String)] = [(.up, "up"), (.down, "down"), (.left, "left"), (.right, "right")]
+        for (direction, key) in swipes {
+            sent = []
+            let swipe = UISwipeGestureRecognizer()
+            swipe.direction = direction
+            controller.swiped(swipe)
+            XCTAssertEqual(sent, ["\(key) down", "\(key) up"])
         }
-        XCTAssertNil(Remote.action(for: [.up, .left]))
+        XCTAssertNil(Remote.key(for: [.up, .left]))
     }
 
     // MARK: help
+
+    /** A press of a button of the remote, which only the system makes otherwise. */
+    private final class Press: UIPress {
+        private let button: UIPress.PressType
+        init(_ button: UIPress.PressType) { self.button = button }
+        override var type: UIPress.PressType { button }
+    }
 
     @MainActor
     private final class Stage: ObservableObject {

@@ -531,7 +531,7 @@ describe('the launch it started', () => {
 
   it('goes on when the player takes the place of the sheet, which leaves nothing more to pop', async () => {
     const t = await setUp();
-    const player: ViewState = { screen: 'playing', paused: false, menuUp: false, busy: null, message: null };
+    const player: ViewState = { screen: 'playing', paused: false, menuUp: false, busy: null, message: null, bar: null, panel: null, ask: null };
     t.app.replaceTop(stub(() => player));
     t.launches[0]!.done();
     await settle();
