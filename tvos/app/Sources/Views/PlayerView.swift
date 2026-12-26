@@ -94,6 +94,9 @@ struct PlayerControls: View {
         let kept: Bool
     }
 
+    /** How what comes up over the picture moves there; with Reduce Motion it is there at once. */
+    static func slide(reduceMotion: Bool) -> Animation? { reduceMotion ? nil : .easeOut(duration: 0.25) }
+
     private var follow: Follow { Follow(places: state.barInFront ? state.bar?.places ?? [] : [], kept: reader.keepsFocus) }
     private var mayHide: Bool { state.barInFront && state.bar?.mayHide == true }
 
@@ -106,10 +109,10 @@ struct PlayerControls: View {
                 if let bar = state.bar {
                     PlayerBarView(bar: bar, paused: state.paused, reader: reader, focus: focus, inFront: state.barInFront, send: send)
                         .background { KeyWatch(onDown: { _ in hiding.touched() }, onUp: hiding.touched, onTouch: hiding.touched) }
-                        .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: state.bar != nil)
+            .animation(Self.slide(reduceMotion: reduceMotion), value: state.bar != nil)
         }
         .frame(width: LibraryLayout.screen.width, height: LibraryLayout.screen.height)
         .onChange(of: follow, initial: true) { settle() }
@@ -120,6 +123,12 @@ struct PlayerControls: View {
         .onChange(of: state.bar != nil, initial: true) { _, up in
             // the places of the bar say themselves as they come into focus; what plays is said here, once
             if up, let bar = state.bar { announce([bar.title, bar.line ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")) }
+        }
+        .onChange(of: state.busy, initial: true) { _, words in
+            if let words { announce(words) }
+        }
+        .onChange(of: state.message, initial: true) { _, words in
+            if let words { announce(words) }
         }
         .onChange(of: mayHide, initial: true) { hiding.update(mayHide: mayHide, voiceOver: voiceOver) }
         .onChange(of: voiceOver) { hiding.update(mayHide: mayHide, voiceOver: voiceOver) }
@@ -156,6 +165,8 @@ struct PlayerWords: View {
                     .padding(.horizontal, 34)
                     .padding(.vertical, 20)
                     .background(Theme.glass, in: Capsule())
+                    // clear of a notice, which stands right above the bar
+                    .offset(y: state.bar == nil ? 0 : -120)
             }
             // with the bar up it says so itself
             if state.paused, state.bar == nil {

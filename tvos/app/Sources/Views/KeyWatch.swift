@@ -15,7 +15,7 @@ struct KeyWatch: UIViewRepresentable {
     }
 
     final class Watcher: UIView {
-        fileprivate let recognizer = Recognizer()
+        let recognizer = Recognizer()
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -32,7 +32,7 @@ struct KeyWatch: UIViewRepresentable {
     }
 
     /** Sees keys and never recognises anything, so it takes none. */
-    fileprivate final class Recognizer: UIGestureRecognizer {
+    final class Recognizer: UIGestureRecognizer {
         var onDown: (IdleCycle.Key) -> Void = { _ in }
         var onUp: () -> Void = {}
         var onTouch: (() -> Void)? {

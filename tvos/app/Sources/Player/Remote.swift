@@ -75,6 +75,12 @@ class ThumbRecognizer: UIPanGestureRecognizer {
         lifted()
     }
 
+    // the system may end a gesture without the end of its touch, which would keep the focus where it is for good
+    override func reset() {
+        super.reset()
+        if touching { lifted() }
+    }
+
     /** A finger came down. */
     func landed() {
         touching = true

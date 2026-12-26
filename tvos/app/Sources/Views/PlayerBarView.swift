@@ -127,7 +127,8 @@ struct PlayerBarView: View {
     private var timeline: some View {
         let focused = focus.wrappedValue == .timeline
         return HStack(spacing: 24) {
-            sign
+            // as wide as the fastest scan, so that the line starts at the same place while the film plays, is paused or scans
+            scanSign(forward: true, rate: "×32").hidden().overlay(alignment: .trailing) { sign.fixedSize() }
             // as wide as the length, so that the line does not move as the time grows
             Text(verbatim: bar.length).hidden().overlay(alignment: .leading) { Text(verbatim: bar.time).fixedSize() }
             // as one picture, or what lies under the marker shows through it
@@ -144,7 +145,7 @@ struct PlayerBarView: View {
         .modifier(FocusLight(focused: focused, cornerRadius: 16, lift: 1))
         .accessibilityHidden(true)
         .overlay {
-            Pad(reader: reader, swipes: true, open: inFront, label: "Timeline", value: spokenTime(bar), hint: bar.canSeek ? nil : Self.masked, keys: timelineKeys) {
+            Pad(reader: reader, swipes: true, open: inFront, label: "Timeline", value: spokenTime(bar, paused: paused), hint: bar.canSeek ? nil : Self.masked, keys: timelineKeys) {
                 let key = $0 ? ActionKey.right : .left
                 reader.pressed(key)
                 reader.released(key)
@@ -158,14 +159,16 @@ struct PlayerBarView: View {
     /** What the film does when it does not play on as usual. */
     @ViewBuilder private var sign: some View {
         if let scan = bar.scan {
-            HStack(spacing: 10) {
-                Image(systemName: scan.forward ? "forward.fill" : "backward.fill")
-                // as wide as the fastest, so that the line keeps its place as the scan speeds up
-                Text(verbatim: "×32").hidden().overlay(alignment: .leading) { Text(verbatim: scan.rate).fixedSize() }
-            }
-            .foregroundStyle(Theme.laserStrong)
+            scanSign(forward: scan.forward, rate: scan.rate).foregroundStyle(Theme.laserStrong)
         } else if paused {
             Image(systemName: "pause.fill")
+        }
+    }
+
+    private func scanSign(forward: Bool, rate: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: forward ? "forward.fill" : "backward.fill")
+            Text(verbatim: rate)
         }
     }
 
@@ -348,12 +351,13 @@ final class HideTimer {
 
 /**
  * The timeline as VoiceOver says it: "12 minutes 41 seconds of 24 minutes, Chapter 4". With a marker up it is the marker's
- * time and chapter.
+ * time and chapter. What the film does when it does not play on as usual comes first: "Paused", "Scanning back, ×4".
  */
-func spokenTime(_ bar: PlayerBar) -> String {
+func spokenTime(_ bar: PlayerBar, paused: Bool = false) -> String {
     let (at, chapter) = bar.scrub.map { ($0.timeUs, $0.chapter) } ?? (bar.timeUs, bar.chapter?.name)
     let words = "\(spoken(at, seconds: true)) of \(spoken(bar.durationUs, seconds: false))"
-    return chapter.map { "\(words), \($0)" } ?? words
+    let doing = bar.scan.map { "Scanning \($0.forward ? "forward" : "back"), \($0.rate)" } ?? (paused ? "Paused" : nil)
+    return [doing, words, chapter].compactMap { $0 }.joined(separator: ", ")
 }
 
 /** A time in words. Without `seconds` they are said only of what is shorter than a minute. */

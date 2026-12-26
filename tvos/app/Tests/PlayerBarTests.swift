@@ -19,6 +19,14 @@ final class PlayerBarTests: PlayerCase {
         try draw("barMasked", as: "barMessage") { $0["message"] = "The disc doesn't allow this here." }
     }
 
+    /** A wait and a notice may come together, under the name of an episode. */
+    func testAWaitAndAMessageStandClearOfEachOther() throws {
+        try draw("bar", as: "barWait") { ($0["busy"], $0["message"]) = ("Loading…", "The disc doesn't allow this here.") }
+    }
+
+    func testTheChapterLineInFocus() throws { try draw("bar", as: "barChapter", at: .chapter) }
+    func testAButtonInFocus() throws { try draw("bar", as: "barButton", at: .button("sound")) }
+
     /** Everything the bar can hold at once: long words, a skip that only goes one way, all the buttons, one of them masked, and hours. */
     func testAFullBar() throws {
         try draw("barMasked", as: "barFull") { state in
@@ -34,7 +42,7 @@ final class PlayerBarTests: PlayerCase {
         }
     }
 
-    private func draw(_ name: String, as picture: String? = nil, line: UInt = #line, _ change: (inout [String: Any]) -> Void = { _ in }) throws {
+    private func draw(_ name: String, as picture: String? = nil, at place: BarPlace? = nil, line: UInt = #line, _ change: (inout [String: Any]) -> Void = { _ in }) throws {
         UIView.setAnimationsEnabled(false)
         defer { UIView.setAnimationsEnabled(true) }
         let state = try playing(name, change)
@@ -42,7 +50,11 @@ final class PlayerBarTests: PlayerCase {
         reader.bar = state.bar
         let view = ZStack {
             LinearGradient(colors: [.white, Color(white: 0.6)], startPoint: .leading, endPoint: .trailing)
-            Controls(state: state, reader: reader)
+            Controls(state: state, reader: reader, onReady: { move in
+                guard let place else { return }
+                // the timeline has it first
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { move(place) }
+            })
         }
         Snapshot.assert(view, named: "player-\(picture ?? name)", after: 1.5, focused: true, line: line)
     }
@@ -260,6 +272,35 @@ final class PlayerBarTests: PlayerCase {
         XCTAssertEqual(paused.sent, [])
     }
 
+    /** Anything the viewer does counts, at four seconds as at none: the focus moved, a key, a finger on the surface. */
+    func testAnythingDoneStartsTheWaitAgain() throws {
+        let does: [(String, (Shown, UIWindow) throws -> Void)] = [
+            ("the focus", { shown, _ in shown.move?(.button("sound")) }),
+            ("a key", { _, window in try self.watch(window).pressesBegan([Press(.upArrow)], with: UIPressesEvent()) }),
+            ("a finger", { _, window in try self.watch(window).touchesBegan([], with: UIEvent()) }),
+        ]
+        for (name, act) in does {
+            let shown = Shown(try playing("bar"))
+            let window = try put(shown.view)
+            run(4)
+            XCTAssertEqual(shown.focus, .timeline)
+            try act(shown, window)
+            run(2.5)
+            XCTAssertEqual(shown.sent, [], name)
+            run(3)
+            XCTAssertEqual(shown.sent, ["hideControls"], name)
+        }
+    }
+
+    private func watch(_ window: UIWindow) throws -> KeyWatch.Recognizer {
+        try XCTUnwrap(window.gestureRecognizers?.lazy.compactMap { $0 as? KeyWatch.Recognizer }.first)
+    }
+
+    func testNothingSlidesWithReduceMotion() {
+        XCTAssertNil(PlayerControls.slide(reduceMotion: true))
+        XCTAssertNotNil(PlayerControls.slide(reduceMotion: false))
+    }
+
     // MARK: VoiceOver
 
     func testWhatVoiceOverIsTold() throws {
@@ -267,6 +308,10 @@ final class PlayerBarTests: PlayerCase {
         XCTAssertEqual(spokenTime(bar), "6 seconds of 10 seconds, Chapter 2")
         XCTAssertEqual(spokenTime(try XCTUnwrap(playing("barPlain").bar)), "3 seconds of 10 seconds", "no chapter without chapters")
         XCTAssertEqual(spokenTime(try XCTUnwrap(playing("barScrubbing").bar)), "3 seconds of 10 seconds, Chapter 1", "the marker's")
+        XCTAssertEqual(spokenTime(bar, paused: true), "Paused, 6 seconds of 10 seconds, Chapter 2")
+        let scanning = try playing("barScanning")
+        XCTAssertTrue(spokenTime(try XCTUnwrap(scanning.bar), paused: scanning.paused).hasPrefix("Scanning forward, ×2, "))
+        XCTAssertTrue(try XCTUnwrap(show("barPaused").pad("Timeline").accessibilityValue).hasPrefix("Paused, "))
         XCTAssertEqual(spokenTime(try timed(761, of: 1443)), "12 minutes 41 seconds of 24 minutes, Chapter 2")
         XCTAssertEqual(spokenTime(try timed(3661, of: 9045)), "1 hour 1 minute 1 second of 2 hours 30 minutes, Chapter 2")
         XCTAssertEqual(spokenTime(try timed(0, of: 0)), "0 seconds of 0 seconds, Chapter 2")
@@ -304,6 +349,18 @@ final class PlayerBarTests: PlayerCase {
         XCTAssertEqual(shown.said.last, "Lantern Road")
     }
 
+    /** Each once as it comes, and again when it comes again. */
+    func testAWaitAndANoticeAreReadOut() throws {
+        let shown = Shown(try playing("playing"))
+        _ = try put(shown.view)
+        let states = [("Loading…", nil), ("Loading…", "Not here."), (nil, "Not here."), (nil, "Not there."), (nil, nil), (nil, "Not there.")] as [(String?, String?)]
+        for (busy, message) in states {
+            shown.go(to: try playing("playing") { ($0["busy"], $0["message"]) = (busy as Any? ?? NSNull(), message as Any? ?? NSNull()) })
+            run(0.2)
+        }
+        XCTAssertEqual(shown.said, ["Loading…", "Not here.", "Not there.", "Not there."])
+    }
+
     // MARK: the line
 
     func testATimeIsAlwaysSomewhereOnTheLine() throws {
@@ -332,6 +389,7 @@ final class PlayerBarTests: PlayerCase {
     private struct Controls: View {
         let state: PlayingState
         let reader: RemoteReader
+        var send: (Action) -> Void = { _ in }
         var announce: (String) -> Void = { _ in }
         var onFocus: (BarPlace?) -> Void = { _ in }
         /** Given what moves the focus. */
@@ -339,7 +397,7 @@ final class PlayerBarTests: PlayerCase {
         @FocusState private var focus: BarPlace?
 
         var body: some View {
-            PlayerControls(state: state, reader: reader, focus: $focus, send: { _ in }, announce: announce)
+            PlayerControls(state: state, reader: reader, focus: $focus, send: send, announce: announce)
                 .onChange(of: focus) { _, now in onFocus(now) }
                 .onAppear { onReady { focus = $0 } }
         }
@@ -350,6 +408,7 @@ final class PlayerBarTests: PlayerCase {
     private final class Shown: ObservableObject {
         @Published private(set) var state: PlayingState
         var said: [String] = []
+        var sent: [String] = []
         var focus: BarPlace?
         var move: ((BarPlace?) -> Void)?
         private let reader = RemoteReader { _ in }
@@ -369,7 +428,7 @@ final class PlayerBarTests: PlayerCase {
         private struct Screen: View {
             @ObservedObject var shown: Shown
             var body: some View {
-                Controls(state: shown.state, reader: shown.reader, announce: { shown.said.append($0) }, onFocus: { shown.focus = $0 }, onReady: { shown.move = $0 })
+                Controls(state: shown.state, reader: shown.reader, send: { shown.sent.append(PlayerCase.words($0)) }, announce: { shown.said.append($0) }, onFocus: { shown.focus = $0 }, onReady: { shown.move = $0 })
             }
         }
     }
@@ -396,13 +455,13 @@ final class PlayerBarTests: PlayerCase {
             test.run(1)
         }
 
-        /** The buttons as the focus system has them, from the left. */
+        /** The buttons that can have the focus, as the focus system has them, from the left. */
         func buttons() throws -> [any UIFocusItem] {
             var found: [any UIFocusItem] = []
             func look(_ container: any UIFocusItemContainer) {
                 for item in container.focusItems(in: CGRect(x: -5000, y: -5000, width: 20000, height: 20000)) {
-                    // SwiftUI's own kind; the other places are views
-                    if String(describing: type(of: item)) == "UIKitFocusableViewResponderItem", !found.contains(where: { $0 === item }) { found.append(item) }
+                    // the picture and the bar's other places are views of the app's own
+                    if item.canBecomeFocused, !(item is BarPad), !(item is PlayerSurface), !found.contains(where: { $0 === item }) { found.append(item) }
                     if let inner = item.focusItemContainer, inner !== container { look(inner) }
                 }
             }

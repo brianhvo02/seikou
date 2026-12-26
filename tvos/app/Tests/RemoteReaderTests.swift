@@ -460,6 +460,18 @@ final class RemoteReaderTests: XCTestCase {
         override func velocity(in view: UIView?) -> CGPoint { going }
     }
 
+    /** The focus would never move again if the reader thought a finger was still down. */
+    func testAGestureThatEndsWithoutTheEndOfItsTouchLiftsTheFinger() {
+        reader.bar = bar(at: 500)
+        let thumb = Thumb(reader: reader)
+        thumb.landed()
+        reader.moved(CGPoint(x: 100, y: 0), speed: 200, across: Self.width)
+        XCTAssertTrue(reader.keepsFocus)
+        thumb.reset()
+        XCTAssertFalse(thumb.touching)
+        XCTAssertFalse(reader.keepsFocus)
+    }
+
     func testTheRecogniserTellsOfAFinger() throws {
         reader.bar = bar(at: 500)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: Self.width, height: 500))
