@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { DiscPlaces, PlaybackPlace } from '@seikou/nas/nas-api';
-import type { NasClient } from '../../src/ui/nas/nas-client';
+import { PLACE_TIMEOUT_MS, type NasClient } from '../../src/ui/nas/nas-client';
 import type { KeptText } from '../../src/ui/place-model';
 
 /** The text subtitles of a disc's places that have any, by playlist. */
@@ -15,6 +15,8 @@ export const textOf = (stored: DiscPlaces | null): Readonly<Record<string, KeptT
  */
 export class KeptTexts {
   private readonly known = new Map<string, Readonly<Record<string, KeptText>>>();
+  /** Counts the changes of pairing. */
+  private pairings = 0;
 
   constructor(private readonly nas: Pick<NasClient, 'putPlace' | 'playbackPlaces'>) {}
 
@@ -26,6 +28,7 @@ export class KeptTexts {
 
   /** Another person's places may be the NAS's now. */
   clear(): void {
+    this.pairings++;
     this.known.clear();
   }
 
@@ -35,7 +38,10 @@ export class KeptTexts {
   private async kept(place: PlaybackPlace): Promise<PlaybackPlace> {
     let texts = this.known.get(place.discKey);
     if (!texts) {
-      texts = textOf(await this.nas.playbackPlaces(place.discKey));
+      const { pairings } = this;
+      texts = textOf(await this.nas.playbackPlaces(place.discKey, { timeoutMs: PLACE_TIMEOUT_MS }));
+      // the place is of the person the device was paired to when the send began
+      if (pairings !== this.pairings) throw new Error('The device was paired again.');
       this.known.set(place.discKey, texts);
     }
     const kept = texts[place.playlistId];
