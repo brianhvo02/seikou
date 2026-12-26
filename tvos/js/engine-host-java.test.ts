@@ -109,4 +109,19 @@ describe('a disc with Java menus', () => {
     expect(fake.stills.kept.size).toBe(0);
     expect(fake.logged.filter((line) => !line.startsWith('BD-J: '))).toEqual([]);
   }, 180_000);
+
+  it('says in the log that the app refused a still', async () => {
+    const nas = fakeNas(fixtureDiscFiles('disc-bdj-background'));
+    const java = javaInProcess();
+    close = java.close;
+    const fake = fakeNatives(nas.fetch, java.natives);
+    fake.stills.sizeOf = () => null;
+    const { controller, until } = playing(fake, java, nas);
+    controller.openRemote(nas.spec);
+    await until(() => controller.getSnapshot().currentPlaylistId === '00000' && fake.deinterlace.decoded.length > 3, 'the film');
+    expect(fake.stills.files).toEqual([STILL]);
+    expect(fake.stills.shown).toBeNull();
+    expect(fake.logged).toContain('BD-J: a background image could not be decoded: the app could not decode it');
+    expect(fake.logged.filter((line) => !line.startsWith('BD-J: '))).toEqual([]);
+  }, 180_000);
 });

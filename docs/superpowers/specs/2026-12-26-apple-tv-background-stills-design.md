@@ -17,8 +17,8 @@ What building it showed:
 - tvOS gives a picture for a file that is cut short, where sections 5.2 and 5.3 expect a refusal.
 - A file whose horizontal and vertical dots per inch differ is decoded directly, as the call that turns a picture
   squeezes it; one that also has an EXIF turn is still squeezed.
-- The engine's report of a refused still (section 5.2) does not reach the app's log, whose filter passes only lines with
-  "error", "exception" or "fail".
+- The engine's report of a refused still (section 5.2) did not reach the app's log, whose filter passed only lines with
+  "error", "exception" or "fail". The filter now lets the engine's two messages about a still through as well.
 
 ## 1. Why
 

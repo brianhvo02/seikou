@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BackgroundStill } from '@seikou/bdj/background';
 import { Player } from '@seikou/engine/player';
 import type { EngineCommand } from '@seikou/engine/protocol';
 import { simMetrics, telecine, videoFrames, type SimFrame } from '@seikou/engine/deinterlace/metric-sequences';
@@ -176,6 +177,34 @@ describe('makeController', () => {
     // the close's own clear, and no other
     expect(ours()).toEqual(['vtClear']);
     expect(fake.stills.files).toEqual([]);
+  });
+
+  it('logs what fails in a disc’s Java and each still refused, and nothing else Java says', async () => {
+    const { fake, engine } = await setUp();
+    const { bdjLog } = engine.deps;
+    const header = STILL.slice();
+    new DataView(header.buffer).setUint32(16, 3840);
+    new DataView(header.buffer).setUint32(20, 2160);
+    const refused = async (file: Uint8Array): Promise<void> => {
+      const still = new BackgroundStill({
+        decode: () => Promise.reject(new Error('the app could not decode it')),
+        onChange: () => undefined,
+        onError: (message) => bdjLog?.(message, true),
+        maxDecodedBytes: () => 16 * 1024 * 1024,
+      });
+      still.show(file, { x: 0, y: 0, width: 1, height: 1 });
+      await new Promise<void>((resolve) => nextTurn(resolve));
+    };
+    await refused(STILL);
+    await refused(header);
+    bdjLog?.('java.io.IOException: gone', true);
+    bdjLog?.('BDJO: no such entry', true);
+    bdjLog?.('drawing the background image', false);
+    expect(fake.logged).toEqual([
+      'BD-J: a background image could not be decoded: the app could not decode it',
+      'BD-J: a 3840x2160 background image (31.6 MB decoded) is over the memory budget of 16.0 MB',
+      'BD-J: java.io.IOException: gone',
+    ]);
   });
 
   it('puts the video where the compositor is told', async () => {

@@ -186,9 +186,9 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
           }),
         }
       : {}),
-    // what a disc's program prints is not the app's to keep, but its failures are
+    // what a disc's program prints is not the app's to keep, but its failures are, and a still the engine refused
     bdjLog: (line) => {
-      if (/error|exception|fail/i.test(line)) native.log(`BD-J: ${line.slice(0, 160)}`);
+      if (/error|exception|fail|background image (could not be decoded|.*is over the memory budget)/i.test(line)) native.log(`BD-J: ${line.slice(0, 160)}`);
     },
     setTimer: (ms, fn) => {
       const id = timers.set(fn, ms);
