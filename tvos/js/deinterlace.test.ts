@@ -295,22 +295,41 @@ describe('InterlacedFeed', () => {
     expect(d.rates).toEqual([expect.closeTo(23.976, 2)]);
   });
 
-  it('asks for film’s rate alone when the film opens on a black that looks progressive', async () => {
+  it('asks for the field rate where pictures come one a frame', async () => {
     const { d, simulate, end } = feed();
-    await simulate([...progressiveFrames(0, 60), ...telecine(0, 80)]);
+    await simulate(progressiveFrames(0, 40));
+    await end();
+    expect(d.rates).toEqual([expect.closeTo(59.94, 2)]);
+  });
+
+  it('asks for 50 pictures a second for a progressive film in a stream of 50 fields', async () => {
+    const { d, unit, end, pumpAll } = feed({ frameDurationUs: 40_000 });
+    d.counts = () => new Uint32Array(10);
+    for (const us of evenTimestamps(40, 40_000)) {
+      unit(us);
+      await pumpAll();
+    }
+    await end();
+    expect(d.rates).toEqual([50]);
+  });
+
+  it('asks for film’s rate where the stream’s own frames are film’s', async () => {
+    const { d, unit, end, pumpAll } = feed({ frameDurationUs: FILM_FRAME_US });
+    d.counts = () => new Uint32Array(10);
+    for (const us of evenTimestamps(40, FILM_FRAME_US)) {
+      unit(us);
+      await pumpAll();
+    }
     await end();
     expect(d.rates).toEqual([expect.closeTo(23.976, 2)]);
   });
 
-  it('asks for a progressive stream’s rate once it has lasted', async () => {
-    const short = feed();
-    await short.simulate(progressiveFrames(0, 290));
-    await short.end();
-    expect(short.d.rates).toEqual([]);
-    const long = feed();
-    await long.simulate(progressiveFrames(0, 330));
-    await long.end();
-    expect(long.d.rates).toEqual([expect.closeTo(29.97, 2)]);
+  it('asks for nothing new when live video stands still for longer than ten seconds, and moves again', async () => {
+    const { d, simulate, end } = feed();
+    await simulate([...videoFrames(0, 60), ...progressiveFrames(0, 330), ...videoFrames(10_000, 330)]);
+    await end();
+    expect(d.shown.length).toBeLessThan(2 * 720 - 300);
+    expect(d.rates).toEqual([expect.closeTo(59.94, 2)]);
   });
 
   it('asks for another rate only after ten seconds of it', async () => {
@@ -322,6 +341,11 @@ describe('InterlacedFeed', () => {
     await credits.simulate([...telecine(0, 480), ...videoFrames(10_000, 360)]);
     await credits.end();
     expect(credits.d.rates).toEqual([expect.closeTo(23.976, 2), expect.closeTo(59.94, 2)]);
+    // a black that lasts passes for progressive
+    const black = feed();
+    await black.simulate([...progressiveFrames(0, 60), ...telecine(0, 480)]);
+    await black.end();
+    expect(black.d.rates).toEqual([expect.closeTo(59.94, 2), expect.closeTo(23.976, 2)]);
   });
 
   it('keeps the rate asked across a seek', async () => {

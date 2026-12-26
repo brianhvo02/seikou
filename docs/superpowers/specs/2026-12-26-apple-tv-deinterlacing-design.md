@@ -120,11 +120,14 @@ decoder stand-in uses it when a stream is interlaced.
   next unit: the decoder session goes on, its later pictures go to the layer as they come, and the pictures kept
   but not shown are dropped (up to half a second of picture). It is logged once.
 - The script asks the television for the pictures' rate (`vtRate`), from the steps between the times of the pictures
-  it shows: once thirty steps in a row are the same while the detector says video or film (film is found only after some
-  frames have gone out as video, so the first thirty pictures of a film do not say its rate), and for another rate only
-  once every step of ten seconds has been that other one, so that a film with video-rate inserts does not make the
-  television change mode back and forth. While the detector says progressive the first rate waits the ten seconds too: a
-  film that opens on black passes for progressive until something moves, and would have the television change mode twice.
+  it shows. It only ever asks for one of two: film's 23.976, or the stream's field rate (59.94 or 50). A step as long as
+  a frame counts as the field rate, because a television in that mode shows each such picture for two refreshes, evenly:
+  live video that stands still, or is stepped down to a picture a frame, changes nothing. (A stream whose own frames are
+  film's counts as film.) The first rate is asked for once thirty steps in a row are of it (film is found only after some
+  frames have gone out as video, so the first thirty pictures of a film do not say its rate), and the other only
+  once every step of ten seconds has been of that one, so that a film with video-rate inserts does not make the
+  television change mode back and forth. A film that opens on a second or more of black passes for progressive until
+  something moves: the field rate is asked for first, and film's after ten seconds of film.
 
 ### 5.3 The app side (`tvos/app/Sources/Player/`)
 
@@ -238,9 +241,9 @@ Each is reversible; the cost if wrong is in brackets.
     is drawn as two for each).
 11. A failure turns the stream to today's path from the next unit, not the next key picture (up to half a second of
     picture lost once, in place of up to a second of standing picture).
-12. The television is asked for a rate once thirty pictures in a row are evenly spaced, and for another only after
-    ten seconds of it (two constants; a film whose credits are video stays at the film's rate for their first ten
-    seconds). A first rate asked while the content passes for progressive waits the ten seconds too (progressive
-    pictures in an interlaced stream get their rate ten seconds late).
+12. The television is asked for film's rate or the stream's field rate and no other, for the first once thirty pictures
+    in a row are of it, and for the other only after ten seconds of it (two constants; a film whose credits are video
+    stays at the film's rate for their first ten seconds, and one that opens on black starts at the field rate and
+    changes once). A picture a frame counts as the field rate.
 13. The derived shader is recorded in a new `tvos/NOTICE`, which `scripts/licence-check.sh` learns to read, and the
     check learns to read `.metal` headers (the check knew only packages and `.ts`, `.tsx` and `.c`).

@@ -26,8 +26,10 @@ export const DEINTERLACE_DELAY = REORDER + LOOKAHEAD + 1;
 export const RATE_PICTURES = 30;
 /** How long another rate must last before the television is asked for it, in microseconds. */
 export const RATE_HOLD_US = 10_000_000;
-/** Steps between pictures' times within this much of each other are the same rate, in microseconds. */
+/** A step between pictures' times within this much of a rate's own is of that rate, in microseconds. */
 const SAME_STEP_US = 500;
+/** How long a film picture lasts, 23.976 a second, in microseconds. */
+const FILM_US = 1_001_000 / 24;
 
 /** A picture the app keeps, as the deinterlacer's planes: no bytes, and the time the app knows it by. */
 export interface KeptPlanes extends YuvPlanes {
@@ -115,13 +117,12 @@ interface Entry {
 /** A unit in its turn for a slot, or the end of a stream behind the units that wait for one. */
 type Parked = { readonly entry: Entry } | { readonly ended: () => void };
 
-/** Pictures in a row whose times are evenly spaced. */
+/** Pictures in a row that a television in one mode shows evenly. */
 interface EvenRun {
-  readonly step: number;
+  /** The mode's picture length. */
+  readonly pictureUs: number;
   /** The first picture's time. */
   readonly fromUs: number;
-  /** Whether the content was taken for progressive as it began. */
-  readonly progressive: boolean;
   steps: number;
 }
 
@@ -132,6 +133,7 @@ export class InterlacedFeed {
   private readonly backend: NativeBackend;
   private readonly deinterlacer: Deinterlacer;
   private readonly nowMs: () => number;
+  private readonly frameDurationUs: number;
   private readonly pacing = new PacingMonitor();
   /** The pictures the app has shown since the last tick, and how late the one furthest behind was. */
   private shown = 0;
@@ -149,13 +151,14 @@ export class InterlacedFeed {
   private said = '';
   private shownUs: number | null = null;
   private run: EvenRun | null = null;
-  /** The step between pictures at the rate the television was asked for. */
-  private askedStep: number | null = null;
+  /** The picture length of the rate the television was asked for. */
+  private askedUs: number | null = null;
 
   constructor(deps: FeedDeps) {
     this.native = deps.native;
     this.log = deps.log;
     this.nowMs = deps.nowMs;
+    this.frameDurationUs = deps.frameDurationUs;
     this.durationUs = deps.frameDurationUs / 2;
     this.backend = deps.backend ?? nativeBackend(deps.native);
     this.deinterlacer = new Deinterlacer({
@@ -298,29 +301,38 @@ export class InterlacedFeed {
   }
 
   /**
+   * The picture length of the television's mode for pictures `stepUs` apart: film's, or a field's. A picture a frame is
+   * shown in the fields' mode, each for two refreshes, so live video that stands still, or is stepped down under load,
+   * leaves the television as it is. Null for a step of neither.
+   */
+  private pictureLength(stepUs: number): number | null {
+    const near = (us: number): boolean => Math.abs(stepUs - us) <= SAME_STEP_US;
+    if (near(FILM_US)) return FILM_US;
+    const fieldUs = this.frameDurationUs / 2;
+    return near(fieldUs) || near(this.frameDurationUs) ? fieldUs : null;
+  }
+
+  /**
    * Asks the television for the pictures' rate. Film is found only after some of its frames have gone out as video, so
    * the first even run says the rate; after that the television changes its mode only for a rate that lasts, not for
-   * every insert in a film. A film that opens on black passes for progressive until something moves, so a progressive
-   * rate has to last from the start.
+   * every insert in a film.
    */
   private noteStep(us: number): void {
     const before = this.shownUs;
     this.shownUs = us;
     if (before === null) return;
-    const step = us - before;
-    const progressive = this.deinterlacer.stats.mode === 'progressive';
-    const goesOn = this.run && Math.abs(step - this.run.step) <= SAME_STEP_US && (this.askedStep !== null || progressive === this.run.progressive);
-    if (this.run && goesOn) this.run.steps++;
-    else this.run = { step, fromUs: before, progressive, steps: 1 };
-    const { fromUs, steps } = this.run;
-    const due =
-      this.askedStep === null && !progressive
-        ? steps >= RATE_PICTURES
-        : (this.askedStep === null || Math.abs(this.run.step - this.askedStep) > SAME_STEP_US) && us - fromUs >= RATE_HOLD_US;
-    if (!due) return;
-    // the mean over the run: a single step is rounded to whole microseconds
-    this.askedStep = (us - fromUs) / steps;
-    this.native.vtRate(1e6 / this.askedStep);
+    const pictureUs = this.pictureLength(us - before);
+    if (pictureUs === null) this.run = null;
+    else if (this.run?.pictureUs === pictureUs) this.run.steps++;
+    else this.run = { pictureUs, fromUs: before, steps: 1 };
+    if (!this.run || this.run.pictureUs === this.askedUs) return;
+    const due = this.askedUs === null ? this.run.steps >= RATE_PICTURES : us - this.run.fromUs >= RATE_HOLD_US;
+    if (due) this.askRate(this.run.pictureUs);
+  }
+
+  private askRate(pictureUs: number): void {
+    this.askedUs = pictureUs;
+    this.native.vtRate(1e6 / pictureUs);
   }
 
   /** Forgets every unit and picture, here and in the app, and settles whoever waits for an end. */

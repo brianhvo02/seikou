@@ -1799,13 +1799,13 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   viewer seeks or skips a chapter. A seek the disc then refuses counts as well.
 - **A television too slow even for the simpler pictures loses the film's picture and then its sound.** The player feeds
   no more video than is drawn, so the memory stays bounded, but it doesn't stop to wait: the pictures fall further and
-  further behind, and after some seconds the sound runs out, as it is read together with the video. Seen in the script's
-  tests with a deinterlacer at half the speed needed (silence after about ten seconds), on no television. *Revisit if*
+  further behind, and after some seconds the sound runs out, as it is read together with the video. Seen in a trial of
+  the script with a deinterlacer at half the speed needed (silence after about ten seconds), on no television. *Revisit if*
   a television can't keep up: the stream could then go on with both fields in one picture.
 - **The television is asked for another rate only after ten seconds of it.** Film whose credits are live video stays at
-  24 pictures a second for their first ten seconds. In an interlaced stream whose pictures are progressive, the first
-  change of the television's rate waits ten seconds too, because a film that opens on black looks like that until
-  something moves.
+  24 pictures a second for their first ten seconds. It is only ever asked for film's rate or the stream's field rate, and
+  pictures that come one a frame count as the field rate. So film that opens on a second or more of black, which looks
+  progressive until something moves, starts at 60 and goes to 24 after ten seconds of film: one change more than needed.
 - **A disc's picture-in-picture video ends the deinterlacing of the film behind it.** The app doesn't show such windows, but
   a disc can still start the second video. The app deinterlaces for the decoder made last only, so the film's pictures
   are shown with both fields in one until the playlist is opened again. Both videos also go through the app's one
