@@ -9,14 +9,18 @@ import {
   badgeText,
   busyMessage,
   levelAudio,
+  levelItemLabel,
+  levelMenuItems,
   levelRateMbps,
   preflightLevelState,
   levelRows,
   levelsQuery,
+  levelsToChoose,
   pickAt,
   placeAudioHint,
   troubleLevel,
 } from './level-model';
+import type { LevelState } from './level-session';
 
 const L = (level: LevelId, budgetMbps: number, available = true, reason?: LevelReason): LevelInfo => ({ level, label: level, budgetMbps, available, ...(reason ? { reason } : {}) });
 const film = [L('original', 0), L('h264-1080', 10), L('hevc-1080', 7), L('phone-720', 4)];
@@ -190,5 +194,33 @@ describe('the auto choice with the WASM decoder', () => {
     expect(troubleLevel(levels, { connectionMbps: 4, phone: false, originalMbps: 30 })).toBe('phone-720');
     expect(troubleLevel([lv('original', 0), lv('h264-1080', 8, false)], { connectionMbps: 100, phone: false, originalMbps: 30 })).toBeNull();
     expect(troubleLevel(ORIGINAL_ONLY, { connectionMbps: 100, phone: false, originalMbps: 30 })).toBeNull();
+  });
+});
+
+describe('the quality menu', () => {
+  const orig: LevelInfo = { level: 'original', label: 'Original', budgetMbps: 0, available: true };
+  const p1080: LevelInfo = { level: 'h264-1080', label: '1080p', budgetMbps: 10.2, available: true };
+  const phone: LevelInfo = { level: 'phone-720', label: 'Phone', budgetMbps: 3, available: true };
+  const state = (levels: LevelInfo[], level: LevelState['at']['level'] = 'original'): LevelState => ({ discId: 'd', levels, at: { level, audio: 1 }, notice: null });
+
+  it('labels a re-encoded level with its whole-number rate and Original bare', () => {
+    expect(levelItemLabel(p1080)).toBe('1080p · 10 Mbps');
+    expect(levelItemLabel(orig)).toBe('Original');
+  });
+  it('lists every level but offers no choice with fewer than two available', () => {
+    expect(levelMenuItems(state([orig])).map((i) => i.level)).toEqual(['original']);
+    expect(levelsToChoose(state([orig]))).toBe(false);
+    const one = state([orig, { ...p1080, available: false, reason: 'no-encoder' }]);
+    expect(levelMenuItems(one).map((i) => i.level)).toEqual(['original', 'h264-1080']);
+    expect(levelsToChoose(one)).toBe(false);
+    expect(levelsToChoose(state([orig, p1080]))).toBe(true);
+  });
+  it('disables an unavailable level with its reason and checks the current one', () => {
+    const items = levelMenuItems(state([orig, p1080, { ...phone, available: false, reason: 'busy' }], 'h264-1080'));
+    expect(items.map((i) => [i.level, i.checked, i.disabled, i.title])).toEqual([
+      ['original', false, false, undefined],
+      ['h264-1080', true, false, undefined],
+      ['phone-720', false, true, 'the NAS is busy'],
+    ]);
   });
 });

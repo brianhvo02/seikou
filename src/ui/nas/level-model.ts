@@ -1,6 +1,7 @@
 import type { LevelAt, LevelId, LevelInfo, LevelReason, PlaceSettings } from '@seikou/nas/nas-api';
 import type { VideoCaps, WasmSpeedClass } from '../video-caps';
 import { RATE_MARGIN, bufferPlan } from './buffer-model';
+import type { LevelState } from './level-session';
 
 /** What the pre-flight says when the NAS's GPU is busy but Original can play. */
 export const BUSY_COPY = 'The NAS is busy re-encoding for others. This will play at original quality.';
@@ -79,6 +80,41 @@ export const REASON_COPY: Record<LevelReason, string> = {
   'no-hdr-display': 'needs an HDR screen',
   busy: 'the NAS is busy',
 };
+
+/** `1080p · 10 Mbps`; Original has no rate. */
+export function levelItemLabel(l: LevelInfo): string {
+  return l.level === 'original' ? l.label : `${l.label} · ${Math.round(levelRateMbps(l, 0))} Mbps`;
+}
+
+/** One row of the Quality menu. */
+export interface LevelMenuItem {
+  /** The level it switches to. */
+  readonly level: LevelId;
+  /** `levelItemLabel` of the level. */
+  readonly label: string;
+  /** It is the level now playing. */
+  readonly checked: boolean;
+  /** The NAS says the level is not available. */
+  readonly disabled: boolean;
+  /** The reason it is unavailable, shown as a tooltip; undefined when it is available. */
+  readonly title: string | undefined;
+}
+
+/** Every level, whatever can be had. */
+export function levelMenuItems(state: LevelState): readonly LevelMenuItem[] {
+  return state.levels.map((l) => ({
+    level: l.level,
+    label: levelItemLabel(l),
+    checked: l.level === state.at.level,
+    disabled: !l.available,
+    title: l.available ? undefined : l.reason ? REASON_COPY[l.reason] : 'not available',
+  }));
+}
+
+/** Whether there is a choice: two or more levels available. */
+export function levelsToChoose(state: LevelState): boolean {
+  return state.levels.filter((l) => l.available).length >= 2;
+}
 
 /** The pre-flight's level list: each level with the note `bufferPlan` gives for its size (its budget rate over the main title's length; Original's own bytes) on this connection and storage, or its unavailability reason. */
 export function levelRows(
