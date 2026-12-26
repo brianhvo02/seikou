@@ -6,13 +6,30 @@ extension Launch {
     /** `--state-file <path>`: shows the view state in that JSON file and never starts the script. */
     static let shownState: ViewState? = {
         guard let path = value("--state-file") else { return nil }
+        return read(path)
+    }()
+
+    private static func read(_ path: String) -> ViewState? {
         do {
             return try JSONDecoder().decode(ViewState.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         } catch {
             say("the state file could not be read: \(error)")
             return nil
         }
-    }()
+    }
+
+    /** Has `host` show what the state file holds each time it is written again, as a script's next state would come. */
+    @MainActor
+    static func follow(_ host: ScriptHost) {
+        guard let path = value("--state-file") else { return }
+        let written = { (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date }
+        var last = written()
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            guard let now = written(), now != last else { return }
+            last = now
+            if let next = read(path) { host.show(next) }
+        }
+    }
 
     /** With `--sent <path>` beside `--state-file`, adds `action` to that file, one a line. */
     static func note(_ action: Action) {

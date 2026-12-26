@@ -41,21 +41,23 @@ final class RemoteReader {
     @ObservationIgnored private var down: [ActionKey: Press] = [:] {
         didSet { if pressing == down.isEmpty { pressing.toggle() } }
     }
-    @ObservationIgnored private var touch: Touch?
+    @ObservationIgnored private var touch: Touch? {
+        didSet { if scrubbing != (touch?.use == .scrub) { scrubbing.toggle() } }
+    }
 
-    /**
-     * Whether a key is down, the one thing here a view can watch. What has the focus keeps it until none is, as the system
-     * may cancel a press whose view loses it.
-     */
+    /** Whether a key is down. */
     private(set) var pressing = false
+    /** Whether the finger that is down moves the marker, or is about to: the bar may only be coming up. */
+    private(set) var scrubbing = false
+    /** What has the focus keeps it while this is true: the system may cancel a press or a touch whose view loses it. */
+    var keepsFocus: Bool { pressing || scrubbing }
 
     /** The bar on the screen; nil with none. */
     @ObservationIgnored var bar: PlayerBar? { didSet { follow(oldValue) } }
     /** A menu of the disc has the keys. */
     @ObservationIgnored var menuUp = false
     /** The marker under the thumb (µs), which moves before the script has heard of it; nil with no scrub. */
-    @ObservationIgnored private(set) var marker: Double?
-    @ObservationIgnored var markerMoved: (() -> Void)?
+    private(set) var marker: Double?
 
     /** The marker was committed, and stays only until the script's is gone. */
     @ObservationIgnored private var committed = false
@@ -130,6 +132,16 @@ final class RemoteReader {
         touch = nil
     }
 
+    /**
+     * Menu was pressed, which is Back. The finger that is down moves nothing more, and the marker goes at once, so that
+     * nothing said of it later brings it back in the script.
+     */
+    func back() {
+        touch?.use = .spent
+        if marker != nil { drop() }
+        send(.back)
+    }
+
     // MARK: touches
 
     /** A finger came down on the touch surface. */
@@ -170,7 +182,6 @@ final class RemoteReader {
         let to = min(max(0, from + Self.distance((x - touch.x) / width, speed: speed / width, durationUs: bar.durationUs)), bar.durationUs)
         touch.x = x
         (marker, committed, follows) = (to, false, false)
-        markerMoved?()
         if pause == nil { say(to) } else { unsaid = true }
     }
 
@@ -220,7 +231,6 @@ final class RemoteReader {
             unanswered = nil
             guard follows, marker != scrub.timeUs else { return }
             marker = scrub.timeUs
-            markerMoved?()
         } else if committed || old?.scrub != nil {
             drop()
         }
@@ -231,6 +241,5 @@ final class RemoteReader {
         unanswered = nil
         (marker, committed, follows, unsaid) = (nil, false, false, false)
         touch?.again = true
-        markerMoved?()
     }
 }

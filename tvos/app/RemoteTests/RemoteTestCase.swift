@@ -17,12 +17,17 @@ class RemoteTestCase: XCTestCase {
     /** Starts the app on the view state `state`, and waits until something is in focus. */
     func launch(_ state: [String: Any]) throws {
         let file = folder.appendingPathComponent("state.json")
-        try JSONSerialization.data(withJSONObject: state).write(to: file)
+        try write(state)
         for name in ["frames.txt", "sent.txt"] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
         app.launchArguments = ["--state-file", file.path, "--frames", folder.appendingPathComponent("frames.txt").path, "--sent", folder.appendingPathComponent("sent.txt").path]
         app.launch()
         XCTAssertTrue(focused.waitForExistence(timeout: 20))
         sleep(2)
+    }
+
+    /** Has the running app go on to the view state `state`. */
+    func write(_ state: [String: Any]) throws {
+        try JSONSerialization.data(withJSONObject: state).write(to: folder.appendingPathComponent("state.json"), options: .atomic)
     }
 
     var focused: XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch }

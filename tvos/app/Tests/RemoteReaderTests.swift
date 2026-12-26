@@ -289,11 +289,8 @@ final class RemoteReaderTests: XCTestCase {
     }
 
     func testTheMarkerGoesWithTheScripts() throws {
-        var moves = 0
-        reader.markerMoved = { moves += 1 }
         reader.bar = bar(at: 500)
         swipe(240)
-        XCTAssertGreaterThan(moves, 0)
         reader.bar = bar(at: 501)
         XCTAssertEqual(reader.marker, 510e6, "the script has not heard of it yet")
         reader.bar = bar(at: 501, scrub: 505)
@@ -302,7 +299,8 @@ final class RemoteReaderTests: XCTestCase {
         reader.released(.left)
         reader.bar = bar(at: 501, scrub: 500)
         XCTAssertEqual(reader.marker, 500e6)
-        moves = 0
+        var moves = 0
+        withObservationTracking { _ = reader.marker } onChange: { moves += 1 }
         reader.bar = bar(at: 502)
         XCTAssertNil(reader.marker)
         XCTAssertEqual(moves, 1)
@@ -356,6 +354,146 @@ final class RemoteReaderTests: XCTestCase {
         reader.bar = bar(at: 500, scrub: 510)
         clock.go(to: 6)
         XCTAssertNotNil(reader.marker)
+    }
+
+    /** Back is no key of its own to the script, so the end of a hold under it is still told. */
+    func testBackDuringAHold() {
+        reader.bar = bar()
+        reader.touched()
+        reader.pressed(.right)
+        clock.go(to: 1)
+        reader.back()
+        XCTAssertTrue(reader.pressing)
+        clock.go(to: 3)
+        reader.released(.right)
+        move(500)
+        reader.lifted()
+        clock.go(to: 5)
+        XCTAssertEqual(sent, ["right down", "right held", "back", "right up"])
+    }
+
+    /** What the thumb still does as Back goes down, and what of its movement was not said yet, brings no marker back. */
+    func testBackDuringASwipe() {
+        reader.bar = bar(at: 500)
+        reader.touched()
+        move(40)
+        move(240)
+        XCTAssertEqual(sent, ["scrub 500"], "the rest waits for its tenth of a second")
+        XCTAssertTrue(reader.scrubbing)
+        reader.back()
+        XCTAssertNil(reader.marker)
+        XCTAssertFalse(reader.keepsFocus)
+        move(600)
+        reader.lifted()
+        clock.go(to: 5)
+        XCTAssertEqual(sent, ["scrub 500", "back"])
+        XCTAssertNil(reader.marker)
+        // the next swipe is one like any other
+        swipe(240)
+        XCTAssertNotNil(reader.marker)
+    }
+
+    func testAClickAfterAClearMovementEndsTheSwipe() throws {
+        reader.bar = bar(at: 500)
+        reader.touched()
+        move(240)
+        reader.bar = bar(at: 500, scrub: 510)
+        sent = []
+        reader.pressed(.right)
+        XCTAssertFalse(reader.scrubbing)
+        XCTAssertTrue(reader.keepsFocus, "for the key now")
+        move(600)
+        reader.released(.right)
+        move(900)
+        reader.lifted()
+        clock.go(to: 5)
+        XCTAssertEqual(sent, ["right down", "right up"])
+        XCTAssertEqual(try XCTUnwrap(reader.marker), 510e6, accuracy: 1)
+        // in a menu it is one arrow and then the key
+        reader.bar = nil
+        reader.menuUp = true
+        sent = []
+        reader.touched()
+        move(60)
+        reader.pressed(.select)
+        move(300)
+        reader.released(.select)
+        reader.lifted()
+        XCTAssertEqual(sent, ["right down", "right up", "select down", "select up"])
+    }
+
+    /** The bar comes up in the middle of the first swipe, whose view must keep the focus until the finger is up. */
+    func testTheFocusIsKeptForAsLongAsTheFingerScrubs() {
+        reader.touched()
+        move(30)
+        XCTAssertFalse(reader.keepsFocus)
+        move(100)
+        XCTAssertTrue(reader.keepsFocus)
+        reader.bar = bar()
+        move(200)
+        XCTAssertTrue(reader.keepsFocus)
+        reader.lifted()
+        XCTAssertFalse(reader.keepsFocus)
+        // a finger that goes up or down keeps nothing: it moves the focus
+        reader.touched()
+        move(0, 100)
+        XCTAssertFalse(reader.keepsFocus)
+        reader.lifted()
+        reader.touched()
+        move(100)
+        reader.letGo()
+        XCTAssertFalse(reader.keepsFocus)
+    }
+
+    // MARK: the recogniser
+
+    /** The system's part of it is made up here: a finger's place and speed. Its touches cannot be, as it reads them itself. */
+    private final class Thumb: ThumbRecognizer {
+        var at = CGPoint.zero
+        var going = CGPoint.zero
+        var now = UIGestureRecognizer.State.possible
+        override var state: UIGestureRecognizer.State {
+            get { now }
+            set { now = newValue }
+        }
+        override func translation(in view: UIView?) -> CGPoint { at }
+        override func velocity(in view: UIView?) -> CGPoint { going }
+    }
+
+    func testTheRecogniserTellsOfAFinger() throws {
+        reader.bar = bar(at: 500)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: Self.width, height: 500))
+        // a swipe is measured on the window, so it goes as far on a narrow view
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 100, height: 50))
+        window.addSubview(view)
+        let thumb = Thumb(reader: reader)
+        view.addGestureRecognizer(thumb)
+        XCTAssertEqual(thumb.allowedTouchTypes, [NSNumber(value: UITouch.TouchType.indirect.rawValue)])
+        XCTAssertEqual(thumb.allowedPressTypes, [], "a click is not its business")
+
+        thumb.landed()
+        XCTAssertTrue(thumb.touching)
+        (thumb.now, thumb.at, thumb.going) = (.began, CGPoint(x: 40, y: 0), CGPoint(x: -200, y: 900))
+        thumb.moved()
+        (thumb.now, thumb.at) = (.changed, CGPoint(x: 240, y: 0))
+        thumb.moved()
+        XCTAssertEqual(try XCTUnwrap(reader.marker), 510e6, accuracy: 1)
+        thumb.lifted()
+        XCTAssertFalse(thumb.touching)
+        XCTAssertFalse(reader.scrubbing)
+        XCTAssertEqual(sent.last, "scrub 510")
+
+        // the end of its own recognition is no movement, and what comes after is
+        thumb.landed()
+        (thumb.now, thumb.at) = (.ended, CGPoint(x: 900, y: 0))
+        thumb.moved()
+        XCTAssertFalse(reader.scrubbing)
+        thumb.now = .changed
+        thumb.moved()
+        XCTAssertTrue(reader.scrubbing)
+        thumb.lifted()
+        XCTAssertFalse(thumb.touching)
+        XCTAssertFalse(reader.scrubbing)
     }
 
     func testAMaskedTimelineMovesNoMarker() {
@@ -416,6 +554,7 @@ final class RemoteReaderTests: XCTestCase {
         case let .key(key, phase): "\(key.rawValue) \(phase.rawValue)"
         case let .scrub(timeUs): "scrub \(Int((timeUs / 1e6).rounded()))"
         case let .seek(timeUs): "seek \(Int((timeUs / 1e6).rounded()))"
+        case .back: "back"
         default: "?"
         }
     }

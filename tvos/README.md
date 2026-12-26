@@ -172,7 +172,8 @@ test that is not `async`, as the screen's own tasks would otherwise wait for it 
 
 The scheme `SeikouRemoteTests` presses the remote's keys in the running app, on a state from a file. It is not part of the
 tests above. The library's skip without `STATE_FILE`; a title's screen uses the states in `app/Tests/title-states.json`,
-the sheet and the player those in `player-states.json`. The tests that go from the library to a title, play an episode,
+the sheet and the player those in `player-states.json`. A test that writes the state file again
+(`RemoteTestCase.write`) has the running app go on to that state, in the middle of a press too. The tests that go from the library to a title, play an episode,
 go on where it stopped, use a disc's menu and leave the app run against `tools/standin.ts` with `TEST_RUNNER_NAS` and
 `TEST_RUNNER_CODE` set to the address and the code that prints. `EndToEndRemoteTests` are skipped here: `sim-e2e.ts` runs
 them. `SHOTS` names a folder for screenshots, the frame counts and the actions sent (a

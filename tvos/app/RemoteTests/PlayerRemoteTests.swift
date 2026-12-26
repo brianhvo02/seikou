@@ -4,10 +4,12 @@ import XCTest
 /** The sheet before something plays and the player's screen, driven by the remote's keys, on the states in player-states.json. */
 @MainActor
 final class PlayerRemoteTests: RemoteTestCase {
-    private func start(_ kind: String, _ name: String) throws {
+    private func start(_ kind: String, _ name: String) throws { try launch(state(kind, name)) }
+
+    private func state(_ kind: String, _ name: String) throws -> [String: Any] {
         let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "player-states", withExtension: "json"))
         let all = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: [String: [String: Any]]])
-        try launch(try XCTUnwrap(all[kind]?[name]))
+        return try XCTUnwrap(all[kind]?[name])
     }
 
     private func kinds() throws -> [String] { try sent().map { ($0["key"] ?? $0["level"] ?? $0["do"]) as? String ?? "?" } }
@@ -76,6 +78,88 @@ final class PlayerRemoteTests: RemoteTestCase {
             sleep(1)
             let told = try sent().map { [$0["key"] ?? $0["do"], $0["phase"]].compactMap { $0 as? String }.joined(separator: " ") }
             XCTAssertEqual(told, ["right", "select"].flatMap { key in phases.map { "\(key) \($0)" } }, name)
+        }
+    }
+
+    private func told() throws -> [String] {
+        try sent().map { [$0["key"] ?? $0["do"], $0["phase"] ?? $0["tab"] ?? ($0["forward"] as? Bool).map { "\($0)" }].compactMap { $0 as? String }.joined(separator: " ") }
+    }
+
+    /** Right held over the film brings the bar up in the middle of the press, which has to end with the key all the same. */
+    func testAHeldKeyEndsAfterItBroughtTheBarUp() throws {
+        try start("player", "playing")
+        XCTAssertEqual(focused.identifier, "player")
+        let (bar, file) = (try JSONSerialization.data(withJSONObject: state("player", "barScanning")), folder.appendingPathComponent("state.json"))
+        // the press keeps this thread
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.9) { try? bar.write(to: file, options: .atomic) }
+        remote.press(.right, forDuration: 3)
+        sleep(1)
+        shot("bar-after-hold")
+        XCTAssertEqual(try told(), ["right down", "right held", "right up"])
+        isInFocus("Timeline")
+        // the timeline has the keys now, a hold among them
+        remote.press(.left, forDuration: 1.5)
+        sleep(1)
+        XCTAssertEqual(try told().suffix(3), ["left down", "left held", "left up"])
+        try write(state("player", "playing"))
+        sleep(1)
+        XCTAssertEqual(focused.identifier, "player")
+        press(.up)
+        XCTAssertEqual(try told().suffix(2), ["up down", "up up"])
+    }
+
+    func testTheBarsPlacesAreReached() throws {
+        // it has every button, and stays up while nothing is pressed
+        try start("player", "barMasked")
+        isInFocus("Timeline")
+        press(.up)
+        isInFocus("Chapter 1")
+        shot("bar-chapter")
+        press(.right)
+        press(.left)
+        press(.select)
+        press(.playPause)
+        press(.down)
+        isInFocus("Timeline")
+        XCTAssertEqual(try told(), ["skipChapter true", "skipChapter false", "panel chapters", "playPause down", "playPause up"])
+        press(.down)
+        press(.left, 6)
+        shot("bar-button")
+        for label in ["Pop-up menu", "Chapters", "Sound", "Subtitles", "Quality", "Top menu"] {
+            isInFocus(label)
+            press(.select)
+            press(.right)
+        }
+        press(.playPause)
+        press(.menu)
+        let buttons = try told().dropFirst(5).filter { $0 != "hideControls" }
+        XCTAssertEqual(buttons, ["popup", "panel chapters", "panel sound", "panel subtitles", "panel quality", "topMenu", "playPause down", "playPause up", "back"])
+        press(.up)
+        isInFocus("Timeline")
+        press(.menu)
+        XCTAssertEqual(try told().last, "back")
+        XCTAssertEqual(app.state, .runningForeground)
+        // what the disc masks is passed over
+        try start("player", "barPlain")
+        press(.down)
+        press(.right, 6)
+        isInFocus("Quality")
+        press(.up, 3)
+        isInFocus("Timeline")
+    }
+
+    /** A disc may mask the button in focus, or take it away: the timeline has the focus then, and Menu still goes back. */
+    func testTheFocusIsOnTheTimelineOnceItsButtonIsGone() throws {
+        for next in ["barPlain", "bar"] {
+            try start("player", "barMasked")
+            press(.down)
+            press(.right, 6)
+            isInFocus("Top menu")
+            try write(state("player", next))
+            sleep(2)
+            isInFocus("Timeline")
+            press(.menu)
+            XCTAssertEqual(try told().filter { $0 != "hideControls" }, ["back"])
         }
     }
 

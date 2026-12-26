@@ -36,7 +36,10 @@ struct SeikouApp: App {
 
     private func start() {
         #if DEBUG
-        if Launch.shownState != nil { return FrameWatch.shared.report(calls: { host.callsWaiting }) }
+        if Launch.shownState != nil {
+            Launch.follow(host)
+            return FrameWatch.shared.report(calls: { host.callsWaiting })
+        }
         if !Launch.testing { host.start(invite: Launch.invite) }
         #else
         host.start()

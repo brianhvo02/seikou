@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import SwiftUI
 
-/** Tells of each key pressed on the remote while it is on screen, and leaves the key to whatever takes it. */
+/** Tells of each key pressed on the remote while it is on screen, and leaves the key to whatever takes it. With `onTouch` it tells of a finger too. */
 struct KeyWatch: UIViewRepresentable {
     let onDown: (IdleCycle.Key) -> Void
     let onUp: () -> Void
+    /** A finger came down on the touch surface, or moved there. */
+    var onTouch: (() -> Void)?
 
     func makeUIView(context: Context) -> Watcher { Watcher() }
 
     func updateUIView(_ view: Watcher, context: Context) {
-        (view.recognizer.onDown, view.recognizer.onUp) = (onDown, onUp)
+        (view.recognizer.onDown, view.recognizer.onUp, view.recognizer.onTouch) = (onDown, onUp, onTouch)
     }
 
     final class Watcher: UIView {
@@ -33,6 +35,9 @@ struct KeyWatch: UIViewRepresentable {
     fileprivate final class Recognizer: UIGestureRecognizer {
         var onDown: (IdleCycle.Key) -> Void = { _ in }
         var onUp: () -> Void = {}
+        var onTouch: (() -> Void)? {
+            didSet { allowedTouchTypes = onTouch == nil ? [] : [NSNumber(value: UITouch.TouchType.indirect.rawValue)] }
+        }
 
         init() {
             super.init(target: nil, action: nil)
@@ -49,6 +54,11 @@ struct KeyWatch: UIViewRepresentable {
 
         override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent) { up() }
         override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent) { up() }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { onTouch?() }
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { onTouch?() }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
 
         private func up() {
             onUp()

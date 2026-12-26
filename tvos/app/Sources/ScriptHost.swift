@@ -132,6 +132,11 @@ final class ScriptHost: ObservableObject {
         put(before)
     }
 
+    #if DEBUG
+    /** Shows a state no script made, for a test of the app. On the main thread. */
+    func show(_ next: ViewState) { put(next) }
+    #endif
+
     private func put(_ next: ViewState) {
         stopped = nil
         state = next

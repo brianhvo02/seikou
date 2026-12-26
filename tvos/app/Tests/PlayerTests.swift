@@ -6,8 +6,7 @@ import XCTest
 
 /** The sheet before something plays and the player's screen, on states the script's own code wrote (js/fixtures/player-states.ts). */
 @MainActor
-final class PlayerTests: XCTestCase {
-    private var window: UIWindow?
+final class PlayerTests: PlayerCase {
     private var cache: ArtCache?
 
     override func setUp() async throws {
@@ -16,11 +15,6 @@ final class PlayerTests: XCTestCase {
         let cache = ArtCache(fetcher: FixedFetcher(data: try XCTUnwrap(gradientPoster().pngData())), directory: directory)
         for n in 1...4 { _ = await cache.image(String(repeating: "0", count: 31) + String(n), large: true) }
         self.cache = cache
-    }
-
-    override func tearDown() async throws {
-        window?.isHidden = true
-        window = nil
     }
 
     // MARK: what the sheet looks like, with the focus where it puts it
@@ -149,15 +143,8 @@ final class PlayerTests: XCTestCase {
 
     /** Each key goes down and comes up, and Menu is Back as it goes down; the end of a press the system cancels is not told, as it would be a tap. */
     func testEveryButtonOfTheRemoteIsTheScripts() throws {
-        let controller = PlayerController()
         var sent: [String] = []
-        controller.send = { action in
-            switch action {
-            case let .key(key, phase): sent.append("\(key.rawValue) \(phase.rawValue)")
-            case .back: sent.append("back")
-            default: sent.append("?")
-            }
-        }
+        let controller = PlayerController(reader: RemoteReader { sent.append(Self.words($0)) })
         let buttons: [(UIPress.PressType, [String])] = [
             (.upArrow, ["up down", "up up"]), (.downArrow, ["down down", "down up"]), (.leftArrow, ["left down", "left up"]),
             (.rightArrow, ["right down", "right up"]), (.select, ["select down", "select up"]),
@@ -184,9 +171,8 @@ final class PlayerTests: XCTestCase {
     }
 
     func testNothingStaysDownWhenThePictureLeaves() throws {
-        let controller = PlayerController()
         var sent: [String] = []
-        controller.send = { if case let .key(key, phase) = $0 { sent.append("\(key.rawValue) \(phase.rawValue)") } }
+        let controller = PlayerController(reader: RemoteReader { sent.append(Self.words($0)) })
         let window = try put(controller)
         run(0.3)
         controller.pressesBegan([Press(.rightArrow)], with: nil)
@@ -206,7 +192,7 @@ final class PlayerTests: XCTestCase {
 
     /** A thumb that slips off a key that is down would take the focus from the picture, and the press with it. */
     func testThePictureKeepsTheFocusWhileAKeyIsDown() {
-        let controller = PlayerController()
+        let controller = PlayerController(reader: RemoteReader { _ in })
         let picture = controller.view
         XCTAssertFalse(controller.keepsFocus(from: picture))
         controller.pressesBegan([Press(.rightArrow)], with: nil)
@@ -221,7 +207,7 @@ final class PlayerTests: XCTestCase {
         let host = Shown(try decoded(recorded("player", "bar")))
         let window = try put(host.view)
         run(0.3)
-        let controller = try XCTUnwrap(sequence(first: try XCTUnwrap(surfaces(window).first) as UIResponder, next: \.next).lazy.compactMap { $0 as? PlayerController }.first)
+        let controller = try controller(window)
         XCTAssertEqual(controller.reader.bar?.timeUs, 6_000_000)
         XCTAssertFalse(controller.reader.menuUp)
         host.state = try decoded(recorded("player", "menu"))
@@ -231,13 +217,6 @@ final class PlayerTests: XCTestCase {
     }
 
     // MARK: help
-
-    /** A press of a button of the remote, which only the system makes otherwise. */
-    private final class Press: UIPress {
-        private let button: UIPress.PressType
-        init(_ button: UIPress.PressType) { self.button = button }
-        override var type: UIPress.PressType { button }
-    }
 
     @MainActor
     private final class Stage: ObservableObject {
@@ -283,34 +262,7 @@ final class PlayerTests: XCTestCase {
         return stage
     }
 
-    private func put(_ view: some View) throws -> UIWindow { try put(UIHostingController(rootView: view)) }
-
-    private func put(_ controller: UIViewController) throws -> UIWindow {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        window?.isHidden = true
-        window?.rootViewController = nil
-        let window = UIWindow(windowScene: scene)
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        self.window = window
-        return window
-    }
-
-    private func run(_ seconds: Double) { RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds)) }
-    private func surfaces(_ view: UIView) -> [PlayerSurface] { (view as? PlayerSurface).map { [$0] } ?? view.subviews.flatMap(surfaces) }
-
-    private func file(_ name: String) throws -> Data {
-        try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json")))
-    }
-
-    private func recorded(_ kind: String, _ name: String) throws -> [String: Any] {
-        let all = try XCTUnwrap(JSONSerialization.jsonObject(with: file("player-states")) as? [String: [String: [String: Any]]])
-        return try XCTUnwrap(all[kind]?[name])
-    }
-
-    private func decoded(_ state: [String: Any]) throws -> ViewState { try JSONDecoder().decode(ViewState.self, from: JSONSerialization.data(withJSONObject: state)) }
     private func sheet(_ name: String) throws -> SheetState { try altered(name) { _ in } }
-    private func playing(_ name: String) throws -> PlayingState { try XCTUnwrap(PlayingState(try decoded(recorded("player", name)))) }
 
     /** A recorded sheet with something of it changed. */
     private func altered(_ name: String, _ change: (inout [String: Any]) -> Void) throws -> SheetState {
