@@ -247,6 +247,15 @@ describe('hardwareVideo with the app’s deinterlacer', () => {
     expect(ascending(d.shown.map((p) => p.us))).toBe(true);
   });
 
+  it('looks for a parameter set in key units alone', async () => {
+    const { d, decode } = play();
+    const [first, ...rest] = await interlaced(20);
+    await decode([{ ...first!, key: false }]);
+    expect(d.kept).toEqual([]);
+    await decode([first!, ...rest]);
+    expect(d.kept).toHaveLength(20);
+  });
+
   it('gives each picture its unit’s field order', async () => {
     const top = play();
     await top.decode(await interlaced(20));

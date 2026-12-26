@@ -246,6 +246,8 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       heldAt = native.now();
       drawUntil = 0;
       live = false;
+      // the engine's time stands still, so the pacing would see no gap: pictures late on the way back would count
+      video.tick(false);
       native.vtClock(lastUs - lead * 1e6, false);
     },
     release() {

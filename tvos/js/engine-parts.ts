@@ -264,7 +264,8 @@ class DeinterlacedStream {
   /** Gives the app a unit whose picture is to be kept. False when the unit is to be shown as decoded. */
   keep(data: Uint8Array, us: number, key: boolean): boolean {
     if (this.failed) return false;
-    const { sps } = analyzeAvc(data);
+    // another parameter set takes effect only at a key unit, and looking for one means reading the whole unit
+    const sps = key ? analyzeAvc(data).sps : null;
     if (sps && !(this.sps && sameBytes(sps, this.sps))) this.start(sps.slice());
     if (!this.interlaced || !this.feed) return false;
     this.host.native.vtKeep(data, us, key);

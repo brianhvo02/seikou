@@ -115,6 +115,8 @@ interface EvenRun {
   readonly step: number;
   /** The first picture's time. */
   readonly fromUs: number;
+  /** Whether the content was taken for progressive as it began. */
+  readonly progressive: boolean;
   steps: number;
 }
 
@@ -287,20 +289,23 @@ export class InterlacedFeed {
   /**
    * Asks the television for the pictures' rate. Film is found only after some of its frames have gone out as video, so
    * the first even run says the rate; after that the television changes its mode only for a rate that lasts, not for
-   * every insert in a film.
+   * every insert in a film. A film that opens on black passes for progressive until something moves, so a progressive
+   * rate has to last from the start.
    */
   private noteStep(us: number): void {
     const before = this.shownUs;
     this.shownUs = us;
     if (before === null) return;
     const step = us - before;
-    if (this.run && Math.abs(step - this.run.step) <= SAME_STEP_US) this.run.steps++;
-    else this.run = { step, fromUs: before, steps: 1 };
+    const progressive = this.deinterlacer.stats.mode === 'progressive';
+    const goesOn = this.run && Math.abs(step - this.run.step) <= SAME_STEP_US && (this.askedStep !== null || progressive === this.run.progressive);
+    if (this.run && goesOn) this.run.steps++;
+    else this.run = { step, fromUs: before, progressive, steps: 1 };
     const { fromUs, steps } = this.run;
     const due =
-      this.askedStep === null
+      this.askedStep === null && !progressive
         ? steps >= RATE_PICTURES
-        : Math.abs(this.run.step - this.askedStep) > SAME_STEP_US && us - fromUs >= RATE_HOLD_US;
+        : (this.askedStep === null || Math.abs(this.run.step - this.askedStep) > SAME_STEP_US) && us - fromUs >= RATE_HOLD_US;
     if (!due) return;
     // the mean over the run: a single step is rounded to whole microseconds
     this.askedStep = (us - fromUs) / steps;

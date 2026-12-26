@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FieldFlags } from '@seikou/engine/deinterlace/field-input';
 import {
-  evenTimestamps, FILM_FRAME_US, NTSC_FRAME_US, orderFlags, SIM_COMB_HIGH, simMetrics, telecine, videoFrames, type SimFrame,
+  evenTimestamps, FILM_FRAME_US, NTSC_FRAME_US, orderFlags, progressiveFrames, SIM_COMB_HIGH, simMetrics, telecine, videoFrames, type SimFrame,
 } from '@seikou/engine/deinterlace/metric-sequences';
 import { DEINTERLACE_RING, InterlacedFeed, keptPlanes, nativeBackend, REORDER, type FeedDeps } from './deinterlace';
 import { countsFor, fakeNatives, FAKE_PIXELS, type FakeNatives } from './fake-natives';
@@ -271,6 +271,24 @@ describe('InterlacedFeed', () => {
     simulate(telecine(0, 80));
     await end();
     expect(d.rates).toEqual([expect.closeTo(23.976, 2)]);
+  });
+
+  it('asks for film’s rate alone when the film opens on a black that looks progressive', async () => {
+    const { d, simulate, end } = feed();
+    simulate([...progressiveFrames(0, 60), ...telecine(0, 80)]);
+    await end();
+    expect(d.rates).toEqual([expect.closeTo(23.976, 2)]);
+  });
+
+  it('asks for a progressive stream’s rate once it has lasted', async () => {
+    const short = feed();
+    short.simulate(progressiveFrames(0, 290));
+    await short.end();
+    expect(short.d.rates).toEqual([]);
+    const long = feed();
+    long.simulate(progressiveFrames(0, 330));
+    await long.end();
+    expect(long.d.rates).toEqual([expect.closeTo(29.97, 2)]);
   });
 
   it('asks for another rate only after ten seconds of it', async () => {

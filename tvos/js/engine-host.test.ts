@@ -237,7 +237,12 @@ describe('makeController', () => {
     controller.nextChapter();
     await run(fake, engine, 100);
     expect(seeks).toHaveBeenCalledTimes(3);
+    controller.play();
+    await run(fake, engine, 100);
+    expect(ticks).toHaveBeenLastCalledWith(true);
+    // time stands still while held, so the pacing would not see the gap by itself
     engine.hold();
+    expect(ticks).toHaveBeenLastCalledWith(false);
     ticks.mockClear();
     await run(fake, engine, 100);
     expect(ticks).not.toHaveBeenCalled();
