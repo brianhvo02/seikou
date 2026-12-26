@@ -4065,14 +4065,14 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       };
     }
 
-    /** Runs `name` on `s` and `args` in both modes (natively in slices of `slice` too): outcomes and states. */
-    function both(name: string, s: Spec, args: readonly number[], slice?: number): { ts: unknown; c: unknown } {
+    /** Runs `name` on `s` and `args` in both modes (natively in slices of `slice` too), for at most `budget` instructions: outcomes and states. */
+    function both(name: string, s: Spec, args: readonly number[], slice?: number, budget = 1e9): { ts: unknown; c: unknown } {
       const tk = keepAlive(tsJvm), nk = keepAlive(nJvm);
       try {
         const a = build(tsJvm, tk.keep, s);
-        const ta = runTs(pair.ts.methods.get(name + DESC)!, [a.g, ...args]);
+        const ta = runTs(pair.ts.methods.get(name + DESC)!, [a.g, ...args], budget);
         const b = build(nJvm, nk.keep, s);
-        const nb = runNative(pair.nat.methods.get(name + DESC)!, [b.g, ...args], 1e9, slice);
+        const nb = runNative(pair.nat.methods.get(name + DESC)!, [b.g, ...args], budget, slice);
         const strip = (o: Outcome): Outcome => (o.kind === 'value' ? { kind: 'value', value: o.value } : o);
         return { ts: { out: strip(ta), state: stateOf(tsJvm, a) }, c: { out: strip(nb), state: stateOf(nJvm, b) } };
       } finally {
@@ -4211,7 +4211,7 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       const before = { ...cCallCounts().get('fill_rect')! };
       const wrong: string[] = [];
       const edge = [0, 1, -1, 2, INT_MIN, INT_MAX, INT_MIN + 1, INT_MAX - 1, W, H, -W];
-      let thrown = 0, drawn = 0;
+      let thrown = 0, drawn = 0, endless = 0;
       for (let i = 0; i < 400; i++) {
         const r = rng(0xf177 + i);
         const width = 1 + (r() % 12), height = 1 + (r() % 6);
@@ -4234,8 +4234,10 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
           r() % 12 === 0 ? pick(edge) : near(-2, width - 1), r() % 12 === 0 ? pick(edge) : near(-1, height - 1),
           r() % 10 === 0 ? pick(edge) : near(0, width + 3), r() % 10 === 0 ? pick(edge) : near(0, height + 2),
         ];
-        const out = both('f', s, args, i % 10 === 0 ? 1 + (i % 7) : undefined);
+        // every rectangle that ends does so in far fewer instructions than this budget
+        const out = both('f', s, args, i % 10 === 0 ? 1 + (i % 7) : undefined, 1e6);
         // a row loop with no end (a height past an int's range) stops at the budget in both, at whichever instruction
+        if ((out.ts as { out: Outcome }).out.kind === 'budget') endless++;
         for (const o of [out.ts, out.c] as { out: Outcome }[]) if (o.out.kind === 'budget') o.out = { kind: 'budget' } as Outcome;
         if (JSON.stringify(out.ts) !== JSON.stringify(out.c)) wrong.push(`case ${i} (${args.join(', ')}) ${JSON.stringify(s)}: TypeScript ${JSON.stringify(out.ts)}, C ${JSON.stringify(out.c)}`);
         if ((out.ts as { out: Outcome }).out.kind === 'throw') thrown++;
@@ -4245,6 +4247,8 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
       expect(wrong.slice(0, 4), `${wrong.length} differ`).toEqual([]);
       expect(thrown).toBeGreaterThan(3);
       expect(drawn).toBeGreaterThan(80);
+      // the one seeded rectangle whose row loop has no end; any more would be ones the budget cut short
+      expect(endless).toBe(1);
       // most finished in C (a Color subclass that keeps Color's getRGB included); the rest ran the method's bytecode
       const after = cCallCounts().get('fill_rect')!;
       expect(after.done - before.done).toBeGreaterThan(200);
