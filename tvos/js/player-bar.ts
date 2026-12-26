@@ -34,6 +34,18 @@ function nameAt(chapters: PlayerSnapshot['chapters'], timeUs: number): string | 
   return chapter ? chapterName(chapter) : null;
 }
 
+/** Whether the bar may hide by itself: only while the film plays, and nothing of the viewer's is under way. */
+export function barMayHide(s: PlayerSnapshot, view: TransportView, paused: boolean): boolean {
+  return controlsMayIdle({
+    // a scan and a scrub are the viewer's, and a film that waits for data has not gone on yet
+    playing: s.engineState === 'playing' && !paused && s.scanRate === 0 && view.markUs === null,
+    pressed: view.pressed,
+    menuOpen: view.panel !== null || view.ask,
+    remoteOpen: false,
+    inMenu: false,
+  });
+}
+
 /** The bar over what plays: where the film is or is going, what of it the disc lets the viewer move, and its buttons. */
 export function playerBar({ s, view, paused, title }: { readonly s: PlayerSnapshot; readonly view: TransportView; readonly paused: boolean; readonly title: PlayerTitle }): PlayerBar {
   const allowed = (op: UoOp): boolean => !s.uoMask.includes(op);
@@ -67,13 +79,6 @@ export function playerBar({ s, view, paused, title }: { readonly s: PlayerSnapsh
     scrub: view.markUs === null ? null : { timeUs: view.markUs, time: formatTime(view.markUs), chapter: nameAt(s.chapters, view.markUs) },
     scan: rate === null ? null : { forward: rate.forward, rate: rate.rate },
     buttons,
-    mayHide: controlsMayIdle({
-      // a scan and a scrub are the viewer's, and a film that waits for data has not gone on yet
-      playing: s.engineState === 'playing' && !paused && rate === null && view.markUs === null,
-      pressed: view.pressed,
-      menuOpen: view.panel !== null || view.ask,
-      remoteOpen: false,
-      inMenu: false,
-    }),
+    mayHide: barMayHide(s, view, paused),
   };
 }

@@ -66,6 +66,10 @@ describe("the player's bar", () => {
       const s = { popupAvailable: true, indexTitles: { titles: [], hasTopMenu: true } };
       const popup = bar({ ...s, uoMask: ['popupOn'] });
       expect([button(popup, 'popup')?.available, button(popup, 'topMenu')?.available]).toEqual([false, true]);
+      // with a pop-up up the button closes it, which is another operation
+      const up = { ...s, menuActive: true };
+      expect(button(bar({ ...up, uoMask: ['popupOn'] }), 'popup')?.available).toBe(true);
+      expect(button(bar({ ...up, uoMask: ['popupOff'] }), 'popup')?.available).toBe(false);
       const top = bar({ ...s, uoMask: ['menuCall'] });
       expect([button(top, 'popup')?.available, button(top, 'topMenu')?.available]).toEqual([true, false]);
     });
