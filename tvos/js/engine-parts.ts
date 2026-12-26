@@ -3,7 +3,10 @@ import { Control, type RingViews } from '@seikou/engine/audio/ring';
 import type { BdjProvider } from '@seikou/engine/bdj-provider';
 import type { GraphicsPlaneReaderLike, WorkerLike } from '@seikou/engine/bdj-types';
 import type { VideoCodecApi, VideoDecoderLike } from '@seikou/engine/decode/video-decoder';
+import { flagsFromPicStruct, matrixByHeight, matrixFromCoefficients, type PlaneMatrix } from '@seikou/engine/deinterlace/field-input';
+import { analyzeAvc, avcIsInterlaced, avcPicStruct, avcTiming, type AvcTiming } from '@seikou/bdmv/codecs/h264';
 import type { OverlayPlane } from '@seikou/pg';
+import { DEINTERLACE_DELAY, InterlacedFeed } from './deinterlace';
 import { sendMail, takeMail, type MailNatives } from './mail';
 
 /** An answer to a request: its id, the HTTP status (0 when the network failed), the whole body, and Retry-After or ''. */
@@ -225,20 +228,102 @@ export class HttpBridge {
 /** Pictures the engine is not told of yet, so that the hardware decoder has most of a second in hand. */
 export const HELD_PICTURES = 12;
 
+/** What the stand-in needs to deinterlace. */
+export interface DeinterlaceHost {
+  readonly native: DeinterlaceNatives;
+  readonly nowMs: () => number;
+  readonly log: (line: string) => void;
+}
+
+/** WebCodecs' decoder over the app's, with what the app's frame loop gives it. */
+export interface NativeVideo extends VideoCodecApi {
+  /** Takes what the app's deinterlacer has to tell. Each frame and between frames. */
+  pump(): void;
+}
+
+/** A frame's length in microseconds where the stream does not say: 29.97 a second. */
+const FRAME_US = 1_001_000 / 30;
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
+
+/** One decoder's H.264 stream as far as deinterlacing goes: which of its units are kept, and the pictures made of them. */
+class DeinterlacedStream {
+  /** Made at the first interlaced parameter set; it serves every one after it. */
+  private feed: InterlacedFeed | null = null;
+  private sps: Uint8Array | null = null;
+  private timing: AvcTiming | null = null;
+  private matrix: PlaneMatrix = 'bt709';
+  private interlaced = false;
+
+  constructor(private readonly host: DeinterlaceHost) {}
+
+  /** Gives the app a unit whose picture is to be kept. False when the unit is to be shown as decoded. */
+  keep(data: Uint8Array, us: number, key: boolean): boolean {
+    if (this.failed) return false;
+    const { sps } = analyzeAvc(data);
+    if (sps && !(this.sps && sameBytes(sps, this.sps))) this.start(sps.slice());
+    if (!this.interlaced || !this.feed) return false;
+    this.host.native.vtKeep(data, us, key);
+    this.feed.add(us, flagsFromPicStruct(avcPicStruct(data, this.timing!)), this.matrix);
+    return true;
+  }
+
+  pump(): void {
+    this.feed?.pump();
+  }
+
+  /** The end of the stream: settles once every picture kept is shown. Null when there is nothing to wait for. */
+  flush(): Promise<void> | null {
+    return this.feed && !this.failed ? this.feed.flush() : null;
+  }
+
+  reset(): void {
+    this.feed?.reset();
+  }
+
+  /** Whether the feed has given up: the decoder's units are shown as decoded from then on. */
+  private get failed(): boolean {
+    return this.feed !== null && this.feed.failure !== null;
+  }
+
+  /** The units from here on come with other parameters: the frames before them become pictures first. */
+  private start(sps: Uint8Array): void {
+    this.sps = sps;
+    void this.feed?.flush();
+    this.interlaced = avcIsInterlaced(sps) && this.host.native.vtCanDeinterlace();
+    if (!this.interlaced) return;
+    this.timing = avcTiming(sps);
+    const { tickSeconds, matrixCoefficients } = this.timing;
+    this.matrix = matrixFromCoefficients(matrixCoefficients) ?? matrixByHeight(1080);
+    // a tick is a field's length
+    this.feed ??= new InterlacedFeed({ ...this.host, frameDurationUs: tickSeconds === null ? FRAME_US : 2e6 * tickSeconds });
+  }
+}
+
 /**
  * WebCodecs' video decoder over the app's. The app shows each picture itself, so the engine is told that a picture came
  * out without ever holding one. It hears of the last `held` pictures late, as from a decoder with pictures still inside
  * it: it keeps only a third of a second of them ahead, which a busy moment in the script can outlast. The first picture
  * of a stream is told at once, as playback starts with it and a stream may be shorter than `held` pictures.
+ *
+ * With `deinterlace`, an interlaced H.264 stream is deinterlaced: the app keeps its pictures, and shows those the
+ * engine's deinterlacer makes of them. It is decoded further ahead by as many pictures as that holds back. Without
+ * it, and once it has failed, every stream is shown as decoded.
  */
-export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES): VideoCodecApi {
+export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinterlace: DeinterlaceHost | null = null): NativeVideo {
+  /** The stream of the decoder made last. */
+  let latest: DeinterlacedStream | null = null;
   const create = (init: VideoDecoderInit): VideoDecoderLike => {
     // a new decoder is a new stream: pictures left from the last one would keep their later times ahead of the new ones
     native.vtFlush();
     const inside: EncodedVideoChunk[] = [];
+    const stream = deinterlace && new DeinterlacedStream(deinterlace);
+    latest = stream;
     let state: CodecState = 'unconfigured';
     let hevc = false;
     let first = true;
+    /** Counts the streams begun: a flush from before a reset has nothing left to drain. */
+    let streams = 0;
     const out = (chunk: EncodedVideoChunk): void =>
       init.output({
         timestamp: chunk.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined,
@@ -255,27 +340,40 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES): Video
       decode(chunk) {
         // what makeChunk made: the unit's bytes are still there to read
         const { data } = chunk as unknown as { data: Uint8Array };
-        native.vtDecode(data, chunk.timestamp, chunk.type === 'key', hevc);
+        const key = chunk.type === 'key';
+        const kept = !hevc && stream !== null && stream.keep(data, chunk.timestamp, key);
+        if (!kept) native.vtDecode(data, chunk.timestamp, key, hevc);
         if (first) {
           first = false;
           out(chunk);
           return;
         }
         inside.push(chunk);
-        if (inside.length > held) out(inside.shift()!);
+        const late = kept ? held + DEINTERLACE_DELAY : held;
+        while (inside.length > late) out(inside.shift()!);
       },
       async flush() {
         while (inside.length > 0) out(inside.shift()!);
+        const ending = stream?.flush();
+        if (ending) {
+          const of = streams;
+          await ending;
+          if (of !== streams) return;
+        }
         native.vtDrain();
       },
       reset() {
         inside.length = 0;
         first = true;
         state = 'unconfigured';
+        streams++;
+        stream?.reset();
         native.vtFlush();
       },
       close() {
         state = 'closed';
+        streams++;
+        stream?.reset();
       },
     };
   };
@@ -283,6 +381,7 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES): Video
     create,
     isConfigSupported: async (config) => ({ supported: true, config }),
     makeChunk: (init) => init as unknown as EncodedVideoChunk,
+    pump: () => latest?.pump(),
   };
 }
 

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { Control, createRing, ringViews } from '@seikou/engine/audio/ring';
 import { createGraphicsPlane, GraphicsPlaneReader, GraphicsPlaneWriter } from '@seikou/bdj/graphics-plane';
 import { OverlayPlane } from '@seikou/pg';
 import type { FrameMetrics } from '@seikou/engine/deinterlace/cadence';
 import { metricsFromCounts } from '@seikou/engine/deinterlace/gl-backend';
-import { simMetrics, telecine, videoFrames } from '@seikou/engine/deinterlace/metric-sequences';
-import { BdjPlaneView, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, pushFromRing, type NetAnswer } from './engine-parts';
+import { evenTimestamps, simMetrics, telecine, videoFrames } from '@seikou/engine/deinterlace/metric-sequences';
+import { DEINTERLACE_DELAY } from './deinterlace';
+import type { PlayerNatives } from './engine-host';
+import { BdjPlaneView, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, pushFromRing, type NativeVideo, type NetAnswer } from './engine-parts';
 import { countsFor, fakeNatives, FAKE_PIXELS } from './fake-natives';
+import { recordedUnits, type RecordedUnit } from './unit-harness';
 
 const flush = async () => {
   for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -142,6 +146,246 @@ describe('hardwareVideo', () => {
     decoder.reset();
     expect(calls.at(-1)).toBe('flush');
     expect(await api.isConfigSupported({ codec: 'avc1.640028' })).toMatchObject({ supported: true });
+  });
+});
+
+/** Every native call of a decoder's life over `units`, by name and arguments; bytes by their hash. */
+async function nativeCalls(units: readonly RecordedUnit[], make: (native: PlayerNatives) => NativeVideo): Promise<string[]> {
+  const calls: string[] = [];
+  const said = (arg: unknown): string => (arg instanceof Uint8Array ? createHash('sha256').update(arg).digest('hex') : String(arg));
+  const recorder = new Proxy({} as PlayerNatives, {
+    get: (_, name) => (...args: unknown[]) => {
+      calls.push([String(name), ...args.map(said)].join(' '));
+      return name === 'vtCanDeinterlace' ? true : name === 'vtDeinterlaceTake' ? [[], '', 0, 0] : undefined;
+    },
+  });
+  const api = make(recorder);
+  const decoder = api.create({ output: () => {}, error: () => {} });
+  const codec = units[0]!.hevc ? 'hvc1.2.4.L153' : 'avc1.640029';
+  const feed = (some: readonly RecordedUnit[]): void => {
+    for (const { data, us, key } of some) {
+      decoder.decode(api.makeChunk({ type: key ? 'key' : 'delta', timestamp: us, data }));
+      api.pump?.();
+    }
+  };
+  decoder.configure({ codec });
+  feed(units);
+  decoder.reset();
+  decoder.configure({ codec });
+  feed(units.slice(0, 8));
+  await decoder.flush();
+  decoder.close();
+  api.pump?.();
+  return calls;
+}
+
+describe('hardwareVideo with the app’s deinterlacer', () => {
+  it('gives a progressive stream and an HEVC stream to the app exactly as before', async () => {
+    const before: string[] = [];
+    for (const [disc, playlist] of [['disc1', '00000'], ['disc-hevc-sdr', '00000']] as const) {
+      const units = await recordedUnits(disc, playlist, 40);
+      const without = await nativeCalls(units, (n) => hardwareVideo(n, 2));
+      expect(await nativeCalls(units, (n) => hardwareVideo(n, 2, { native: n, nowMs: () => 0, log: () => {} }))).toEqual(without);
+      before.push(`${without.length} ${createHash('sha256').update(without.join('\n')).digest('hex')}`);
+    }
+    // recorded from the decoder as it was before it knew of interlaced streams
+    expect(before).toEqual([
+      '51 9e6a91884d141ac05ae139b34cbd72d13f11a14e0e88f79c5f09f5647f5e78ec',
+      '51 3597cacf7fe8ae1f855e6663262b9b717e1149ec641b1f007d9565550ff2255e',
+    ]);
+  });
+
+  /** A decoder two pictures behind over the app in memory, set to H.264. */
+  function play(over: { can?: boolean } = {}) {
+    const fake = fakeNatives(fetch);
+    const d = fake.deinterlace;
+    d.can = over.can ?? true;
+    /** The app's calls that end or drop a stream, among the deinterlacer's. */
+    const { vtFlush, vtDrain } = fake.natives;
+    fake.natives.vtFlush = () => (void d.calls.push('vtFlush'), vtFlush());
+    fake.natives.vtDrain = () => (void d.calls.push('vtDrain'), vtDrain());
+    const video = metricsOf(videoFrames(0, 200));
+    d.counts = (_, cur) => video[d.indexOf(cur)]!;
+    const out: number[] = [];
+    const api = hardwareVideo(fake.natives, 2, { native: fake.natives, nowMs: fake.natives.now, log: fake.natives.log });
+    const decoder = api.create({ output: (f) => void out.push(f.timestamp), error: () => {} });
+    decoder.configure({ codec: 'avc1.640029' });
+    const pump = async (): Promise<void> => {
+      for (let i = 0; i < 5; i++) {
+        api.pump();
+        await flush();
+      }
+    };
+    return {
+      fake, d, out, decoder, pump,
+      async decode(units: readonly RecordedUnit[]) {
+        for (const { data, us, key } of units) {
+          decoder.decode(api.makeChunk({ type: key ? 'key' : 'delta', timestamp: us, data }));
+          await pump();
+        }
+      },
+      /** The stream's end, and the pictures it brings. */
+      async end() {
+        const done = decoder.flush();
+        await pump();
+        await done;
+      },
+    };
+  }
+  const metricsOf = (frames: Parameters<typeof simMetrics>[0]): Uint32Array[] => simMetrics(frames).map((m) => countsFor(m, FAKE_PIXELS));
+  const interlaced = (count: number, playlist = '00000'): Promise<RecordedUnit[]> => recordedUnits('disc-interlaced', playlist, count);
+  const ascending = (us: readonly number[]): boolean => us.every((at, i) => i === 0 || at > us[i - 1]!);
+
+  it('keeps every unit of an interlaced stream, and tells the engine of its pictures later', async () => {
+    const { d, out, decode } = play();
+    const units = await interlaced(40);
+    await decode(units);
+    expect(d.kept).toEqual(units.map((u) => u.us));
+    expect(d.decoded).toEqual([]);
+    expect(out).toEqual(units.slice(0, 1 + (40 - 1 - (2 + DEINTERLACE_DELAY))).map((u) => u.us));
+    expect(d.shown.length).toBeGreaterThan(40);
+    expect(ascending(d.shown.map((p) => p.us))).toBe(true);
+  });
+
+  it('gives each picture its unit’s field order', async () => {
+    const top = play();
+    await top.decode(await interlaced(20));
+    expect(top.fake.logged).toEqual(['deinterlace: video, top field first']);
+    const bottom = play();
+    await bottom.decode(await interlaced(20, '00001'));
+    expect(bottom.fake.logged).toEqual(['deinterlace: video, bottom field first']);
+  });
+
+  it('shows an interlaced stream as decoded where the app cannot deinterlace', async () => {
+    const { d, out, decode, end } = play({ can: false });
+    const units = await interlaced(20);
+    await decode(units);
+    expect(d.decoded).toEqual(units.map((u) => u.us));
+    expect(out).toHaveLength(18);
+    await end();
+    expect(d.calls).toEqual(['vtFlush', 'vtDrain']);
+  });
+
+  it('goes back to showing pictures as decoded from the unit after a failure', async () => {
+    const { fake, d, out, decode, pump, end } = play();
+    const units = await interlaced(40);
+    await decode(units.slice(0, 20));
+    d.failure = 'no picture for 5';
+    await pump();
+    await decode(units.slice(20));
+    expect(d.kept).toEqual(units.slice(0, 20).map((u) => u.us));
+    expect(d.decoded).toEqual(units.slice(20).map((u) => u.us));
+    expect(fake.logged.filter((l) => l.startsWith('Deinterlacing off'))).toEqual(['Deinterlacing off for this stream: no picture for 5']);
+    expect(out).toHaveLength(38);
+    await end();
+    expect(out).toHaveLength(40);
+    expect(d.calls.at(-1)).toBe('vtDrain');
+  });
+
+  it('shows the last frames when the stream ends', async () => {
+    const { d, out, decode, end } = play();
+    const units = await interlaced(20);
+    await decode(units);
+    await end();
+    expect(d.calls.at(-1)).toBe('vtDrain');
+    expect(out).toHaveLength(20);
+    const last = Math.max(...units.map((u) => u.us));
+    expect(d.shown.at(-1)!.us - last).toBeCloseTo(1_001_000 / 60, -1);
+  });
+
+  it('shows a still: one key unit, then the end', async () => {
+    const { d, decode, end } = play();
+    const [unit] = await interlaced(1);
+    await decode([unit!]);
+    expect(d.shown).toEqual([]);
+    await end();
+    expect(d.shown.length).toBeGreaterThanOrEqual(1);
+    expect(d.shown.length).toBeLessThanOrEqual(2);
+    expect(d.shown[0]!.us).toBe(unit!.us);
+  });
+
+  it('forgets the stream at a seek and starts again', async () => {
+    const { d, decoder, decode, end } = play();
+    const units = await interlaced(24);
+    await decode(units);
+    d.calls.length = 0;
+    const shown = d.shown.length;
+    decoder.reset();
+    expect([...d.calls].sort()).toEqual(['vtDeinterlaceReset', 'vtFlush']);
+    decoder.configure({ codec: 'avc1.640029' });
+    // back to the start: times already shown are new again
+    await decode(units);
+    expect(d.calls.filter((c) => c.startsWith('vtBind')).slice(0, 2)).toEqual([`vtBind 0 ${units[0]!.us}`, `vtBind 1 ${units[1]!.us}`]);
+    await end();
+    expect(d.shown[shown]!.us).toBe(units[0]!.us);
+    expect(d.shown).toHaveLength(shown + 48);
+  });
+
+  it('does not drain the stream after a seek for a flush from before it', async () => {
+    const { d, decoder, decode } = play();
+    await decode(await interlaced(10));
+    d.answering = false;
+    const done = decoder.flush();
+    decoder.reset();
+    await done;
+    expect(d.calls.at(-1)).toBe('vtFlush');
+    expect(d.calls).not.toContain('vtDrain');
+  });
+
+  it('lets go of its pictures when it is closed', async () => {
+    const { d, decoder, decode, pump } = play();
+    await decode(await interlaced(10));
+    decoder.close();
+    const calls = d.calls.length;
+    await pump();
+    expect(d.calls.at(-1)).toBe('vtDeinterlaceReset');
+    expect(d.calls).toHaveLength(calls);
+  });
+
+  /** `units` with their times following on from picture `from`. */
+  const from = (units: readonly RecordedUnit[], first: number): RecordedUnit[] => {
+    const at = evenTimestamps(first + units.length);
+    return units.map((u, i) => ({ ...u, us: at[first + i]! }));
+  };
+  /** `units` with another level in their parameter sets, which are then others. */
+  const relevelled = (units: readonly RecordedUnit[]): RecordedUnit[] =>
+    units.map((u) => {
+      const data = u.data.slice();
+      const at = Buffer.from(data).indexOf(Buffer.from([0, 0, 1, 0x67]));
+      if (at >= 0) data[at + 6] = 0x2a;
+      return { ...u, data };
+    });
+  /** The last frames of a stream: those measured with none after them. */
+  const ends = (calls: readonly string[]): number => calls.map((c) => c.split(' ')).filter(([name, , , cur, next]) => name === 'vtMeasure' && cur === next).length;
+
+  it('ends the stream at another parameter set, and goes on', async () => {
+    const { fake, d, decode, end } = play();
+    const units = [...from(await interlaced(20), 0), ...from(relevelled(await interlaced(20, '00001')), 20)];
+    await decode(units);
+    await end();
+    expect(d.kept).toEqual(units.map((u) => u.us));
+    expect(d.decoded).toEqual([]);
+    const shown = d.shown.map((p) => p.us);
+    expect(ascending(shown)).toBe(true);
+    expect(units.every((u) => shown.includes(u.us))).toBe(true);
+    expect(ends(d.calls)).toBe(2);
+    expect(fake.logged).toEqual(['deinterlace: video, top field first', 'deinterlace: video, bottom field first']);
+  });
+
+  it('shows the progressive part of a stream as decoded, once the frames before it are pictures', async () => {
+    const { d, out, decode, end } = play();
+    const first = from(await interlaced(20), 0);
+    const middle = from(await interlaced(20, '00003'), 20);
+    const last = from(await interlaced(20), 40);
+    await decode([...first, ...middle]);
+    expect(d.shown.map((p) => p.us)).toContain(first.at(-1)!.us);
+    expect(out).toHaveLength(38);
+    await decode(last);
+    await end();
+    expect(d.kept).toEqual([...first, ...last].map((u) => u.us));
+    expect(d.decoded).toEqual(middle.map((u) => u.us));
+    expect(d.shown.map((p) => p.us)).toContain(last.at(-1)!.us);
+    expect(out).toEqual([...first, ...middle, ...last].map((u) => u.us));
   });
 });
 

@@ -2,10 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Player } from '@seikou/engine/player';
 import type { EngineCommand } from '@seikou/engine/protocol';
+import { simMetrics, telecine, videoFrames, type SimFrame } from '@seikou/engine/deinterlace/metric-sequences';
 import { fixtureDiscFiles } from '../../tests/helpers/fixture-disc';
 import { fakeNas } from '../../tests/helpers/fake-nas';
 import { createNativeEngine, makeController, settled, type NativeEngine } from './engine-host';
-import { fakeNatives, type FakeNatives } from './fake-natives';
+import { countsFor, fakeNatives, FAKE_PIXELS, type FakeNatives } from './fake-natives';
 
 const nextTurn = globalThis.setImmediate;
 
@@ -33,6 +34,13 @@ async function run(fake: FakeNatives, engine: NativeEngine, ms: number): Promise
     engine.frame();
     await new Promise<void>((resolve) => nextTurn(resolve));
   }
+}
+
+/** The app measures `frames` in the interlaced streams it is given. */
+function measures(fake: FakeNatives, frames: readonly SimFrame[]): void {
+  const counts = simMetrics(frames).map((m) => countsFor(m, FAKE_PIXELS));
+  const d = fake.deinterlace;
+  d.counts = (_, cur) => counts[d.indexOf(cur)]!;
 }
 
 describe('makeController', () => {
@@ -147,5 +155,63 @@ describe('makeController', () => {
     const heard = fake.heard();
     await run(fake, engine, 500);
     expect(fake.heard()).toBe(heard);
+  });
+
+  it('asks nothing of the deinterlacer for a progressive disc', async () => {
+    const { nas, fake, engine, controller } = await setUp();
+    controller.openRemote(nas.spec, undefined, undefined, undefined, { playlistId: '00000', timeUs: 0, hdmv: null, playback: null });
+    await run(fake, engine, 1000);
+    expect(fake.deinterlace.decoded.length).toBeGreaterThan(10);
+    expect(fake.deinterlace.calls).toEqual([]);
+  });
+
+  it('plays an interlaced disc with a picture a field', async () => {
+    const { nas, fake, engine, controller } = await setUp('disc-interlaced');
+    measures(fake, videoFrames(0, 200));
+    controller.openRemote(nas.spec, undefined, undefined, undefined, { playlistId: '00000', timeUs: 0, hdmv: null, playback: null });
+    /** How far ahead of the picture clock each picture was shown. */
+    const ahead: number[] = [];
+    const shown = fake.deinterlace.shown;
+    for (let t = 0; t < 2500; t += 16) {
+      const before = shown.length;
+      await run(fake, engine, 16);
+      for (const p of shown.slice(before)) ahead.push(p.us - fake.clock.us);
+    }
+    expect(controller.getSnapshot().engineState).toBe('playing');
+    const at = shown.map((p) => p.us);
+    expect(at.length).toBeGreaterThan(100);
+    expect(at.every((us, i) => i === 0 || us > at[i - 1]!)).toBe(true);
+    expect(ahead.every((us) => Math.abs(us) < 1.5e6)).toBe(true);
+    expect(fake.deinterlace.rates).toEqual([expect.closeTo(59.94, 2)]);
+    expect(fake.logged.join()).not.toContain('Deinterlacing off');
+    expect(fake.deinterlace.decoded).toEqual([]);
+  });
+
+  it('plays its film at 24', async () => {
+    const { nas, fake, engine, controller } = await setUp('disc-interlaced');
+    measures(fake, telecine(0, 160));
+    controller.openRemote(nas.spec, undefined, undefined, undefined, { playlistId: '00002', timeUs: 0, hdmv: null, playback: null });
+    await run(fake, engine, 3000);
+    expect(fake.logged).toContain('deinterlace: film, top field first');
+    expect(fake.deinterlace.rates).toEqual([expect.closeTo(23.976, 2)]);
+  });
+
+  it('stays paused on a picture after a seek', async () => {
+    const { nas, fake, engine, controller } = await setUp('disc-interlaced');
+    measures(fake, videoFrames(0, 200));
+    controller.openRemote(nas.spec, undefined, undefined, undefined, { playlistId: '00000', timeUs: 0, hdmv: null, playback: null });
+    await run(fake, engine, 500);
+    controller.pause();
+    await run(fake, engine, 100);
+    const before = fake.deinterlace.shown.length;
+    controller.seek(2e6);
+    await run(fake, engine, 1000);
+    expect(controller.getSnapshot().engineState).toBe('paused');
+    const after = fake.deinterlace.shown.slice(before).map((p) => p.us);
+    // the picture of 2 s is among them, and none is from before the key unit it is decoded from
+    expect(after.some((us) => us <= 2e6 && us > 2e6 - 16_700)).toBe(true);
+    expect(after.some((us) => us >= 2e6)).toBe(true);
+    expect(after[0]).toBe(1_601_600);
+    expect(after.every((us, i) => i === 0 || us > after[i - 1]!)).toBe(true);
   });
 });

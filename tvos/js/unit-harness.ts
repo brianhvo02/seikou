@@ -23,7 +23,12 @@ export async function recordedUnits(disc: string, playlistId: string, count: num
   const units: RecordedUnit[] = [];
   const nas = fakeNas(fixtureDiscFiles(disc));
   const fake = fakeNatives(nas.fetch);
+  const { vtKeep } = fake.natives;
   fake.natives.vtDecode = (data, us, key, hevc) => void units.push({ data: data.slice(), us, key, hevc });
+  fake.natives.vtKeep = (data, us, key) => {
+    units.push({ data: data.slice(), us, key, hevc: false });
+    vtKeep(data, us, key);
+  };
   const engine = createNativeEngine(fake.natives);
   const own = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
   Object.assign(globalThis, {

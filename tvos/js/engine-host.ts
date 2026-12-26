@@ -71,7 +71,7 @@ export interface NativeEngine {
   readonly timers: EngineTimers;
   /** One frame, sixty times a second: what has arrived, what is due, the sound, and the picture's clock. */
   frame(): void;
-  /** What has arrived and is due between frames. True when there is more to do now. */
+  /** What has arrived and is due between frames, the network's answers and the deinterlacer's. True when there is more to do now. */
   idle(): boolean;
   /** Milliseconds until `idle` has something to do, or -1 when nothing is waited for. */
   nextTimerMs(): number;
@@ -149,11 +149,12 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   let lastUs = -1;
   let movedAt = 0;
 
+  const video = hardwareVideo(native, undefined, { native, nowMs: time, log: (line) => native.log(line) });
   const deps: PlayerDeps = {
     emit: (event) => {
       if (event.type === 'state') state = event.state;
     },
-    videoCodecApi: hardwareVideo(native),
+    videoCodecApi: video,
     nowMs: time,
     fetch: http.fetch,
     requestFrame: (run) => {
@@ -211,6 +212,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     frame() {
       workers?.deliver();
       http.pump();
+      video.pump();
       live = heldAt === null;
       if (!live) {
         if (open && native.now() < drawUntil) runTick();
@@ -231,6 +233,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       workers?.deliver();
       // the app wakes the script when a request finishes: its answer does not wait for the next frame
       http.pump();
+      video.pump();
       if (live) timers.runDue();
       return timers.turn();
     },
