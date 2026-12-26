@@ -32,12 +32,17 @@ final class VideoOut {
     private let decoder = OwnDecoder()
     /** Where the pictures of units decoded with `keep` go. */
     var kept: KeptPictures? { didSet { decoder.kept = kept } }
+    /** What makes the pictures of an interlaced stream, from the first such stream on. */
+    var deinterlace: Deinterlace? { didSet { kept = deinterlace?.kept } }
     private var watching = false
     var switches = 0
     /** Times of the first pictures since the stream started or changed, for its frame rate. */
     private var firstTimes: [Double] = []
     private var rateAsked = false
+    /** How often the units of a stream that is shown come, in pictures a second. */
     private(set) var rate = 0.0
+    /** The rate the television was asked for last. */
+    private(set) var modeAsked = 0.0
     weak var view: UIView?
 
     /**
@@ -55,13 +60,28 @@ final class VideoOut {
         guard !steps.isEmpty else { return }
         let fps = 1_000_000 / steps[steps.count / 2]
         rate = fps
+        askMode(fps, fmt)
+    }
+
+    /**
+     * Asks the television for `fps` pictures a second, with the format of the picture shown last by the deinterlacer.
+     * The times of units say nothing more until the next stream or format.
+     */
+    func ask(rate fps: Double) {
+        rateAsked = true
+        guard fps.isFinite, fps > 0, let fmt = deinterlace?.shownFormat ?? format else { return }
+        askMode(fps, fmt)
+    }
+
+    private func askMode(_ fps: Double, _ fmt: CMVideoFormatDescription) {
+        modeAsked = fps
         DispatchQueue.main.async { [weak self] in
-            guard let w = self?.view?.window, w.responds(to: NSSelectorFromString("avDisplayManager")) else { return }
-            if let me = self, !me.watching {
+            guard let me = self, let w = me.view?.window, let modes = me.displayModes(w) else { return }
+            if !me.watching, let manager = modes as? AVDisplayManager {
                 me.watching = true
-                NotificationCenter.default.addObserver(forName: .AVDisplayManagerModeSwitchEnd, object: w.avDisplayManager, queue: .main) { _ in VideoOut.shared.switches += 1 }
+                NotificationCenter.default.addObserver(forName: .AVDisplayManagerModeSwitchEnd, object: manager, queue: .main) { _ in VideoOut.shared.switches += 1 }
             }
-            w.avDisplayManager.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: Float(fps), formatDescription: fmt)
+            modes.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: Float(fps), formatDescription: fmt)
         }
     }
 
@@ -85,6 +105,12 @@ final class VideoOut {
         CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &tb)
         timebase = tb
         layer.controlTimebase = tb
+    }
+
+    /** The picture clock's time, and whether it runs. */
+    var pictureClock: (us: Double, running: Bool) {
+        guard let tb = timebase else { return (0, false) }
+        return (CMTimeGetSeconds(CMTimebaseGetTime(tb)) * 1e6, CMTimebaseGetRate(tb) != 0)
     }
 
     /** The engine's clock: the timebase follows it, corrected when it has drifted or stopped. */
@@ -111,7 +137,9 @@ final class VideoOut {
 
     func flush() {
         decoder.flush()
-        kept?.reset()
+        // before the layer, so that nothing it still draws gets there afterwards; and the whole of it, as a bind woken by
+        // the kept pictures' reset alone would tell of a failure
+        if let deinterlace { deinterlace.reset() } else { kept?.reset() }
         layer.flush(); gop.removeAll(); firstTimes.removeAll(); rateAsked = false
         // until the engine's clock reaches the new stream, the picture clock waits at its first picture, so that the
         // pictures decoded meanwhile are not late (a late picture is dropped)
@@ -142,6 +170,7 @@ final class VideoOut {
             }
         }
         decoder.drain()
+        deinterlace?.showAgain()
     }
 
     private var metrics = "no picture counts yet"
@@ -156,7 +185,8 @@ final class VideoOut {
         let s = layer.error != nil ? "FAILED \(layer.error?.localizedDescription ?? "?")" : layer.status == .rendering ? "rendering" : "idle"
         let tb = timebase.map { String(format: "picture clock %.1f s at rate %.2f", CMTimeGetSeconds(CMTimebaseGetTime($0)), CMTimebaseGetRate($0)) } ?? "no picture clock"
         let more = "\(decoder.status()); \(metrics); screen \(UIScreen.main.maximumFramesPerSecond) Hz; \(tb), last picture \(String(format: "%.1f", lastPts / 1e6)) s, \(layer.isReadyForMoreMediaData ? "wants more" : "full"), \(switches) mode changes; "
-        return more + "\(about), \(String(format: "%.3f", rate)) pictures a second; decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections, \(slews) frames spent catching up"
+        return more + "\(about), \(String(format: "%.3f", modeAsked)) pictures a second; decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections, \(slews) frames spent catching up"
+            + (deinterlace.map { "; \($0.status())" } ?? "")
     }
 
     /** One access unit: its parameter sets make the format, the rest goes on as length-prefixed NAL units. With `keep` its picture goes to `kept`, not to the screen. */
@@ -221,8 +251,9 @@ final class VideoOut {
             CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
         if layer.status == .failed { layer.flush() }
-        // a kept unit's time says how often frames come, not the pictures made of them
-        if !keep { askRate(ptsUs, fmt) }
+        // a kept unit's time says how often frames come, not the pictures made of them; the units after it, should the
+        // deinterlacer stop, would ask for a rate the pictures so far did not have
+        if keep { rateAsked = true } else { askRate(ptsUs, fmt) }
         lastPts = ptsUs
         if parked, let tb = timebase { parked = false; CMTimebaseSetRate(tb, rate: 0); CMTimebaseSetTime(tb, time: CMTime(value: CMTimeValue(ptsUs), timescale: 1_000_000)) }
         // the engine calls only an IDR or a sequence's first unit a key, and a disc of open groups may never send another

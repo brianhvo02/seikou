@@ -217,7 +217,7 @@ describe('hardwareVideo with the app’s deinterlacer', () => {
       }
     };
     return {
-      fake, d, out, decoder, pump,
+      fake, d, out, api, decoder, pump,
       async decode(units: readonly RecordedUnit[]) {
         for (const { data, us, key } of units) {
           decoder.decode(api.makeChunk({ type: key ? 'key' : 'delta', timestamp: us, data }));
@@ -339,6 +339,25 @@ describe('hardwareVideo with the app’s deinterlacer', () => {
     await done;
     expect(d.calls.at(-1)).toBe('vtFlush');
     expect(d.calls).not.toContain('vtDrain');
+  });
+
+  it('settles the end of a stream whose measurements a second decoder has the app drop', async () => {
+    const { d, api, decode, decoder } = play();
+    await decode(await interlaced(10));
+    d.answering = false;
+    const done = decoder.flush();
+    api.create({ output: () => {}, error: () => {} });
+    await done;
+    expect(d.calls.slice(-2)).toEqual(['vtDeinterlaceReset', 'vtFlush']);
+    expect(d.calls).not.toContain('vtDrain');
+  });
+
+  it('asks nothing more of the app for a closed decoder when the next one is made', async () => {
+    const { d, api, decode, decoder } = play();
+    await decode(await interlaced(10));
+    decoder.close();
+    api.create({ output: () => {}, error: () => {} });
+    expect(d.calls.filter((c) => c === 'vtDeinterlaceReset')).toHaveLength(1);
   });
 
   it('lets go of its pictures when it is closed', async () => {

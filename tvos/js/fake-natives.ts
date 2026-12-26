@@ -46,7 +46,7 @@ export function countsFor(m: FrameMetrics, pixels: number): Uint32Array {
 }
 
 /** The deinterlacing calls in memory, and what `FakeNatives` gives a test of them. `decoded` is `vtDecode`'s to fill. */
-function fakeDeinterlace(): { readonly natives: DeinterlaceNatives; readonly deinterlace: FakeDeinterlace } {
+function fakeDeinterlace(): { readonly natives: DeinterlaceNatives; readonly deinterlace: FakeDeinterlace; readonly drop: () => void } {
   /** The kept pictures not bound yet, by time. */
   const waiting = new Set<number>();
   const places = new Map<number, number>();
@@ -69,6 +69,17 @@ function fakeDeinterlace(): { readonly natives: DeinterlaceNatives; readonly dei
   const fail = (why: string): void => void (deinterlace.failure ||= why);
   const reads = (...slots: number[]): void => {
     for (const slot of slots) if (!deinterlace.slots.has(slot)) fail(`nothing in slot ${slot}`);
+  };
+  /** What a reset does, and a flush of the picture with it. */
+  const drop = (): void => {
+    waiting.clear();
+    deinterlace.slots.clear();
+    places.clear();
+    bound = 0;
+    answers = [];
+    drawn = null;
+    news = { shown: 0, lateUs: 0 };
+    deinterlace.failure = '';
   };
   const natives: DeinterlaceNatives = {
     vtCanDeinterlace: () => deinterlace.can,
@@ -119,14 +130,7 @@ function fakeDeinterlace(): { readonly natives: DeinterlaceNatives; readonly dei
     },
     vtDeinterlaceReset() {
       call('vtDeinterlaceReset');
-      waiting.clear();
-      deinterlace.slots.clear();
-      places.clear();
-      bound = 0;
-      answers = [];
-      drawn = null;
-      news = { shown: 0, lateUs: 0 };
-      deinterlace.failure = '';
+      drop();
     },
     vtDeinterlaceTake() {
       const { shown, lateUs } = news;
@@ -136,7 +140,7 @@ function fakeDeinterlace(): { readonly natives: DeinterlaceNatives; readonly dei
       return [deinterlace.answering ? answers.splice(0) : [], failure, shown, lateUs];
     },
   };
-  return { natives, deinterlace };
+  return { natives, deinterlace, drop };
 }
 
 /** What stands in for the app's native side of the player in tests, with what a test looks at. */
@@ -174,7 +178,7 @@ export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | 
   let played = 0;
   let heard = 0;
   const call = (name: string) => () => void calls.push(name);
-  const { natives: deinterlacing, deinterlace } = fakeDeinterlace();
+  const { natives: deinterlacing, deinterlace, drop } = fakeDeinterlace();
   const natives: PlayerNatives = {
     now: () => now,
     log: (line) => void logged.push(line),
@@ -197,9 +201,12 @@ export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | 
     netTake: () => answers.splice(0),
     vtDecode: (_, us) => void deinterlace.decoded.push(us),
     ...deinterlacing,
-    vtFlush: () => {},
+    vtFlush: drop,
     vtDrain: () => {},
-    vtClear: call('vtClear'),
+    vtClear() {
+      calls.push('vtClear');
+      drop();
+    },
     vtResume: call('vtResume'),
     vtClock(us, playing) {
       clock.us = us;

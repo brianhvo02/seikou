@@ -44,6 +44,8 @@ final class ScriptHost: ObservableObject {
     /** What other threads ask of the script, in order, taken by its thread. */
     private var calls: [Call] = []
     private var lastCall = 0
+    /** How often the app has left the screen. */
+    private var leaves = 0
     /** The script could not start: nothing will ever take a call. */
     private var failed = false
     private let lock = NSLock()
@@ -153,9 +155,19 @@ final class ScriptHost: ObservableObject {
                 back?.left = max(0, waiting.left - (CACurrentMediaTime() - waiting.since))
             }
         }
-        call {
+        // the deinterlacer stops before the system takes the decoder and the GPU away
+        let left = lock.withLock {
+            if !on {
+                leaves += 1
+                Deinterlace.setAppOnScreen(false)
+            }
+            return leaves
+        }
+        call { [self] in
             if on { AudioOut.shared.resume() }
             $0.objectForKeyedSubscript("setActive").call(withArguments: [on])
+            // and goes on once the script has had the lost pictures decoded again, unless the app has left meanwhile
+            if on { lock.withLock { if leaves == left { Deinterlace.setAppOnScreen(true) } } }
         }
     }
 
@@ -303,6 +315,7 @@ final class ScriptHost: ObservableObject {
         net.onDone = { [inbox] in inbox.waker.wake() }
         net.install(ctx)
         installPlayerNatives(ctx)
+        Deinterlace.setAppNews { [inbox] in inbox.waker.wake() }
         // Java's thread: messages, the memory both engines see, and the graphics plane
         Shared.install(ctx)
         JavaThread.shared.toJava.installSend(ctx)

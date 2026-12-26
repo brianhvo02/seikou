@@ -26,7 +26,7 @@ export interface NetNatives {
 export interface VideoNatives {
   /** Takes one access unit. */
   vtDecode(data: Uint8Array, us: number, key: boolean, hevc: boolean): void;
-  /** Drops the pictures not shown yet: another stream follows. */
+  /** Drops the pictures not shown yet, and does what `vtDeinterlaceReset` does: another stream follows. */
   vtFlush(): void;
   /** The stream has ended: shows the pictures still inside the decoder. */
   vtDrain(): void;
@@ -326,8 +326,12 @@ class DeinterlacedStream {
 export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinterlace: DeinterlaceHost | null = null): NativeVideo {
   /** The stream of the decoder made last. */
   let latest: DeinterlacedStream | null = null;
+  /** Forgets the stream of a decoder still open. */
+  let drop: (() => void) | null = null;
   const create = (init: VideoDecoderInit): VideoDecoderLike => {
-    // a new decoder is a new stream: pictures left from the last one would keep their later times ahead of the new ones
+    // a new decoder is a new stream: pictures left from the last one would keep their later times ahead of the new ones.
+    // the app then drops the last one's measurements too, which whoever waits for its end must not wait for
+    drop?.();
     native.vtFlush();
     const inside: EncodedVideoChunk[] = [];
     const stream = deinterlace && new DeinterlacedStream(deinterlace);
@@ -337,6 +341,11 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
     let first = true;
     /** Counts the streams begun: a flush from before a reset has nothing left to drain. */
     let streams = 0;
+    const forget = (): void => {
+      streams++;
+      stream?.reset();
+    };
+    drop = forget;
     const out = (chunk: EncodedVideoChunk): void =>
       init.output({
         timestamp: chunk.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined,
@@ -379,14 +388,13 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
         inside.length = 0;
         first = true;
         state = 'unconfigured';
-        streams++;
-        stream?.reset();
+        forget();
         native.vtFlush();
       },
       close() {
         state = 'closed';
-        streams++;
-        stream?.reset();
+        forget();
+        if (drop === forget) drop = null;
       },
     };
   };

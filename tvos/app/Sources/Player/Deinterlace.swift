@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import CoreMedia
 import CoreVideo
 import Foundation
 import Metal
+import QuartzCore
 
 /**
  * The app's side of deinterlacing: slots of kept pictures, and a queue that measures and draws them in the order asked.
@@ -42,6 +44,9 @@ final class Deinterlace {
         let picture: CVPixelBuffer
         /** The GPU is through with it. */
         var finished = false
+        /** What goes to the layer, once it is asked to be shown. */
+        var sample: CMSampleBuffer?
+        var us = 0.0
 
         init(_ picture: CVPixelBuffer) { self.picture = picture }
     }
@@ -55,8 +60,37 @@ final class Deinterlace {
     /** A pass's pipelines, one a plane. */
     private typealias Pass = (luma: MTLRenderPipelineState, chroma: MTLRenderPipelineState)
 
-    /** Nil without a Metal device, or when a shader does not build. */
-    static let shared: Deinterlace? = MTLCreateSystemDefaultDevice().flatMap { Deinterlace(device: $0) }
+    /** Nil without a Metal device, or when a shader does not build. Its first use compiles the shaders, so that is left to the first interlaced stream. */
+    static let shared: Deinterlace? = MTLCreateSystemDefaultDevice().flatMap { Deinterlace(device: $0) }.map { one in
+        appState.withLock {
+            one.onNews = appNews
+            one.setOnScreen(appOnScreen)
+            made = one
+        }
+        return one
+    }
+
+    /** Guards what the app says of itself before there is a `shared`, and after. */
+    private static let appState = NSLock()
+    private static var made: Deinterlace?
+    private static var appOnScreen = true
+    private static var appNews: (() -> Void)?
+
+    /** `setOnScreen` for `shared`, which is not made for it. */
+    static func setAppOnScreen(_ on: Bool) {
+        appState.withLock {
+            appOnScreen = on
+            made?.setOnScreen(on)
+        }
+    }
+
+    /** `onNews` for `shared`, which is not made for it. */
+    static func setAppNews(_ news: @escaping () -> Void) {
+        appState.withLock {
+            appNews = news
+            made?.onNews = news
+        }
+    }
 
     /** The words of a measurement, in the order `metricsFromCounts` in the engine reads them. */
     private static let words = 10
@@ -68,6 +102,11 @@ final class Deinterlace {
     var onNews: (() -> Void)?
     /** Whether the GPU did what it was given; a test says otherwise. */
     var succeeded: (MTLCommandBuffer) -> Bool = { $0.status == .completed }
+    /** How long a bind waits for its picture. */
+    var timeout: TimeInterval = 2
+    /** Where a finished picture goes, and the picture clock's time and whether it runs: the layer and its timebase unless a test says otherwise. Called with `state` held. */
+    var present: (CMSampleBuffer) -> Void = { VideoOut.shared.layer.enqueue($0) }
+    var clock: () -> (us: Double, running: Bool) = { VideoOut.shared.pictureClock }
 
     private let device: MTLDevice
     private let commands: MTLCommandQueue
@@ -93,6 +132,12 @@ final class Deinterlace {
     private var spare: [MTLBuffer] = []
     /** The picture drawn last and not yet shown. */
     private var last: Drawing?
+    /** Pictures asked to be shown that have not gone to the layer, in the order asked: the first waits for the GPU, the others for it. */
+    private var leaving: [Drawing] = []
+    /** The pictures the layer has: those not yet due, and the last that was. */
+    private var shown: [(us: Double, sample: CMSampleBuffer)] = []
+    /** What `status` tells. */
+    private var tally = (bound: 0, drawn: 0, shown: 0, late: 0, worstMs: 0.0)
 
     /** The first two kernels' sums, of the size measured last. Of the queue. The GPU does its work one after another, so one of each is enough. */
     private var sums: (width: Int, height: Int, blocks: MTLBuffer, cells: MTLBuffer)?
@@ -222,7 +267,7 @@ final class Deinterlace {
     func bind(slot: Int, us: Double) {
         let era = kept.era
         inOrder { [self] asked in
-            guard let picture = kept.take(us, era: era) else { return fail("no picture for \(String(format: "%.0f", us))", asked) }
+            guard let picture = kept.take(us, timeout: timeout, era: era) else { return fail("no picture for \(String(format: "%.0f", us))", asked) }
             put(picture, in: slot, asked)
         }
     }
@@ -248,7 +293,11 @@ final class Deinterlace {
         // it holds on to pictures the decoder would use again, and a film may play for hours without a reset
         CVMetalTextureCacheFlush(textures, 0)
         guard let seen = planes(of: picture, for: .shaderRead) else { return fail("no texture of a picture", asked) }
-        locked { if asked == generation { slots[slot] = seen } }
+        locked {
+            guard asked == generation else { return }
+            slots[slot] = seen
+            tally.bound += 1
+        }
     }
 
     /** `picture` with its planes as textures. */
@@ -269,6 +318,7 @@ final class Deinterlace {
 
     /** Queued: the ten counts of slot `cur` against `prev` and `next`, answered under `id` when the GPU is done. */
     func measure(id: Int, prev: Int, cur: Int, next: Int) {
+        let from = CACurrentMediaTime()
         inOrder { [self] asked in
             guard let found = pictures(in: [prev, cur, next], asked) else { return }
             let width = found[0].luma.width, height = found[0].luma.height
@@ -280,6 +330,7 @@ final class Deinterlace {
                     spare.append(result)
                     guard asked == generation else { return false }
                     news.answers.append((id, counts, width * height))
+                    tally.worstMs = max(tally.worstMs, (CACurrentMediaTime() - from) * 1000)
                     return true
                 }
                 // the slots may hold other pictures by now: these had to live until here
@@ -349,8 +400,76 @@ final class Deinterlace {
                 // the slots may hold other pictures by now: these had to live until here
                 withExtendedLifetime((found, target)) {}
                 guard worked else { return fail("a picture could not be drawn", asked) }
-                locked { drawing.finished = true }
+                locked {
+                    drawing.finished = true
+                    if asked == generation { tally.drawn += 1 }
+                    presentFinished()
+                }
             })
+        }
+    }
+
+    /** Queued: the picture drawn last goes to the screen for `us`, lasting `durationUs`. */
+    func show(us: Double, durationUs: Double) {
+        inOrder { [self] asked in
+            // the pictures not drawn yet are waited for by those behind them, never here
+            guard let drawing = locked({ last }) else { return fail("nothing drawn", asked) }
+            let at = { (us: Double) in CMTime(value: CMTimeValue(us.rounded()), timescale: 1_000_000) }
+            var timing = CMSampleTimingInfo(duration: at(durationUs), presentationTimeStamp: at(us), decodeTimeStamp: .invalid)
+            var format: CMVideoFormatDescription?, sample: CMSampleBuffer?
+            CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: drawing.picture, formatDescriptionOut: &format)
+            if let format {
+                CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: drawing.picture, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample)
+            }
+            guard let sample else { return fail("a picture could not be shown", asked) }
+            locked {
+                guard asked == generation else { return }
+                last = nil
+                drawing.sample = sample
+                drawing.us = us
+                leaving.append(drawing)
+                presentFinished()
+            }
+        }
+    }
+
+    /** Hands the layer the pictures whose turn has come and which the GPU has finished. With `state` held, so that none follows a reset. Off screen they wait. */
+    private func presentFinished() {
+        while onScreen, let next = leaving.first, next.finished, let sample = next.sample {
+            leaving.removeFirst()
+            present(sample)
+            shown.append((next.us, sample))
+            let now = clock(), lateUs = now.running ? max(0, now.us - next.us) : 0
+            forgetPast(now.us)
+            news.shown += 1
+            news.lateUs = max(news.lateUs, lateUs)
+            tally.shown += 1
+            if lateUs > 0 { tally.late += 1 }
+        }
+    }
+
+    /** Leaves of the pictures shown the last that was due at `now` and those after it. */
+    private func forgetPast(_ now: Double) {
+        if let due = shown.lastIndex(where: { $0.us <= now }) { shown.removeFirst(due) }
+    }
+
+    /** The layer has dropped what it held: the pictures shown and not yet due, with the last that was, go to it again. */
+    func showAgain() {
+        locked {
+            forgetPast(clock().us)
+            for one in shown { present(one.sample) }
+        }
+    }
+
+    /** What the picture shown last says of itself, for the television. */
+    var shownFormat: CMVideoFormatDescription? { locked { shown.last.flatMap { CMSampleBufferGetFormatDescription($0.sample) } } }
+
+    /** Counts for `VideoOut.status()`: since the app began, but for the worst time, which is since the last call. */
+    func status() -> String {
+        let waiting = kept.count
+        return locked {
+            defer { tally.worstMs = 0 }
+            return "deinterlacer: \(waiting) kept, \(tally.bound) bound, \(tally.drawn) drawn, \(tally.shown) shown, \(tally.late) late, measured in \(String(format: "%.0f", tally.worstMs)) ms at worst"
         }
     }
 
@@ -406,9 +525,11 @@ final class Deinterlace {
             defer {
                 slots = slots.map { _ in nil }
                 last = nil
+                leaving = []
+                shown = []
             }
             state.broadcast()
-            return (slots, last)
+            return (slots, last, leaving, shown)
         }
         kept.reset()
         // let go of outside the lock
@@ -419,13 +540,14 @@ final class Deinterlace {
     /**
      * The app has left the screen (false) or is back on it (true). Off screen the queue stands still, and nothing the
      * system takes away meanwhile is a failure. Say so before the system does, and that it is back only once
-     * `VideoOut.resume` has had the lost pictures decoded again.
+     * `VideoOut.resume` has had the lost pictures decoded again and the layer filled.
      */
     func setOnScreen(_ on: Bool) {
         kept.paused = !on
         locked {
             if onScreen, !on { leaves += 1 }
             onScreen = on
+            presentFinished()
             state.broadcast()
         }
     }

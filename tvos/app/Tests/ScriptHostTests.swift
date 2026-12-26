@@ -79,6 +79,44 @@ final class ScriptHostTests: XCTestCase {
         try await wait(host, for: .pair(busy: false, error: "play away active key back"))
     }
 
+    // MARK: the deinterlacer
+
+    /** It stops at once when the app leaves, and goes on once the script has heard that the app is back, if it still is. */
+    func testTheDeinterlacerStandsStillWhileTheAppIsAway() async throws {
+        let d = try XCTUnwrap(Deinterlace.shared), f = try Fixture.load()
+        Deinterlace.setAppOnScreen(true)
+        d.reset()
+        defer {
+            Deinterlace.setAppOnScreen(true)
+            d.reset()
+        }
+        for i in 0..<3 { d.bind(slot: i, picture: f.frame(i)) }
+        d.settle()
+        let host = try await stalling(1, patience: 5)
+        host.setActive(false)
+        d.measure(id: 1, prev: 0, cur: 1, next: 2)
+        host.setActive(true)
+        try await sleep(0.2)
+        XCTAssertTrue(d.take().answers.isEmpty, "the script has not heard yet")
+        try await wait(host, for: .pair(busy: false, error: "play away active"))
+        d.settle()
+        XCTAssertEqual(d.take().answers.map(\.id), [1])
+        // back and gone again before the script hears of either
+        host.send(.play)
+        try await sleep(0.1)
+        host.setActive(false)
+        host.setActive(true)
+        host.setActive(false)
+        d.measure(id: 2, prev: 0, cur: 1, next: 2)
+        try await wait(host, for: .pair(busy: false, error: "play away active play away active away"))
+        try await sleep(0.1)
+        XCTAssertTrue(d.take().answers.isEmpty)
+        host.setActive(true)
+        try await wait(host, for: .pair(busy: false, error: "play away active play away active away active"))
+        d.settle()
+        XCTAssertEqual(d.take().answers.map(\.id), [2])
+    }
+
     // MARK: a script that stops
 
     private let stopped = ViewState.starting(message: "Seikō stopped responding. Close the app and open it again.")

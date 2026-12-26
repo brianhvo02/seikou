@@ -10,6 +10,13 @@ func typedArrayBytes(_ v: JSValue) -> UnsafeRawBufferPointer? {
     return UnsafeRawBufferPointer(start: start + JSObjectGetTypedArrayByteOffset(c, o, nil), count: JSObjectGetTypedArrayByteLength(c, o, nil))
 }
 
+/** `words` as a script's Uint32Array. */
+func uint32Array(_ words: [UInt32], in c: JSContext) -> JSValue? {
+    guard let made = JSObjectMakeTypedArray(c.jsGlobalContextRef, kJSTypedArrayTypeUint32Array, words.count, nil) else { return nil }
+    if let at = JSObjectGetTypedArrayBytesPtr(c.jsGlobalContextRef, made, nil) { words.withUnsafeBytes { at.copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
+    return JSValue(jsValueRef: made, in: c)
+}
+
 /** The player's picture, planes and sound for its script: `PlayerNatives` in js/engine-host.ts, name for name. */
 func installPlayerNatives(_ ctx: JSContext) {
     let set = { (name: String, f: Any) in ctx.setObject(f, forKeyedSubscript: name as NSString) }
@@ -34,19 +41,31 @@ func installPlayerNatives(_ ctx: JSContext) {
     set("displayHdr", hdr)
     set("hostHevc", hevc)
 
-    // `DeinterlaceNatives` in js/engine-parts.ts: the app has no deinterlacer yet, and the script asks nothing of one
-    // that says it cannot
-    let can: @convention(block) () -> Bool = { false }
-    let keep: @convention(block) (JSValue, Double, Bool) -> Void = { _, _, _ in }
-    let bind: @convention(block) (Int, Double) -> Void = { _, _ in }
-    let forget: @convention(block) (Double) -> Void = { _ in }
-    let measure: @convention(block) (Int, Int, Int, Int) -> Void = { _, _, _, _ in }
-    let drawRows: @convention(block) (Int, Int) -> Void = { _, _ in }
-    let drawField: @convention(block) (Int, Int, Int, Int, Int, Bool, Bool) -> Void = { _, _, _, _, _, _, _ in }
-    let show: @convention(block) (Double, Double) -> Void = { _, _ in }
-    let rate: @convention(block) (Double) -> Void = { _ in }
-    let reset: @convention(block) () -> Void = {}
-    let take: @convention(block) () -> [Any] = { [[Any](), "", 0, 0] }
+    // `DeinterlaceNatives` in js/engine-parts.ts. The script asks whether it can at each interlaced stream, before
+    // anything else; the first time compiles the shaders
+    let can: @convention(block) () -> Bool = {
+        if VideoOut.shared.deinterlace == nil { VideoOut.shared.deinterlace = Deinterlace.shared }
+        return Deinterlace.shared != nil
+    }
+    let keep: @convention(block) (JSValue, Double, Bool) -> Void = { data, us, key in
+        guard let b = typedArrayBytes(data), let at = b.bindMemory(to: UInt8.self).baseAddress else { return }
+        VideoOut.shared.decode(at, b.count, ptsUs: us, key: key, keep: true)
+    }
+    let bind: @convention(block) (Int, Double) -> Void = { slot, us in Deinterlace.shared?.bind(slot: slot, us: us) }
+    let forget: @convention(block) (Double) -> Void = { us in Deinterlace.shared?.forget(us: us) }
+    let measure: @convention(block) (Int, Int, Int, Int) -> Void = { id, prev, cur, next in Deinterlace.shared?.measure(id: id, prev: prev, cur: cur, next: next) }
+    let drawRows: @convention(block) (Int, Int) -> Void = { even, odd in Deinterlace.shared?.drawRows(even: even, odd: odd) }
+    let drawField: @convention(block) (Int, Int, Int, Int, Int, Bool, Bool) -> Void = { prev, cur, next, parity, dspParity, intra, cheap in
+        Deinterlace.shared?.drawField(prev: prev, cur: cur, next: next, parity: parity, dspParity: dspParity, intra: intra, cheap: cheap)
+    }
+    let show: @convention(block) (Double, Double) -> Void = { us, durationUs in Deinterlace.shared?.show(us: us, durationUs: durationUs) }
+    let rate: @convention(block) (Double) -> Void = { fps in VideoOut.shared.ask(rate: fps) }
+    let reset: @convention(block) () -> Void = { Deinterlace.shared?.reset() }
+    let take: @convention(block) () -> [Any] = {
+        let news = Deinterlace.shared?.take() ?? Deinterlace.News(), c = JSContext.current()!
+        let answers = news.answers.map { [$0.id, $0.counts.flatMap { uint32Array($0, in: c) } ?? NSNull(), $0.pixels] as [Any] }
+        return [answers, news.failure, news.shown, news.lateUs]
+    }
     set("vtCanDeinterlace", can)
     set("vtKeep", keep)
     set("vtBind", bind)
