@@ -357,6 +357,8 @@ export class InterlacedFeed {
     if (this.why !== null) return;
     this.why = why;
     this.log(`Deinterlacing off for this stream: ${why}`);
+    // the units after kept ones ask for no rate themselves, and the television may still be in another film's mode
+    if (this.askedUs === null) this.askRate(this.pictureLength(this.frameDurationUs)!);
     this.drop(why);
   }
 }

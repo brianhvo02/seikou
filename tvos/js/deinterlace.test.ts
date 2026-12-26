@@ -265,6 +265,20 @@ describe('InterlacedFeed', () => {
     expect(fake.logged.filter((l) => l.startsWith('Deinterlacing off'))).toEqual(['Deinterlacing off for this stream: no picture for 5']);
   });
 
+  it('asks for the stream’s rate when it stops before it has asked for any', async () => {
+    const early = feed();
+    for (const us of evenTimestamps(12)) early.unit(us);
+    early.d.failure = 'no picture for 5';
+    early.f.pump();
+    expect(early.d.rates).toEqual([expect.closeTo(59.94, 2)]);
+    const late = feed();
+    await late.simulate(telecine(0, 80));
+    late.d.failure = 'no picture for 5';
+    late.f.pump();
+    expect(late.f.failure).toBe('no picture for 5');
+    expect(late.d.rates).toEqual([expect.closeTo(23.976, 2)]);
+  });
+
   it('stops when a measurement fails', async () => {
     const { fake, d, f, unit, pumpAll } = feed();
     d.counts = () => null;
