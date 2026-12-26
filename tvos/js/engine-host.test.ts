@@ -224,12 +224,29 @@ describe('makeController', () => {
       const image = await engine.deps.bdj!.decodeImage!(STILL);
       engine.deps.createCompositor({} as OffscreenCanvas).setBackground?.({ image, rect: { x: 0, y: 0, width: 1, height: 1 } });
       expect(fake.calls).toEqual(['stillShow 1 0 0 1 1']);
-      const before = fake.deinterlace.decoded.length;
+      const { decoded } = fake.deinterlace;
+      /** How many units the app had been given at each clear, and each time a stream was begun. */
+      const at: { readonly call: string; readonly units: number }[] = [];
+      for (const call of ['vtClear', 'vtFlush'] as const) {
+        const native = fake.natives[call];
+        fake.natives[call] = () => {
+          at.push({ call, units: decoded.length });
+          native();
+        };
+      }
       controller.playPlaylist('00001');
       await run(fake, engine, 1000);
-      expect(fake.calls.filter((c) => c === 'vtClear')).toEqual(['vtClear']);
-      // the next playlist's units went to the app after the clear, and were left alone
-      expect(fake.deinterlace.decoded.length).toBeGreaterThan(before + 10);
+      expect(at.filter(({ call }) => call === 'vtClear')).toHaveLength(1);
+      // the clear comes first, and no unit between it and the next stream's beginning
+      expect(at[0]!.call).toBe('vtClear');
+      expect(at[1]).toEqual({ call: 'vtFlush', units: at[0]!.units });
+      // each playlist's first unit is of its time 0: the next one's came after the clear, and all of it was left alone
+      expect(decoded.lastIndexOf(0)).toBe(at[0]!.units);
+      expect(decoded.length).toBeGreaterThan(at[0]!.units + 10);
+      controller.closeDisc();
+      await settled(controller);
+      expect(fake.stills.kept.size).toBe(0);
+      expect(fake.stills.shown).toBeNull();
     } finally {
       java.close();
     }
