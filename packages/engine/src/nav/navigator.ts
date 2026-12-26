@@ -113,6 +113,8 @@ export interface DiscNavigator {
   hitTest(x: number, y: number): number | null;
   /** One render tick at playlist time `clockUs`. */
   tick(clockUs: number): void;
+  /** The program waits on something of its own, at whose end it goes on by itself: a still it holds, or a navigation timer it set. */
+  readonly waiting: boolean;
   /** The player opened `playlistId` at play item `item` for the navigator (called from inside `PlaybackPort.playPlaylist`). */
   playlistStarted(playlistId: string, item: number): void;
   /** Presentation moved to play item `item`. */
@@ -1331,6 +1333,14 @@ export class Navigator implements DiscNavigator {
       this.hdmvSuspended = !this.vm.running();
       this.runVm();
     }
+  }
+
+  /**
+   * Not in libbluray: whether the program waits on something of its own, a still it holds or (where the navigation
+   * timer runs, `navTimer`) a timer it set. It reads the state and changes nothing.
+   */
+  get waiting(): boolean {
+    return this.held || (this.deps.navTimer === true && this.titleType === 'hdmv' && this.vm?.nvTimerPending === true);
   }
 
   /** Whether a play item's still holds the picture now. */

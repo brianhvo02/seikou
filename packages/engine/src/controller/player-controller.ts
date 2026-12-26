@@ -41,6 +41,11 @@ export interface PlayerSnapshot {
   readonly bdjActive: boolean;
   /** A play item's still holds the picture: `togglePlay` sends Play, which releases it. */
   readonly stillHeld: boolean;
+  /**
+   * The disc's program waits on something of its own: a still it holds or a navigation timer it set. It goes on by
+   * itself when that ends, so nothing playing and no menu up are then no sign that the disc is over.
+   */
+  readonly programWaiting: boolean;
   /** Fast forward (2 to 32), fast reverse (-2 to -32) or slow motion (1/2 to 1/16) is running at this many times the speed; 0 when none is. */
   readonly scanRate: number;
   /** The BD-J graphics plane shows something: taps, clicks, arrows, Enter and digits go to the disc. */
@@ -203,6 +208,7 @@ export const INITIAL_SNAPSHOT: PlayerSnapshot = {
   bdjMissing: [],
   bdjActive: false,
   stillHeld: false,
+  programWaiting: false,
   scanRate: 0,
   bdjMenuVisible: false,
   bdjTapsIgnored: 0,
@@ -320,6 +326,8 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
       return { ...s, uoMask: e.masked };
     case 'still':
       return { ...s, stillHeld: e.held };
+    case 'programWait':
+      return { ...s, programWaiting: e.waiting };
     case 'scan':
       return { ...s, scanRate: e.rate };
     case 'bdjActive':

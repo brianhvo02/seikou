@@ -630,6 +630,16 @@ describe('PlayerController', () => {
     expect(worker.posted).toEqual([{ type: 'slow' }, { type: 'play' }, { type: 'pause' }, { type: 'frameStep', back: true }]);
   });
 
+  it('keeps whether the disc\'s program waits on something of its own', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    expect(c.getSnapshot().programWaiting).toBe(false);
+    worker.emit({ type: 'programWait', waiting: true });
+    expect(c.getSnapshot().programWaiting).toBe(true);
+    worker.emit({ type: 'programWait', waiting: false });
+    expect(c.getSnapshot().programWaiting).toBe(false);
+  });
+
   it('while a still holds the picture the toggle sends Play, which releases it', () => {
     const worker = new FakeWorker();
     const c = new PlayerController(worker, new FakeAudio());

@@ -307,6 +307,40 @@ describe('DvdNavigator on the synthetic DVD', () => {
     expect(t.events.at(-1)).toMatchObject({ type: 'fallback', message: expect.stringContaining('the plane is gone') });
   });
 
+  it('waits while it holds a still, and in a title while its navigation timer runs', async () => {
+    // 3 s, then the title's PGC 1 again
+    const setTimer = Uint8Array.of(0x52, 0, 0, 3, 0, 1, 0, 0);
+    const timed = {
+      dvd: (dvd: Dvd): Dvd => {
+        const vts = dvd.titleSets[1]!;
+        const entry = vts.pgcs[0]!;
+        return { ...dvd, titleSets: [dvd.titleSets[0]!, { ...vts, pgcs: [{ ...entry, pgc: { ...entry.pgc, preCommands: [setTimer, ...entry.pgc.preCommands] } }] }] };
+      },
+    };
+    let t = await setup(timed);
+    await atMenu(t);
+    expect(t.nav.waiting).toBe(false);
+    t.nav.playItemEnded(0); // the menu's still, held until the user acts
+    expect(t.nav.waiting).toBe(true);
+    t.nav.userInput(BdVk.ENTER); // title 1, which sets no timer
+    expect(t.plays.at(-1)?.id).toBe('T01');
+    expect(t.nav.waiting).toBe(false);
+    t = await setup(timed);
+    await atMenu(t);
+    t.nav.userInput(BdVk.DOWN);
+    t.nav.userInput(BdVk.ENTER); // title 2, whose pre command sets the timer
+    expect(t.plays.at(-1)?.id).toBe('T02');
+    expect(t.nav.waiting).toBe(true);
+    t.nav.tick(0);
+    t.advance(3500);
+    t.nav.tick(0);
+    // the timer ran out and linked to the PGC, whose pre command set it again
+    expect(t.plays.filter((p) => p.id === 'T02')).toHaveLength(2);
+    expect(t.nav.waiting).toBe(true);
+    t.nav.stop();
+    expect(t.nav.waiting).toBe(false);
+  });
+
   it("a title's pre command SetSTN reaches the player's audio and subtitle registers", async () => {
     // audio stream 1 (LPCM, the table's second entry) and subpicture 0 shown
     const setStn = Uint8Array.of(0x51, 0, 0, 0x81, 0xc0, 0, 0, 0);

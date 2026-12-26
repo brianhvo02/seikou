@@ -445,6 +445,11 @@ export class HdmvVm {
     return this.jumpObject(this.nvTimer.mobjId) === 0;
   }
 
+  /** Not in libbluray: whether a timer set by SET_NV_TIMER is counting, so `checkNvTimer` will run its movie object. */
+  get nvTimerPending(): boolean {
+    return this.nvTimer.time > 0;
+  }
+
   /** The navigation timer stops, as on a player when playback moves to another title (the Top Menu included). */
   cancelNvTimer(): void {
     if (this.nvTimer.time <= 0) return;

@@ -2481,6 +2481,67 @@ describe('Player with HDMV navigation', () => {
       expect(lastState(h)).toBe('paused');
     });
 
+    describe('a program that waits', () => {
+      const waits = (h: Harness) => h.events.flatMap((e) => (e.type === 'programWait' ? [e.waiting] : []));
+      /** The wall clock the navigation timer reads goes by the harness's. */
+      const wallClock = (h: () => Harness | null): void => {
+        vi.spyOn(Date, 'now').mockImplementation(() => 1_700_000_000_000 + (h()?.clock.ms ?? 0));
+      };
+      afterEach(() => void vi.restoreAllMocks());
+
+      it('says so while a navigation timer runs with nothing playing, and no longer once the timer started a playlist', async () => {
+        let h: Harness | null = null;
+        wallClock(() => h);
+        // First Play sets a 3 s timer for movie object 1 and ends; object 1 plays playlist 1
+        h = await nav([{ cmds: [asm.setNvTimer(imm(1), imm(3))] }, { cmds: [asm.playPl(imm(1))] }, idle]);
+        await h.play(1000);
+        expect(waits(h)).toEqual([true]);
+        expect(h.events.findLast((e) => e.type === 'state')).toEqual({ type: 'state', state: 'idle' });
+        expect(chapterIds(h)).toEqual([]);
+        await untilPlaying(h);
+        expect(chapterIds(h)).toEqual(['00001']);
+        expect(waits(h)).toEqual([true, false]);
+        // the wait's end is told after the state of what the timer started
+        const ended = h.events.findIndex((e) => e.type === 'programWait' && !e.waiting);
+        expect(h.events.slice(0, ended).findLast((e) => e.type === 'state')).toEqual({ type: 'state', state: 'loading' });
+      });
+
+      it('says so past a playlist\'s end while the timer runs', async () => {
+        let h: Harness | null = null;
+        wallClock(() => h);
+        h = await nav([{ cmds: [asm.setNvTimer(imm(1), imm(300)), asm.playPl(imm(0))] }, { cmds: [asm.playPl(imm(1))] }, idle]);
+        await untilPlaying(h);
+        await vi.waitFor(async () => {
+          await h!.play(200);
+          expect(h!.events.findLast((e) => e.type === 'state')).toEqual({ type: 'state', state: 'ended' });
+        }, { timeout: 10_000 });
+        expect(waits(h)).toEqual([true]);
+      });
+
+      it('says nothing of a timer where the navigation is libbluray\'s, which never runs one', async () => {
+        const h = await nav([{ cmds: [asm.setNvTimer(imm(1), imm(3))] }, { cmds: [asm.playPl(imm(1))] }, idle], { navigation: 'libbluray' });
+        await h.play(1000);
+        expect(waits(h)).toEqual([]);
+      });
+
+      it('says so before a still is told, and no longer once the still is released', async () => {
+        const h = await nav([{ cmds: [asm.playPl(imm(0)), asm.playPl(imm(1))] }, idle, idle], {
+          playlists: [{ id: '00000', clipIds: ['00001'], stills: { 0: { mode: 2 } } }, { id: '00001', clipIds: ['00002'] }],
+        });
+        await untilPlaying(h);
+        await h.play(4500); // into the still
+        expect(waits(h)).toEqual([true]);
+        const types = h.events.map((e) => e.type);
+        expect(types.indexOf('programWait')).toBeLessThan(types.indexOf('still'));
+        await h.player.handle({ type: 'play' });
+        await vi.waitFor(async () => {
+          await h.play(100);
+          expect(chapterIds(h)).toContain('00001');
+        }, { timeout: 5000 });
+        expect(waits(h)).toEqual([true, false]);
+      });
+    });
+
     describe('Still Off', () => {
       /** First Play plays 00000, whose one play item ends in an infinite still, then 00001. */
       const stillThenNext = async (uoMask?: number[]) => {

@@ -420,6 +420,15 @@ export class DvdNavigator implements DiscNavigator {
     });
   }
 
+  /**
+   * The program waits on something of its own: a still it holds, or in a title the navigation timer (SPRM 9), which
+   * sends it to another PGC when it runs out.
+   */
+  get waiting(): boolean {
+    if (this.dead) return false;
+    return this.still !== null || (this.cur?.domain === 'tt' && this.vm.location.domain === 'tt' && this.vm.sprm(9) > 0);
+  }
+
   /** The player opened the playlist of the PGC starting: the play item it starts at is presented. */
   playlistStarted(playlistId: string, item: number): void {
     this.guard(undefined, () => {

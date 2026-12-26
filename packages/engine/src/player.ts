@@ -878,6 +878,8 @@ export class Player {
   private bdjStill: { readonly item: number; readonly untilMs: number | null } | null = null;
   /** The BD-J still a restart let go (RestartPoint.still), until the reopened playlist meets it again or starts elsewhere. */
   private stillCarried: { readonly item: number; readonly untilMs: number | null } | null = null;
+  /** What the page was last told of `programWaits`. */
+  private programWaiting = false;
   private menuActive = false;
   /** Draw operations of the last repaint of the IG plane. */
   private igDraws = 0;
@@ -1458,6 +1460,7 @@ export class Player {
     this.publishClock();
     this.kickFill(false);
     this.navigator?.tick(this.clock.nowUs());
+    this.syncProgramWait();
     if (this.bdj) {
       this.bdj.status.setTime45(this.titleTime45());
       this.updateBdjMenu(this.bdj);
@@ -3990,6 +3993,7 @@ export class Player {
   private setHold(on: boolean): void {
     if (on === this.held) return;
     this.held = on;
+    if (on) this.syncProgramWait();
     this.deps.emit({ type: 'still', held: on });
     if (on) {
       this.ring?.setPlaying(false);
@@ -6995,7 +6999,23 @@ export class Player {
       if (this.speedProbeRun) this.speedProbeRun.disturbed = true;
       if (this.stereoProbeRun) this.stereoProbeRun.disturbed = true;
     }
+    // a wait that begins is told before the state it goes with, one that ends after the state of what came next
+    if (this.programWaits()) this.syncProgramWait();
     this.deps.emit({ type: 'state', state });
+    this.syncProgramWait();
+  }
+
+  /** Whether the disc's program waits on something of its own: a still held, or its navigator's own wait (a navigation timer). */
+  private programWaits(): boolean {
+    return this.held || this.navigator?.waiting === true;
+  }
+
+  /** Tells the page when `programWaits` changed. */
+  private syncProgramWait(): void {
+    const waiting = this.programWaits();
+    if (waiting === this.programWaiting) return;
+    this.programWaiting = waiting;
+    this.deps.emit({ type: 'programWait', waiting });
   }
 
   private fail(err: unknown): void {

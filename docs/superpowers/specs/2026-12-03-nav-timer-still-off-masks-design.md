@@ -67,6 +67,11 @@ of title. One check (`Player.masked`: the navigator's mask or the BD-J host's) k
 - `protocol.ts`: the `still` event (a still began or stopped holding the picture). The controller keeps it as
   `PlayerSnapshot.stillHeld`; while it is set `togglePlay` sends Play and the control bar's button reads Play
   (greyed where `stillOff` is masked), so the one button releases a still.
+- `protocol.ts`: the `programWait` event, kept as `PlayerSnapshot.programWaiting`: the disc's program waits on
+  something of its own, a still held (HDMV, DVD or a BD-J title's play item) or a navigation timer counting (HDMV's
+  through `HdmvVm.nvTimerPending`, a DVD title's SPRM 9), read through `DiscNavigator.waiting`. A host with no title
+  picker reads it to tell a program that will go on by itself from one that is over; the site does not use it. A
+  wait's beginning is sent before the `state` it goes with, its end after the `state` of what the program did next.
 - Under a BD-J title the page is not told of the cursor, select, activate and pop-up masks: they have no effect
   there, and those keys go to the application.
 - `packages/bdmv/src/mpls-parser.ts`: the two flags.

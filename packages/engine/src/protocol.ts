@@ -824,6 +824,14 @@ export type EngineEvent =
   | { readonly type: 'bdjActive'; readonly active: boolean }
   /** A play item's still began to hold the picture, or stopped holding it. While it holds, Play releases it (Still Off). */
   | { readonly type: 'still'; readonly held: boolean }
+  /**
+   * The disc's program began to wait on something of its own, or stopped waiting: a still it holds (timed, or until the
+   * viewer acts) or a navigation timer it set, at whose end it goes on by itself. While it waits, nothing playing and no
+   * menu up do not mean the program is over. Sent on changes only: one that begins the wait comes before the `state` it
+   * goes with, one that ends it after the `state` of what the program did next. A disc with no program of its own (an
+   * HD DVD, a Video CD) and one whose program is Java never wait in this sense, but for a BD-J title's play item still.
+   */
+  | { readonly type: 'programWait'; readonly waiting: boolean }
   /** Fast forward or reverse (`rate`: ±2 to ±32) or slow motion (`rate`: 1/2 to 1/16) started or changed speed, or stopped (`rate` 0). */
   | { readonly type: 'scan'; readonly rate: number }
   /**
