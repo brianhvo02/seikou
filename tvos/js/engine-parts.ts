@@ -33,14 +33,15 @@ export interface VideoNatives {
 export type MeasureAnswer = readonly [id: number, counts: Uint32Array | null, pixels: number];
 /**
  * What the app's deinterlacer has to tell since the last call: the measurements answered, why it stopped ('' while it
- * works), the pictures it sent to the layer, and how late the latest of them was in microseconds (0 when on time).
+ * works), the pictures it sent to the layer, and by how many microseconds the one furthest behind its time was late (0
+ * when all were on time).
  */
 export type DeinterlaceNews = readonly [answers: readonly MeasureAnswer[], failure: string, shown: number, lateUs: number];
 
 /**
  * The app's side of deinterlacing. Pictures are named by their time in microseconds, slots by number from 0. But for
- * `vtCanDeinterlace`, `vtKeep` and `vtDeinterlaceTake`, a call is queued and done in order on the app's own thread;
- * none waits.
+ * `vtCanDeinterlace`, `vtKeep`, `vtDeinterlaceReset` and `vtDeinterlaceTake`, which act at once, a call is queued and
+ * done in order on the app's own thread; none waits.
  */
 export interface DeinterlaceNatives {
   /** Whether the app can deinterlace: a Metal device, and its shaders built. */
@@ -61,7 +62,11 @@ export interface DeinterlaceNatives {
   vtShow(us: number, durationUs: number): void;
   /** Asks the television for `fps` pictures a second. */
   vtRate(fps: number): void;
-  /** Drops every kept picture, every slot and every call still queued. */
+  /**
+   * At once: drops every kept picture, every slot and every call still queued, and what `vtDeinterlaceTake` had to tell,
+   * a failure included; no measurement asked before it is answered after it, and a `vtBind` still waiting for its
+   * picture gives up without a failure. What is kept after it stays.
+   */
   vtDeinterlaceReset(): void;
   vtDeinterlaceTake(): DeinterlaceNews;
 }

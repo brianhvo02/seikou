@@ -22,7 +22,7 @@ export interface FakeDeinterlace {
   counts: (prev: number, cur: number, next: number) => Uint32Array | null;
   /** While false, measurements wait unanswered. */
   answering: boolean;
-  /** Reported at the next take, once. */
+  /** Reported at the next take, once; a reset drops it. */
   failure: string;
   /** How late each picture shown from now on is. */
   lateUs: number;
@@ -35,7 +35,7 @@ export interface FakeDeinterlace {
 /** The pixels the fake says a luma plane has. */
 export const FAKE_PIXELS = 1920 * 1080;
 
-/** Counts that `metricsFromCounts` turns back into `m` for a top-field-first stream of `pixels` pixels. */
+/** Counts that `metricsFromCounts` turns back into `m` for a top-field-first stream of `pixels` pixels, with both neighbours present. */
 export function countsFor(m: FrameMetrics, pixels: number): Uint32Array {
   const window = 4 * COMB_CELL * COMB_CELL;
   // the evidence for an order is one sum over both neighbours: each is given half
@@ -65,6 +65,11 @@ function fakeDeinterlace(): { readonly natives: DeinterlaceNatives; readonly dei
     deinterlace.calls.push(line);
     return line;
   };
+  /** The first failure is the one told: the app does nothing more after it. */
+  const fail = (why: string): void => void (deinterlace.failure ||= why);
+  const reads = (...slots: number[]): void => {
+    for (const slot of slots) if (!deinterlace.slots.has(slot)) fail(`nothing in slot ${slot}`);
+  };
   const natives: DeinterlaceNatives = {
     vtCanDeinterlace: () => deinterlace.can,
     vtKeep(data, us, key) {
@@ -75,7 +80,7 @@ function fakeDeinterlace(): { readonly natives: DeinterlaceNatives; readonly dei
     vtBind(slot, us) {
       call('vtBind', slot, us);
       if (!waiting.delete(us)) {
-        deinterlace.failure = `no picture for ${us}`;
+        fail(`no picture for ${us}`);
         return;
       }
       deinterlace.slots.set(slot, us);
@@ -87,14 +92,21 @@ function fakeDeinterlace(): { readonly natives: DeinterlaceNatives; readonly dei
     },
     vtMeasure(id, prev, cur, next) {
       call('vtMeasure', id, prev, cur, next);
+      reads(prev, cur, next);
       answers.push([id, deinterlace.counts(prev, cur, next), FAKE_PIXELS]);
     },
-    vtDrawRows: (...args) => void (drawn = call('vtDrawRows', ...args)),
-    vtDrawField: (...args) => void (drawn = call('vtDrawField', ...args)),
+    vtDrawRows(even, odd) {
+      drawn = call('vtDrawRows', even, odd);
+      reads(even, odd);
+    },
+    vtDrawField(prev, cur, next, ...how) {
+      drawn = call('vtDrawField', prev, cur, next, ...how);
+      reads(prev, cur, next);
+    },
     vtShow(us, durationUs) {
       call('vtShow', us, durationUs);
       if (drawn === null) {
-        deinterlace.failure = 'nothing drawn';
+        fail('nothing drawn');
         return;
       }
       deinterlace.shown.push({ drawn, us, durationUs });
@@ -113,6 +125,8 @@ function fakeDeinterlace(): { readonly natives: DeinterlaceNatives; readonly dei
       bound = 0;
       answers = [];
       drawn = null;
+      news = { shown: 0, lateUs: 0 };
+      deinterlace.failure = '';
     },
     vtDeinterlaceTake() {
       const { shown, lateUs } = news;

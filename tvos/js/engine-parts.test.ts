@@ -198,6 +198,34 @@ describe('the app’s deinterlacer in memory', () => {
   });
 });
 
+describe('the app’s deinterlacer in memory, told wrongly', () => {
+  it('fails a measurement of a slot with nothing in it, and a picture drawn from one', () => {
+    const { natives: n, deinterlace: d } = fakeNatives(fetch);
+    n.vtKeep(new Uint8Array(1), 100, true);
+    n.vtBind(0, 100);
+    n.vtMeasure(1, 0, 0, 3);
+    expect(n.vtDeinterlaceTake()[1]).toBe('nothing in slot 3');
+    n.vtDrawRows(0, 4);
+    expect(n.vtDeinterlaceTake()[1]).toBe('nothing in slot 4');
+    n.vtDrawField(5, 0, 6, 0, 1, false, false);
+    expect(n.vtDeinterlaceTake()[1]).toBe('nothing in slot 5');
+    expect(d.calls.slice(2)).toEqual(['vtMeasure 1 0 0 3', 'vtDrawRows 0 4', 'vtDrawField 5 0 6 0 1 false false']);
+  });
+
+  it('tells nothing from before a reset', () => {
+    const { natives: n, deinterlace: d } = fakeNatives(fetch);
+    n.vtKeep(new Uint8Array(1), 100, true);
+    n.vtBind(0, 100);
+    n.vtMeasure(1, 0, 0, 0);
+    n.vtDrawRows(0, 0);
+    d.lateUs = 9;
+    n.vtShow(100, 1);
+    n.vtBind(1, 200);
+    n.vtDeinterlaceReset();
+    expect(n.vtDeinterlaceTake()).toEqual([[], '', 0, 0]);
+  });
+});
+
 describe('copyOverlay', () => {
   it('hands on the changed rectangle once, as the plane holds it', () => {
     const plane = new OverlayPlane(8, 4);

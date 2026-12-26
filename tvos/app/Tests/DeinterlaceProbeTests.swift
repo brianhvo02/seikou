@@ -6,8 +6,8 @@ import XCTest
 
 /**
  * What the machine the tests run on can do of what the deinterlacer needs: decode interlaced H.264, see the planes of a
- * pixel buffer as textures and draw into them, and read what a kernel counted. Each finding is a printed line,
- * `finding F3: yes (…)`; a no is a fact to know, so only a machine without Metal fails.
+ * pixel buffer as textures and draw into them, and read what a kernel counted. Each finding is a printed line, yes
+ * or no with what was seen; a no is a fact to know, so only a machine without Metal fails.
  */
 final class DeinterlaceProbeTests: XCTestCase {
     private let width = 136, height = 72
