@@ -53,7 +53,7 @@ struct DiscRow: Codable {
 }
 
 indirect enum ViewState: Codable {
-    case starting
+    case starting(message: String?)
     case pair(busy: Bool, error: String?)
     case library(who: String, message: String?, continuing: [Card], titles: [Card], letters: [LibraryLetter], leads: [String: Lead], idle: [String], focus: String?)
     case title(lead: Lead, main: TitleMain?, second: TitleSecond?, notPlayable: String?, seasons: [TitleSeason], related: [TitleRelated], tabs: [SeasonTab], tab: SeasonTab, episodes: [EpisodeRow], discs: [DiscRow], editions: [TitleEdition], focus: String?, message: String?)
@@ -62,10 +62,10 @@ indirect enum ViewState: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case screen
+        case message
         case busy
         case error
         case who
-        case message
         case continuing
         case titles
         case letters
@@ -98,7 +98,9 @@ indirect enum ViewState: Codable {
         let tag = try values.decode(String.self, forKey: .screen)
         switch tag {
         case "starting":
-            self = .starting
+            self = .starting(
+                message: try values.decodeIfPresent(String.self, forKey: .message)
+            )
         case "pair":
             self = .pair(
                 busy: try values.decode(Bool.self, forKey: .busy),
@@ -156,8 +158,9 @@ indirect enum ViewState: Codable {
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .starting:
+        case let .starting(message):
             try values.encode("starting", forKey: .screen)
+            try values.encode(message, forKey: .message)
         case let .pair(busy, error):
             try values.encode("pair", forKey: .screen)
             try values.encode(busy, forKey: .busy)

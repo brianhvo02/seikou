@@ -71,6 +71,24 @@ describe('makeController', () => {
     expect(controller.getSnapshot().timeUs).toBeLessThan(at + 1e6);
   });
 
+  it('takes a finished request between frames, also while it is held', async () => {
+    const fake = fakeNatives((async () => new Response('here')) as typeof fetch);
+    const engine = createNativeEngine(fake.natives);
+    const texts: string[] = [];
+    const ask = async (): Promise<void> => {
+      void engine.fetch('https://nas.example/x').then(async (res) => texts.push(await res.text()));
+      // the network answers, and no frame comes
+      for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => nextTurn(resolve));
+      engine.idle();
+      for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => nextTurn(resolve));
+    };
+    await ask();
+    expect(texts).toEqual(['here']);
+    engine.hold();
+    await ask();
+    expect(texts).toEqual(['here', 'here']);
+  });
+
   it('says when the commands given so far have been carried out', async () => {
     const { nas, fake, engine, controller } = await setUp();
     controller.openRemote(nas.spec, undefined, undefined, undefined, { playlistId: '00000', timeUs: 1e6, hdmv: null, playback: null });

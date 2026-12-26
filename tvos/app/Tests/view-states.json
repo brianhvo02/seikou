@@ -1,7 +1,8 @@
 {
   "states": [
     {
-      "screen": "starting"
+      "screen": "starting",
+      "message": "The app could not start."
     },
     {
       "screen": "pair",
@@ -170,7 +171,8 @@
     {
       "screen": "preflight",
       "under": {
-        "screen": "starting"
+        "screen": "starting",
+        "message": "The app could not start."
       },
       "heading": "Lantern Road",
       "sub": "Episode 1",
@@ -204,7 +206,8 @@
       "message": "Lost the NAS."
     },
     {
-      "screen": "starting"
+      "screen": "starting",
+      "message": null
     },
     {
       "screen": "pair",
@@ -282,7 +285,8 @@
     {
       "screen": "preflight",
       "under": {
-        "screen": "starting"
+        "screen": "starting",
+        "message": null
       },
       "heading": "Lantern Road",
       "sub": "",

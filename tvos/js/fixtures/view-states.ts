@@ -20,7 +20,7 @@ const card: Card = { id: 't1', name: 'Starfall Wanderer', nameJa: '星降る旅�
  * loses is then missed. The type makes a screen without one an error.
  */
 export const sampleStates: States = {
-  starting: { screen: 'starting' },
+  starting: { screen: 'starting', message: 'The app could not start.' },
   pair: { screen: 'pair', busy: true, error: 'That code did not work.' },
   library: {
     screen: 'library',
@@ -51,7 +51,7 @@ export const sampleStates: States = {
   },
   preflight: {
     screen: 'preflight',
-    under: { screen: 'starting' },
+    under: { screen: 'starting', message: 'The app could not start.' },
     heading: 'Lantern Road',
     sub: 'Episode 1',
     choices: [{ key: 'play', label: 'Play', detail: 'From the start', action: { do: 'play' } }],
@@ -65,7 +65,7 @@ export const sampleStates: States = {
 
 /** The same screens with every value null, and every list empty, that may be. */
 export const bareStates: States = {
-  starting: { screen: 'starting' },
+  starting: { screen: 'starting', message: null },
   pair: { screen: 'pair', busy: false, error: null },
   library: { screen: 'library', who: 'Living room', message: null, continuing: [], titles: [{ ...card, nameJa: null, poster: null }], letters: [], leads: {}, idle: [], focus: null },
   title: {
@@ -86,7 +86,7 @@ export const bareStates: States = {
   },
   preflight: {
     screen: 'preflight',
-    under: { screen: 'starting' },
+    under: { screen: 'starting', message: null },
     heading: 'Lantern Road',
     sub: '',
     choices: [{ key: 'play', label: 'Play', detail: null, action: { do: 'play' } }],

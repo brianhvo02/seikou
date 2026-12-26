@@ -54,7 +54,8 @@ export interface DiscRow {
 
 /** Everything a screen shows, worded and ordered; `screen` names which. */
 export type ViewState =
-  | { readonly screen: 'starting' }
+  /** The app's own, before the script's first screen; `message` when the script could not start, and there will be none. */
+  | { readonly screen: 'starting'; readonly message: string | null }
   | { readonly screen: 'pair'; readonly busy: boolean; readonly error: string | null }
   | {
       readonly screen: 'library';

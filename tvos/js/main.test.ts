@@ -117,4 +117,19 @@ describe('the built script', () => {
     expect(JSON.parse(app.kept.get('pairing')!)).toMatchObject({ deviceId: 'dev1', key: { handle: 'k1' } });
     expect(app.said.join('\n')).not.toMatch(/K7QM|example/);
   });
+
+  it.each([
+    ['stays paired when the keychain cannot be read', -25308, 'library'],
+    ['asks for a pairing when its key is gone', null, 'pair'],
+  ])('%s', async (_, answer, screen) => {
+    const app = launch(
+      { [`${NAS}health`]: { ok: true }, [`${NAS}pair/redeem`]: { deviceId: 'dev1', owner: true, personName: 'Robin' }, [`${NAS}session/challenge`]: { challenge: 'c' } },
+      { HOST_INVITE: { nas: NAS, code: 'K7QM-4XP2-R9TD' }, hostKeysSign: () => answer },
+    );
+    // the pairing screen may already be up, so what is waited for is what the refusal led to
+    await app.until(() => (screen === 'pair' ? app.shown.some((s) => s.screen === 'library') && app.last()?.screen === 'pair' : (app.last() as { message?: string | null } | undefined)?.message != null));
+    expect(app.last()?.screen).toBe(screen);
+    expect(app.kept.has('pairing')).toBe(screen === 'library');
+    expect(app.asked).not.toContain(`${NAS}session`);
+  });
 });

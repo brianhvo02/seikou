@@ -73,6 +73,8 @@ struct RootView: View {
 
     var body: some View {
         switch host.state {
+        case let .starting(message):
+            StartingView(message: message)
         case let .pair(busy, error):
             PairView(busy: busy, error: error, send: host.send, group: host.groupedCode)
         case .library:

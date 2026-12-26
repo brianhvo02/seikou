@@ -2,9 +2,12 @@
 import { NAS_LOST_MESSAGE } from '@seikou/engine/disc/http-transport';
 import { NAS_MESSAGES, NasClient } from '../../src/ui/nas/nas-client';
 import type { NasPairing, NasStore } from '../../src/ui/nas/nas-store';
-import type { Host } from './host';
+import { KeyUnreadableError, type Host } from './host';
 
 const KEY = 'pairing';
+
+/** What is said when the keychain could not be read for a sign-in. */
+export const KEYCHAIN_MESSAGE = "This Apple TV couldn't read its key for the NAS. Try again.";
 
 /** One half of a device key as the script has it: the keychain's name for it, and the public key while it is new. */
 interface HostKey {
@@ -98,7 +101,8 @@ const UNSUPPORTED = ['decrypt', 'deriveBits', 'deriveKey', 'digest', 'encrypt', 
 /**
  * `SubtleCrypto` over `Host.keys`, as far as `NasClient` uses it: `generateKey` (a P-256 pair held by the app),
  * `exportKey` of a new public key as a JWK, and `sign` (ECDSA SHA-256, raw r||s as WebCrypto gives it). Every other
- * method throws.
+ * method throws. `NasClient` forgets the pairing when `sign` throws, so a keychain that cannot be read just now gives an
+ * empty signature, which `signedFetch` does not send.
  */
 export function hostSubtle(host: Host): SubtleCrypto {
   const others = Object.fromEntries(
@@ -123,9 +127,26 @@ export function hostSubtle(host: Host): SubtleCrypto {
     },
     async sign(_algorithm: unknown, key: CryptoKey, data: BufferSource) {
       const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
-      return new Uint8Array(host.keys.sign((key as unknown as HostKey).handle, bytes)).buffer;
+      try {
+        return new Uint8Array(host.keys.sign((key as unknown as HostKey).handle, bytes)).buffer;
+      } catch (err) {
+        if (err instanceof KeyUnreadableError) return new ArrayBuffer(0);
+        throw err;
+      }
     },
   } as unknown as SubtleCrypto;
+}
+
+/** `host.fetch`, which fails a sign-in that `hostSubtle` had no signature for in place of sending it. */
+function signedFetch(host: Host): typeof fetch {
+  return async (input, init) => {
+    const { body } = init ?? {};
+    if (String(input).endsWith('/session') && typeof body === 'string' && (JSON.parse(body) as { signature?: unknown }).signature === '') {
+      // no TypeError, which would say that the NAS is out of reach
+      throw new Error(KEYCHAIN_MESSAGE);
+    }
+    return host.fetch(input, init);
+  };
 }
 
 /** What a screen says of a failed request: the error's own words, but for a NAS that does not answer, whose site words speak of a browser. */
@@ -140,7 +161,7 @@ export function nasErrorText(err: unknown): string {
  */
 export function makeNasClient(host: Host, rendezvousUrl: string | undefined): NasClient {
   return new NasClient({
-    fetch: host.fetch,
+    fetch: signedFetch(host),
     subtle: hostSubtle(host),
     store: hostNasStore(host),
     now: host.now,

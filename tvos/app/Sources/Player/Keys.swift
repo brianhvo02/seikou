@@ -10,6 +10,16 @@ import Security
 enum DeviceKeys {
     private static let service = "dev.seikou.tv.device-key"
 
+    /** What came of asking a key to sign. */
+    enum Signing: Equatable {
+        /** The signature as raw r || s. */
+        case signed(Data)
+        /** There is no such key, or what is kept under its handle is none. */
+        case noKey
+        /** The keychain could not be read, for now at least: the key may well be there. */
+        case unreadable(OSStatus)
+    }
+
     private static func query(_ handle: String? = nil) -> [CFString: Any] {
         var q: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service]
         if let handle { q[kSecAttrAccount] = handle }
@@ -30,14 +40,25 @@ enum DeviceKeys {
         return String(decoding: json, as: UTF8.self)
     }
 
-    /** The signature of `data`'s SHA-256 digest as raw r || s, or nil when there is no such key. */
-    static func sign(_ handle: String, _ data: Data) -> Data? {
+    /** Signs `data`'s SHA-256 digest with the key `handle`. */
+    static func sign(_ handle: String, _ data: Data) -> Signing {
         var q = query(handle)
         q[kSecReturnData] = true
         var found: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &found) == errSecSuccess, let raw = found as? Data,
-              let key = try? P256.Signing.PrivateKey(rawRepresentation: raw) else { return nil }
-        return try? key.signature(for: data).rawRepresentation
+        let status = SecItemCopyMatching(q as CFDictionary, &found)
+        return signing(status, found as? Data, data)
+    }
+
+    /** What the keychain's answer to a search for a key, `status` and the key `raw`, comes to for signing `data`. */
+    static func signing(_ status: OSStatus, _ raw: Data?, _ data: Data) -> Signing {
+        switch status {
+        case errSecSuccess:
+            guard let raw, let key = try? P256.Signing.PrivateKey(rawRepresentation: raw) else { return .noKey }
+            guard let signature = try? key.signature(for: data) else { return .unreadable(errSecInternalError) }
+            return .signed(signature.rawRepresentation)
+        case errSecItemNotFound: return .noKey
+        default: return .unreadable(status)
+        }
     }
 
     /** Deletes a key; one that is not there is ignored. */

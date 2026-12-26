@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { ViewState } from './view-state';
 
+/** The keychain could not be read just now. The key may well be there: it is worth asking again. */
+export class KeyUnreadableError extends Error {
+  override readonly name = 'KeyUnreadableError';
+}
+
 /** Everything the app hands the script that a browser would otherwise supply. */
 export interface Host {
   readonly fetch: typeof fetch;
@@ -18,7 +23,10 @@ export interface Host {
   readonly keys: {
     /** A new ECDSA P-256 key pair: its handle and its public key. */
     make(): { readonly handle: string; readonly jwk: { kty: string; crv: string; x: string; y: string } };
-    /** The ECDSA P-256 SHA-256 signature of `data`, as raw r||s. */
+    /**
+     * The ECDSA P-256 SHA-256 signature of `data`, as raw r||s. It throws `KeyUnreadableError` when the keychain could
+     * not be read, and any other error when there is no such key.
+     */
     sign(handle: string, data: Uint8Array): Uint8Array;
     /** Deletes the key; an unknown handle is ignored. */
     forget(handle: string): void;

@@ -6,7 +6,7 @@ import { groupCodeInput } from '../../src/ui/nas/nas-client';
 import { makeApp } from './app';
 import { createNativeEngine, type PlayerNatives } from './engine-host';
 import { EngineTimers } from './engine-parts';
-import type { Host } from './host';
+import { KeyUnreadableError, type Host } from './host';
 import type { MailNatives } from './mail';
 import { forgetKeysOfNoPairing } from './nas-host';
 import { appNative, sessionPlane } from './native-module';
@@ -21,7 +21,8 @@ interface AppGlobals extends Omit<PlayerNatives, 'log' | 'java'>, MailNatives {
   hostKeepSet(key: string, value: string | null): void;
   /** `{ handle, jwk }` as JSON, or null when the keychain refuses. */
   hostKeysMake(): string | null;
-  hostKeysSign(handle: string, data: Uint8Array): Uint8Array | null;
+  /** Null when there is no such key; the keychain's error number when it could not be read. */
+  hostKeysSign(handle: string, data: Uint8Array): Uint8Array | number | null;
   hostKeysForget(handle: string): void;
   /** Every key's handle. */
   hostKeysAll(): string[];
@@ -86,6 +87,10 @@ const host: Host = {
     },
     sign(handle, data) {
       const signature = app.hostKeysSign(handle, data);
+      if (typeof signature === 'number') {
+        app.say(`the keychain could not be read: ${signature}`);
+        throw new KeyUnreadableError(`The keychain answered ${signature}.`);
+      }
       if (signature === null) throw new Error('The key of this pairing is not in the keychain.');
       return signature;
     },

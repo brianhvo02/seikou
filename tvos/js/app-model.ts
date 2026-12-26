@@ -65,9 +65,8 @@ interface Entry {
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** `state` saying `message`, where it has a place for one: the pair screen's is `error`, and `starting` has none. */
+/** `state` saying `message`, where it has a place for one: the pair screen's is `error`. */
 function withMessage(state: ViewState, message: string): ViewState {
-  if (state.screen === 'starting') return state;
   if (state.screen === 'pair') return { ...state, error: message };
   return { ...state, message };
 }

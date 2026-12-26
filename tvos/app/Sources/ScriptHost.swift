@@ -28,8 +28,19 @@ final class ScriptHost: ObservableObject {
     /** What the screen shows now. Published on the main thread. */
     @Published private(set) var state: ViewState
 
+    /** Something asked of the script; `dropped` answers for it when there is no script to ask. */
+    private struct Call {
+        let make: (JSContext) -> Void
+        let dropped: () -> Void
+    }
+
+    /** What is said when the script could not start: there is nothing left to ask it. */
+    static let failedMessage = "Seikō couldn't start. Close the app and open it again."
+
     /** What other threads ask of the script, in order, taken by its thread. */
-    private var calls: [(JSContext) -> Void] = []
+    private var calls: [Call] = []
+    /** The script could not start: nothing will ever take a call. */
+    private var failed = false
     private let lock = NSLock()
     /** Views waiting for a picture's address, by the number their question went with. */
     private var asks: [Int: CheckedContinuation<URL?, Never>] = [:]
@@ -39,10 +50,12 @@ final class ScriptHost: ObservableObject {
     private var started = false
     /** Its waker is what this thread waits on, for Java's messages and for everything else that may arrive. */
     private let inbox = JavaThread.shared.toEngine
+    private let script: URL?
 
-    /** A host that has not been started keeps showing `state`. */
-    init(state: ViewState = .starting) {
+    /** A host that has not been started keeps showing `state`. `script` is the file it runs. */
+    init(state: ViewState = .starting(message: nil), script: URL? = Bundle.main.url(forResource: "main", withExtension: "js")) {
         self.state = state
+        self.script = script
     }
 
     /** Starts the script (once), on the main thread. `NativeLoop.reserve()` comes before. */
@@ -84,7 +97,7 @@ final class ScriptHost: ObservableObject {
             let ask = lastAsk
             asks[ask] = asked
             lock.unlock()
-            call { $0.objectForKeyedSubscript("art").call(withArguments: [ask, id, large ? "large" : "small"]) }
+            call({ $0.objectForKeyedSubscript("art").call(withArguments: [ask, id, large ? "large" : "small"]) }, dropped: { self.answerArt(ask, nil) })
         }
     }
 
@@ -96,33 +109,45 @@ final class ScriptHost: ObservableObject {
     /** What the pairing code field shows for `typed` (the site's grouping, by the script). Never logged. */
     func groupedCode(_ typed: String) async -> String {
         await withCheckedContinuation { answered in
-            call {
+            call({
                 let grouped = $0.objectForKeyedSubscript("groupCode").call(withArguments: [typed])
                 answered.resume(returning: grouped?.isString == true ? grouped!.toString() : typed)
-            }
+            }, dropped: { answered.resume(returning: typed) })
         }
     }
 
-    private func call(_ f: @escaping (JSContext) -> Void) {
-        lock.lock()
-        calls.append(f)
-        lock.unlock()
-        inbox.waker.wake()
+    private func call(_ make: @escaping (JSContext) -> Void, dropped: @escaping () -> Void = {}) {
+        let taken = lock.withLock {
+            if !failed { calls.append(Call(make: make, dropped: dropped)) }
+            return !failed
+        }
+        if taken { inbox.waker.wake() } else { dropped() }
+    }
+
+    /** There is no script, and there will be none: the screen says so, and what was asked, or is from now on, gets no answer. */
+    private func fail(_ why: String) {
+        say(why)
+        let left = lock.withLock {
+            failed = true
+            defer { calls.removeAll() }
+            return calls
+        }
+        for call in left { call.dropped() }
+        DispatchQueue.main.async { self.state = .starting(message: Self.failedMessage) }
     }
 
     // MARK: - The script's thread
 
     private func run(deviceName: String, invite: Invite?) {
         inbox.waker.own()
-        guard let ctx = JSContext(), let url = Bundle.main.url(forResource: "main", withExtension: "js"),
-              let source = try? String(contentsOf: url, encoding: .utf8) else { return say("the app has no script to run") }
+        guard let ctx = JSContext(), let script, let source = try? String(contentsOf: script, encoding: .utf8) else { return fail("the app has no script to run") }
         ctx.exceptionHandler = { _, e in say("exception: \(e?.toString() ?? "?") \(e?.objectForKeyedSubscript("stack")?.toString() ?? "")") }
         say(NativeLoop.status)
         install(ctx, deviceName: deviceName, invite: invite)
-        ctx.evaluateScript(source, withSourceURL: url)
-        JavaThread.shared.start(say: say)
+        ctx.evaluateScript(source, withSourceURL: script)
         guard let frame = ctx.objectForKeyedSubscript("frame"), let idle = ctx.objectForKeyedSubscript("idle"),
-              let nextTimerMs = ctx.objectForKeyedSubscript("nextTimerMs"), !frame.isUndefined else { return say("the script did not start") }
+              let nextTimerMs = ctx.objectForKeyedSubscript("nextTimerMs"), !frame.isUndefined else { return fail("the script did not start") }
+        JavaThread.shared.start(say: say)
 
         var next = CACurrentMediaTime()
         while true {
@@ -162,7 +187,7 @@ final class ScriptHost: ObservableObject {
         let taken = calls
         calls.removeAll()
         lock.unlock()
-        for f in taken { f(ctx) }
+        for call in taken { call.make(ctx) }
     }
 
     /** A new state from the script, on its thread. */
@@ -217,8 +242,12 @@ final class ScriptHost: ObservableObject {
 
         let makeFn: @convention(block) () -> Any = { DeviceKeys.make() ?? NSNull() }
         let signFn: @convention(block) (String, JSValue) -> Any = { handle, data in
-            guard let b = typedArrayBytes(data), let signature = DeviceKeys.sign(handle, Data(b)), let out = uint8Array(signature, in: JSContext.current()!) else { return NSNull() }
-            return out
+            guard let b = typedArrayBytes(data) else { return errSecParam }
+            switch DeviceKeys.sign(handle, Data(b)) {
+            case let .signed(signature): return uint8Array(signature, in: JSContext.current()!) ?? errSecAllocate
+            case .noKey: return NSNull()
+            case let .unreadable(status): return status
+            }
         }
         let forgetFn: @convention(block) (String) -> Void = { DeviceKeys.forget($0) }
         let allFn: @convention(block) () -> [String] = { DeviceKeys.all() }

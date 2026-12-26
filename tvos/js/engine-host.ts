@@ -71,7 +71,7 @@ export interface NativeEngine {
   readonly timers: EngineTimers;
   /** One frame, sixty times a second: what has arrived, what is due, the sound, and the picture's clock. */
   frame(): void;
-  /** What is due between frames. True when there is more to do now. */
+  /** What has arrived and is due between frames. True when there is more to do now. */
   idle(): boolean;
   /** Milliseconds until `idle` has something to do, or -1 when nothing is waited for. */
   nextTimerMs(): number;
@@ -229,6 +229,8 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     },
     idle() {
       workers?.deliver();
+      // the app wakes the script when a request finishes: its answer does not wait for the next frame
+      http.pump();
       if (live) timers.runDue();
       return timers.turn();
     },

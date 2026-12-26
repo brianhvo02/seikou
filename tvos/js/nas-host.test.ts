@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NAS_MESSAGES } from '../../src/ui/nas/nas-client';
 import { fakeHost } from './fake-host';
-import { forgetKeysOfNoPairing, forgetSpareKeys, hostNasStore, hostSubtle, makeNasClient } from './nas-host';
+import { KeyUnreadableError, type Host } from './host';
+import { forgetKeysOfNoPairing, forgetSpareKeys, hostNasStore, hostSubtle, KEYCHAIN_MESSAGE, makeNasClient } from './nas-host';
 
 const BASE = 'https://nas.invalid/bluray/api/';
 const CODE = 'K7QM-4XP2-R9TD';
@@ -94,6 +95,49 @@ describe('the NAS client on the app', () => {
     await client.pair(CODE, app.host.deviceName, { nas: BASE });
     expect(app.keyHandles()).toHaveLength(1);
     expect(app.keyHandles()).not.toEqual(kept);
+  });
+
+  /** A paired client on a new start of the app, whose keychain answers a request to sign with `refusal` while it is set. */
+  async function paired() {
+    const nas = fakeNas();
+    const app = fakeHost({ fetch: nas.fetch });
+    await makeNasClient(app.host, undefined).pair(CODE, app.host.deviceName, { nas: BASE });
+    const state: { refusal: Error | null } = { refusal: null };
+    const keys: Host['keys'] = {
+      ...app.host.keys,
+      sign(handle, data) {
+        if (state.refusal) throw state.refusal;
+        return app.host.keys.sign(handle, data);
+      },
+    };
+    const client = makeNasClient({ ...app.host, keys }, undefined);
+    const events: string[] = [];
+    client.onUnpaired(() => events.push('unpaired'));
+    client.onPairingChange(() => events.push('changed'));
+    return { nas, app, client, state, events };
+  }
+
+  it('keeps the pairing when the keychain cannot be read, sends nothing signed, and signs in once it can', async () => {
+    const { nas, app, client, state, events } = await paired();
+    const [handle] = app.keyHandles();
+    state.refusal = new KeyUnreadableError();
+    await expect(client.session()).rejects.toThrow(KEYCHAIN_MESSAGE);
+    await expect(client.session()).rejects.toThrow(KEYCHAIN_MESSAGE);
+    expect(nas.verified).toEqual([]);
+    expect(events).toEqual([]);
+    expect(JSON.parse(app.kept.get('pairing')!)).toMatchObject({ key: { handle } });
+    expect(app.keyHandles()).toEqual([handle]);
+    state.refusal = null;
+    expect((await client.session()).token).toBe('token-1');
+    expect(nas.verified).toEqual([true]);
+  });
+
+  it('forgets a pairing whose key is gone from the keychain', async () => {
+    const { app, client, state, events } = await paired();
+    state.refusal = new Error('no such key');
+    await expect(client.session()).rejects.toThrow(NAS_MESSAGES.unpaired);
+    expect(events).toContain('unpaired');
+    expect(app.kept.has('pairing')).toBe(false);
   });
 
   it('says there is no route where only WebRTC would do, with no digest to hash the code', async () => {
