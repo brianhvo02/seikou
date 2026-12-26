@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import SwiftUI
 import XCTest
 @testable import Seikou
 
@@ -193,6 +194,68 @@ final class ArtCacheTests: XCTestCase {
         XCTAssertNotNil(image)
         let asked = await fetcher.asked
         XCTAssertEqual(asked.count, 1)
+    }
+
+    func testClearingForgetsWhatIsInMemoryAndOnDisk() async {
+        let fetcher = FakeFetcher(answer: png)
+        let cache = ArtCache(fetcher: fetcher, directory: directory)
+        _ = await cache.image("a1", large: false)
+        await cache.clear()
+        XCTAssertNil(cache.held("a1", large: false))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        await fetcher.give(nil)
+        let gone = await cache.image("a1", large: false)
+        XCTAssertNil(gone)
+        await fetcher.give(png)
+        let again = await cache.image("a1", large: false)
+        XCTAssertNotNil(again)
+        XCTAssertEqual(files.count, 1)
+    }
+
+    /** What was on its way or waiting for its turn belongs to the pairing that ended. */
+    func testClearingKeepsNothingThatWasOnItsWay() async {
+        let fetcher = FakeFetcher(answer: png)
+        await fetcher.hold()
+        let cache = ArtCache(fetcher: fetcher, directory: directory)
+        let before = (0..<6).map { i in Task { await cache.image("a\(i)", large: false) } }
+        try? await Task.sleep(for: .milliseconds(200))
+        await cache.clear()
+        // the same picture asked for anew is fetched anew
+        let after = Task { await cache.image("a0", large: false) }
+        try? await Task.sleep(for: .milliseconds(100))
+        await fetcher.release()
+        for task in before {
+            let image = await task.value
+            XCTAssertNil(image)
+        }
+        let image = await after.value
+        XCTAssertNotNil(image)
+        XCTAssertEqual(files.count, 1)
+        let asked = await fetcher.asked
+        XCTAssertEqual(asked.count, 5, "the four under way, and the one asked for since")
+    }
+
+    /** Unpairing, here or on the NAS, always leads to the pairing screen. */
+    @MainActor
+    func testThePairingScreenClearsThePictures() async throws {
+        let cache = ArtCache(fetcher: FakeFetcher(answer: png), directory: directory)
+        _ = await cache.image("a1", large: false)
+        let show = { (state: ViewState) in
+            let view = RootView().environmentObject(ScriptHost(state: state)).environment(\.artCache, cache)
+            let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first.map { UIWindow(windowScene: $0) } ?? UIWindow()
+            window.rootViewController = UIHostingController(rootView: view)
+            window.isHidden = false
+            return window
+        }
+        let other = show(.starting(message: nil))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(files.count, 1)
+        other.isHidden = true
+        let pairing = show(.pair(busy: false, error: nil))
+        for _ in 0..<50 where !files.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(files, [])
+        XCTAssertNil(cache.held("a1", large: false))
+        pairing.isHidden = true
     }
 
     @MainActor

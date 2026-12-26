@@ -37,12 +37,15 @@ struct SeikouApp: App {
     private func start() {
         #if DEBUG
         if Launch.shownState != nil { return FrameWatch.shared.report(calls: { host.callsWaiting }) }
-        #endif
         if !Launch.testing { host.start(invite: Launch.invite) }
+        #else
+        host.start()
+        #endif
     }
 }
 
-/** What the app was launched with. */
+#if DEBUG
+/** What the app was launched with: for tests of the app, so only a debug build looks. */
 enum Launch {
     /** `--nas <API address> --code <pairing code>`: pairs before the first screen, for a test of the app. */
     static var invite: ScriptHost.Invite? {
@@ -59,10 +62,12 @@ enum Launch {
         return arguments[at + 1]
     }
 }
+#endif
 
 /** The screen the script has put up. */
 struct RootView: View {
     @EnvironmentObject private var host: ScriptHost
+    @Environment(\.artCache) private var art
 
     private func send(_ action: Action) {
         #if DEBUG
@@ -72,6 +77,14 @@ struct RootView: View {
     }
 
     var body: some View {
+        shown
+            // however a pairing ended, this screen comes next: the pictures of its library go with it
+            .onChange(of: host.state.screen == "pair", initial: true) { _, pairing in
+                if pairing, let art { Task { await art.clear() } }
+            }
+    }
+
+    @ViewBuilder private var shown: some View {
         switch host.state {
         case let .starting(message):
             StartingView(message: message)

@@ -30,6 +30,35 @@ struct NasArtFetcher: ArtFetching, @unchecked Sendable {
     }
 }
 
+/** The folder of pictures. They are written off the cache's actor, and none that was on its way when it was cleared. */
+private final class ArtDisk: @unchecked Sendable {
+    private let directory: URL
+    private let lock = NSLock()
+    private var clears = 0
+
+    init(directory: URL) { self.directory = directory }
+
+    /** Writes `data` as `name`, unless the folder has been cleared more than `clears` times. */
+    func write(_ data: Data, as name: String, ifClears clears: Int) {
+        // only the move into place holds the lock: several pictures are written at once
+        let written = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        guard (try? data.write(to: written)) != nil else { return }
+        let moved = lock.withLock {
+            guard self.clears == clears else { return false }
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            return rename(written.path, directory.appendingPathComponent(name).path) == 0
+        }
+        if !moved { try? FileManager.default.removeItem(at: written) }
+    }
+
+    func clear() {
+        lock.withLock {
+            clears += 1
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+}
+
 /**
  * Pictures by art id and size: held in memory, else read from disk, else fetched, a few at a time. Nothing is
  * remembered of a failure, so a picture that did not come is asked for again when it next comes on screen. One that
@@ -40,6 +69,7 @@ actor ArtCache {
 
     private let fetcher: ArtFetching
     private let directory: URL
+    private let disk: ArtDisk
     private let decode: @Sendable (Data) -> UIImage?
     // NSCache locks for itself
     private nonisolated(unsafe) let memory = NSCache<NSString, UIImage>()
@@ -53,6 +83,8 @@ actor ArtCache {
     /** Pictures on their way, so that two cards showing one picture fetch it once. */
     private var coming: [String: Coming] = [:]
     private var fetching = 0
+    /** How many times `clear` was called. */
+    private var clears = 0
     private var queue: [(coming: Coming, turn: CheckedContinuation<Bool, Never>)] = []
 
     static var defaultDirectory: URL {
@@ -67,6 +99,7 @@ actor ArtCache {
     init(fetcher: ArtFetching, directory: URL = ArtCache.defaultDirectory, decode: @escaping @Sendable (Data) -> UIImage? = ArtCache.decode) {
         self.fetcher = fetcher
         self.directory = directory
+        disk = ArtDisk(directory: directory)
         self.decode = decode
         // about two hundred posters, ten screens of the library; the system holds a copy of each it has drawn besides
         memory.totalCostLimit = 64 << 20
@@ -104,6 +137,18 @@ actor ArtCache {
         queue.remove(at: place).turn.resume(returning: false)
     }
 
+    /** Forgets every picture, in memory and on disk; whoever waits for one gets none. For the end of a pairing. */
+    func clear() {
+        memory.removeAllObjects()
+        // a load that is no longer in here keeps nothing (`load`)
+        coming = [:]
+        let waiting = queue
+        queue = []
+        for one in waiting { one.turn.resume(returning: false) }
+        clears += 1
+        disk.clear()
+    }
+
     private nonisolated func key(_ id: String, _ large: Bool) -> String {
         "\(large ? "large" : "small") \(id)"
     }
@@ -117,6 +162,8 @@ actor ArtCache {
             guard let data = try? Data(contentsOf: file) else { return nil }
             return decode(data)
         }.value
+        // cleared since
+        guard coming[key] === one else { return nil }
         if let kept { return keep(kept, key) }
 
         guard await takeTurn(one) else {
@@ -125,14 +172,15 @@ actor ArtCache {
         }
         let data = try? await fetcher.fetch(id, large: large)
         endTurn()
-        guard let data else { return nil }
+        guard let data, coming[key] === one else { return nil }
+        let (disk, clears) = (disk, clears)
         let image = await Task.detached { () -> UIImage? in
             guard let image = decode(data) else { return nil }
-            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: file, options: .atomic)
+            disk.write(data, as: file.lastPathComponent, ifClears: clears)
             return image
         }.value
-        return image.map { keep($0, key) }
+        guard let image, coming[key] === one else { return nil }
+        return keep(image, key)
     }
 
     private func keep(_ image: UIImage, _ key: String) -> UIImage {
