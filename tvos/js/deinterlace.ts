@@ -8,6 +8,7 @@ import { Deinterlacer, type DeinterlaceBackend, type DeinterlaceStats, type Pict
 import { drawPlan } from '@seikou/engine/deinterlace/draw-plan';
 import type { FieldFlags, PlaneMatrix, YuvPlanes } from '@seikou/engine/deinterlace/field-input';
 import { metricsFromCounts } from '@seikou/engine/deinterlace/gl-backend';
+import { PacingMonitor } from '@seikou/engine/deinterlace/pacing-monitor';
 import type { DeinterlaceNatives, MeasureAnswer } from './engine-parts';
 
 /** Units held back so that a later one with an earlier time can still pass them: what the app's decoder holds. */
@@ -123,6 +124,13 @@ export class InterlacedFeed {
   private readonly log: (line: string) => void;
   private readonly backend: NativeBackend;
   private readonly deinterlacer: Deinterlacer;
+  private readonly nowMs: () => number;
+  private readonly pacing = new PacingMonitor();
+  /** The pictures the app has shown since the last tick, and how late the one furthest behind was. */
+  private shown = 0;
+  private lateUs = 0;
+  /** How long the picture shown last lasts. */
+  private durationUs: number;
   /** Units a later one may still pass, by time. */
   private readonly held: Entry[] = [];
   /** The time of the unit that left `held` last. */
@@ -140,6 +148,8 @@ export class InterlacedFeed {
   constructor(deps: FeedDeps) {
     this.native = deps.native;
     this.log = deps.log;
+    this.nowMs = deps.nowMs;
+    this.durationUs = deps.frameDurationUs / 2;
     this.backend = deps.backend ?? nativeBackend(deps.native);
     this.deinterlacer = new Deinterlacer({
       backend: this.backend,
@@ -191,13 +201,31 @@ export class InterlacedFeed {
   /** Takes what the app has to tell, and pushes what waited for a slot. Each frame and between frames. */
   pump(): void {
     if (this.why !== null) return;
-    const [answers, failure] = this.native.vtDeinterlaceTake();
+    const [answers, failure, shown, lateUs] = this.native.vtDeinterlaceTake();
+    this.shown += shown;
+    this.lateUs = Math.max(this.lateUs, lateUs);
     if (failure !== '') {
       this.fail(failure);
       return;
     }
     this.backend.settle(answers);
     this.pushParked();
+  }
+
+  /** One frame of the app's loop: what the pictures shown since the last one say of the pacing. */
+  tick(playing: boolean): void {
+    if (this.why !== null) return;
+    const { shown, lateUs, durationUs, deinterlacer } = this;
+    this.shown = 0;
+    this.lateUs = 0;
+    const verdict = this.pacing.observe({ nowMs: this.nowMs(), playing, shownLateUs: shown > 0 ? lateUs : null, durationUs, dropped: 0 });
+    if (verdict === 'restart') deinterlacer.restartPacing();
+    else if (verdict !== 'skip') deinterlacer.notePacing(verdict === 'late');
+  }
+
+  /** The viewer seeked or skipped a chapter: video goes back to a picture a field. */
+  userSeek(): void {
+    this.deinterlacer.returnToFieldRate();
   }
 
   /** `entry` takes its turn for a slot, unless a later picture has gone before it. */
@@ -234,7 +262,9 @@ export class InterlacedFeed {
     this.ending.add(ended);
     this.deinterlacer.flush().then(
       () => {
-        if (this.ending.delete(ended)) ended();
+        if (!this.ending.delete(ended)) return;
+        this.pacing.settle();
+        ended();
       },
       (err: Error) => this.fail(err.message),
     );
@@ -245,6 +275,7 @@ export class InterlacedFeed {
       this.deinterlacer.render(picture);
       this.native.vtShow(picture.timestamp, picture.duration);
       picture.close();
+      this.durationUs = picture.duration;
       this.noteStep(picture.timestamp);
     }
     const { mode, fieldOrder } = this.deinterlacer.stats;
@@ -285,6 +316,9 @@ export class InterlacedFeed {
     this.enteredUs = -Infinity;
     this.shownUs = null;
     this.run = null;
+    this.shown = 0;
+    this.lateUs = 0;
+    this.pacing.settle();
     this.deinterlacer.reset();
     this.backend.abandon(reason);
     this.native.vtDeinterlaceReset();

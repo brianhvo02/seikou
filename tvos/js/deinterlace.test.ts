@@ -294,4 +294,86 @@ describe('InterlacedFeed', () => {
     expect(d.shown).toHaveLength(160);
     expect(d.rates).toHaveLength(1);
   });
+
+  describe('under load', () => {
+    /** Live footage played for as long as a test asks, a unit a frame and a tick of the app's loop every 16 ms. */
+    function playing() {
+      const all = feed();
+      const { fake, d, f, unit } = all;
+      const video = countsFor(simMetrics(videoFrames(0, 3))[1]!, FAKE_PIXELS);
+      d.counts = () => video;
+      let ms = 0;
+      let units = 0;
+      const run = async (seconds: number, isPlaying = true): Promise<void> => {
+        for (const until = ms + seconds * 1000; ms < until; ms += 16) {
+          fake.advance(16);
+          while (units * NTSC_FRAME_US <= ms * 1000) unit(Math.round(units++ * NTSC_FRAME_US));
+          f.pump();
+          await turns();
+          f.tick(isPlaying);
+        }
+      };
+      return { ...all, run };
+    }
+
+    it('draws fields the cheap way once pictures keep coming late', async () => {
+      const { d, f, run } = playing();
+      d.lateUs = 100_000;
+      await run(4);
+      expect(f.stats).toMatchObject({ fallback: true, frameRate: false });
+      d.calls.length = 0;
+      await run(0.5);
+      const drawn = d.calls.filter((c) => c.startsWith('vtDrawField'));
+      expect(drawn.length).toBeGreaterThan(20);
+      expect(drawn.every((c) => c.endsWith('true'))).toBe(true);
+    });
+
+    it('goes to a picture a frame when that is not enough, and back at the viewer’s seek', async () => {
+      const { d, f, run } = playing();
+      d.lateUs = 100_000;
+      await run(16);
+      expect(f.stats).toMatchObject({ fallback: true, frameRate: true });
+      const whole = d.shown.slice(-20);
+      expect(steps(whole).every((s) => Math.abs(s - NTSC_FRAME_US) <= 1)).toBe(true);
+      f.userSeek();
+      expect(f.stats).toMatchObject({ fallback: true, frameRate: false });
+      d.lateUs = 0;
+      await run(1);
+      expect(steps(d.shown.slice(-20)).every((s) => Math.abs(s - NTSC_FRAME_US / 2) <= 1)).toBe(true);
+    });
+
+    it('does not count pictures a few milliseconds late, or anything while paused', async () => {
+      const slightly = playing();
+      slightly.d.lateUs = 5_000;
+      await slightly.run(20);
+      expect(slightly.f.stats.fallback).toBe(false);
+      const paused = playing();
+      paused.d.lateUs = 100_000;
+      await paused.run(20, false);
+      expect(paused.f.stats.fallback).toBe(false);
+    });
+
+    it('starts counting again after a seek', async () => {
+      const { d, f, run } = playing();
+      d.lateUs = 100_000;
+      await run(2.5);
+      f.reset();
+      await run(2.5);
+      expect(f.stats.fallback).toBe(false);
+      await run(1);
+      expect(f.stats.fallback).toBe(true);
+    });
+
+    it('counts the picture furthest behind of those told of between two ticks', () => {
+      const { fake, f } = feed();
+      let late = 0;
+      fake.natives.vtDeinterlaceTake = () => [[], '', 1, late];
+      for (let t = 0; t < 4000; t += 16) {
+        fake.advance(16);
+        for (late of [100_000, 0]) f.pump();
+        f.tick(true);
+      }
+      expect(f.stats.fallback).toBe(true);
+    });
+  });
 });

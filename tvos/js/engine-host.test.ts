@@ -5,6 +5,7 @@ import type { EngineCommand } from '@seikou/engine/protocol';
 import { simMetrics, telecine, videoFrames, type SimFrame } from '@seikou/engine/deinterlace/metric-sequences';
 import { fixtureDiscFiles } from '../../tests/helpers/fixture-disc';
 import { fakeNas } from '../../tests/helpers/fake-nas';
+import { InterlacedFeed } from './deinterlace';
 import { createNativeEngine, makeController, settled, type NativeEngine } from './engine-host';
 import { countsFor, fakeNatives, FAKE_PIXELS, type FakeNatives } from './fake-natives';
 
@@ -213,5 +214,32 @@ describe('makeController', () => {
     expect(after.some((us) => us >= 2e6)).toBe(true);
     expect(after[0]).toBe(1_601_600);
     expect(after.every((us, i) => i === 0 || us > after[i - 1]!)).toBe(true);
+  });
+
+  it('tells the deinterlacer of the viewer’s seeks and chapter skips, and of nothing else', async () => {
+    const seeks = vi.spyOn(InterlacedFeed.prototype, 'userSeek');
+    const ticks = vi.spyOn(InterlacedFeed.prototype, 'tick');
+    const { nas, fake, engine, controller } = await setUp('disc-interlaced');
+    measures(fake, videoFrames(0, 200));
+    controller.openRemote(nas.spec, undefined, undefined, undefined, { playlistId: '00000', timeUs: 0, hdmv: null, playback: null });
+    await run(fake, engine, 500);
+    expect(ticks).toHaveBeenLastCalledWith(true);
+    expect(seeks).not.toHaveBeenCalled();
+    controller.pause();
+    await run(fake, engine, 100);
+    expect(ticks).toHaveBeenLastCalledWith(false);
+    expect(seeks).not.toHaveBeenCalled();
+    controller.seek(2e6);
+    await run(fake, engine, 100);
+    expect(seeks).toHaveBeenCalledTimes(1);
+    controller.prevChapter();
+    await run(fake, engine, 100);
+    controller.nextChapter();
+    await run(fake, engine, 100);
+    expect(seeks).toHaveBeenCalledTimes(3);
+    engine.hold();
+    ticks.mockClear();
+    await run(fake, engine, 100);
+    expect(ticks).not.toHaveBeenCalled();
   });
 });

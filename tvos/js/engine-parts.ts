@@ -239,6 +239,10 @@ export interface DeinterlaceHost {
 export interface NativeVideo extends VideoCodecApi {
   /** Takes what the app's deinterlacer has to tell. Each frame and between frames. */
   pump(): void;
+  /** One frame of the app's loop: what the pictures shown since the last one say of the pacing. */
+  tick(playing: boolean): void;
+  /** The viewer seeked or skipped a chapter: video goes back to a picture a field. */
+  userSeek(): void;
 }
 
 /** A frame's length in microseconds where the stream does not say: 29.97 a second. */
@@ -270,6 +274,14 @@ class DeinterlacedStream {
 
   pump(): void {
     this.feed?.pump();
+  }
+
+  tick(playing: boolean): void {
+    this.feed?.tick(playing);
+  }
+
+  userSeek(): void {
+    this.feed?.userSeek();
   }
 
   /** The end of the stream: settles once every picture kept is shown. Null when there is nothing to wait for. */
@@ -382,6 +394,8 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
     isConfigSupported: async (config) => ({ supported: true, config }),
     makeChunk: (init) => init as unknown as EncodedVideoChunk,
     pump: () => latest?.pump(),
+    tick: (playing) => latest?.tick(playing),
+    userSeek: () => latest?.userSeek(),
   };
 }
 

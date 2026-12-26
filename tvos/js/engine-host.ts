@@ -84,6 +84,8 @@ export interface NativeEngine {
   drawHeld(): void;
   /** The app is back on the screen. */
   shown(): void;
+  /** The viewer seeked or skipped a chapter. */
+  userSeek(): void;
   /** `player` is what `frame` drives. */
   attach(player: Player): void;
   /** Whether the display shows HDR now. */
@@ -223,6 +225,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       if (!open || !player) return;
       pushSound();
       runTick();
+      video.tick(state === 'playing');
       const us = (player as unknown as { clock: { nowUs(): number } }).clock.nowUs();
       if (us !== lastUs) movedAt = at;
       lastUs = us;
@@ -258,6 +261,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       return heldAt !== null;
     },
     shown: () => native.vtResume(),
+    userSeek: () => video.userSeek(),
     attach(p) {
       player = p;
     },
@@ -317,6 +321,8 @@ export function makeController(native: NativeEngine, audio: AudioOutputLike, pro
     const opened = command.type === 'open' || command.type === 'close' ? ++opens : opens;
     await soon(() => undefined);
     if (command.type === 'open') native.setOpen(true);
+    // interlaced video that stepped down to a picture a frame may keep up again: a disc's own jumps do not come this way
+    if (command.type === 'seek' || command.type === 'nextChapter' || command.type === 'prevChapter') native.userSeek();
     await player.handle(command);
     if (command.type === 'close' && opened === opens) native.setOpen(false);
   };
