@@ -101,15 +101,16 @@ export default defineConfig({
         },
       },
       {
-        // The Apple TV app's script side. One test runs the Swift generator in a child process, slow beside the suite.
+        // The Apple TV app's script side. One test runs the Swift generator in a child process, slow beside the suite. Others
+        // play discs through the real engine and Java's, so they run after the suite's own BD-J tests and not beside them.
         extends: true,
-        test: { name: 'tvos', include: ['tvos/js/**/*.test.ts'], testTimeout: 30_000, sequence: { groupOrder: 0 } },
+        test: { name: 'tvos', include: ['tvos/js/**/*.test.ts'], testTimeout: 30_000, sequence: { groupOrder: 1 } },
       },
       {
         // The developer's real discs (they skip where fixtures/local is absent, as on CI). Their replays run against wall-time
         // limits, so they run after every other test, one file at a time, instead of racing the whole suite for the CPU.
         extends: true,
-        test: { name: 'local', include: ['tests/local/**/*.test.ts'], fileParallelism: false, sequence: { groupOrder: 1 } },
+        test: { name: 'local', include: ['tests/local/**/*.test.ts'], fileParallelism: false, sequence: { groupOrder: 2 } },
       },
     ],
   },
