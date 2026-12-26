@@ -525,9 +525,9 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   0xFFFF while none is selected), and a button that was selected before the commands and is enabled again by them
   stays selected without its auto action running again. That a player does so is inferred from this one menu. This
   differs from libbluray on purpose, is off in the comparisons with it (`NavigatorDeps.igAsLibbluray`), and changed no
-  golden. Checked by unit tests on a menu built like the disc's, not on the disc. *Revisit if* a menu relied on its auto-action button's commands enabling
-  that same button again to run them again: they no longer do, with or without disabling it or enabling another button
-  of its group in between.
+  golden. Checked by unit tests on a menu built like the disc's; the owner has since seen the disc show its pictures.
+  *Revisit if* a menu relied on its auto-action button's commands enabling that same button again to run them again:
+  they no longer do, with or without disabling it or enabling another button of its group in between.
 - **Fast forward, fast reverse and frame step, first stage (2026-12-04).** Audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program) ([spec](superpowers/specs/2026-12-04-trick-play-design.md)). Fast forward
   and reverse run at 2, 4, 8, 16 and 32 times: playback pauses and pictures are shown in turn, each a seek to where
   the speed has got to by the wall clock, with no sound, at every speed (many players play 2x smoothly, with sound).
@@ -778,7 +778,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **The C module is off in browsers.** BD-J's C loop and its heavy natives in C (inflate, CRC and Adler, image and
   span drawing, pixels through a colour model, PNG rows, the plane copy; spec
   `docs/superpowers/specs/2026-12-15-bdj-natives-in-c-design.md`) run only where the module is switched on: tests
-  (`BDJ_NATIVE=1`) and the native host the Apple TV app will be built on. Browsers run the TypeScript interpreter and
+  (`BDJ_NATIVE=1`), the Mac's native host and the Apple TV app. Browsers run the TypeScript interpreter and
   the TypeScript natives, which with a JIT are not the bottleneck; in Node the C loop's cold round is still about 14 ms
   slower than the TypeScript interpreter's (56 against 42 ms). Both interpreters run only bytecode the typed
   verifier has passed (below), so the C module's safety no longer rests on the bytecode being well formed. *Revisit
@@ -839,9 +839,10 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
     interpreter.
   *Revisit if* a disc shows the `bdj-verify` notice, or start-up time is weighed again.
 - **The C loop finishes some calls itself, and what it leaves to TypeScript** (spec
-  `docs/superpowers/specs/2026-12-17-bdj-c-calls-design.md`). With the C module on, the loop serves 46 calls of the
+  `docs/superpowers/specs/2026-12-17-bdj-c-calls-design.md`). With the C module on, the loop serves 54 calls of the
   class library without handing them back to JavaScript (26 of them since 2026-12-17: drawing spans and images, the
-  two CRCs, `Inflater.inflateBytes`, string, stream, list and big-integer routines and four that allocate once); each has a
+  two CRCs, `Inflater.inflateBytes`, string, stream, list and big-integer routines and four that allocate once; eight
+  since 2026-12-25: `fillRect` and seven of `Rectangle`'s plain field methods); each has a
   TypeScript twin that stays the definition, and the two are compared by differential tests. What stays open:
   - **The PNG decoder's CRC in C computes the standard CRC and does not read the class's own `crc_table`.** The
     TypeScript twin falls back to that private table when it is not the standard one, so code that altered it would
@@ -1757,11 +1758,24 @@ Fill in from `probe.html` on each device.
 What the app does and what it leaves out is in [tvos/README.md](../tvos/README.md); the design is
 `docs/superpowers/specs/2026-12-25-apple-tv-app-design.md`.
 
-- **Nothing has been measured on a real Apple TV since the screens were built.** They were checked in the simulator,
-  which has a JIT, no HDR display and no television behind it. Not seen: how fast the library, a title and the sheet
-  come up, HDR, the television's switch to a film's frame rate or HDR and back when the player closes, a poster grid of
-  a whole library, and whether the pairing and the places waiting to be sent are still there days later (they are in
-  the app's preferences, the only storage tvOS doesn't empty by itself). *Revisit with* the owner's check.
+- **Little has been measured on a real Apple TV since the screens were built.** The owner has used the app on one
+  (2026-12-26): resume, HDR and Java menus work. The rest was checked in the simulator, which has a JIT, no HDR display
+  and no television behind it. Not looked at: how fast the library, a title and the sheet come up, the television's
+  switch to a film's frame rate or HDR and back when the player closes, and whether the pairing and the places waiting
+  to be sent are still there days later (they are in the app's preferences, the only storage tvOS doesn't empty by
+  itself). *Revisit with* the rest of the owner's check.
+- **Interlaced video is not deinterlaced.** The site's deinterlacer works on the page's canvas; the app hands the
+  hardware decoder's pictures to the system as they come, both fields in one frame, so 1080i shows combs on moving
+  edges. A quality level below Original avoids it, as the NAS deinterlaces what it re-encodes. *Planned:*
+  [roadmap](roadmap.md#later-bigger-pieces).
+- **Background stills of a disc's Java never show.** A Java menu can put a still picture (`HBackgroundImage`) behind
+  itself, which the engine decodes through the BD-J provider's `decodeImage`. The site gives it one
+  (`src/engine-worker.ts`); `tvos/js/engine-host.ts` gives none, so the still is refused, and the app's compositor
+  has nowhere to draw one (no `setBackground`) either. The menu draws over nothing. The app's JPEG decoder is for the pictures Java loads itself, on Java's thread, and does not reach this.
+  *Revisit with* a disc whose menu lacks its background.
+- **The JPEG pictures a disc's Java loads have not been seen end to end.** The app decodes them with the system's
+  decoder (`Jpeg.swift`, through `java.ts`). Each half is tested, but no test disc loads a JPEG, so the whole path from
+  Java to the screen has not run on a disc known to use it.
 - **VoiceOver and Reduce Motion were never switched on in the running app**, only tested through the code that reads
   them. *Revisit with* the owner's check.
 - **The pairing code is typed on the television's own keyboard**, and that is checked in the simulator by pressing the

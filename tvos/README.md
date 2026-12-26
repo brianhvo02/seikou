@@ -30,7 +30,10 @@ system. It is a first stage, installed from Xcode on a developer's own Apple TV;
 - A title list for a disc whose menus cannot run: it says so and goes back.
 - What a disc's Java saves (its bookmarks and settings) lasts until the disc stops.
 - Surround and lossless sound: it plays in stereo, from the cores of TrueHD and DTS-HD. No night mode.
-- A disc's picture-in-picture window, 3D output, shaders, and Seikō's own deinterlacing.
+- Deinterlacing: interlaced video (1080i) is shown as it is, so moving edges can look like combs.
+  A quality level below Original is deinterlaced by the NAS.
+- The still pictures a disc's Java puts behind its menu (`HBackgroundImage`): the menu shows without them.
+- A disc's picture-in-picture window, 3D output and shaders.
 - Library filters, the music shelf, the Encodes library, browsing by folder, choosing one copy of a disc held twice.
 - Buffering first, the WebRTC route, and playing on into the next episode by itself.
 - The owner's tools, which stay on the site.
@@ -79,9 +82,9 @@ End a running copy (`xcrun simctl terminate booted dev.seikou.tv`) before launch
 ### On an Apple TV
 
 The Apple TV must be paired with Xcode (Window, Devices and Simulators), and your team named in
-`tvos/app/build/Team.xcconfig`, which is not committed: `DEVELOPMENT_TEAM = <team id>`. A free account's team will do,
-but what it installs stops opening after 7 days and has to be installed again. The pairing should be kept then; that has
-not been checked yet.
+`tvos/app/build/Team.xcconfig`, which is not committed: `DEVELOPMENT_TEAM = <team id>`. The developer account may be free or paid. What a free one
+installs stops opening after 7 days, and a paid one's after a year; then it has to be installed again. The pairing
+should be kept; that has not been checked yet.
 
 ```sh
 sh tvos/build-js.sh
