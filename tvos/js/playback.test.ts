@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DiscPlaces, LevelInfo, PlaceSettings, PlaybackPlace, TitleDetail } from '@seikou/nas/nas-api';
+import type { DiscPlaces, LevelId, LevelInfo, PlaceSettings, PlaybackPlace, TitleDetail } from '@seikou/nas/nas-api';
 import { NAS_LOST_MESSAGE } from '@seikou/engine/disc/http-transport';
 import type { PlayerDeps } from '@seikou/engine/player';
 import type { EngineEvent, NoticeCode, StartPoint } from '@seikou/engine/protocol';
@@ -9,7 +9,7 @@ import { buildIndex } from '../../tests/helpers/bdmv-builders';
 import { asm, buildMovieObjects, imm } from '../../tests/helpers/hdmv-builders';
 import { PlaceSaver } from '../../src/ui/place-saver';
 import { levelSessionOf } from '../../src/ui/nas/level-session';
-import type { Launch } from '../../src/ui/nas/preflight-model';
+import type { Launch, PreflightView } from '../../src/ui/nas/preflight-model';
 import type { PreflightRun } from '../../src/ui/nas/preflight-run';
 import { AppModel, type Result, type Screen, type ScreenFactories } from './app-model';
 import { createGraphicsPlane } from '@seikou/bdj/graphics-plane';
@@ -21,10 +21,11 @@ import { EPISODE_MISSING } from '../../src/ui/nas/missing-start-notice';
 import { BUSY_MS, ENDED_SETTLE_MS, LOADING_TEXT, MENU_MESSAGE, NOTHING_MESSAGE, OPENING_TEXT, Playback, type KeyPhase, type PlaybackOpen, type RemoteKey } from './playback';
 import { SCAN_STEP_MS } from './transport';
 import { JAVA_START_MS } from './engine-parts';
-import type { ViewState } from './view-state';
+import type { PanelTab, ViewState } from './view-state';
 
 const ORIGINAL: LevelInfo = { level: 'original', label: 'Original', budgetMbps: 0, available: true };
 const FULL: LevelInfo = { level: 'h264-1080', label: '1080p', budgetMbps: 10, available: true };
+const SMALL: LevelInfo = { level: 'phone-720', label: '720p', budgetMbps: 4, available: true };
 /** So little read ahead that playing on needs the NAS every second. */
 const SHORT = { chunkBytes: 65_536, readAheadBytes: 131_072 };
 /** The clip of disc-menu's title 1. */
@@ -62,9 +63,11 @@ async function setUp(
   app.replaceAll(screen({ screen: 'pair', busy: false, error: 'library' }));
   app.push(screen(under, { resume: (r) => void results.push(r) }));
   app.push(screen({ screen: 'pair', busy: false, error: 'sheet' }));
+  /** What the sheet knew of the disc's qualities. */
+  const sheet: { levelList: readonly LevelInfo[]; wasmCoding: PreflightView['wasmCoding'] } = { levelList: [ORIGINAL, FULL], wasmCoding: null };
   const run = {
     inputs: () => ({ manifest: h.manifest, stored, mbps: 100, caps: { hevc: true, hevc10: true, hdrDisplay: false, phone: false } }),
-    view: () => ({ discKey: 'f.lantern', levelList: [ORIGINAL, FULL], levelAudio: 1, originalMbps: 20, wasmCoding: null }),
+    view: () => ({ discKey: 'f.lantern', levelAudio: 1, originalMbps: 20, ...sheet }),
   } as unknown as PreflightRun;
   const stop = new AbortController();
   const open = (at: { start?: Partial<StartPoint> | null; level?: LevelInfo; launch?: Partial<Launch>; title?: PlaybackOpen['title']; name?: string } = {}): Promise<void> =>
@@ -93,7 +96,7 @@ async function setUp(
     app.act({ do: 'back' });
     app.act({ do: 'stop' });
   };
-  return { ...h, player, controller, app, playback, titles, results, stop, open, start, last, playing, snapshot, press, tap, hold, leave };
+  return { ...h, sheet, player, controller, app, playback, titles, results, stop, open, start, last, playing, snapshot, press, tap, hold, leave };
 }
 
 afterEach(() => {
@@ -1308,6 +1311,278 @@ describe('a level', () => {
     await t.until(() => t.playing().message !== null);
     expect(switched.mock.calls.map(([at]) => at)).toEqual([{ level: 'h264-1080', audio: 2 }]);
     expect(t.playing().message).toBe("Couldn't switch quality: The NAS answered 500.");
+  });
+});
+
+describe('choosing in the panel', () => {
+  type Player = Awaited<ReturnType<typeof setUp>>;
+  const levelAsked = (level: LevelId, audio = 1): string => `GET discs/d1/manifest?level=${level}&audio=${audio}`;
+  /** The versions asked for, without the formats every request names. */
+  const manifests = (t: Player): string[] => t.asked.filter((a) => a.startsWith('GET discs/d1/manifest?')).map((a) => a.replace(/&formats=.*/, ''));
+  const deleted = (t: Player): string[] => t.asked.filter((a) => a.startsWith('DELETE discs/d1/viewing'));
+  const levelAt = (t: Player) => levelSessionOf(t.nas).get()?.at;
+  const openPanel = async (t: Player, tab: PanelTab): Promise<void> => {
+    if (!t.playing().bar) t.tap('select');
+    t.app.act({ do: 'panel', tab });
+    await t.until(() => t.playing().panel !== null);
+  };
+  const rows = (t: Player, tab: PanelTab) => t.playing().panel!.tabs.find((x) => x.tab === tab)!.groups.flatMap((g) => g.rows);
+  const inUse = (t: Player, tab: PanelTab): string[] => rows(t, tab).filter((r) => r.shown).map((r) => r.key);
+  /** Runs until the disc is at `level` with no switch under way. */
+  const switchedTo = (t: Player, level: LevelId, audio = 1): Promise<void> =>
+    t.until(() => levelAt(t)?.level === level && levelAt(t)?.audio === audio && t.snapshot().levelSwitch === 'idle');
+  /** Has the app hold what plays, as after it was left. */
+  const holdIt = (t: Player): void => {
+    t.playback.setActive(false);
+    t.playback.setActive(true);
+  };
+
+  it('changes the sound and keeps the panel, saying nothing', async () => {
+    const t = await setUp('disc-levels');
+    await t.start();
+    await openPanel(t, 'sound');
+    expect(inUse(t, 'sound')).toEqual(['sound:1']);
+    t.app.act({ do: 'sound', track: 2 });
+    await t.until(() => inUse(t, 'sound')[0] === 'sound:2');
+    await t.run(500);
+    expect(t.snapshot().selectedAudio).toBe(2);
+    expect(inUse(t, 'sound')).toEqual(['sound:2']);
+    expect(t.playing().panel).toMatchObject({ tab: 'sound' });
+    expect(t.fh.shown.some((s) => s.screen === 'playing' && s.message !== null)).toBe(false);
+  });
+
+  it('changes the sound under a hold, which becomes a pause of the disc', async () => {
+    const t = await setUp('disc-levels');
+    await t.start();
+    holdIt(t);
+    await openPanel(t, 'sound');
+    t.app.act({ do: 'sound', track: 2 });
+    await t.until(() => !t.engine.held && t.snapshot().engineState === 'paused');
+    await t.run(500);
+    expect(t.snapshot()).toMatchObject({ selectedAudio: 2, engineState: 'paused' });
+  });
+
+  it('turns the subtitles off and on', async () => {
+    const t = await setUp('disc-subs');
+    await t.start({ start: null });
+    await openPanel(t, 'subtitles');
+    expect(inUse(t, 'subtitles')).toEqual(['subtitle:1']);
+    t.app.act({ do: 'subtitle', track: null });
+    await t.run(200);
+    expect(t.snapshot().subtitles!.selected).toBe('off');
+    expect(inUse(t, 'subtitles')).toEqual(['subtitle:off']);
+    t.app.act({ do: 'subtitle', track: 2 });
+    await t.run(200);
+    expect(t.snapshot().subtitles!.selected).toEqual({ pg: 2 });
+    expect(inUse(t, 'subtitles')).toEqual(['subtitle:2']);
+    expect(t.playing()).toMatchObject({ message: null, panel: { tab: 'subtitles' } });
+  });
+
+  it('takes subtitles that were turned off away under a hold too', async () => {
+    const t = await setUp('disc-subs');
+    await t.start({ start: null });
+    await t.until(() => t.snapshot().timeUs > 1.5e6);
+    holdIt(t);
+    await openPanel(t, 'subtitles');
+    const drawn = t.fake.overlays.length;
+    t.app.act({ do: 'subtitle', track: null });
+    await t.run(200);
+    expect(t.engine.held).toBe(true);
+    expect(t.fake.overlays.slice(drawn)).toContain(0);
+  });
+
+  it('does not change what the disc forbids', async () => {
+    // the disc's own program plays the playlist that masks it, with subtitles on
+    const t = await setUp('disc-subs', undefined, null, (files) => {
+      const firstPlay = { cmds: [asm.setStream(imm(0xc001), imm(0)), asm.playPl(imm(1))] };
+      files.set('BDMV/MovieObject.bdmv', new Uint8Array(buildMovieObjects([firstPlay, { cmds: [] }, { cmds: [] }, { cmds: [] }])));
+    });
+    await t.start({ start: null });
+    expect(t.snapshot()).toMatchObject({ currentPlaylistId: '00001', uoMask: ['pgChange'], subtitles: { selected: { pg: 1 } } });
+    await openPanel(t, 'subtitles');
+    expect(rows(t, 'subtitles').find((r) => r.key === 'subtitle:2')).toMatchObject({ available: false, detail: "The disc doesn't allow this here" });
+    t.app.act({ do: 'subtitle', track: 2 });
+    await t.run(200);
+    expect(t.snapshot().subtitles!.selected).toEqual({ pg: 1 });
+    expect(t.playing().message).toBe("The disc doesn't allow this here.");
+  });
+
+  it('does nothing for a row that is gone, cannot be had or is in use, nor with the panel closed', async () => {
+    const t = await setUp('disc-levels');
+    t.sheet.levelList = [ORIGINAL, FULL, { ...SMALL, available: false, reason: 'busy' }];
+    await t.start();
+    const commands = (['selectAudio', 'selectSubtitle', 'setLevel'] as const).map((name) => vi.spyOn(t.controller, name));
+    t.app.act({ do: 'sound', track: 2 });
+    t.app.act({ do: 'level', level: 'h264-1080' });
+    await openPanel(t, 'quality');
+    t.app.act({ do: 'sound', track: 7 });
+    t.app.act({ do: 'sound', track: 1 });
+    t.app.act({ do: 'subtitle', track: 9 });
+    t.app.act({ do: 'subtitle', track: null });
+    t.app.act({ do: 'level', level: 'hevc-1080' });
+    t.app.act({ do: 'level', level: 'phone-720' });
+    t.app.act({ do: 'level', level: 'original' });
+    await t.run(500);
+    for (const command of commands) expect(command).not.toHaveBeenCalled();
+    expect(manifests(t)).toEqual([]);
+  });
+
+  it('changes the quality in place', async () => {
+    for (const paused of [false, true]) {
+      const t = await setUp('disc-levels');
+      t.sheet.levelList = [ORIGINAL, FULL, SMALL];
+      await t.start({ start: { timeUs: 3e6 }, level: FULL });
+      if (paused) {
+        t.tap('playPause');
+        await t.until(() => t.playing().paused);
+      }
+      await openPanel(t, 'quality');
+      const { title } = t.playing().bar!;
+      const at = t.snapshot().timeUs;
+      t.app.act({ do: 'level', level: 'phone-720' });
+      await t.until(() => t.snapshot().levelSwitch === 'switching');
+      expect(t.playing().busy).toBe('Switching quality…');
+      await switchedTo(t, 'phone-720');
+      await t.until(() => t.playing().busy === null && t.snapshot().engineState === (paused ? 'paused' : 'playing'));
+      expect(Math.abs(t.snapshot().timeUs - at)).toBeLessThan(1e6);
+      expect(t.playing()).toMatchObject({ paused, message: null, bar: { title }, panel: { tab: 'quality' } });
+      expect(inUse(t, 'quality')).toEqual(['level:phone-720']);
+      await t.run(300);
+      expect(t.snapshot().engineState).toBe(paused ? 'paused' : 'playing');
+      expect(deleted(t)).toEqual([VIEWING]);
+      restore();
+    }
+  });
+
+  it('gives no viewing back when it was the original that played, which holds none', async () => {
+    const t = await setUp('disc-levels');
+    await t.start();
+    await openPanel(t, 'quality');
+    t.app.act({ do: 'level', level: 'h264-1080' });
+    await switchedTo(t, 'h264-1080');
+    await t.run(300);
+    expect(manifests(t)).toEqual([levelAsked('h264-1080')]);
+    expect(deleted(t)).toEqual([]);
+    expect(inUse(t, 'quality')).toEqual(['level:h264-1080']);
+  });
+
+  it('asks for one quality after the other', async () => {
+    const t = await setUp('disc-levels');
+    t.sheet.levelList = [ORIGINAL, FULL, SMALL];
+    await t.start();
+    await openPanel(t, 'quality');
+    t.served.held.add('GET discs/d1/manifest');
+    // pressed twice, it is asked for once
+    for (const level of ['h264-1080', 'h264-1080', 'phone-720'] as const) t.app.act({ do: 'level', level });
+    await t.until(() => manifests(t).length > 0);
+    await t.run(300);
+    expect(manifests(t)).toEqual([levelAsked('h264-1080')]);
+    t.served.held.clear();
+    await switchedTo(t, 'phone-720');
+    await t.run(300);
+    expect(manifests(t)).toEqual([levelAsked('h264-1080'), levelAsked('phone-720')]);
+    expect(deleted(t)).toEqual([VIEWING]);
+  });
+
+  it('keeps what a pick still on its way asked for', async () => {
+    const t = await setUp('disc-levels');
+    t.sheet.levelList = [ORIGINAL, FULL, SMALL];
+    await t.start();
+    await openPanel(t, 'quality');
+    t.app.act({ do: 'level', level: 'h264-1080' });
+    t.app.act({ do: 'sound', track: 2 });
+    t.app.act({ do: 'level', level: 'phone-720' });
+    await switchedTo(t, 'phone-720', 2);
+    expect(manifests(t)).toEqual([levelAsked('h264-1080'), levelAsked('h264-1080', 2), levelAsked('phone-720', 2)]);
+  });
+
+  it('follows the disc’s sound at the quality a pick is changing to', async () => {
+    const t = await setUp('disc-levels');
+    t.sheet.levelList = [ORIGINAL, FULL, SMALL];
+    await t.start({ level: FULL });
+    await openPanel(t, 'quality');
+    t.app.act({ do: 'level', level: 'phone-720' });
+    t.player.deps.emit({ type: 'levelAudioWanted', stream: 2 });
+    await switchedTo(t, 'phone-720', 2);
+    expect(manifests(t)).toEqual([levelAsked('h264-1080'), levelAsked('phone-720'), levelAsked('phone-720', 2)]);
+  });
+
+  it('switches the level for another sound at a level', async () => {
+    const t = await setUp('disc-levels');
+    await t.start({ level: FULL });
+    await openPanel(t, 'sound');
+    const select = vi.spyOn(t.controller, 'selectAudio');
+    t.app.act({ do: 'sound', track: 2 });
+    await switchedTo(t, 'h264-1080', 2);
+    await t.run(300);
+    expect(select).not.toHaveBeenCalled();
+    expect(manifests(t).at(-1)).toBe(levelAsked('h264-1080', 2));
+    expect(inUse(t, 'sound')).toEqual(['sound:2']);
+    expect(inUse(t, 'quality')).toEqual(['level:h264-1080']);
+    expect(deleted(t)).toEqual([VIEWING]);
+  });
+
+  it('leaves the quality alone when the NAS is busy, and says so', async () => {
+    const t = await setUp('disc-levels');
+    t.served.level = () => Response.json({ error: 'busy', message: 'The NAS is busy.' }, { status: 503 });
+    await t.start();
+    await openPanel(t, 'quality');
+    // refused again in the same words, it is said again
+    for (const time of ['first', 'second']) {
+      t.app.act({ do: 'level', level: 'h264-1080' });
+      await t.until(() => t.playing().message === 'The NAS is busy.');
+      expect(inUse(t, 'quality'), time).toEqual(['level:original']);
+      expect(t.snapshot(), time).toMatchObject({ engineState: 'playing', levelSwitch: 'idle' });
+      if (time === 'first') await t.until(() => t.playing().message === null, 10_000);
+    }
+    expect(deleted(t)).toEqual([]);
+  });
+
+  it('says when a quality could not be had, and goes on playing', async () => {
+    const t = await setUp('disc-levels');
+    t.served.level = () => new Response(null, { status: 500 });
+    await t.start();
+    await openPanel(t, 'quality');
+    t.app.act({ do: 'level', level: 'h264-1080' });
+    await t.until(() => t.playing().message !== null);
+    expect(t.playing().message).toMatch(/^Couldn't switch quality: ./);
+    expect(t.playing().busy).toBeNull();
+    const at = t.snapshot().timeUs;
+    await t.run(1000);
+    expect(t.snapshot().timeUs).toBeGreaterThan(at + 500_000);
+    expect(inUse(t, 'quality')).toEqual(['level:original']);
+    // the same pick again is a new one
+    t.served.level = () => undefined;
+    t.app.act({ do: 'level', level: 'h264-1080' });
+    await switchedTo(t, 'h264-1080');
+  });
+
+  it('comes back with the reason when the switch closes the disc', async () => {
+    const t = await setUp('disc-levels');
+    t.sheet.levelList = [ORIGINAL, FULL, SMALL];
+    t.served.level = (path) => (path.includes('phone-720') ? Response.json({ ...t.manifest, files: [], inline: {} }) : undefined);
+    await t.start({ level: FULL });
+    await openPanel(t, 'quality');
+    t.app.act({ do: 'level', level: 'phone-720' });
+    await t.until(() => t.results.length > 0);
+    await t.run(300);
+    expect(t.results).toEqual([{ message: t.snapshot().error?.message ?? expect.stringMatching(/./) }]);
+    expect(t.last()).toEqual({ ...under, error: t.results[0]!.message });
+    // the viewing it had and the one it was granted both go back, once each
+    expect(deleted(t).sort()).toEqual([VIEWING, 'DELETE discs/d1/viewing?level=phone-720&audio=1']);
+  });
+
+  it('cannot choose Original without a decoder for it', async () => {
+    const t = await setUp('disc-levels');
+    t.sheet.wasmCoding = 'mpeg2';
+    await t.start({ level: FULL });
+    await openPanel(t, 'quality');
+    expect(rows(t, 'quality')[0]).toMatchObject({ key: 'level:original', available: false, detail: 'Not playable on Apple TV yet' });
+    const set = vi.spyOn(t.controller, 'setLevel');
+    t.app.act({ do: 'level', level: 'original' });
+    await t.run(500);
+    expect(set).not.toHaveBeenCalled();
+    expect(levelAt(t)).toEqual({ level: 'h264-1080', audio: 1 });
   });
 });
 

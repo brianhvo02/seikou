@@ -21,6 +21,8 @@ export interface ServedDisc {
   readonly held: Set<string>;
   /** The person's places of the disc, as the NAS holds them; null for none. */
   places: DiscPlaces | null;
+  /** The answer to a request for the disc's manifest at a level, by its path and query; undefined for the disc's own manifest. */
+  level(path: string): Response | undefined;
   /** Answers other than the disc's own, by the path after the API's base; undefined for a 404. */
   other(path: string, method: string): Response | undefined;
 }
@@ -58,7 +60,7 @@ export function playHarness(disc: string, change: (files: Map<string, Uint8Array
   const asked: string[] = [];
   const saved: PlaybackPlace[] = [];
   let signIns = 0;
-  const served: ServedDisc = { lost: false, token: 'tok-0', held: new Set(), places: null, other: () => undefined };
+  const served: ServedDisc = { lost: false, token: 'tok-0', held: new Set(), places: null, level: () => undefined, other: () => undefined };
 
   const answer = async (url: string, init?: RequestInit): Promise<Response> => {
     const method = init?.method ?? 'GET';
@@ -76,7 +78,7 @@ export function playHarness(disc: string, change: (files: Map<string, Uint8Array
     // the probe's token goes in its address, as a read of the disc's does
     const token = new URL(url).searchParams.get('t') ?? new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '');
     if (token !== served.token) return new Response(null, { status: 401 });
-    if (name === 'GET discs/d1/manifest') return Response.json(manifest);
+    if (name === 'GET discs/d1/manifest') return (path.includes('?level=') ? served.level(path) : undefined) ?? Response.json(manifest);
     if (method === 'PUT' && path.startsWith('me/playback/')) {
       saved.push(JSON.parse(String(init?.body)) as PlaybackPlace);
       return Response.json({});

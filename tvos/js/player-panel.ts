@@ -9,7 +9,7 @@ import type { LevelState, OriginalAudioTrack } from '../../src/ui/nas/level-sess
 import type { PreflightView } from '../../src/ui/nas/preflight-model';
 import { UNPLAYABLE_SUBTITLE, subtitleChoices } from '../../src/ui/subtitle-choices';
 import { MASKED_TEXT } from '../../src/ui/transport-model';
-import { NOT_PLAYABLE_TEXT, pictureless } from './playable';
+import { qualityOnTv } from './playable';
 import type { PanelRow, PanelTab, PlayerPanel } from './view-state';
 
 /** What the panel is built from. */
@@ -68,16 +68,8 @@ function subtitleRows({ s }: PanelInputs, masked: Masked): readonly PanelRow[] {
 function qualityRows({ levels, wasmCoding }: PanelInputs): readonly PanelRow[] {
   if (levels === null) return [];
   return levelMenuItems(levels).map((item, i) => {
-    const blank = pictureless(wasmCoding, item.level);
-    return {
-      key: `level:${item.level}`,
-      label: item.label,
-      // the site's words for this one speak of a browser
-      detail: blank || levels.levels[i]!.reason === 'unplayable' ? NOT_PLAYABLE_TEXT : (item.title ?? null),
-      shown: item.checked,
-      available: !blank && !item.disabled,
-      action: { do: 'level', level: item.level },
-    };
+    const { detail, available } = qualityOnTv(wasmCoding, levels.levels[i]!, item.title ?? null);
+    return { key: `level:${item.level}`, label: item.label, detail, shown: item.checked, available, action: { do: 'level', level: item.level } };
   });
 }
 

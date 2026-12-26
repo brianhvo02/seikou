@@ -11,7 +11,7 @@ import type { VideoCaps } from '../../../src/ui/video-caps';
 import type { Navigator, PlayTarget, Screen, ScreenFactories } from '../app-model';
 import type { Host } from '../host';
 import { nasErrorText } from '../nas-host';
-import { NOT_PLAYABLE_TEXT, pictureless } from '../playable';
+import { NOT_PLAYABLE_TEXT, pictureless, qualityOnTv } from '../playable';
 import type { Action, ViewState } from '../view-state';
 
 type SheetState = Extract<ViewState, { screen: 'preflight' }>;
@@ -57,15 +57,9 @@ function qualityRows(view: PreflightView, connectionMbps: number | null | undefi
     quotaBytes: 0,
   });
   return rows.map((row, i) => {
-    const blank = pictureless(view.wasmCoding, row.level);
-    return {
-      level: row.level,
-      label: row.label,
-      // the site's words for this one speak of a browser
-      detail: blank || view.levelList[i]!.reason === 'unplayable' ? NOT_PLAYABLE_TEXT : row.note,
-      shown: !blank && row.level === view.checkedLevel,
-      available: !blank && row.available,
-    };
+    const { detail, available } = qualityOnTv(view.wasmCoding, view.levelList[i]!, row.note);
+    const shown = row.level === view.checkedLevel && !pictureless(view.wasmCoding, row.level);
+    return { level: row.level, label: row.label, detail, shown, available };
   });
 }
 

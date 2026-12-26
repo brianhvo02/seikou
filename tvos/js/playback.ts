@@ -13,9 +13,11 @@ import { pairingKey } from '../../src/ui/nas/nas-store';
 import type { Launch, PreflightView } from '../../src/ui/nas/preflight-model';
 import type { PreflightRun } from '../../src/ui/nas/preflight-run';
 import type { TitleCache } from '../../src/ui/nas/title-cache';
+import { pickAt } from '../../src/ui/nas/level-model';
 import { UNTITLED_DISC } from '../../src/ui/nas/resume-model';
 import type { PreflightDisc } from '../../src/ui/nas/title-screen-model';
 import { discTitle, type PlayerTitle } from '../../src/ui/player-title';
+import { MASKED_TEXT } from '../../src/ui/transport-model';
 import { JAVA_START_MS } from './engine-parts';
 import type { Navigator, Result, Screen } from './app-model';
 import { settled, type NativeEngine } from './engine-host';
@@ -73,10 +75,15 @@ const JAVA_SETTLE_MS = 10_000;
 /** What is said while the disc opens, and while the player reads or the disc's program gets ready. */
 export const OPENING_TEXT = 'Opening…';
 export const LOADING_TEXT = 'Loading…';
+/** What is said while the disc goes on at another quality. */
+export const SWITCHING_TEXT = 'Switching quality…';
 /** A wait is said once it has lasted this long (ms): the moment between two playlists says nothing. */
 export const BUSY_MS = 500;
 /** Coming back waits this long (ms) for the NAS to take the place, so that the screen behind shows it. */
 const PLACE_WAIT_MS = 1500;
+
+/** A row of the panel that changes what is heard, read or seen. */
+type Choice = Extract<Action, { do: 'sound' | 'subtitle' | 'level' }>;
 
 /** The question before what plays is stopped, over the bar's `title`. */
 const askFor = (title: string): PlayerAsk => ({
@@ -101,6 +108,8 @@ interface Session {
   detail: TitleDetail | null;
   /** The original disc's sound tracks of the playlist last asked about. */
   originalAudio: { readonly playlistId: string; readonly tracks: readonly OriginalAudioTrack[] } | null;
+  /** The version of the disc last asked for, until the player has it or it is refused: the next pick is a change to it. */
+  asked: LevelAt | null;
   /** What the last playlist that could not be played failed with, until one plays; the timer waits for that. */
   trouble: string | null;
   troubleTimer: number | null;
@@ -224,6 +233,11 @@ export class Playback {
       case 'stop':
       case 'keepPlaying':
         this.transport()?.act(a);
+        return;
+      case 'sound':
+      case 'subtitle':
+      case 'level':
+        this.choose(a);
     }
   }
 
@@ -265,6 +279,41 @@ export class Playback {
       this.app.pop(result);
     });
     return this.stopping;
+  }
+
+  /**
+   * Changes the sound, the subtitles or the quality to a row of the panel, which stays up. A row that is gone, cannot be
+   * had or is in use does nothing, and one the disc masks says so.
+   */
+  private choose(a: Choice): void {
+    const { session, controller, engine } = this;
+    const panel = this.transport()?.view.panel;
+    if (!session || !panel) return;
+    const s = controller.getSnapshot();
+    const key = a.do === 'level' ? `level:${a.level}` : `${a.do}:${a.track ?? 'off'}`;
+    const row = this.panel(session, s, panel).tabs.flatMap((tab) => tab.groups).flatMap((group) => group.rows).find((r) => r.key === key);
+    if (!row) return;
+    if (row.detail === MASKED_TEXT) return void controller.allow(a.do !== 'subtitle' ? 'primaryAudioChange' : a.track === null ? 'pgEnableDisable' : 'pgChange');
+    if (row.shown || !row.available) return;
+    const levels = this.levels.get();
+    const at = session.asked ?? levels?.at;
+    if (a.do === 'subtitle') {
+      controller.selectSubtitle(a.track === null ? { kind: 'off' } : { kind: 'pg', stream: a.track });
+      // held, the picture stands still, and what is drawn over it would too
+      if (engine.held) engine.drawHeld();
+    } else if (a.do === 'level') {
+      const level = levels?.levels.find((l) => l.level === a.level);
+      if (at && level) this.pickVersion(session, pickAt(at, level.level, s.selectedAudio));
+    } else if (at && (session.asked !== null || at.level !== 'original')) {
+      this.pickVersion(session, { level: at.level, audio: a.track });
+    } else session.transport.withTime(() => controller.selectAudio(a.track));
+  }
+
+  /** The viewer's pick of a version of the disc, unless it is on its way already. */
+  private pickVersion(session: Session, at: LevelAt): void {
+    const { asked } = session;
+    if (asked?.level === at.level && asked.audio === at.audio) return;
+    session.transport.withTime(() => this.switchLevel(at));
   }
 
   /** The controls of what plays; null with nothing playing, and while it stops. */
@@ -320,6 +369,7 @@ export class Playback {
   private show(opened: Session['opened'], letGo: () => void): void {
     const { controller, engine, host } = this;
     const unsubscribe = controller.subscribe(() => this.observe());
+    const levelsLeft = this.levels.subscribe(() => this.levelChanged(session));
     const session: Session = {
       screen: {
         state: () => this.state(session),
@@ -332,6 +382,7 @@ export class Playback {
       },
       leave: () => {
         unsubscribe();
+        levelsLeft();
         letGo();
         session.transport.dispose();
         host.clearTimer(session.noticeTimer);
@@ -353,6 +404,7 @@ export class Playback {
       opened,
       detail: null,
       originalAudio: null,
+      asked: null,
       trouble: null,
       troubleTimer: null,
       troubleWaitMs: 0,
@@ -438,7 +490,7 @@ export class Playback {
       screen: 'playing',
       paused,
       menuUp: menuUp(s),
-      busy: busyShown ? this.waitedFor(session, s) : null,
+      busy: s.levelSwitch === 'switching' ? SWITCHING_TEXT : busyShown ? this.waitedFor(session, s) : null,
       message: noticeOver && !nothing ? null : notice,
       bar: view?.bar ? playerBar({ s, view, paused, title: this.title(session, s) }) : null,
       panel: view?.panel ? this.panel(session, s, view.panel) : null,
@@ -499,7 +551,9 @@ export class Playback {
     this.applier.observe(s);
     const { seen } = session;
     session.seen = { engineState: s.engineState, notices: s.notices, error: s.error, levelAudioWanted: s.levelAudioWanted };
-    const fresh = seen.notices === s.notices ? [] : s.notices.filter((n) => !seen.notices.includes(n));
+    // the panel's mark shows which sound plays
+    const listed = session.transport.view.panel !== null;
+    const fresh = seen.notices === s.notices ? [] : s.notices.filter((n) => !seen.notices.includes(n) && !(listed && n.code === 'audio-track'));
     const notice = fresh.at(-1);
     const said = notice && words(notice);
     this.notice(session, said);
@@ -517,7 +571,7 @@ export class Playback {
     if (s.engineState === 'playing') session.playedOut = false;
     else if (s.engineState === 'ended' && !menuUp(s)) session.playedOut = true;
     session.transport.observe(s);
-    if (s.levelAudioWanted && s.levelAudioWanted !== seen.levelAudioWanted) this.followAudio(session, s.levelAudioWanted.stream, s.currentPlaylistId);
+    if (s.levelAudioWanted && s.levelAudioWanted !== seen.levelAudioWanted) this.followAudio(s.levelAudioWanted.stream, s.currentPlaylistId);
     this.changed();
   }
 
@@ -583,17 +637,35 @@ export class Playback {
   }
 
   /** The disc chose an audio stream the level doesn't carry: the level is asked for again with it. */
-  private followAudio(session: Session, stream: number, playlistId: string | null): void {
-    const { nas, controller, levels } = this;
-    const at = levels.audioSwitch(stream, playlistId);
+  private followAudio(stream: number, playlistId: string | null): void {
+    const at = this.levels.audioSwitch(stream, playlistId);
+    // a pick on its way has the last word on the quality
+    if (at) this.switchLevel({ level: (this.session?.asked ?? at).level, audio: at.audio });
+  }
+
+  /** Has the disc go on at another version, after any switch under way; one that cannot be had is said, and what plays goes on. */
+  private switchLevel(at: LevelAt): void {
+    const { session, nas, controller, levels } = this;
     const discId = levels.get()?.discId;
-    if (!at || discId === undefined) return;
+    if (!session || discId === undefined) return;
+    session.asked = at;
     Promise.all([nas.discBase(discId), nas.session()])
       .then(([base, { token }]) => levels.switchTo(at, { controller, base, token }))
       .catch((err: unknown) => {
         if (this.session !== session || this.stopping) return;
         this.notice(session, `Couldn't switch quality: ${nasErrorText(err)}`);
         this.changed();
+      })
+      .finally(() => {
+        if (session.asked === at) session.asked = null;
       });
+  }
+
+  /** The level session has moved on: the panel's marks follow it, and a refusal is said, also one in the words of the last. */
+  private levelChanged(session: Session): void {
+    const state = this.levels.get();
+    if (this.session !== session || this.stopping || state === null) return;
+    if (state.notice !== null) this.notice(session, state.notice);
+    this.changed();
   }
 }
