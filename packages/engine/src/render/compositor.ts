@@ -6,7 +6,8 @@ import { pqPlaneColours } from './graphics-colour';
 import { SDR_WHITE_NITS, toneMapPeak } from './tone-map';
 import type { ToneMapper } from './tone-mapper';
 import type { HdrOverlayPresenter } from './hdr-presenter';
-import type { Rect, TextRenderOptions, TextRendererLike } from '@seikou/ass/host-types';
+import type { TextRenderOptions, TextRendererLike } from '@seikou/ass/host-types';
+import { fitRect, placeVideo, type Rect } from './video-place';
 import { applyLumaKey, lumaReadable, readLuma } from '../pip/luma-key';
 import type { PipRect } from '../pip/pip-window';
 import type { StereoMode, VisualizerMode } from '../protocol';
@@ -30,7 +31,8 @@ export interface ElementPictureSize {
   readonly codedHeight: number;
 }
 
-export type { Rect, TextRendererLike };
+export { fitRect, type Rect } from './video-place';
+export type { TextRendererLike };
 
 /**
  * A picture the deinterlacer drew: its image (an ImageBitmap of its own at the stream's visible size, open until the
@@ -44,18 +46,6 @@ export interface DrawnPicture {
   readonly displayHeight: number;
   /** Changes whenever another picture is drawn. */
   readonly key: object;
-}
-
-/**
- * The largest rectangle of the source's aspect ratio that fits inside the destination, centred and rounded to whole
- * pixels. Any non-positive size gives an empty rectangle at the origin.
- */
-export function fitRect(srcW: number, srcH: number, dstW: number, dstH: number): Rect {
-  if (!(srcW > 0 && srcH > 0 && dstW > 0 && dstH > 0)) return { x: 0, y: 0, width: 0, height: 0 };
-  const scale = Math.min(dstW / srcW, dstH / srcH);
-  const width = Math.round(srcW * scale);
-  const height = Math.round(srcH * scale);
-  return { x: Math.floor((dstW - width) / 2), y: Math.floor((dstH - height) / 2), width, height };
 }
 
 /**
@@ -414,20 +404,7 @@ export class Compositor implements CompositorLike {
    * into the area's part of the menu rectangle (`clip` is then the part of the picture to draw).
    */
   private placeVideo(displayWidth: number, displayHeight: number): { readonly rect: Rect; readonly clip: ScreenRect | null } {
-    const { width, height } = this.canvas;
-    const va = this.videoArea;
-    if (!va) return { rect: fitRect(displayWidth, displayHeight, width, height), clip: null };
-    const unit = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
-    const cx = unit(va.clip.x);
-    const cy = unit(va.clip.y);
-    const clip = { x: cx, y: cy, width: unit(va.clip.x + va.clip.width) - cx, height: unit(va.clip.y + va.clip.height) - cy };
-    const screen = fitRect(PLANE_WIDTH, PLANE_HEIGHT, width, height);
-    const finite = (v: number): number => (Number.isFinite(v) ? v : 0);
-    const boxWidth = Math.max(0, finite(va.area.width)) * screen.width;
-    const boxHeight = Math.max(0, finite(va.area.height)) * screen.height;
-    const r = fitRect(displayWidth * clip.width, displayHeight * clip.height, boxWidth, boxHeight);
-    const rect = { x: Math.round(screen.x + finite(va.area.x) * screen.width) + r.x, y: Math.round(screen.y + finite(va.area.y) * screen.height) + r.y, width: r.width, height: r.height };
-    return { rect, clip };
+    return placeVideo(this.videoArea, displayWidth, displayHeight, this.canvas.width, this.canvas.height);
   }
 
   setStereoMode(mode: StereoMode): void {
