@@ -1747,14 +1747,6 @@ Fill in from `probe.html` on each device.
 What the app does and what it leaves out is in [tvos/README.md](../tvos/README.md); the design is
 `docs/superpowers/specs/2026-12-25-apple-tv-app-design.md`.
 
-- **A failed request leaves a session token in the system's log.** Disc reads and pictures carry the token in their
-  address (`t=`), and when one fails the system's networking code logs the whole address. Seen in the simulator with
-  the NAS stopped while a disc played: two disc reads and a poster. The token is good for at most an hour; the app's
-  own lines hold none, and neither the pairing code nor an `Authorization` header was in the log. Whether a real Apple
-  TV hides the address there is unchecked. The smallest fix is in the app's two places that make requests
-  (`Sources/Player/Net.swift` and the pictures' fetcher in `Sources/Design/ArtCache.swift`): take `t` out of the
-  address and send it as `Authorization: Bearer`, which the NAS takes on every route. *Revisit* before giving the app,
-  or a log from it, to anyone else.
 - **Nothing has been measured on a real Apple TV since the screens were built.** They were checked in the simulator,
   which has a JIT, no HDR display and no television behind it. Not seen: how fast the library, a title and the sheet
   come up, HDR, the television's switch to a film's frame rate or HDR and back when the player closes, a poster grid of

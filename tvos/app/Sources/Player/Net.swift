@@ -2,6 +2,22 @@
 import Foundation
 import JavaScriptCore
 
+extension URLRequest {
+    /**
+     * A request for `address`, with the session's token (its query's `t`) in the `Authorization` header instead, which
+     * the NAS takes as well: the system logs the whole address of a request that fails. The rest of the address stays as
+     * it is. Every request to the NAS is made with this.
+     */
+    init(tokenInHeader address: URL) {
+        guard var parts = URLComponents(url: address, resolvingAgainstBaseURL: true), let items = parts.percentEncodedQueryItems,
+              let token = items.first(where: { $0.name == "t" }) else { self.init(url: address); return }
+        let rest = items.filter { $0.name != "t" }
+        parts.percentEncodedQueryItems = rest.isEmpty ? nil : rest
+        self.init(url: parts.url ?? address)
+        if let value = token.value?.removingPercentEncoding, !value.isEmpty { setValue("Bearer \(value)", forHTTPHeaderField: "Authorization") }
+    }
+}
+
 /** HTTP for the script's `fetch`: requests run on the system's session, and the script's thread collects what finished. */
 final class Net {
     struct Done { let id: Int; let status: Int; let data: Data; let retryAfter: String }
@@ -19,8 +35,9 @@ final class Net {
 
     func start(_ id: Int, _ url: String, range: String = "", auth: String = "", body: String = "", method: String = "GET", contentType: String = "") {
         guard let u = URL(string: url) else { finish(Done(id: id, status: 0, data: Data(), retryAfter: "")); return }
-        var r = URLRequest(url: u)
+        var r = URLRequest(tokenInHeader: u)
         if !range.isEmpty { r.setValue(range, forHTTPHeaderField: "Range") }
+        // the caller's own goes before the one from the address
         if !auth.isEmpty { r.setValue(auth, forHTTPHeaderField: "Authorization") }
         r.httpMethod = method
         if !body.isEmpty { r.httpBody = Data(body.utf8) }

@@ -10,7 +10,8 @@ protocol ArtFetching: Sendable {
 
 /**
  * The NAS's pictures: the script says where one is (`ScriptHost.artAddress`), and it is fetched from there. The address
- * carries the session's token, so nothing here keeps it, logs it or lets the system's URL cache write it down.
+ * carries the session's token, so nothing here keeps it, logs it or lets the system's URL cache write it down, and the
+ * request sends the token in a header (`URLRequest(tokenInHeader:)`), as the system logs addresses.
  */
 struct NasArtFetcher: ArtFetching, @unchecked Sendable {
     let host: ScriptHost
@@ -23,7 +24,7 @@ struct NasArtFetcher: ArtFetching, @unchecked Sendable {
 
     func fetch(_ id: String, large: Bool) async throws -> Data {
         guard let address = await host.artAddress(id, large: large) else { throw URLError(.resourceUnavailable) }
-        let (data, response) = try await Self.session.data(from: address)
+        let (data, response) = try await Self.session.data(for: URLRequest(tokenInHeader: address))
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return data
     }
