@@ -146,8 +146,8 @@ class RemoteTestCase: XCTestCase {
     /** The bar's timeline, there while the bar is up. */
     var timeline: XCUIElement { app.descendants(matching: .any)["Timeline"].firstMatch }
 
-    /** What VoiceOver would say of the timeline, "Paused, 10 seconds of 12 seconds, Chapter 3"; empty without a bar. */
-    var timelineSays: String { timeline.exists ? timeline.value as? String ?? "" : "" }
+    /** What VoiceOver would say of the timeline, "Paused, 10 seconds of 12 seconds, Chapter 3"; empty without a bar. The bar may hide after it was found, which a snapshot throws for and `value` fails the test for. */
+    var timelineSays: String { timeline.exists ? (try? timeline.snapshot())?.value as? String ?? "" : "" }
 
     /** The time the bar shows, within a film's first minute; nil without a bar. */
     var seconds: Int? { timelineSays.firstMatch(of: #/(\d+) seconds? of /#).flatMap { Int($0.1) } }
