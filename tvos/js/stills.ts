@@ -116,7 +116,10 @@ export class StillScreen {
   }
 }
 
-/** `native` with `given` called before each `vtDecode` and `vtKeep`; every other member is `native`'s own. */
+/**
+ * `native` with `given` called before each `vtDecode` and `vtKeep`. The other members are inherited, not copied: a copy
+ * of the answer made with a spread or `Object.keys` would lose them.
+ */
 export function tellingUnits<N extends Pick<VideoNatives, 'vtDecode'> & Pick<DeinterlaceNatives, 'vtKeep'>>(native: N, given: () => void): N {
   const told = Object.create(native) as N;
   told.vtDecode = (data, us, key, hevc) => {
