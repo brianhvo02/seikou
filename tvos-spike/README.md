@@ -188,8 +188,8 @@ the package was written to run, and nothing in the packages changes:
 takes 26 ms alone and 27 and 28 ms with a second beside it; `Atomics.add` from both counted every one of 800,000 adds
 where a plain add lost a third; loops that write the same words slow each other (34 ms to 57 ms).
 
-Measured with the fixed run (`tools/fixed-run.py`, ten keys through one disc's settings pages; `TV_ARGS` passes launch
-arguments), the animated drawings a refresh apart:
+Measured with a fixed run (`--ui-after 6 'openpath …'` and ten `--key-after`s through one disc's settings pages), the
+animated drawings a refresh apart:
 
 | | drawings a refresh apart | drawings in the run | first drawing |
 |---|---|---|---|

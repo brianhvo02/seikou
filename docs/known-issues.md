@@ -1742,6 +1742,62 @@ Fill in from `probe.html` on each device.
 - **How it sounds has not been judged by ear.** The conversion from DSD (a decimation from 352.8 kHz to 88.2 kHz,
   then the engine's resampler) was measured, not listened to; the first listen to real music is the owner's.
 
+## Apple TV app (first stage)
+
+What the app does and what it leaves out is in [tvos/README.md](../tvos/README.md); the design is
+`docs/superpowers/specs/2026-12-25-apple-tv-app-design.md`.
+
+- **A failed request leaves a session token in the system's log.** Disc reads and pictures carry the token in their
+  address (`t=`), and when one fails the system's networking code logs the whole address. Seen in the simulator with
+  the NAS stopped while a disc played: two disc reads and a poster. The token is good for at most an hour; the app's
+  own lines hold none, and neither the pairing code nor an `Authorization` header was in the log. Whether a real Apple
+  TV hides the address there is unchecked. The smallest fix is in the app's two places that make requests
+  (`Sources/Player/Net.swift` and the pictures' fetcher in `Sources/Design/ArtCache.swift`): take `t` out of the
+  address and send it as `Authorization: Bearer`, which the NAS takes on every route. *Revisit* before giving the app,
+  or a log from it, to anyone else.
+- **Nothing has been measured on a real Apple TV since the screens were built.** They were checked in the simulator,
+  which has a JIT, no HDR display and no television behind it. Not seen: how fast the library, a title and the sheet
+  come up, HDR, the television's switch to a film's frame rate or HDR and back when the player closes, a poster grid of
+  a whole library, and whether the pairing and the places waiting to be sent are still there days later (they are in
+  the app's preferences, the only storage tvOS doesn't empty by itself). *Revisit with* the owner's check.
+- **VoiceOver and Reduce Motion were never switched on in the running app**, only tested through the code that reads
+  them. *Revisit with* the owner's check.
+- **The pairing code is typed on the television's own keyboard**, and that is checked in the simulator by pressing the
+  remote's keys: the code is grouped as it is typed, a deletion crosses the dashes, and the keyboard's Done sends it,
+  so Pair is needed only to try the same code again. Typing from an iPhone nearby and dictating were not tried.
+- **Discs with Java menus are slower than on a computer.** tvOS gives an app no JIT. On an Apple TV 4K (2nd generation)
+  Java's first drawing took about 6 s in the measuring app, and an animated menu dropped some of its drawings. What a
+  disc's Java saves (bookmarks, settings) lasts until the disc stops. *Planned:* [roadmap](roadmap.md#later-bigger-pieces).
+- **A place saved from the television can lose the choice of text subtitles for the next episode.** The app draws no
+  text subtitles. It keeps what an episode's place already says of them, but an episode with no place yet is saved
+  without any, and the NAS takes a disc's defaults from its newest place: the next episode opened on the site then
+  starts without the text subtitles. *Revisit if* it happens to someone, or when the app draws text.
+- **An episode may stay on its last picture for up to 300 seconds.** The app goes back to the title when a disc's
+  program has nothing more to do, and a program that set the navigation timer, or holds a still, is waited for. Menu
+  leaves at once. *Revisit if* it is seen on real discs.
+- **The navigation timer runs on while the app is paused or off the screen.** It counts the clock on the wall, as on
+  the site ("Menus (HDMV)" above), so a disc can move on right after Play.
+- **If the app's script hangs, Menu does nothing for 5 seconds, then the screen says to close the app.** Menu leaves
+  the app there, but leaving only suspends it: it has to be closed from the app switcher.
+- **Closing a disc on a slow NAS can show black for up to 1.5 seconds**, while the place is sent so that the title shows
+  it.
+- **The keychain failing while a disc plays reads as "no longer paired"**, though the pairing is kept: opening the app
+  again goes on. Not seen; found by reading.
+- **The screen saver stays off while a disc's menu is up.** It is let in only while playing is paused. *Revisit if* a
+  menu is left on a television that marks.
+- **A disc whose program plays something in a codec the app lacks shows black with a message**, until the program goes
+  on or Menu.
+- **A title seen to its end can turn up among the "not started" ones** that the library goes through when left alone:
+  the NAS's list doesn't say what was watched. *Revisit if* it annoys: the list would need a mark for each title.
+- **The title screen draws every row of a season at once, and its left column doesn't scroll.** Fine at the 26 episodes
+  tried; a season of hundreds, or a title with many editions and related titles, is unmeasured.
+- **Try again after an edition could not be switched loads the title again, not the switch**: pick the edition again.
+- **Posters kept on disk are never cleared by the app**; tvOS empties that folder when it needs the room.
+- **The Swift side is tested only on a developer's Mac.** CI runs the script's tests; it has no macOS runner for the
+  simulator's.
+- **The app carries the BD-J class library**, which is fine on a developer's own device and not for giving the app to
+  anyone else (its licence, `CLAUDE.md`). *Revisit when* that is wanted: it must come from the NAS.
+
 ## Packages
 
 - **The packages in `packages/` are source-only and unpublished.** Each ships its TypeScript sources, not built

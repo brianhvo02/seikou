@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-青光 (Seikō, "blue light", a pun on Blu-ray; the repo was `bluray-web` before 2026-10-27) is a client-side Blu-ray (BDMV), DVD-Video, HD DVD, Video CD and Super Audio CD player for desktop and mobile browsers (Safari, Chrome, Firefox; touch, installable, offline): a TypeScript port of libbluray (not WASM), its own M2TS demuxer, and WebCodecs decoding. Nothing is uploaded. Beside the player live a NAS disc server (`server/`), a rendezvous Worker (`rendezvous/`) and an AV1 encoder app (`encoder/`).
+青光 (Seikō, "blue light", a pun on Blu-ray; the repo was `bluray-web` before 2026-10-27) is a client-side Blu-ray (BDMV), DVD-Video, HD DVD, Video CD and Super Audio CD player for desktop and mobile browsers (Safari, Chrome, Firefox; touch, installable, offline): a TypeScript port of libbluray (not WASM), its own M2TS demuxer, and WebCodecs decoding. Nothing is uploaded. Beside the player live a NAS disc server (`server/`), a rendezvous Worker (`rendezvous/`), an AV1 encoder app (`encoder/`) and an Apple TV app (`tvos/`).
 
 Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `encoder/docs/superpowers/specs/`); this file says where things are, the spec says how they work and why. Read the spec, and `docs/known-issues.md` (decisions left open on purpose, resolved items), before changing a feature. `docs/roadmap.md` is what comes next. All of these are built:
 
@@ -69,6 +69,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | BD-J loop hooks the C loop finishes itself (`setPixels`' rows through a `DirectColorModel`; two byte loops by description) | `2026-12-19-bdj-loop-hooks-in-c-design.md` |
 | Tracks from another release, first stage (the NAS lines two editions' episodes up by picture; nothing is played from the other yet) | `2026-12-19-other-release-tracks-design.md` |
 | Super Audio CD images, first stage, with a visualizer | `2026-12-04-sacd-design.md` |
+| Apple TV app, first stage (the NAS library and playback; no owner tools) | `2026-12-25-apple-tv-app-design.md` |
 
 Documentation: `docs/integrating.md` is for people embedding the packages (not a help page). The player documentation (`getting-started.md`, `playing-discs.md`, `nas.md`, `troubleshooting.md`, `self-hosting.md`) is served at `/help` (`src/ui/help/`; `vite/markdown.ts` builds `virtual:help-pages` from `docs/*.md` and rewrites links with `helpHref`; help navigation goes through `NasHistory.pushPath`); `contributing.md` stays on GitHub. Change a page's statements when the behaviour they describe changes. The developer reference is the static site at `/developers/<package>/<export>`.
 
@@ -135,6 +136,15 @@ Golden files are never edited by hand; CI regenerates each and fails on any diff
 - Needs VapourSynth with BestSource, SvtAv1EncApp and opusenc (no ffmpeg); tests skip what a missing tool needs. `npx vitest run --project encoder`.
 - `npm run encoder:web:build` builds the page `serve` and `app` need (`SEIKOU_ENCODE_WEB_DIR` overrides); `encoder:web:dev` hot-reloads against a running `serve` named by `SEIKOU_ENCODE_API`.
 - `npx playwright test -c playwright.encoder.config.ts`: projects `helper` (port 4195), `app` (4197) and `nas` (NAS stand-in on 4198 with made-up titles from `encoder/tests/fixtures/nas-titles.json`, app on 4199). Line-up and encode steps skip without the encoding tools.
+
+### Apple TV app (`tvos/`, see `tvos/README.md`)
+
+- SwiftUI in `tvos/app/` draws view states that `tvos/js/` builds from the site's own model code (`src/ui/nas/`) in JavaScriptCore; no rule of the library is written in Swift. It imports the packages and `src/ui`, so a change there can change the app: run `npx vitest run --project tvos`.
+- `sh tvos/build-js.sh` bundles the two scripts (`VITE_RENDEZVOUS_URL` overrides where codes are looked up), `(cd tvos/app && xcodegen generate)` writes the Xcode project (not committed), then `xcodebuild -project tvos/app/Seikou.xcodeproj -scheme Seikou -sdk appletvsimulator -configuration Debug -derivedDataPath tvos/app/build/dd build`. Needs Xcode with the tvOS simulator and `xcodegen`.
+- `npm run tvos:states` regenerates the Swift types and the recorded states after a change to `tvos/js/view-state.ts` or a screen (`-- --check` only checks; the unit tests run it; needs `devsite:install`).
+- Swift tests, in the simulator "Apple TV 4K (4th generation) (at 1080p)" (its pictures were recorded there): `xcodebuild test … -scheme Seikou`; the remote's keys: `-scheme SeikouRemoteTests`. No CI job runs either.
+- `npx tsx tvos/tools/sim-e2e.ts [folder]` runs the app end to end against the NAS stand-in, on the NAS E2E's ports (one run at a time, across checkouts); it removes the app and its pairing from that simulator. `npx tsx tvos/tools/standin.ts` only starts the stand-in and prints the launch arguments.
+- Installing on an Apple TV is the owner's to run. `tvos-spike/` is the older measuring bench, built from the app's player files.
 
 ### CI
 

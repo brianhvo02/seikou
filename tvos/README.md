@@ -1,6 +1,42 @@
 # Seikō on Apple TV
 
-The Apple TV app, in progress. SwiftUI draws the screens; the site's own TypeScript decides what they show.
+The Seikō player's library and playback as an Apple TV app: a viewer's part of the site, for discs on a NAS. SwiftUI
+draws the screens, the site's own TypeScript decides what they show, and the picture and the sound go through the
+system. It is a first stage, installed from Xcode on a developer's own Apple TV; there is no other way to get it.
+
+## What it does
+
+- **Pairs by code.** It opens at a field for the pairing code a NAS owner gives out, as the site's. Without a NAS there
+  is nothing to use it for. The NAS is reached over HTTPS only: one on a tailnet needs Tailscale on the Apple TV.
+- **The library.** Continue watching, then every series and film from A to Z with a letter rail. The top of the screen
+  describes the poster in focus; left alone for 8 seconds it goes through titles not started, which Select opens.
+- **Series and films.** Seasons, extras and related titles, editions, and a season's Episodes and Discs. The main button
+  says what it does: resume, the next episode, or the first one.
+- **Before it plays.** A sheet offers Resume and Start from beginning, and the quality levels the NAS can make, with the
+  one that suits the connection picked. With nothing to ask, playing starts at once.
+- **Playing.** Blu-rays with H.264 or HEVC video, PG subtitles, and the disc's own menus, HDMV and BD-J: the arrows and
+  Select go to the menu, and Select opens the pop-up menu when none is up. Play/Pause pauses, Menu closes a pop-up or
+  stops. Leaving the app pauses, and it stays paused. Places are saved on the NAS and are the same as the site's.
+- **A Blu-ray in MPEG-2 or VC-1** plays only at a level the NAS re-encodes, as the app has no decoder for those. DVDs,
+  HD DVDs, Video CDs and Super Audio CDs are listed with "Not playable on Apple TV yet".
+- **Settings** holds who the Apple TV is paired as, Unpair and the version.
+
+## What is not built
+
+- Seeking, chapters and fast forward; sound and subtitle menus; changing the quality while playing.
+- Text subtitles: uploads, fansubs and a viewer's own files (PG subtitles are drawn).
+- Disc preferences: a disc is told the player's defaults for language and country.
+- The sounds of a disc's menus.
+- A title list for a disc whose menus cannot run: it says so and goes back.
+- What a disc's Java saves (its bookmarks and settings) lasts until the disc stops.
+- Surround and lossless sound: it plays in stereo, from the cores of TrueHD and DTS-HD. No night mode.
+- A disc's picture-in-picture window, 3D output, shaders, and Seikō's own deinterlacing.
+- Library filters, the music shelf, the Encodes library, browsing by folder, choosing one copy of a disc held twice.
+- Buffering first, the WebRTC route, and playing on into the next episode by itself.
+- The owner's tools, which stay on the site.
+
+[The known issues](../docs/known-issues.md#apple-tv-app-first-stage) say what is open in what is built, and
+[the roadmap](../docs/roadmap.md) what comes next.
 
 ## Layout
 
@@ -30,11 +66,29 @@ xcrun simctl launch --console booted dev.seikou.tv
 
 The Xcode project is generated and not committed: run `xcodegen generate` again after adding a file. `build-js.sh` takes
 the address pairing codes are looked up at from `VITE_RENDEZVOUS_URL`, as the site's build does, and uses the public
-site's without it. A build for a television needs your team in `tvos/app/build/Team.xcconfig`, which is not committed:
-`DEVELOPMENT_TEAM = <team id>`.
+site's without it.
 
 The console names each screen as it comes up (`screen library`). It never shows an address, a token or a pairing code.
 End a running copy (`xcrun simctl terminate booted dev.seikou.tv`) before launching again.
+
+### On an Apple TV
+
+The Apple TV must be paired with Xcode (Window, Devices and Simulators), and your team named in
+`tvos/app/build/Team.xcconfig`, which is not committed: `DEVELOPMENT_TEAM = <team id>`. A free account's team will do,
+but what it installs stops opening after 7 days and has to be installed again; the pairing is kept.
+
+```sh
+sh tvos/build-js.sh
+(cd tvos/app && xcodegen generate)
+xcodebuild -project tvos/app/Seikou.xcodeproj -scheme Seikou -destination 'generic/platform=tvOS' -configuration Release -derivedDataPath tvos/app/build/ddr -allowProvisioningUpdates build
+xcrun devicectl device install app --device "<the Apple TV's name>" tvos/app/build/ddr/Build/Products/Release-appletvos/Seikou.app
+```
+
+`python3 tvos/tools/fixed-run.py --device "<name>" <log file>` launches the installed app there, keeps its console in the
+file and prints when each screen came up. It presses no keys: someone holds the remote.
+
+The app carries the BD-J class library (`packages/bdj-classlib`, GPLv2 with the Classpath Exception) for a developer's
+own device. It is not to be given to anyone else like that.
 
 ### With a NAS
 
@@ -59,12 +113,27 @@ the script would send it for any number of made-up titles (1,500 unless told). `
 second there: frames drawn, frames dropped singly, frames later than that, the longest, the app's memory, and how many
 calls the script would have had. `tools/title-state.ts <case>` prints a title's screen the same way; without a case it
 names those there are. `tools/player-state.ts sheet|player <case>` does so for the sheet before something plays and the
-player's screen (words only: no picture comes without the script). `--sent <path>` adds each action chosen to that file. Do not commit any of them.
+player's screen (words only: no picture comes without the script). `--sent <path>` adds each action chosen to that file.
+Do not commit any of them.
 
 ```sh
 npx tsx tvos/tools/library-state.ts 1500 > /tmp/library.json
 xcrun simctl launch --console booted dev.seikou.tv --state-file /tmp/library.json --frames /tmp/frames.txt
 ```
+
+### End to end
+
+```sh
+npx tsx tvos/tools/sim-e2e.ts [folder for the screenshots and logs]
+```
+
+One command for the whole path in the simulator "Apple TV 4K (4th generation) (at 1080p)": it builds the NAS server, the
+scripts and the app, starts the stand-in, **removes the app from that simulator with its pairing**, and has the remote's
+keys pressed. The first run types a wrong code and then a real one on the system's keyboard, plays an episode and a disc,
+and comes back to the title; the second starts the app again, is offered Resume, and plays on. After each it checks the
+screens the app logged and the places the NAS holds, and that the app wrote neither the code nor a token to its log. It takes about four
+minutes, needs ffmpeg and the stand-in's ports (4191, 4192 and UDP 47990) free, and leaves the scripts built for the
+public site again.
 
 ### Tests
 
@@ -94,8 +163,9 @@ test that is not `async`, as the screen's own tasks would otherwise wait for it 
 The scheme `SeikouRemoteTests` presses the remote's keys in the running app, on a state from a file. It is not part of the
 tests above. The library's skip without `STATE_FILE`; a title's screen uses the states in `app/Tests/title-states.json`,
 the sheet and the player those in `player-states.json`. The tests that go from the library to a title, play an episode,
-go on where it stopped, use a disc's menu and leave the app run against `tools/standin.ts` with `TEST_RUNNER_NAS` and `TEST_RUNNER_CODE` set to
-the address and the code that prints. `SHOTS` names a folder for screenshots, the frame counts and the actions sent (a
+go on where it stopped, use a disc's menu and leave the app run against `tools/standin.ts` with `TEST_RUNNER_NAS` and
+`TEST_RUNNER_CODE` set to the address and the code that prints. `EndToEndRemoteTests` are skipped here: `sim-e2e.ts` runs
+them. `SHOTS` names a folder for screenshots, the frame counts and the actions sent (a
 temporary folder without it):
 
 ```sh
