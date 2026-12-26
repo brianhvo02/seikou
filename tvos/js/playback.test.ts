@@ -10,9 +10,11 @@ import { levelSessionOf } from '../../src/ui/nas/level-session';
 import type { Launch } from '../../src/ui/nas/preflight-model';
 import type { PreflightRun } from '../../src/ui/nas/preflight-run';
 import { AppModel, type Result, type Screen, type ScreenFactories } from './app-model';
-import { makeController, type NativeEngine } from './engine-host';
+import { createGraphicsPlane } from '@seikou/bdj/graphics-plane';
+import { makeController, type JavaNatives, type NativeEngine } from './engine-host';
 import { playHarness } from './play-harness';
-import { Playback } from './playback';
+import { MENU_MESSAGE, Playback } from './playback';
+import { JAVA_START_MS } from './engine-parts';
 import type { ViewState } from './view-state';
 
 const ORIGINAL: LevelInfo = { level: 'original', label: 'Original', budgetMbps: 0, available: true };
@@ -31,9 +33,9 @@ let restore = (): void => {};
 
 /** The player over a stand-in for a title's screen, itself over another, with the sheet that launches on top. */
 async function setUp(
-  disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimits'] = undefined, stored: DiscPlaces | null = null, change?: Parameters<typeof playHarness>[1],
+  disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimits'] = undefined, stored: DiscPlaces | null = null, change?: Parameters<typeof playHarness>[1], java: JavaNatives | null = null,
 ) {
-  const h = playHarness(disc, change);
+  const h = playHarness(disc, change, java);
   restore = h.installTimers();
   const engine = remoteLimits ? (Object.create(h.engine, { deps: { value: { ...h.engine.deps, remoteLimits } } }) as NativeEngine) : h.engine;
   const attach = vi.spyOn(h.engine, 'attach');
@@ -52,10 +54,10 @@ async function setUp(
     view: () => ({ discKey: 'f.lantern', levelList: [ORIGINAL, FULL], levelAudio: 1, originalMbps: 20, wasmCoding: null }),
   } as unknown as PreflightRun;
   const stop = new AbortController();
-  const open = (at: { start?: Partial<StartPoint>; level?: LevelInfo; launch?: Partial<Launch> } = {}): Promise<void> =>
+  const open = (at: { start?: Partial<StartPoint> | null; level?: LevelInfo; launch?: Partial<Launch> } = {}): Promise<void> =>
     playback.open({
       disc: { id: 'd1', name: 'Lantern Road', kind: 'folder', sizeBytes: null },
-      launch: { settings: undefined, ...at.launch, start: { playlistId: '00000', timeUs: 0, hdmv: null, playback: null, ...at.start } },
+      launch: { settings: undefined, ...at.launch, start: at.start === null ? undefined : { playlistId: '00000', timeUs: 0, hdmv: null, playback: null, ...at.start } },
       level: at.level ?? ORIGINAL,
       run,
       signal: stop.signal,
@@ -426,13 +428,116 @@ describe('trouble on the way', () => {
   it('gives a disc’s Java longer to go on, and then comes back', async () => {
     const t = await setUp();
     await t.start();
+    // the player stays out of the events below
+    t.controller.pause();
+    await t.run(100);
     const message = 'The disc data is damaged.';
-    for (const e of [{ type: 'bdjActive', active: true }, { type: 'error', code: 'corrupt-disc', message, paths: [] }, { type: 'state', state: 'idle' }] satisfies EngineEvent[]) t.player.deps.emit(e);
-    await t.run(5000);
+    for (const e of [{ type: 'bdjActive', active: true }, { type: 'playlistCleared' }, { type: 'error', code: 'corrupt-disc', message, paths: [] }, { type: 'state', state: 'idle' }] satisfies EngineEvent[]) t.player.deps.emit(e);
+    // nothing shown yet: Java may still be starting
+    await t.run(JAVA_START_MS - 1000);
     expect(t.results).toEqual([]);
     expect(t.playing().message).toBe(message);
-    await t.until(() => t.results.length > 0, 10_000);
+    await t.until(() => t.results.length > 0, 2000);
     expect(t.results).toEqual([{ message }]);
+  });
+
+  it('gives a disc’s Java its start-up time when the program hands over to it after an error', async () => {
+    const t = await setUp();
+    await t.start();
+    // the player stays out of the events below
+    t.controller.pause();
+    await t.run(100);
+    const message = 'The disc data is damaged.';
+    for (const e of [{ type: 'error', code: 'corrupt-disc', message, paths: [] }, { type: 'state', state: 'idle' }] satisfies EngineEvent[]) t.player.deps.emit(e);
+    await t.run(1000);
+    t.player.deps.emit({ type: 'bdjActive', active: true });
+    await t.run(20_000);
+    expect(t.results).toEqual([]);
+    // a menu came up and went: from here on Java is running
+    t.player.deps.emit({ type: 'bdjMenu', visible: true });
+    await t.run(1000);
+    t.player.deps.emit({ type: 'bdjMenu', visible: false });
+    await t.run(9000);
+    expect(t.results).toEqual([]);
+    await t.until(() => t.results.length > 0, 2000);
+  });
+
+  it('counts only the time the program could go on in', async () => {
+    const t = await setUp();
+    await t.start();
+    for (const e of [{ type: 'error', code: 'corrupt-disc', message: 'x', paths: [] }, { type: 'state', state: 'idle' }] satisfies EngineEvent[]) t.player.deps.emit(e);
+    await t.run(500);
+    t.engine.hold();
+    await t.run(1900);
+    t.engine.release();
+    await t.run(1000);
+    expect(t.results).toEqual([]);
+    await t.until(() => t.results.length > 0, 1000);
+  });
+
+  /** The first command of the DVD's first-play program becomes a jump to title 99, which the disc does not have. */
+  const jumpToNoTitle = (files: Map<string, Uint8Array<ArrayBuffer>>): void => {
+    const ifo = files.get('VIDEO_TS/VIDEO_TS.IFO')!;
+    const view = new DataView(ifo.buffer, ifo.byteOffset);
+    const pgc = view.getUint32(0x84);
+    const commands = pgc + view.getUint16(pgc + 0xe4);
+    expect(view.getUint16(commands)).toBeGreaterThan(0);
+    ifo.set([0x30, 0x02, 0, 0, 0, 99, 0, 0], commands + 8);
+  };
+
+  it('comes back when a DVD’s own program cannot go on', async () => {
+    const t = await setUp('disc-dvd', undefined, null, jumpToNoTitle);
+    void t.open({ start: null, level: FULL });
+    await t.until(() => t.snapshot().notices.some((n) => n.code === 'dvd-menu'));
+    await t.until(() => t.results.length > 0, 5000);
+    expect(t.results).toEqual([{ message: MENU_MESSAGE }]);
+    expect(t.last()).toEqual({ ...under, error: MENU_MESSAGE });
+    expect(t.asked).toContain(VIEWING);
+  });
+
+  it('gives the error as the reason when a notice about the menu follows it', async () => {
+    const t = await setUp();
+    await t.start();
+    t.controller.pause();
+    await t.run(100);
+    for (const e of [
+      { type: 'error', code: 'corrupt-disc', message: 'The disc data is damaged.', paths: [] },
+      { type: 'state', state: 'idle' },
+      { type: 'notice', code: 'bdj-failed', message: 'Choose a playlist to play.' },
+    ] satisfies EngineEvent[]) t.player.deps.emit(e);
+    await t.until(() => t.results.length > 0, 5000);
+    expect(t.results).toEqual([{ message: 'The disc data is damaged.' }]);
+  });
+
+  it('gives a missing file as the reason when that is why a DVD’s program stopped', async () => {
+    const t = await setUp('disc-dvd', undefined, null, (files) => void files.delete('VIDEO_TS/VIDEO_TS.VOB'));
+    void t.open({ start: null });
+    await t.until(() => t.results.length > 0);
+    expect(t.results[0]!.message).toMatch(/VOB files/);
+  });
+
+  it.each(['disc-hddvd', 'disc-vcd', 'disc-svcd'])('comes back from %s, whose menu cannot run and whose titles nothing lists', async (disc) => {
+    const t = await setUp(disc);
+    void t.open({ start: null, level: FULL });
+    await t.until(() => t.results.length > 0);
+    expect(t.results).toEqual([{ message: MENU_MESSAGE }]);
+    expect(t.asked).toContain(VIEWING);
+  });
+
+  it('comes back when Java cannot boot, or is not there at all', async () => {
+    const java: JavaNatives = {
+      mailSend: () => {}, mailTake: () => [], napUs: () => {}, newPlane: createGraphicsPlane,
+      classLibrary: () => Promise.reject(new Error('rt-bdj.jar cannot be read')),
+    };
+    for (const [natives, code] of [[java, 'bdj-failed'], [null, 'bdj']] as const) {
+      const t = await setUp('disc-bdj-menu', undefined, null, undefined, natives);
+      void t.open({ start: null, level: FULL });
+      await t.until(() => t.snapshot().notices.some((n) => n.code === code));
+      await t.until(() => t.results.length > 0, 5000);
+      expect(t.results).toEqual([{ message: MENU_MESSAGE }]);
+      expect(t.asked).toContain(VIEWING);
+      restore();
+    }
   });
 
   it('comes back with the reason when the NAS is lost, keeping the place for when it is there again', async () => {

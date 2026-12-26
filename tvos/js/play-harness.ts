@@ -3,7 +3,7 @@ import { fakeNas } from '../../tests/helpers/fake-nas';
 import { fixtureDiscFiles } from '../../tests/helpers/fixture-disc';
 import type { DiscManifest, DiscPlaces, PlaybackPlace } from '@seikou/nas/nas-api';
 import type { NasClient } from '../../src/ui/nas/nas-client';
-import { createNativeEngine, type NativeEngine } from './engine-host';
+import { createNativeEngine, type JavaNatives, type NativeEngine } from './engine-host';
 import { fakeHost, type FakeHost } from './fake-host';
 import { fakeNatives, type FakeNatives } from './fake-natives';
 import { makeNasClient } from './nas-host';
@@ -46,8 +46,8 @@ export interface PlayHarness {
 
 const nextTurn = globalThis.setImmediate;
 
-/** Sets the harness up on `fixtures/synthetic/<disc>`, its files (by path) changed by `change` first. */
-export function playHarness(disc: string, change: (files: Map<string, Uint8Array<ArrayBuffer>>) => void = () => {}): PlayHarness {
+/** Sets the harness up on `fixtures/synthetic/<disc>`, its files (by path) changed by `change` first, with `java` when given. */
+export function playHarness(disc: string, change: (files: Map<string, Uint8Array<ArrayBuffer>>) => void = () => {}, java: JavaNatives | null = null): PlayHarness {
   const files = fixtureDiscFiles(disc);
   change(files);
   const { manifest } = fakeNas(files).spec;
@@ -82,7 +82,7 @@ export function playHarness(disc: string, change: (files: Map<string, Uint8Array
     return served.other(path, method) ?? new Response(null, { status: 404 });
   };
 
-  const fake = fakeNatives(((url: string, init?: RequestInit) => answer(String(url), init)) as typeof globalThis.fetch);
+  const fake = fakeNatives(((url: string, init?: RequestInit) => answer(String(url), init)) as typeof globalThis.fetch, java);
   const engine = createNativeEngine(fake.natives);
   const fh = fakeHost({ fetch: engine.fetch });
   const { handle } = fh.host.keys.make();

@@ -370,12 +370,15 @@ export function pushFromRing(views: RingViews, push: PushRing, frames: number): 
   return push(data, read % capacity, available, capacity, frames);
 }
 
+/** How long (ms) a disc's Java has to show something or pick a playlist here before the player gives it up. */
+export const JAVA_START_MS = 60_000;
+
 /**
- * `provider` giving a disc 60 s, not 20, to show something or pick a playlist before the player falls back to its list
+ * `provider` giving a disc JAVA_START_MS, not 20 s, to show something or pick a playlist before the player falls back to its list
  * of titles: with no JIT, Java runs several times slower than in a browser.
  */
 export function patientBdj(provider: BdjProvider): BdjProvider {
-  return { ...provider, createSession: (deps) => provider.createSession({ ...deps, selectTimeoutMs: 60_000 }) };
+  return { ...provider, createSession: (deps) => provider.createSession({ ...deps, selectTimeoutMs: JAVA_START_MS }) };
 }
 
 /** BD-J workers in Java's own script engine, on its own thread, reached by mail. One runs at a time. */
