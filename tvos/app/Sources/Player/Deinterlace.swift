@@ -60,7 +60,7 @@ final class Deinterlace {
     /** A pass's pipelines, one a plane. */
     private typealias Pass = (luma: MTLRenderPipelineState, chroma: MTLRenderPipelineState)
 
-    /** Nil without a Metal device, or when a shader does not build. Its first use compiles the shaders, so that is left to the first interlaced stream. */
+    /** Nil without a Metal device, or when a shader is missing or does not work. Its first use has the device make its pipelines, so that is left to the first interlaced stream. */
     static let shared: Deinterlace? = MTLCreateSystemDefaultDevice().flatMap { Deinterlace(device: $0) }.map { one in
         appState.withLock {
             one.onNews = appNews
@@ -147,14 +147,14 @@ final class Deinterlace {
     private var pool: (width: Int, height: Int, buffers: CVPixelBufferPool)?
 
     init?(device: MTLDevice, slots: Int = 10) {
-        guard let commands = device.makeCommandQueue(), let library = Self.library("Deinterlace", device), let bwdif = Self.library("DeinterlaceBwdif", device) else { return nil }
+        guard let commands = device.makeCommandQueue(), let library = Self.library(device) else { return nil }
         let kernel = { (name: String) in Self.pipeline(name) { try library.makeFunction(name: name).map { try device.makeComputePipelineState(function: $0) } } }
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
         guard let cache, let blocks = kernel("measureBlocks"), let cells = kernel("measureCells"), let final = kernel("measureFinal") else { return nil }
-        let pass = { (from: MTLLibrary, name: String, format: MTLPixelFormat) -> MTLRenderPipelineState? in
+        let pass = { (name: String, format: MTLPixelFormat) -> MTLRenderPipelineState? in
             Self.pipeline(name) {
-                guard let fragment = from.makeFunction(name: name) else { return nil }
+                guard let fragment = library.makeFunction(name: name) else { return nil }
                 let how = MTLRenderPipelineDescriptor()
                 how.vertexFunction = library.makeFunction(name: "whole")
                 how.fragmentFunction = fragment
@@ -162,8 +162,8 @@ final class Deinterlace {
                 return try device.makeRenderPipelineState(descriptor: how)
             }
         }
-        guard let lumaRows = pass(library, "rowsFragment", .r8Unorm), let chromaRows = pass(library, "rowsFragment", .rg8Unorm),
-              let lumaField = pass(bwdif, "lumaField", .r8Unorm), let chromaField = pass(bwdif, "chromaField", .rg8Unorm) else { return nil }
+        guard let lumaRows = pass("rowsFragment", .r8Unorm), let chromaRows = pass("rowsFragment", .rg8Unorm),
+              let lumaField = pass("lumaField", .r8Unorm), let chromaField = pass("chromaField", .rg8Unorm) else { return nil }
         self.device = device
         self.commands = commands
         textures = cache
@@ -175,14 +175,10 @@ final class Deinterlace {
         self.slots = Array(repeating: nil, count: slots)
     }
 
-    /** The shaders of `name`.metal, compiled here: Xcode's Metal compiler is a component of its own, which not every Mac has. */
-    private static func library(_ name: String, _ device: MTLDevice) -> MTLLibrary? {
-        guard let url = Bundle(for: Deinterlace.self).url(forResource: name, withExtension: "metal"), let source = try? String(contentsOf: url, encoding: .utf8) else {
-            say("deinterlace: no \(name).metal in the app")
-            return nil
-        }
-        do { return try device.makeLibrary(source: source, options: nil) } catch {
-            say("deinterlace: \(name).metal does not build: \(error.localizedDescription)")
+    /** The app's shaders, which were compiled with it. */
+    private static func library(_ device: MTLDevice) -> MTLLibrary? {
+        do { return try device.makeDefaultLibrary(bundle: Bundle(for: Deinterlace.self)) } catch {
+            say("deinterlace: the app's shaders cannot be read: \(error.localizedDescription)")
             return nil
         }
     }

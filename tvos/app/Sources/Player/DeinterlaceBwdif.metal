@@ -17,8 +17,8 @@
 // One field of a picture kept and the other rows interpolated: packages/engine/src/deinterlace/gl-shaders.ts in Metal,
 // function for function and in whole numbers, so that it gives the bytes that file and bwdif-cpu.ts beside it give. The
 // C macros FILTER_INTRA, FILTER1, SPAT_CHECK, FILTER_LINE, FILTER_EDGE and FILTER2 are written out in the functions that
-// use them; a row offset (prefs, mrefs, ...) is a number of rows rather than of bytes. The app compiles this file at its
-// first use (Deinterlace.swift), and draws it with the vertex function of Deinterlace.metal.
+// use them; a row offset (prefs, mrefs, ...) is a number of rows rather than of bytes. Xcode compiles this file into
+// the app's default library, and Deinterlace.swift draws it with the vertex function of Deinterlace.metal.
 
 #include <metal_stdlib>
 using namespace metal;

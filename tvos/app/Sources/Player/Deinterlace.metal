@@ -7,7 +7,7 @@
 // that takes a picture's rows from kept ones; the one that interpolates a field is in DeinterlaceBwdif.metal. Nothing
 // here decides anything.
 //
-// The app compiles this file at its first use (Deinterlace.swift), so building the app needs no Metal compiler.
+// Xcode compiles this file into the app's default library, where Deinterlace.swift finds its functions by name.
 
 #include <metal_stdlib>
 using namespace metal;

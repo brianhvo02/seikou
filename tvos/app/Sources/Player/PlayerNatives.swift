@@ -42,7 +42,7 @@ func installPlayerNatives(_ ctx: JSContext) {
     set("hostHevc", hevc)
 
     // `DeinterlaceNatives` in js/engine-parts.ts. The script asks whether it can at each interlaced stream, before
-    // anything else; the first time compiles the shaders
+    // anything else; the first time makes the shaders' pipelines
     let can: @convention(block) () -> Bool = {
         if VideoOut.shared.deinterlace == nil { VideoOut.shared.deinterlace = Deinterlace.shared }
         return Deinterlace.shared != nil
