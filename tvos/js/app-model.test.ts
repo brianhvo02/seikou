@@ -32,6 +32,9 @@ function fake(state: () => ViewState, act: (a: Action) => void | Promise<void> =
   return screen;
 }
 
+/** Factories for the screens these tests never open. */
+const unused = { title: () => fake(() => titleState), continue: () => fake(() => titleState) };
+
 const pairState: ViewState = { screen: 'pair', busy: false, error: null };
 
 const libraryState = (focus: string | null = null): ViewState => ({
@@ -80,6 +83,7 @@ function setUp({ paired = false, libraryAct }: { paired?: boolean; libraryAct?: 
   }
   const made = { pair: [] as Fake[], library: [] as Fake[], title: [] as Fake[] };
   const app = new AppModel(fh.host, makeNasClient(fh.host, undefined), {
+    ...unused,
     pair: () => {
       const screen = fake(() => pairState);
       made.pair.push(screen);
@@ -301,7 +305,7 @@ describe('the screen stack', () => {
   it('starts at pair, saying why, when the pairing cannot be read', async () => {
     const fh = fakeHost();
     const nas = { pairing: () => Promise.reject(new Error('The store is unreadable.')) } as unknown as NasClient;
-    const app = new AppModel(fh.host, nas, { pair: () => fake(() => pairState), library: () => fake(() => libraryState()) });
+    const app = new AppModel(fh.host, nas, { ...unused, pair: () => fake(() => pairState), library: () => fake(() => libraryState()) });
     await app.start();
     await turn();
     expect(fh.shown).toEqual([{ ...pairState, error: 'The store is unreadable.' }]);
@@ -350,7 +354,7 @@ describe('the screen stack', () => {
         shown.push(state);
       },
     });
-    const app = new AppModel(fh.host, {} as NasClient, { pair: () => fake(() => pairState), library: () => fake(() => libraryState()) });
+    const app = new AppModel(fh.host, {} as NasClient, { ...unused, pair: () => fake(() => pairState), library: () => fake(() => libraryState()) });
     app.push(
       fake(() => {
         if (part === 'state') fail();

@@ -46,6 +46,8 @@ function setUp({ redeem, hold }: { redeem?: () => Response; hold?: Promise<void>
   const nas = makeNasClient(fh.host, RENDEZVOUS);
   const library = (): Screen => ({ state: () => libraryState, act: () => {} });
   const app: AppModel = new AppModel(fh.host, nas, {
+    title: library,
+    continue: library,
     pair: (nav) => new PairScreen(fh.host, nas, nav, library),
     library,
   });
@@ -71,6 +73,13 @@ describe('the pair screen', () => {
     expect(redeemed()[0].body).toMatchObject({ deviceName: 'Bedroom TV' });
     expect(fh.keyHandles()).toHaveLength(1);
     expect(fh.logged).toEqual([]);
+  });
+
+  it('says why the viewer is back at it, until a code is tried', async () => {
+    const fh = fakeHost();
+    const nas = makeNasClient(fh.host, RENDEZVOUS);
+    const screen = new PairScreen(fh.host, nas, { push() {}, pop() {}, replaceAll() {}, refresh() {} }, () => screen, NAS_MESSAGES.unpaired);
+    expect(screen.state()).toEqual({ screen: 'pair', busy: false, error: NAS_MESSAGES.unpaired });
   });
 
   it('takes a code as a remote types it', async () => {

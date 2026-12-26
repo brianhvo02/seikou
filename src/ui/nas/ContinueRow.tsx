@@ -4,7 +4,7 @@ import type { ContinueItem } from '@seikou/nas/nas-api';
 import type { NasClient } from './nas-client';
 import type { NasHistory } from './nas-history';
 import { Poster } from './Poster';
-import { continueCard } from './resume-model';
+import { continueCard, continueTarget, needsDiscName } from './resume-model';
 import { continueRoute, indexingRetryMs } from './encodes-model';
 import { nameLang } from '../name-lang';
 
@@ -18,7 +18,7 @@ interface ContinueRowProps {
 /** The name of a card's disc, for a card whose title the NAS doesn't name (asked only for those). */
 function useDiscName(nas: NasClient, item: ContinueItem): string | null {
   const [name, setName] = useState<string | null>(null);
-  const needed = item.titleName === null && !item.encodeId;
+  const needed = needsDiscName(item);
   useEffect(() => {
     if (!needed) return;
     let live = true;
@@ -99,11 +99,7 @@ export function ContinueRow({ nas, history, library }: ContinueRowProps): ReactE
       if (route) history.push(route);
       return;
     }
-    history.push(
-      item.kind === 'resume'
-        ? { kind: 'play', discKey: item.discKey, playlistId: item.playlistId, timeS: Math.floor(item.timeUs / 1e6), resume: true }
-        : { kind: 'play', discKey: `d.${item.discId}`, playlistId: item.playlistId, timeS: null, resume: false },
-    );
+    history.push({ kind: 'play', ...continueTarget(item) });
   };
   return (
     <FoldSection id={library === 'encodes' ? 'continue-encodes' : 'continue'} title="Continue watching">

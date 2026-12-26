@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DiscSlot, SeasonDetail, TitleDetail, TitleKind, TitleNames, TitleSummary } from '@seikou/nas/nas-api';
-import { copiesLabel, discHeading, displayName, emptyLibraryText, episodeMeta, initials, recentlyAdded, searchTitles, watchable, watchableLabel, seasonCounts, seasonLabel, secondaryName, seasonGroups, shelf, titleMeta } from './title-model';
+import { copiesLabel, discHeading, displayName, emptyLibraryText, episodeMeta, initials, recentlyAdded, searchTitles, watchable, watchableLabel, seasonCounts, seasonCountText, seasonLabel, secondaryName, seasonGroups, shelf, titleMeta } from './title-model';
 
 // Every title here is made up (ruling R4).
 
@@ -193,5 +193,12 @@ describe('emptyLibraryText', () => {
     expect(emptyLibraryText(true, { running: false, groupsDone: 0, groupsTotal: 0 })).toBe('No titles yet. The NAS files discs under titles after each scan.');
     expect(emptyLibraryText(true, null)).toBe('No titles yet. The NAS files discs under titles after each scan.');
     expect(emptyLibraryText(false, null)).toBe('The library is being prepared');
+  });
+});
+
+describe('seasonCountText', () => {
+  it('counts one season and several', () => {
+    expect(seasonCountText(1)).toBe('1 season');
+    expect(seasonCountText(5)).toBe('5 seasons');
   });
 });

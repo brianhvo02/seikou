@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import type { ContinueItem } from '@seikou/nas/nas-api';
 import type { NasClient } from '../../src/ui/nas/nas-client';
 import type { Host } from './host';
 import type { Action, ViewState } from './view-state';
@@ -17,8 +18,13 @@ export type Navigator = Pick<AppModel, 'push' | 'pop' | 'replaceAll' | 'refresh'
 
 /** Makes the screens the app can start at. */
 export interface ScreenFactories {
-  pair(app: Navigator): Screen;
+  /** The pairing screen, saying `error` when there is a reason the viewer is at it again. */
+  pair(app: Navigator, error?: string): Screen;
   library(app: Navigator): Screen;
+  /** One title's screen. */
+  title(app: Navigator, titleId: string): Screen;
+  /** What a Continue watching card opens: its place, or the next episode. */
+  continue(app: Navigator, item: ContinueItem): Screen;
 }
 
 /** A screen on the stack, with the message of its failed action, if one is to be shown. */

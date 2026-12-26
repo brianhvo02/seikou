@@ -133,6 +133,18 @@ export function continueCard(item: ContinueItem, discName: string | null): { rea
   return { title, line: parts.join(' · '), percent: progressPercent(item) };
 }
 
+/** What a Continue watching card opens: a place resumes where it was; an Up next episode starts from its beginning, on the disc by its id. */
+export function continueTarget(item: ContinueItem): { readonly discKey: string; readonly playlistId: string; readonly timeS: number | null; readonly resume: boolean } {
+  return item.kind === 'resume'
+    ? { discKey: item.discKey, playlistId: item.playlistId, timeS: Math.floor(item.timeUs / 1e6), resume: true }
+    : { discKey: `d.${item.discId}`, playlistId: item.playlistId, timeS: null, resume: false };
+}
+
+/** Whether a Continue watching card is named after its disc, which has then to be looked up: the NAS names no title for it. */
+export function needsDiscName(item: ContinueItem): boolean {
+  return item.titleName === null && !item.encodeId;
+}
+
 /** How far into a place, 0–100; null without a length, or once finished. */
 export function progressPercent(p: Pick<PlaylistProgress, 'timeUs' | 'durationUs'> & { readonly finished?: boolean }): number | null {
   if (p.finished || !(p.durationUs > 0)) return null;

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ContinueItem, DiscPlaces, PlaceSettings, PlaybackPlace } from '@seikou/nas/nas-api';
-import { carriedSettings, continueCard, episodePlace, episodeProgress, resumeOffer, startFromBeginning, startOver, UNTITLED_DISC, within } from './resume-model';
+import { carriedSettings, continueCard, continueTarget, needsDiscName, episodePlace, episodeProgress, resumeOffer, startFromBeginning, startOver, UNTITLED_DISC, within } from './resume-model';
 
 const settings: PlaceSettings = {
   audioLanguage: 'jpn', pgLanguage: 'eng', textFiles: [], psr1: 2, psr2: 0x80000001, psr3: 1, textOn: false, textScale: 1, shaderSet: null, volume: 0.8, muted: false,
@@ -179,5 +179,24 @@ describe('episodePlace', () => {
     expect(episodePlace(progress, 'd1', '00002')).toBeNull();
     expect(episodePlace(progress, 'd2', '00001')).toBeNull();
     expect(episodePlace(null, 'd1', '00001')).toBeNull();
+  });
+});
+
+describe('a Continue watching card', () => {
+  const item: ContinueItem = {
+    kind: 'resume', discKey: 'f.AB', discId: 'd1', playlistId: '00001', timeUs: 90_500_000, durationUs: 1_440_000_000,
+    titleId: 't1', titleName: 'Lantern Road', poster: null, seasonId: null, seasonNumber: null, seasonPart: null, episode: null,
+    kindOfTitle: 'series', updatedAt: 1000, deviceName: 'iPad', settings: null,
+  };
+
+  it('resumes a place by its disc key, and starts an Up next episode from its beginning by the disc id', () => {
+    expect(continueTarget(item)).toEqual({ discKey: 'f.AB', playlistId: '00001', timeS: 90, resume: true });
+    expect(continueTarget({ ...item, kind: 'up-next' })).toEqual({ discKey: 'd.d1', playlistId: '00001', timeS: null, resume: false });
+  });
+
+  it('is named after its disc only when the NAS names no title and it is no encode', () => {
+    expect(needsDiscName(item)).toBe(false);
+    expect(needsDiscName({ ...item, titleName: null })).toBe(true);
+    expect(needsDiscName({ ...item, titleName: null, encodeId: 't1-1' })).toBe(false);
   });
 });

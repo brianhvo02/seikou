@@ -74,6 +74,11 @@ export function initials(name: string): string {
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
+/** How many seasons, in words: '1 season', '5 seasons'. */
+export function seasonCountText(n: number): string {
+  return plural(n, 'season');
+}
+
 /** A season's row label: 'Season 3 · Part 2', 'Season 3', or the source's label when the season has no number. */
 export function seasonLabel(s: SeasonDetail): string {
   if (s.seasonNumber === null) return s.label;
@@ -111,7 +116,7 @@ export function titleMeta(d: TitleDetail): string {
     parts.push(lo === hi ? String(lo) : `${lo}–${hi}`);
   }
   if (d.title.kind === 'series') {
-    const counts = [plural(new Set(d.seasons.map((s) => s.seasonNumber).filter((n) => n !== null)).size, 'season')];
+    const counts = [seasonCountText(new Set(d.seasons.map((s) => s.seasonNumber).filter((n) => n !== null)).size)];
     const movies = d.related.filter((r) => r.kind === 'movie').length;
     if (movies > 0) counts.push(plural(movies, 'movie'));
     parts.push(counts.join(', '));

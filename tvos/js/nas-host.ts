@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { NAS_LOST_MESSAGE } from '@seikou/engine/disc/http-transport';
 import { NAS_MESSAGES, NasClient } from '../../src/ui/nas/nas-client';
 import type { NasPairing, NasStore } from '../../src/ui/nas/nas-store';
 import type { Host } from './host';
@@ -116,6 +117,12 @@ export function hostSubtle(host: Host): SubtleCrypto {
       return new Uint8Array(host.keys.sign((key as unknown as HostKey).handle, bytes)).buffer;
     },
   } as unknown as SubtleCrypto;
+}
+
+/** What a screen says of a failed request: the error's own words, but for a NAS that does not answer, whose site words speak of a browser. */
+export function nasErrorText(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return message === NAS_MESSAGES.unreachable ? NAS_LOST_MESSAGE : message;
 }
 
 /**

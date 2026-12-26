@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { NAS_LOST_MESSAGE } from '@seikou/engine/disc/http-transport';
-import { NAS_MESSAGES, type NasClient } from '../../../src/ui/nas/nas-client';
+import type { NasClient } from '../../../src/ui/nas/nas-client';
 import type { Navigator, Screen } from '../app-model';
 import type { Host } from '../host';
-import { forgetSpareKeys } from '../nas-host';
+import { forgetSpareKeys, nasErrorText } from '../nas-host';
 import type { Action, ViewState } from '../view-state';
 
 /**
@@ -12,13 +11,13 @@ import type { Action, ViewState } from '../view-state';
  */
 export class PairScreen implements Screen {
   private busy = false;
-  private error: string | null = null;
 
   constructor(
     private readonly host: Host,
     private readonly nas: NasClient,
     private readonly app: Navigator,
     private readonly library: (app: Navigator) => Screen,
+    private error: string | null = null,
   ) {}
 
   state(): ViewState {
@@ -34,9 +33,7 @@ export class PairScreen implements Screen {
     try {
       await this.nas.pair(a.code, this.host.deviceName);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      // the site's words for a NAS that does not answer speak of a browser
-      this.error = message === NAS_MESSAGES.unreachable ? NAS_LOST_MESSAGE : message;
+      this.error = nasErrorText(err);
       this.busy = false;
       this.host.log(`pair failed: ${this.error}`);
       forgetSpareKeys(this.host);
