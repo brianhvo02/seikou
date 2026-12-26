@@ -1,0 +1,1627 @@
+{
+ "full": {
+  "screen": "library",
+  "who": "Mika",
+  "continuing": [
+   {
+    "id": "f.disc0/00001",
+    "name": "Starfall Wanderer",
+    "nameJa": "星降る旅人",
+    "poster": {
+     "id": "00000000000000000000000000000001"
+    },
+    "action": {
+     "do": "continue",
+     "discKey": "f.disc0",
+     "playlistId": "00001"
+    }
+   },
+   {
+    "id": "f.disc1/00001",
+    "name": "The Glass Orchard",
+    "nameJa": null,
+    "poster": {
+     "id": "00000000000000000000000000000002"
+    },
+    "action": {
+     "do": "continue",
+     "discKey": "f.disc1",
+     "playlistId": "00001"
+    }
+   },
+   {
+    "id": "d.disc-3/00001",
+    "name": "Signal Fires",
+    "nameJa": null,
+    "poster": {
+     "id": "00000000000000000000000000000003"
+    },
+    "action": {
+     "do": "continue",
+     "discKey": "d.disc-3",
+     "playlistId": "00001"
+    }
+   },
+   {
+    "id": "f.disc3/00001",
+    "name": "Salt Road",
+    "nameJa": null,
+    "poster": {
+     "id": "00000000000000000000000000000004"
+    },
+    "action": {
+     "do": "continue",
+     "discKey": "f.disc3",
+     "playlistId": "00001"
+    }
+   },
+   {
+    "id": "f.disc4/00001",
+    "name": "Lantern Road",
+    "nameJa": "灯籠の道",
+    "poster": null,
+    "action": {
+     "do": "continue",
+     "discKey": "f.disc4",
+     "playlistId": "00001"
+    }
+   }
+  ],
+  "titles": [
+   {
+    "id": "t5",
+    "name": "Lantern Road",
+    "nameJa": "灯籠の道",
+    "poster": null,
+    "action": {
+     "do": "openTitle",
+     "id": "t5"
+    }
+   },
+   {
+    "id": "anilist:100001",
+    "name": "Lantern Road 1",
+    "nameJa": "星降る旅人 1",
+    "poster": {
+     "id": "00000000000000000000000000000002"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100001"
+    }
+   },
+   {
+    "id": "anilist:100006",
+    "name": "Lantern Road 6",
+    "nameJa": "星降る旅人 6",
+    "poster": {
+     "id": "00000000000000000000000000000007"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100006"
+    }
+   },
+   {
+    "id": "anilist:100011",
+    "name": "Lantern Road 11",
+    "nameJa": "星降る旅人 11",
+    "poster": {
+     "id": "0000000000000000000000000000000c"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100011"
+    }
+   },
+   {
+    "id": "anilist:100016",
+    "name": "Lantern Road 16",
+    "nameJa": "星降る旅人 16",
+    "poster": {
+     "id": "00000000000000000000000000000011"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100016"
+    }
+   },
+   {
+    "id": "anilist:100021",
+    "name": "Lantern Road 21",
+    "nameJa": "星降る旅人 21",
+    "poster": {
+     "id": "00000000000000000000000000000016"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100021"
+    }
+   },
+   {
+    "id": "anilist:100026",
+    "name": "Lantern Road 26",
+    "nameJa": "星降る旅人 26",
+    "poster": {
+     "id": "0000000000000000000000000000001b"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100026"
+    }
+   },
+   {
+    "id": "anilist:100031",
+    "name": "Lantern Road 31",
+    "nameJa": "星降る旅人 31",
+    "poster": {
+     "id": "00000000000000000000000000000020"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100031"
+    }
+   },
+   {
+    "id": "anilist:100036",
+    "name": "Lantern Road 36",
+    "nameJa": "星降る旅人 36",
+    "poster": {
+     "id": "00000000000000000000000000000025"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100036"
+    }
+   },
+   {
+    "id": "t4",
+    "name": "Salt Road",
+    "nameJa": null,
+    "poster": {
+     "id": "00000000000000000000000000000004"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "t4"
+    }
+   },
+   {
+    "id": "anilist:100004",
+    "name": "Salt Road 4",
+    "nameJa": "星降る旅人 4",
+    "poster": {
+     "id": "00000000000000000000000000000005"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100004"
+    }
+   },
+   {
+    "id": "anilist:100009",
+    "name": "Salt Road 9",
+    "nameJa": "星降る旅人 9",
+    "poster": {
+     "id": "0000000000000000000000000000000a"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100009"
+    }
+   },
+   {
+    "id": "anilist:100014",
+    "name": "Salt Road 14",
+    "nameJa": "星降る旅人 14",
+    "poster": {
+     "id": "0000000000000000000000000000000f"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100014"
+    }
+   },
+   {
+    "id": "anilist:100019",
+    "name": "Salt Road 19",
+    "nameJa": "星降る旅人 19",
+    "poster": {
+     "id": "00000000000000000000000000000014"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100019"
+    }
+   },
+   {
+    "id": "anilist:100024",
+    "name": "Salt Road 24",
+    "nameJa": "星降る旅人 24",
+    "poster": {
+     "id": "00000000000000000000000000000019"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100024"
+    }
+   },
+   {
+    "id": "anilist:100029",
+    "name": "Salt Road 29",
+    "nameJa": "星降る旅人 29",
+    "poster": {
+     "id": "0000000000000000000000000000001e"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100029"
+    }
+   },
+   {
+    "id": "anilist:100034",
+    "name": "Salt Road 34",
+    "nameJa": "星降る旅人 34",
+    "poster": {
+     "id": "00000000000000000000000000000023"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100034"
+    }
+   },
+   {
+    "id": "anilist:100039",
+    "name": "Salt Road 39",
+    "nameJa": "星降る旅人 39",
+    "poster": {
+     "id": "00000000000000000000000000000028"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100039"
+    }
+   },
+   {
+    "id": "t3",
+    "name": "Signal Fires",
+    "nameJa": null,
+    "poster": {
+     "id": "00000000000000000000000000000003"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "t3"
+    }
+   },
+   {
+    "id": "anilist:100003",
+    "name": "Signal Fires 3",
+    "nameJa": "星降る旅人 3",
+    "poster": {
+     "id": "00000000000000000000000000000004"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100003"
+    }
+   },
+   {
+    "id": "anilist:100008",
+    "name": "Signal Fires 8",
+    "nameJa": "星降る旅人 8",
+    "poster": {
+     "id": "00000000000000000000000000000009"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100008"
+    }
+   },
+   {
+    "id": "anilist:100013",
+    "name": "Signal Fires 13",
+    "nameJa": "星降る旅人 13",
+    "poster": {
+     "id": "0000000000000000000000000000000e"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100013"
+    }
+   },
+   {
+    "id": "anilist:100018",
+    "name": "Signal Fires 18",
+    "nameJa": "星降る旅人 18",
+    "poster": {
+     "id": "00000000000000000000000000000013"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100018"
+    }
+   },
+   {
+    "id": "anilist:100023",
+    "name": "Signal Fires 23",
+    "nameJa": "星降る旅人 23",
+    "poster": {
+     "id": "00000000000000000000000000000018"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100023"
+    }
+   },
+   {
+    "id": "anilist:100028",
+    "name": "Signal Fires 28",
+    "nameJa": "星降る旅人 28",
+    "poster": {
+     "id": "0000000000000000000000000000001d"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100028"
+    }
+   },
+   {
+    "id": "anilist:100033",
+    "name": "Signal Fires 33",
+    "nameJa": "星降る旅人 33",
+    "poster": {
+     "id": "00000000000000000000000000000022"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100033"
+    }
+   },
+   {
+    "id": "anilist:100038",
+    "name": "Signal Fires 38",
+    "nameJa": "星降る旅人 38",
+    "poster": {
+     "id": "00000000000000000000000000000027"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100038"
+    }
+   },
+   {
+    "id": "t1",
+    "name": "Starfall Wanderer",
+    "nameJa": "星降る旅人",
+    "poster": {
+     "id": "00000000000000000000000000000001"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "t1"
+    }
+   },
+   {
+    "id": "anilist:100000",
+    "name": "Starfall Wanderer 0",
+    "nameJa": "星降る旅人 0",
+    "poster": {
+     "id": "00000000000000000000000000000001"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100000"
+    }
+   },
+   {
+    "id": "anilist:100005",
+    "name": "Starfall Wanderer 5",
+    "nameJa": "星降る旅人 5",
+    "poster": {
+     "id": "00000000000000000000000000000006"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100005"
+    }
+   },
+   {
+    "id": "anilist:100010",
+    "name": "Starfall Wanderer 10",
+    "nameJa": "星降る旅人 10",
+    "poster": {
+     "id": "0000000000000000000000000000000b"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100010"
+    }
+   },
+   {
+    "id": "anilist:100015",
+    "name": "Starfall Wanderer 15",
+    "nameJa": "星降る旅人 15",
+    "poster": {
+     "id": "00000000000000000000000000000010"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100015"
+    }
+   },
+   {
+    "id": "anilist:100020",
+    "name": "Starfall Wanderer 20",
+    "nameJa": "星降る旅人 20",
+    "poster": {
+     "id": "00000000000000000000000000000015"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100020"
+    }
+   },
+   {
+    "id": "anilist:100025",
+    "name": "Starfall Wanderer 25",
+    "nameJa": "星降る旅人 25",
+    "poster": {
+     "id": "0000000000000000000000000000001a"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100025"
+    }
+   },
+   {
+    "id": "anilist:100030",
+    "name": "Starfall Wanderer 30",
+    "nameJa": "星降る旅人 30",
+    "poster": {
+     "id": "0000000000000000000000000000001f"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100030"
+    }
+   },
+   {
+    "id": "anilist:100035",
+    "name": "Starfall Wanderer 35",
+    "nameJa": "星降る旅人 35",
+    "poster": {
+     "id": "00000000000000000000000000000024"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100035"
+    }
+   },
+   {
+    "id": "t2",
+    "name": "The Glass Orchard",
+    "nameJa": null,
+    "poster": {
+     "id": "00000000000000000000000000000002"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "t2"
+    }
+   },
+   {
+    "id": "anilist:100002",
+    "name": "The Glass Orchard 2",
+    "nameJa": "星降る旅人 2",
+    "poster": {
+     "id": "00000000000000000000000000000003"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100002"
+    }
+   },
+   {
+    "id": "anilist:100007",
+    "name": "The Glass Orchard 7",
+    "nameJa": "星降る旅人 7",
+    "poster": {
+     "id": "00000000000000000000000000000008"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100007"
+    }
+   },
+   {
+    "id": "anilist:100012",
+    "name": "The Glass Orchard 12",
+    "nameJa": "星降る旅人 12",
+    "poster": {
+     "id": "0000000000000000000000000000000d"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100012"
+    }
+   },
+   {
+    "id": "anilist:100017",
+    "name": "The Glass Orchard 17",
+    "nameJa": "星降る旅人 17",
+    "poster": {
+     "id": "00000000000000000000000000000012"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100017"
+    }
+   },
+   {
+    "id": "anilist:100022",
+    "name": "The Glass Orchard 22",
+    "nameJa": "星降る旅人 22",
+    "poster": {
+     "id": "00000000000000000000000000000017"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100022"
+    }
+   },
+   {
+    "id": "anilist:100027",
+    "name": "The Glass Orchard 27",
+    "nameJa": "星降る旅人 27",
+    "poster": {
+     "id": "0000000000000000000000000000001c"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100027"
+    }
+   },
+   {
+    "id": "anilist:100032",
+    "name": "The Glass Orchard 32",
+    "nameJa": "星降る旅人 32",
+    "poster": {
+     "id": "00000000000000000000000000000021"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100032"
+    }
+   },
+   {
+    "id": "anilist:100037",
+    "name": "The Glass Orchard 37",
+    "nameJa": "星降る旅人 37",
+    "poster": {
+     "id": "00000000000000000000000000000026"
+    },
+    "action": {
+     "do": "openTitle",
+     "id": "anilist:100037"
+    }
+   }
+  ],
+  "letters": [
+   {
+    "letter": "L",
+    "index": 0
+   },
+   {
+    "letter": "S",
+    "index": 9
+   },
+   {
+    "letter": "T",
+    "index": 36
+   }
+  ],
+  "leads": {
+   "t5": {
+    "titleId": "t5",
+    "name": "Lantern Road",
+    "nameJa": "灯籠の道",
+    "facts": [
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": {
+     "line": "S2 · Episode 5 · 14 min left",
+     "percent": 42
+    },
+    "art": null
+   },
+   "anilist:100001": {
+    "titleId": "anilist:100001",
+    "name": "Lantern Road 1",
+    "nameJa": "星降る旅人 1",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000002"
+    }
+   },
+   "anilist:100006": {
+    "titleId": "anilist:100006",
+    "name": "Lantern Road 6",
+    "nameJa": "星降る旅人 6",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000007"
+    }
+   },
+   "anilist:100011": {
+    "titleId": "anilist:100011",
+    "name": "Lantern Road 11",
+    "nameJa": "星降る旅人 11",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000000c"
+    }
+   },
+   "anilist:100016": {
+    "titleId": "anilist:100016",
+    "name": "Lantern Road 16",
+    "nameJa": "星降る旅人 16",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000011"
+    }
+   },
+   "anilist:100021": {
+    "titleId": "anilist:100021",
+    "name": "Lantern Road 21",
+    "nameJa": "星降る旅人 21",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [
+     "HDR10"
+    ],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000016"
+    }
+   },
+   "anilist:100026": {
+    "titleId": "anilist:100026",
+    "name": "Lantern Road 26",
+    "nameJa": "星降る旅人 26",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000001b"
+    }
+   },
+   "anilist:100031": {
+    "titleId": "anilist:100031",
+    "name": "Lantern Road 31",
+    "nameJa": "星降る旅人 31",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000020"
+    }
+   },
+   "anilist:100036": {
+    "titleId": "anilist:100036",
+    "name": "Lantern Road 36",
+    "nameJa": "星降る旅人 36",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000025"
+    }
+   },
+   "t4": {
+    "titleId": "t4",
+    "name": "Salt Road",
+    "nameJa": null,
+    "facts": [
+     "2017",
+     "1 season",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": {
+     "line": "S2 · Episode 4 · 21 min left",
+     "percent": 13
+    },
+    "art": {
+     "id": "00000000000000000000000000000004"
+    }
+   },
+   "anilist:100004": {
+    "titleId": "anilist:100004",
+    "name": "Salt Road 4",
+    "nameJa": "星降る旅人 4",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000005"
+    }
+   },
+   "anilist:100009": {
+    "titleId": "anilist:100009",
+    "name": "Salt Road 9",
+    "nameJa": "星降る旅人 9",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000000a"
+    }
+   },
+   "anilist:100014": {
+    "titleId": "anilist:100014",
+    "name": "Salt Road 14",
+    "nameJa": "星降る旅人 14",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [
+     "HDR10"
+    ],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000000f"
+    }
+   },
+   "anilist:100019": {
+    "titleId": "anilist:100019",
+    "name": "Salt Road 19",
+    "nameJa": "星降る旅人 19",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000014"
+    }
+   },
+   "anilist:100024": {
+    "titleId": "anilist:100024",
+    "name": "Salt Road 24",
+    "nameJa": "星降る旅人 24",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000019"
+    }
+   },
+   "anilist:100029": {
+    "titleId": "anilist:100029",
+    "name": "Salt Road 29",
+    "nameJa": "星降る旅人 29",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000001e"
+    }
+   },
+   "anilist:100034": {
+    "titleId": "anilist:100034",
+    "name": "Salt Road 34",
+    "nameJa": "星降る旅人 34",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000023"
+    }
+   },
+   "anilist:100039": {
+    "titleId": "anilist:100039",
+    "name": "Salt Road 39",
+    "nameJa": "星降る旅人 39",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000028"
+    }
+   },
+   "t3": {
+    "titleId": "t3",
+    "name": "Signal Fires",
+    "nameJa": null,
+    "facts": [
+     "2023",
+     "1 season",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": {
+     "line": "Up next · S1 · Episode 2",
+     "percent": null
+    },
+    "art": {
+     "id": "00000000000000000000000000000003"
+    }
+   },
+   "anilist:100003": {
+    "titleId": "anilist:100003",
+    "name": "Signal Fires 3",
+    "nameJa": "星降る旅人 3",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000004"
+    }
+   },
+   "anilist:100008": {
+    "titleId": "anilist:100008",
+    "name": "Signal Fires 8",
+    "nameJa": "星降る旅人 8",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000009"
+    }
+   },
+   "anilist:100013": {
+    "titleId": "anilist:100013",
+    "name": "Signal Fires 13",
+    "nameJa": "星降る旅人 13",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000000e"
+    }
+   },
+   "anilist:100018": {
+    "titleId": "anilist:100018",
+    "name": "Signal Fires 18",
+    "nameJa": "星降る旅人 18",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000013"
+    }
+   },
+   "anilist:100023": {
+    "titleId": "anilist:100023",
+    "name": "Signal Fires 23",
+    "nameJa": "星降る旅人 23",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000018"
+    }
+   },
+   "anilist:100028": {
+    "titleId": "anilist:100028",
+    "name": "Signal Fires 28",
+    "nameJa": "星降る旅人 28",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [
+     "HDR10"
+    ],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000001d"
+    }
+   },
+   "anilist:100033": {
+    "titleId": "anilist:100033",
+    "name": "Signal Fires 33",
+    "nameJa": "星降る旅人 33",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000022"
+    }
+   },
+   "anilist:100038": {
+    "titleId": "anilist:100038",
+    "name": "Signal Fires 38",
+    "nameJa": "星降る旅人 38",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000027"
+    }
+   },
+   "t1": {
+    "titleId": "t1",
+    "name": "Starfall Wanderer",
+    "nameJa": "星降る旅人",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [
+     "HDR10"
+    ],
+    "left": {
+     "line": "S2 · Episode 5 · 11 min left",
+     "percent": 54
+    },
+    "art": {
+     "id": "00000000000000000000000000000001"
+    }
+   },
+   "anilist:100000": {
+    "titleId": "anilist:100000",
+    "name": "Starfall Wanderer 0",
+    "nameJa": "星降る旅人 0",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [
+     "HDR10"
+    ],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000001"
+    }
+   },
+   "anilist:100005": {
+    "titleId": "anilist:100005",
+    "name": "Starfall Wanderer 5",
+    "nameJa": "星降る旅人 5",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000006"
+    }
+   },
+   "anilist:100010": {
+    "titleId": "anilist:100010",
+    "name": "Starfall Wanderer 10",
+    "nameJa": "星降る旅人 10",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000000b"
+    }
+   },
+   "anilist:100015": {
+    "titleId": "anilist:100015",
+    "name": "Starfall Wanderer 15",
+    "nameJa": "星降る旅人 15",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000010"
+    }
+   },
+   "anilist:100020": {
+    "titleId": "anilist:100020",
+    "name": "Starfall Wanderer 20",
+    "nameJa": "星降る旅人 20",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000015"
+    }
+   },
+   "anilist:100025": {
+    "titleId": "anilist:100025",
+    "name": "Starfall Wanderer 25",
+    "nameJa": "星降る旅人 25",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000001a"
+    }
+   },
+   "anilist:100030": {
+    "titleId": "anilist:100030",
+    "name": "Starfall Wanderer 30",
+    "nameJa": "星降る旅人 30",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000001f"
+    }
+   },
+   "anilist:100035": {
+    "titleId": "anilist:100035",
+    "name": "Starfall Wanderer 35",
+    "nameJa": "星降る旅人 35",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [
+     "HDR10"
+    ],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000024"
+    }
+   },
+   "t2": {
+    "titleId": "t2",
+    "name": "The Glass Orchard",
+    "nameJa": null,
+    "facts": [
+     "2019",
+     "Film",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": {
+     "line": "Movie · 48 min left",
+     "percent": 62
+    },
+    "art": {
+     "id": "00000000000000000000000000000002"
+    }
+   },
+   "anilist:100002": {
+    "titleId": "anilist:100002",
+    "name": "The Glass Orchard 2",
+    "nameJa": "星降る旅人 2",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000003"
+    }
+   },
+   "anilist:100007": {
+    "titleId": "anilist:100007",
+    "name": "The Glass Orchard 7",
+    "nameJa": "星降る旅人 7",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [
+     "HDR10"
+    ],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000008"
+    }
+   },
+   "anilist:100012": {
+    "titleId": "anilist:100012",
+    "name": "The Glass Orchard 12",
+    "nameJa": "星降る旅人 12",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000000d"
+    }
+   },
+   "anilist:100017": {
+    "titleId": "anilist:100017",
+    "name": "The Glass Orchard 17",
+    "nameJa": "星降る旅人 17",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000012"
+    }
+   },
+   "anilist:100022": {
+    "titleId": "anilist:100022",
+    "name": "The Glass Orchard 22",
+    "nameJa": "星降る旅人 22",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000017"
+    }
+   },
+   "anilist:100027": {
+    "titleId": "anilist:100027",
+    "name": "The Glass Orchard 27",
+    "nameJa": "星降る旅人 27",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "0000000000000000000000000000001c"
+    }
+   },
+   "anilist:100032": {
+    "titleId": "anilist:100032",
+    "name": "The Glass Orchard 32",
+    "nameJa": "星降る旅人 32",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000021"
+    }
+   },
+   "anilist:100037": {
+    "titleId": "anilist:100037",
+    "name": "The Glass Orchard 37",
+    "nameJa": "星降る旅人 37",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": null,
+    "art": {
+     "id": "00000000000000000000000000000026"
+    }
+   },
+   "f.disc0/00001": {
+    "titleId": "t1",
+    "name": "Starfall Wanderer",
+    "nameJa": "星降る旅人",
+    "facts": [
+     "2021",
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [
+     "HDR10"
+    ],
+    "left": {
+     "line": "S2 · Episode 5 · 11 min left",
+     "percent": 54
+    },
+    "art": {
+     "id": "00000000000000000000000000000001"
+    }
+   },
+   "f.disc1/00001": {
+    "titleId": "t2",
+    "name": "The Glass Orchard",
+    "nameJa": null,
+    "facts": [
+     "2019",
+     "Film",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": {
+     "line": "Movie · 48 min left",
+     "percent": 62
+    },
+    "art": {
+     "id": "00000000000000000000000000000002"
+    }
+   },
+   "d.disc-3/00001": {
+    "titleId": "t3",
+    "name": "Signal Fires",
+    "nameJa": null,
+    "facts": [
+     "2023",
+     "1 season",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": {
+     "line": "Up next · S1 · Episode 2",
+     "percent": null
+    },
+    "art": {
+     "id": "00000000000000000000000000000003"
+    }
+   },
+   "f.disc3/00001": {
+    "titleId": "t4",
+    "name": "Salt Road",
+    "nameJa": null,
+    "facts": [
+     "2017",
+     "1 season",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": {
+     "line": "S2 · Episode 4 · 21 min left",
+     "percent": 13
+    },
+    "art": {
+     "id": "00000000000000000000000000000004"
+    }
+   },
+   "f.disc4/00001": {
+    "titleId": "t5",
+    "name": "Lantern Road",
+    "nameJa": "灯籠の道",
+    "facts": [
+     "2 seasons",
+     "Japanese, English"
+    ],
+    "badges": [],
+    "left": {
+     "line": "S2 · Episode 5 · 14 min left",
+     "percent": 42
+    },
+    "art": null
+   }
+  },
+  "idle": [
+   "anilist:100001",
+   "anilist:100007",
+   "anilist:100006",
+   "anilist:100005",
+   "anilist:100011",
+   "anilist:100028",
+   "anilist:100016",
+   "anilist:100025",
+   "anilist:100021",
+   "anilist:100027",
+   "anilist:100026",
+   "anilist:100038",
+   "anilist:100031",
+   "anilist:100015",
+   "anilist:100036",
+   "anilist:100035",
+   "anilist:100004",
+   "anilist:100017",
+   "anilist:100009",
+   "anilist:100037",
+   "anilist:100014",
+   "anilist:100033",
+   "anilist:100019",
+   "anilist:100000",
+   "anilist:100024",
+   "anilist:100010",
+   "anilist:100029",
+   "anilist:100020",
+   "anilist:100034",
+   "anilist:100030",
+   "anilist:100039",
+   "anilist:100002",
+   "anilist:100003",
+   "anilist:100012",
+   "anilist:100008",
+   "anilist:100022",
+   "anilist:100013",
+   "anilist:100032",
+   "anilist:100018",
+   "anilist:100023"
+  ],
+  "message": null,
+  "focus": null
+ },
+ "empty": {
+  "screen": "library",
+  "who": "Mika",
+  "continuing": [],
+  "titles": [],
+  "letters": [],
+  "leads": {},
+  "idle": [],
+  "message": "The library is being prepared",
+  "focus": null
+ },
+ "closed": {
+  "screen": "library",
+  "who": "Mika",
+  "continuing": [],
+  "titles": [],
+  "letters": [],
+  "leads": {},
+  "idle": [],
+  "message": "The title library isn't available on this NAS yet.",
+  "focus": null
+ },
+ "closedContinuing": {
+  "screen": "library",
+  "who": "Mika",
+  "continuing": [
+   {
+    "id": "f.disc0/00001",
+    "name": "Starfall Wanderer",
+    "nameJa": null,
+    "poster": {
+     "id": "00000000000000000000000000000001"
+    },
+    "action": {
+     "do": "continue",
+     "discKey": "f.disc0",
+     "playlistId": "00001"
+    }
+   },
+   {
+    "id": "f.disc1/00001",
+    "name": "The Glass Orchard",
+    "nameJa": null,
+    "poster": {
+     "id": "00000000000000000000000000000002"
+    },
+    "action": {
+     "do": "continue",
+     "discKey": "f.disc1",
+     "playlistId": "00001"
+    }
+   },
+   {
+    "id": "d.disc-3/00001",
+    "name": "Signal Fires",
+    "nameJa": null,
+    "poster": {
+     "id": "00000000000000000000000000000003"
+    },
+    "action": {
+     "do": "continue",
+     "discKey": "d.disc-3",
+     "playlistId": "00001"
+    }
+   },
+   {
+    "id": "f.disc3/00001",
+    "name": "Salt Road",
+    "nameJa": null,
+    "poster": {
+     "id": "00000000000000000000000000000004"
+    },
+    "action": {
+     "do": "continue",
+     "discKey": "f.disc3",
+     "playlistId": "00001"
+    }
+   },
+   {
+    "id": "f.disc4/00001",
+    "name": "Lantern Road",
+    "nameJa": null,
+    "poster": null,
+    "action": {
+     "do": "continue",
+     "discKey": "f.disc4",
+     "playlistId": "00001"
+    }
+   }
+  ],
+  "titles": [],
+  "letters": [],
+  "leads": {
+   "f.disc0/00001": {
+    "titleId": "t1",
+    "name": "Starfall Wanderer",
+    "nameJa": null,
+    "facts": [],
+    "badges": [],
+    "left": {
+     "line": "S2 · Episode 5 · 11 min left",
+     "percent": 54
+    },
+    "art": {
+     "id": "00000000000000000000000000000001"
+    }
+   },
+   "f.disc1/00001": {
+    "titleId": "t2",
+    "name": "The Glass Orchard",
+    "nameJa": null,
+    "facts": [],
+    "badges": [],
+    "left": {
+     "line": "Movie · 48 min left",
+     "percent": 62
+    },
+    "art": {
+     "id": "00000000000000000000000000000002"
+    }
+   },
+   "d.disc-3/00001": {
+    "titleId": "t3",
+    "name": "Signal Fires",
+    "nameJa": null,
+    "facts": [],
+    "badges": [],
+    "left": {
+     "line": "Up next · S1 · Episode 2",
+     "percent": null
+    },
+    "art": {
+     "id": "00000000000000000000000000000003"
+    }
+   },
+   "f.disc3/00001": {
+    "titleId": "t4",
+    "name": "Salt Road",
+    "nameJa": null,
+    "facts": [],
+    "badges": [],
+    "left": {
+     "line": "S2 · Episode 4 · 21 min left",
+     "percent": 13
+    },
+    "art": {
+     "id": "00000000000000000000000000000004"
+    }
+   },
+   "f.disc4/00001": {
+    "titleId": "t5",
+    "name": "Lantern Road",
+    "nameJa": null,
+    "facts": [],
+    "badges": [],
+    "left": {
+     "line": "S2 · Episode 5 · 14 min left",
+     "percent": 42
+    },
+    "art": null
+   }
+  },
+  "idle": [],
+  "message": "The title library isn't available on this NAS yet.",
+  "focus": null
+ }
+}

@@ -24,6 +24,8 @@ struct ArtImage: View {
                 }
             }
             .clipped()
+            // a lazy grid keeps the state of the cards that left the screen: the picture is the cache's to keep
+            .onDisappear { fetched = nil }
             .task(id: art?.id) {
                 guard let art, let cache, let image = await cache.image(art.id, large: large) else { return }
                 fetched = (art.id, image)

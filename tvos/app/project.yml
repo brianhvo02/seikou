@@ -104,12 +104,33 @@ targets:
         excludes: ["*.json", "Snapshots"]
       - path: Tests/view-states.json
         buildPhase: resources
+      - path: Tests/library-states.json
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv.tests
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "5.0"
+  # presses the remote's keys in the running app; a scheme of its own, as it needs a state file and takes a while
+  SeikouRemoteTests:
+    type: bundle.ui-testing
+    platform: tvOS
+    dependencies:
+      - target: Seikou
+    sources: [RemoteTests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv.remote-tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
 schemes:
+  SeikouRemoteTests:
+    build:
+      targets:
+        Seikou: all
+        SeikouRemoteTests: [test]
+    test:
+      targets: [SeikouRemoteTests]
   Seikou:
     build:
       targets:

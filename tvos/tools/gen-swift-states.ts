@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Writes the Swift `Codable` twin of tvos/js/view-state.ts, and tvos/js/fixtures/view-states.ts as the JSON the app's
-// Swift tests read. With --check it writes nothing and exits 1 when a file on
+// Writes the Swift `Codable` twin of tvos/js/view-state.ts, and tvos/js/fixtures/view-states.ts and library-states.ts as
+// the JSON the app's Swift tests read. With --check it writes nothing and exits 1 when a file on
 // disk differs. It reads only the shapes the contract uses (interfaces, string-literal unions, unions told apart by a
 // string-literal property, readonly arrays, `| null`, `Readonly<Record<string, T>>`, an imported string-literal union)
 // and fails on anything else.
@@ -10,12 +10,14 @@ import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // The repository's TypeScript 7 has no compiler API; tools/devsite installs a 5.9 that does.
 import type ts from '../../tools/devsite/node_modules/typescript/lib/typescript.js';
+import { recordedLibraries } from '../js/fixtures/library-states';
 import { bareStates, sampleActions, sampleStates } from '../js/fixtures/view-states';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const contract = resolve(root, 'tvos/js/view-state.ts');
 const output = resolve(root, 'tvos/app/Sources/Generated/ViewState.swift');
 const samples = resolve(root, 'tvos/app/Tests/view-states.json');
+const libraries = resolve(root, 'tvos/app/Tests/library-states.json');
 
 /** The compiler at its own path: resolving it by name would fall back to the root's TypeScript 7. */
 function loadCompiler(): typeof ts {
@@ -270,6 +272,7 @@ function generate(): string {
 const written: readonly (readonly [path: string, text: string])[] = [
   [output, generate()],
   [samples, `${JSON.stringify({ states: [...Object.values(sampleStates), ...Object.values(bareStates)], actions: Object.values(sampleActions) }, null, 2)}\n`],
+  [libraries, `${JSON.stringify(await recordedLibraries(), null, 1)}\n`],
 ];
 for (const [path, text] of written) {
   if (!process.argv.includes('--check')) {

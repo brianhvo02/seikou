@@ -88,6 +88,11 @@ final class ScriptHost: ObservableObject {
         }
     }
 
+    #if DEBUG
+    /** How many calls the script has yet to take; of a host that was never started, all there were. */
+    var callsWaiting: Int { lock.withLock { calls.count } }
+    #endif
+
     private func call(_ f: @escaping (JSContext) -> Void) {
         lock.lock()
         calls.append(f)

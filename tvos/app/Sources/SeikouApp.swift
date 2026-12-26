@@ -10,6 +10,14 @@ struct SeikouApp: App {
     init() {
         // before any script engine exists: it takes much of the address space the system grants
         NativeLoop.reserve()
+        #if DEBUG
+        if let shown = Launch.shownState {
+            // the script never runs, so there is no NAS to ask for pictures either
+            _host = StateObject(wrappedValue: ScriptHost(state: shown))
+            art = ArtCache(fetcher: DrawnPosters(), directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            return
+        }
+        #endif
         let host = ScriptHost()
         _host = StateObject(wrappedValue: host)
         art = ArtCache(fetcher: NasArtFetcher(host: host))
@@ -21,9 +29,16 @@ struct SeikouApp: App {
                 .environmentObject(host)
                 .environment(\.artCache, art)
                 .preferredColorScheme(.dark)
-                .onAppear { if !Launch.testing { host.start(invite: Launch.invite) } }
+                .onAppear(perform: start)
         }
         .onChange(of: phase) { _, now in host.setActive(now == .active) }
+    }
+
+    private func start() {
+        #if DEBUG
+        if Launch.shownState != nil { return FrameWatch.shared.report(calls: { host.callsWaiting }) }
+        #endif
+        if !Launch.testing { host.start(invite: Launch.invite) }
     }
 }
 
@@ -38,7 +53,7 @@ enum Launch {
     /** Whether the app only holds the unit tests, which bring their own of everything. */
     static let testing = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
-    private static func value(_ name: String) -> String? {
+    static func value(_ name: String) -> String? {
         let arguments = ProcessInfo.processInfo.arguments
         guard let at = arguments.firstIndex(of: name), at + 1 < arguments.count else { return nil }
         return arguments[at + 1]
@@ -53,6 +68,8 @@ struct RootView: View {
         switch host.state {
         case let .pair(busy, error):
             PairView(busy: busy, error: error, send: host.send)
+        case .library:
+            if let state = LibraryState(host.state) { LibraryView(state: state, send: host.send) }
         default:
             // the screens not drawn yet are only named
             Text(host.state.screen).font(.largeTitle)

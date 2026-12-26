@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // A NAS for the app to talk to on this Mac: starts the browser tests' stand-in (tests/e2e/nas-server.ts, made-up titles
-// over the synthetic discs) and prints its address with a new owner code, as the launch arguments the app takes. It
-// runs until it is stopped. The stand-in's ports are one set for every checkout of the repository, so it refuses to
-// start while something else has them.
+// over the synthetic discs, with drawn posters) and prints its address with a new owner code, as the launch arguments
+// the app takes. It runs until it is stopped. The stand-in's ports are one set for every checkout of the repository, so
+// it refuses to start while something else has them.
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -32,7 +32,12 @@ function quit(why: string): never {
 if (!existsSync(SERVER)) quit('server/dist/server.mjs is missing: run npm run server:build');
 for (const port of [NAS_PORT, RENDEZVOUS_PORT]) if (await taken(port)) quit(`port ${port} is in use, perhaps by another checkout's tests: try again when they are done`);
 
-const server = spawn(process.execPath, ['--import', 'tsx', 'tests/e2e/nas-server.ts'], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
+const posters = `--import=${new URL('standin-posters.ts', import.meta.url).href}`;
+const server = spawn(process.execPath, ['--import', 'tsx', 'tests/e2e/nas-server.ts'], {
+  cwd: root,
+  env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} ${posters}`.trim() },
+  stdio: ['ignore', 'ignore', 'inherit'],
+});
 server.on('exit', (code) => process.exit(code ?? 1));
 process.on('exit', () => server.kill());
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => server.kill(signal));

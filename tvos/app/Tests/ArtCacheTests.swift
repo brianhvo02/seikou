@@ -123,6 +123,44 @@ final class ArtCacheTests: XCTestCase {
         XCTAssertEqual(most, 4)
     }
 
+    /** A grid scrolled past quickly: the cards that left no longer want theirs, and the ones on screen come at once. */
+    func testPicturesNobodyWaitsForAreNotFetched() async {
+        let fetcher = FakeFetcher(answer: png)
+        await fetcher.hold()
+        let cache = ArtCache(fetcher: fetcher, directory: directory)
+        let passed = (0..<300).map { i in Task { await cache.image("a\(i)", large: false) } }
+        try? await Task.sleep(for: .milliseconds(300))
+        passed.forEach { $0.cancel() }
+        let shown = Task { await cache.image("shown", large: false) }
+        // one that left and came back
+        let back = Task { await cache.image("a200", large: false) }
+        try? await Task.sleep(for: .milliseconds(200))
+        await fetcher.release()
+        let images = await (shown.value, back.value)
+        XCTAssertNotNil(images.0)
+        XCTAssertNotNil(images.1)
+        for task in passed { _ = await task.value }
+        let asked = await fetcher.asked
+        XCTAssertEqual(asked.count, 6, "the four under way, and the two wanted")
+    }
+
+    func testAPictureOneStillWaitsForIsFetched() async {
+        let fetcher = FakeFetcher(answer: png)
+        await fetcher.hold()
+        let cache = ArtCache(fetcher: fetcher, directory: directory)
+        let busy = (0..<4).map { i in Task { await cache.image("b\(i)", large: false) } }
+        try? await Task.sleep(for: .milliseconds(100))
+        let gone = Task { await cache.image("a1", large: false) }
+        let waits = Task { await cache.image("a1", large: false) }
+        try? await Task.sleep(for: .milliseconds(100))
+        gone.cancel()
+        try? await Task.sleep(for: .milliseconds(100))
+        await fetcher.release()
+        let image = await waits.value
+        XCTAssertNotNil(image)
+        for task in busy { _ = await task.value }
+    }
+
     func testAFailedFetchGivesNothingAndIsTriedAgain() async {
         let fetcher = FakeFetcher(answer: nil)
         let cache = ArtCache(fetcher: fetcher, directory: directory)

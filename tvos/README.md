@@ -44,8 +44,23 @@ npx tsx tvos/tools/standin.ts
 xcrun simctl launch --console booted dev.seikou.tv --nas http://127.0.0.1:4192/api/ --code <code>
 ```
 
+Its titles have posters drawn by `tools/standin-posters.ts`, which the browser tests' own stand-in does not.
+
 It uses the ports of the browser tests, so only one checkout can run either at a time. Its titles appear a few seconds
 after it starts. Only a debug build reaches it, as only that allows plain HTTP, and only to the local network.
+
+### With a state from a file
+
+A debug build launched with `--state-file <path>` shows the view state in that JSON file and never starts the script, so
+a screen can be looked at without a NAS; its pictures are drawn gradients. `tools/library-state.ts` prints the library as
+the script would send it for any number of made-up titles (1,500 unless told). `--frames <path>` beside it writes a line a
+second there: frames drawn, frames dropped singly, frames later than that, the longest, the app's memory, and how many calls the
+script would have had. Do not commit either file.
+
+```sh
+npx tsx tvos/tools/library-state.ts 1500 > /tmp/library.json
+xcrun simctl launch --console booted dev.seikou.tv --state-file /tmp/library.json --frames /tmp/frames.txt
+```
 
 ### Tests
 
@@ -66,6 +81,15 @@ TEST_RUNNER_SNAPSHOT_RECORD=1 xcodebuild test -project tvos/app/Seikou.xcodeproj
 
 A new one is a test calling `Snapshot.assert(view, named:)`, recorded the same way. A picture that fails is written
 beside the test's temporary files, and the failure names it.
+
+`LibraryTests` also scrolls 1,500 titles from end to end and prints what the frames and the memory did (`LIBRARY SCROLL`).
+
+The scheme `SeikouRemoteTests` presses the remote's keys in the running app, on a state from a file. It is not part of the
+tests above and skips without `STATE_FILE`; `SHOTS` names a folder for screenshots and the frame counts:
+
+```sh
+TEST_RUNNER_STATE_FILE=/tmp/library.json TEST_RUNNER_SHOTS=/tmp/shots xcodebuild test -project tvos/app/Seikou.xcodeproj -scheme SeikouRemoteTests -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation) (at 1080p)' -parallel-testing-enabled NO
+```
 
 ## Fonts
 

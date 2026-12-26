@@ -18,7 +18,7 @@ enum Snapshot {
     private static let recording = ProcessInfo.processInfo.environment["SNAPSHOT_RECORD"] == "1"
 
     @MainActor
-    static func render(_ view: some View) -> UIImage {
+    static func render(_ view: some View, after settle: Double = 0.3) -> UIImage {
         let host = UIHostingController(rootView: view.frame(width: size.width, height: size.height).ignoresSafeArea())
         host.overrideUserInterfaceStyle = .dark
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
@@ -29,8 +29,8 @@ enum Snapshot {
         defer { window.isHidden = true }
         host.view.frame = window.bounds
         host.view.layoutIfNeeded()
-        // SwiftUI puts some of a screen up a turn of the run loop later
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+        // SwiftUI puts some of a screen up a turn of the run loop later, and a scroll or a fade takes its time
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: settle))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.preferredRange = .standard
@@ -63,8 +63,8 @@ enum Snapshot {
     }
 
     @MainActor
-    static func assert(_ view: some View, named name: String, file: StaticString = #filePath, line: UInt = #line) {
-        let drawn = render(view)
+    static func assert(_ view: some View, named name: String, after settle: Double = 0.3, file: StaticString = #filePath, line: UInt = #line) {
+        let drawn = render(view, after: settle)
         let url = folder.appendingPathComponent("\(name).png")
         if recording {
             XCTAssertNoThrow(try drawn.pngData()?.write(to: url), file: file, line: line)

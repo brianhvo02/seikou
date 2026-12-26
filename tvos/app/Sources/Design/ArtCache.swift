@@ -31,7 +31,8 @@ struct NasArtFetcher: ArtFetching, @unchecked Sendable {
 
 /**
  * Pictures by art id and size: held in memory, else read from disk, else fetched, a few at a time. Nothing is
- * remembered of a failure, so a picture that did not come is asked for again when it next comes on screen.
+ * remembered of a failure, so a picture that did not come is asked for again when it next comes on screen. One that
+ * everybody who asked has stopped waiting for (their tasks are cancelled) before its fetch began is not fetched.
  */
 actor ArtCache {
     static let fetchesAtOnce = 4
@@ -41,10 +42,17 @@ actor ArtCache {
     private let decode: @Sendable (Data) -> UIImage?
     // NSCache locks for itself
     private nonisolated(unsafe) let memory = NSCache<NSString, UIImage>()
+    /** A picture on its way. */
+    private final class Coming {
+        var task: Task<UIImage?, Never>?
+        /** How many wait for it. */
+        var wanted = 0
+    }
+
     /** Pictures on their way, so that two cards showing one picture fetch it once. */
-    private var coming: [String: Task<UIImage?, Never>] = [:]
+    private var coming: [String: Coming] = [:]
     private var fetching = 0
-    private var queue: [CheckedContinuation<Void, Never>] = []
+    private var queue: [(coming: Coming, turn: CheckedContinuation<Bool, Never>)] = []
 
     static var defaultDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("art", isDirectory: true)
@@ -59,7 +67,8 @@ actor ArtCache {
         self.fetcher = fetcher
         self.directory = directory
         self.decode = decode
-        memory.totalCostLimit = 128 << 20
+        // about two hundred posters, ten screens of the library; the system holds a copy of each it has drawn besides
+        memory.totalCostLimit = 64 << 20
     }
 
     /** The picture if it is in memory, for a view to draw it at once. */
@@ -71,19 +80,34 @@ actor ArtCache {
     func image(_ id: String, large: Bool) async -> UIImage? {
         if let image = held(id, large: large) { return image }
         let key = key(id, large)
-        if let task = coming[key] { return await task.value }
-        let task = Task { await load(id, large: large) }
-        coming[key] = task
-        let image = await task.value
-        coming[key] = nil
-        return image
+        let one = coming[key] ?? Coming()
+        one.wanted += 1
+        let task = one.task ?? Task { await load(id, large: large, one) }
+        one.task = task
+        coming[key] = one
+        return await withTaskCancellationHandler {
+            let image = await task.value
+            if coming[key] === one { coming[key] = nil }
+            return image
+        } onCancel: {
+            Task { await self.leave(one, key) }
+        }
+    }
+
+    /** One that waited for a picture does no more: when it was the last and the fetch has not begun, there is none. */
+    private func leave(_ one: Coming, _ key: String) {
+        one.wanted -= 1
+        guard one.wanted == 0, let place = queue.firstIndex(where: { $0.coming === one }) else { return }
+        // who asks from now on is not given this one's nothing
+        if coming[key] === one { coming[key] = nil }
+        queue.remove(at: place).turn.resume(returning: false)
     }
 
     private nonisolated func key(_ id: String, _ large: Bool) -> String {
         "\(large ? "large" : "small") \(id)"
     }
 
-    private func load(_ id: String, large: Bool) async -> UIImage? {
+    private func load(_ id: String, large: Bool, _ one: Coming) async -> UIImage? {
         let key = key(id, large)
         // the id comes from the NAS: hashed, it can name nothing but a file here
         let file = directory.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined())
@@ -94,7 +118,10 @@ actor ArtCache {
         }.value
         if let kept { return keep(kept, key) }
 
-        await takeTurn()
+        guard await takeTurn(one) else {
+            if coming[key] === one { coming[key] = nil }
+            return nil
+        }
         let data = try? await fetcher.fetch(id, large: large)
         endTurn()
         guard let data else { return nil }
@@ -113,20 +140,22 @@ actor ArtCache {
         return image
     }
 
-    private func takeTurn() async {
+    /** Waits for a turn to fetch; false when nobody wants the picture any more. */
+    private func takeTurn(_ one: Coming) async -> Bool {
+        if one.wanted == 0 { return false }
         if fetching < Self.fetchesAtOnce {
             fetching += 1
-            return
+            return true
         }
         // whoever ends a turn hands it over, so the count stays
-        await withCheckedContinuation { queue.append($0) }
+        return await withCheckedContinuation { queue.append((one, $0)) }
     }
 
     private func endTurn() {
         if queue.isEmpty {
             fetching -= 1
         } else {
-            queue.removeFirst().resume()
+            queue.removeFirst().turn.resume(returning: true)
         }
     }
 }
