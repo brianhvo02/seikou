@@ -35,6 +35,14 @@ const SAME_STEP_US = 500;
 /** How long a film picture lasts, 23.976 a second, in microseconds. */
 const FILM_US = 1_001_000 / 24;
 
+/** Whether pictures `stepUs` apart are of the rate of those `us` apart. */
+const sameStep = (stepUs: number, us: number): boolean => Math.abs(stepUs - us) <= SAME_STEP_US;
+
+/** The picture length of the television's mode for a stream nothing more is known of: its field's, or film's where its frames are film's. */
+export function streamPictureUs(frameDurationUs: number): number {
+  return sameStep(frameDurationUs, FILM_US) ? FILM_US : frameDurationUs / 2;
+}
+
 /** A picture the app keeps, as the deinterlacer's planes: no bytes, and the time the app knows it by. */
 export interface KeptPlanes extends YuvPlanes {
   readonly us: number;
@@ -187,6 +195,11 @@ export class InterlacedFeed {
   /** Why it stopped, or null while it works. Once set, `add` does nothing. */
   get failure(): string | null {
     return this.why;
+  }
+
+  /** The picture length of the rate the television was asked for last; null before any. */
+  get askedPictureUs(): number | null {
+    return this.askedUs;
   }
 
   /** Units that wait for a slot. */
@@ -343,10 +356,9 @@ export class InterlacedFeed {
    * leaves the television as it is. Null for a step of neither.
    */
   private pictureLength(stepUs: number): number | null {
-    const near = (us: number): boolean => Math.abs(stepUs - us) <= SAME_STEP_US;
-    if (near(FILM_US)) return FILM_US;
+    if (sameStep(stepUs, FILM_US)) return FILM_US;
     const fieldUs = this.frameDurationUs / 2;
-    return near(fieldUs) || near(this.frameDurationUs) ? fieldUs : null;
+    return sameStep(stepUs, fieldUs) || sameStep(stepUs, this.frameDurationUs) ? fieldUs : null;
   }
 
   /**
@@ -396,7 +408,7 @@ export class InterlacedFeed {
     this.why = why;
     this.log(`Deinterlacing off for this stream: ${why}`);
     // the units after kept ones ask for no rate themselves, and the television may still be in another film's mode
-    if (this.askedUs === null) this.askRate(this.pictureLength(this.frameDurationUs)!);
+    if (this.askedUs === null) this.askRate(streamPictureUs(this.frameDurationUs));
     this.drop(why);
   }
 }

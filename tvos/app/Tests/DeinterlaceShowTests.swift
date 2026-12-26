@@ -272,6 +272,19 @@ final class DeinterlaceShowTests: XCTestCase {
         withExtendedLifetime(window) {}
     }
 
+    func testARateTheScriptSaysHoldsForTheUnitsShownAfterIt() throws {
+        let units = try InterlacedUnit.all(), (video, modes, window) = try television()
+        video.flush()
+        decode(Array(units[..<1]), into: video, keep: false)
+        video.ask(rate: 59.94)
+        decode(Array(units[1...]), into: video, keep: false)
+        main()
+        XCTAssertGreaterThan(units.count, 40, "thirty would be enough to count a rate from")
+        XCTAssertEqual(modes.asked.count, 1)
+        XCTAssertEqual(video.modeAsked, 59.94)
+        withExtendedLifetime(window) {}
+    }
+
     func testTheTelevisionIsToldOfThePictureShownLast() throws {
         let (video, modes, window) = try television(), (d, _) = try bound(try Fixture.load())
         video.deinterlace = d

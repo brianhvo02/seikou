@@ -6,7 +6,7 @@ import type { VideoCodecApi, VideoDecoderLike } from '@seikou/engine/decode/vide
 import { flagsFromPicStruct, matrixByHeight, matrixFromCoefficients, type PlaneMatrix } from '@seikou/engine/deinterlace/field-input';
 import { analyzeAvc, avcIsInterlaced, avcPicStruct, avcTiming, type AvcTiming } from '@seikou/bdmv/codecs/h264';
 import type { OverlayPlane } from '@seikou/pg';
-import { DEINTERLACE_DELAY, InterlacedFeed } from './deinterlace';
+import { DEINTERLACE_DELAY, InterlacedFeed, streamPictureUs } from './deinterlace';
 import { sendMail, takeMail, type MailNatives } from './mail';
 
 /** An answer to a request: its id, the HTTP status (0 when the network failed), the whole body, and Retry-After or ''. */
@@ -63,7 +63,10 @@ export interface DeinterlaceNatives {
   vtDrawField(prev: number, cur: number, next: number, parity: number, dspParity: number, intra: boolean, cheap: boolean): void;
   /** Sends the picture drawn last to the screen for `us`, lasting `durationUs`. */
   vtShow(us: number, durationUs: number): void;
-  /** Asks the television for `fps` pictures a second. */
+  /**
+   * Asks the television for `fps` pictures a second. Until the next flush or other parameter sets, the app then asks for
+   * no rate of its own from the times of the units it shows as decoded.
+   */
   vtRate(fps: number): void;
   /**
    * At once: drops every kept picture, every slot and every call still queued, and what `vtDeinterlaceTake` had to tell,
@@ -270,6 +273,16 @@ const FRAME_US = 1_001_000 / 30;
 
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
 
+/**
+ * What the app does with the times of the units it shows as decoded: it counts them for the television's rate until it is
+ * told one, and starts anew after a flush or other parameter sets. For all decoders together, as the app has one way out.
+ */
+interface UnitCount {
+  counting: boolean;
+  /** The parameter sets of the last key unit given to the app. */
+  sets: Uint8Array | null;
+}
+
 /** One decoder's H.264 stream as far as deinterlacing goes: which of its units are kept, and the pictures made of them. */
 class DeinterlacedStream {
   /** Made at the first interlaced parameter set; it serves every one after it. */
@@ -279,19 +292,30 @@ class DeinterlacedStream {
   private matrix: PlaneMatrix = 'bt709';
   private interlaced = false;
   private retired = false;
+  /** The picture length of the television's mode while there is no feed that has asked for one. */
+  private pictureUs = FRAME_US / 2;
 
-  constructor(private readonly host: DeinterlaceHost) {}
+  constructor(private readonly host: DeinterlaceHost, private readonly count: UnitCount) {}
 
   /** Gives the app a unit whose picture is to be kept. False when the unit is to be shown as decoded. */
   keep(data: Uint8Array, us: number, key: boolean): boolean {
-    if (this.retired || this.failed) return false;
     // another parameter set takes effect only at a key unit, and looking for one means reading the whole unit
-    const sps = key ? analyzeAvc(data).sps : null;
-    if (sps && !(this.sps && sameBytes(sps, this.sps))) this.start(sps.slice());
-    if (!this.interlaced || !this.feed) return false;
+    if (key) this.readSets(data);
+    if (!this.interlaced || !this.feed || this.failed) return false;
     this.host.native.vtKeep(data, us, key);
+    this.count.counting = false;
     this.feed.add(us, flagsFromPicStruct(avcPicStruct(data, this.timing!)), this.matrix);
     return true;
+  }
+
+  /**
+   * The app was given a unit to show as decoded. The units of an interlaced stream come at half the rate of the
+   * television's mode for it, so the app is told the rate before it has counted them.
+   */
+  shown(): void {
+    if (!this.interlaced || !this.count.counting) return;
+    this.count.counting = false;
+    this.host.native.vtRate(1e6 / (this.feed?.askedPictureUs ?? this.pictureUs));
   }
 
   pump(): void {
@@ -323,6 +347,7 @@ class DeinterlacedStream {
   /** Another decoder was made: nothing more of this stream is kept, and what the app keeps from here on is not its to drop. */
   retire(): void {
     this.reset();
+    this.pictureUs = this.feed?.askedPictureUs ?? this.pictureUs;
     this.feed = null;
     this.retired = true;
   }
@@ -332,17 +357,31 @@ class DeinterlacedStream {
     return this.feed !== null && this.feed.failure !== null;
   }
 
+  private readSets(data: Uint8Array): void {
+    const { sps, pps } = analyzeAvc(data);
+    if (!sps) return;
+    const sets = Uint8Array.from([sps, ...pps].flatMap((set) => [...set]));
+    if (!(this.count.sets && sameBytes(sets, this.count.sets))) {
+      this.count.sets = sets;
+      this.count.counting = true;
+    }
+    if (!(this.sps && sameBytes(sps, this.sps))) this.start(sps.slice());
+  }
+
   /** The units from here on come with other parameters: the frames before them become pictures first. */
   private start(sps: Uint8Array): void {
     this.sps = sps;
     void this.feed?.flush();
-    this.interlaced = avcIsInterlaced(sps) && this.host.native.vtCanDeinterlace();
+    this.interlaced = avcIsInterlaced(sps);
     if (!this.interlaced) return;
     this.timing = avcTiming(sps);
     const { tickSeconds, matrixCoefficients } = this.timing;
     this.matrix = matrixFromCoefficients(matrixCoefficients) ?? matrixByHeight(1080);
     // a tick is a field's length
-    this.feed ??= new InterlacedFeed({ ...this.host, frameDurationUs: tickSeconds === null ? FRAME_US : 2e6 * tickSeconds });
+    const frameDurationUs = tickSeconds === null ? FRAME_US : 2e6 * tickSeconds;
+    this.pictureUs = streamPictureUs(frameDurationUs);
+    if (this.feed || this.retired || !this.host.native.vtCanDeinterlace()) return;
+    this.feed = new InterlacedFeed({ ...this.host, frameDurationUs });
   }
 }
 
@@ -362,13 +401,18 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
   let latest: DeinterlacedStream | null = null;
   /** Ends the stream of a decoder still open: its units are shown as decoded from then on. */
   let retire: (() => void) | null = null;
+  const count: UnitCount = { counting: true, sets: null };
+  const flushApp = (): void => {
+    native.vtFlush();
+    count.counting = true;
+  };
   const create = (init: VideoDecoderInit): VideoDecoderLike => {
     // a new decoder is a new stream: pictures left from the last one would keep their later times ahead of the new ones.
     // the app then drops the last one's measurements too, which whoever waits for its end must not wait for
     retire?.();
-    native.vtFlush();
+    flushApp();
     const inside: EncodedVideoChunk[] = [];
-    const stream = deinterlace && new DeinterlacedStream(deinterlace);
+    const stream = deinterlace && new DeinterlacedStream(deinterlace, count);
     latest = stream;
     let state: CodecState = 'unconfigured';
     let hevc = false;
@@ -405,7 +449,10 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
         const { data } = chunk as unknown as { data: Uint8Array };
         const key = chunk.type === 'key';
         const kept = !hevc && stream !== null && stream.keep(data, chunk.timestamp, key);
-        if (!kept) native.vtDecode(data, chunk.timestamp, key, hevc);
+        if (!kept) {
+          native.vtDecode(data, chunk.timestamp, key, hevc);
+          if (!hevc) stream?.shown();
+        }
         if (first) {
           first = false;
           out(chunk);
@@ -430,7 +477,7 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
         first = true;
         state = 'unconfigured';
         forget();
-        native.vtFlush();
+        flushApp();
       },
       close() {
         state = 'closed';

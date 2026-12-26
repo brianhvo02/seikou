@@ -10,7 +10,7 @@ import { evenTimestamps, simMetrics, telecine, videoFrames } from '@seikou/engin
 import { DEINTERLACE_DELAY } from './deinterlace';
 import type { PlayerNatives } from './engine-host';
 import { BdjPlaneView, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, pushFromRing, type NativeVideo, type NetAnswer } from './engine-parts';
-import { countsFor, fakeNatives, FAKE_PIXELS } from './fake-natives';
+import { countsFor, fakeNatives, FAKE_PIXELS, type FakeNatives } from './fake-natives';
 import { recordedUnits, type RecordedUnit } from './unit-harness';
 
 const flush = async () => {
@@ -272,7 +272,7 @@ describe('hardwareVideo with the app’s deinterlacer', () => {
     expect(d.decoded).toEqual(units.map((u) => u.us));
     expect(out).toHaveLength(18);
     await end();
-    expect(d.calls).toEqual(['vtFlush', 'vtDrain']);
+    expect(d.calls).toEqual(['vtFlush', expect.stringMatching(/^vtRate 59\.94/), 'vtDrain']);
   });
 
   it('goes back to showing pictures as decoded from the unit after a failure', async () => {
@@ -289,6 +289,73 @@ describe('hardwareVideo with the app’s deinterlacer', () => {
     await end();
     expect(out).toHaveLength(40);
     expect(d.calls.at(-1)).toBe('vtDrain');
+  });
+
+  /** The rates asked and what makes the app count again: the ends of streams, and units shown whose parameter sets are new. */
+  const rates = (d: FakeNatives['deinterlace']): string[] => d.calls.filter((c) => /^vt(Rate|Flush)/.test(c)).map((c) => c.replace(/(\.\d\d)\d+$/, '$1'));
+
+  it('says the rate itself of an interlaced stream shown as decoded, wherever the app would count its units', async () => {
+    const { d, decoder, decode, pump } = play();
+    const units = await interlaced(60);
+    await decode(units.slice(0, 20));
+    d.failure = 'no picture for 5';
+    await pump();
+    await decode(units.slice(20, 40));
+    expect(rates(d)).toEqual(['vtFlush', 'vtRate 59.94']);
+    // a seek
+    decoder.reset();
+    decoder.configure({ codec: 'avc1.640029' });
+    d.calls.length = 0;
+    await decode(units.slice(0, 40));
+    expect(rates(d)).toEqual(['vtRate 59.94']);
+    // other parameter sets, and the same ones again
+    d.calls.length = 0;
+    await decode(from(relevelled(units.slice(0, 40)), 40));
+    expect(rates(d)).toEqual(['vtRate 59.94']);
+    // a progressive stream's units say its rate
+    d.calls.length = 0;
+    await decode(from(await interlaced(20, '00003'), 80));
+    expect(rates(d)).toEqual([]);
+  });
+
+  it('says film’s rate again after a seek where the stream had been found to be film', async () => {
+    const { d, decoder, decode, pump } = play();
+    const film = metricsOf(telecine(0, 200));
+    d.counts = (_, cur) => film[d.indexOf(cur)]!;
+    const units = await interlaced(90, '00002');
+    await decode(units);
+    expect(rates(d)).toEqual(['vtFlush', 'vtRate 23.97']);
+    d.failure = 'no picture for 5';
+    await pump();
+    decoder.reset();
+    decoder.configure({ codec: 'avc1.640029' });
+    d.calls.length = 0;
+    await decode(units.slice(0, 20));
+    expect(rates(d)).toEqual(['vtRate 23.97']);
+  });
+
+  it('says the rate of an interlaced stream the app cannot deinterlace', async () => {
+    const { d, decode } = play({ can: false });
+    await decode(await interlaced(40));
+    expect(rates(d)).toEqual(['vtFlush', 'vtRate 59.94']);
+  });
+
+  it('says the rate again after each unit of another decoder that has the app count anew', async () => {
+    const { d, api, decode } = play();
+    const units = await interlaced(60);
+    await decode(units.slice(0, 20));
+    const second = api.create({ output: () => {}, error: () => {} });
+    second.configure({ codec: 'avc1.640029' });
+    d.calls.length = 0;
+    const [key, ...others] = from(await interlaced(20, '00003'), 1000);
+    await decode(units.slice(20, 30));
+    expect(rates(d)).toEqual(['vtRate 59.94']);
+    second.decode(api.makeChunk({ type: 'key', timestamp: key!.us, data: key!.data }));
+    await decode(units.slice(30, 32));
+    expect(rates(d)).toEqual(['vtRate 59.94', 'vtRate 59.94']);
+    for (const { data, us } of others.slice(0, 5)) second.decode(api.makeChunk({ type: 'delta', timestamp: us, data }));
+    await decode(units.slice(32, 34));
+    expect(rates(d)).toHaveLength(2);
   });
 
   it('shows the last frames when the stream ends', async () => {

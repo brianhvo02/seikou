@@ -133,6 +133,10 @@ decoder stand-in uses it when a stream is interlaced.
   once every step of ten seconds has been of that one, so that a film with video-rate inserts does not make the
   television change mode back and forth. A film that opens on a second or more of black passes for progressive until
   something moves: the field rate is asked for first, and film's after ten seconds of film.
+- An interlaced stream shown as decoded (after a failure, once another decoder has been made, or where the app can't
+  deinterlace) has the television asked for the rate asked last, or for the stream's own of the two. The app counts the
+  times of units it shows, and those of such a stream would say 29.97 or 25, so the script tells it the rate after each
+  unit that has it count anew: the first after a flush, and one with other parameter sets.
 
 ### 5.3 The app side (`tvos/app/Sources/Player/`)
 
