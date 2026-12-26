@@ -40,6 +40,10 @@ targets:
         buildPhase:
           copyFiles:
             destination: resources
+      - path: Sources/Player/DeinterlaceBwdif.metal
+        buildPhase:
+          copyFiles:
+            destination: resources
       # the site's face and its licence, copied into the app; Info.plist registers it
       - path: Resources/Fonts
         buildPhase: resources

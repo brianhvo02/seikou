@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Seikou's own code is LGPL-3.0-or-later. A source file keeps LGPL-2.1-or-later only when it ports or derives from an
-# upstream released under that licence, and its header says so. packages/bdj-classlib/ (the BD-J class library, GPLv2
-# with the Classpath Exception and the licences its NOTICE names) is not checked, except its package.json. This fails
+# upstream released under that licence, and its header says so. The headers of the TypeScript, C and Metal files are
+# read, and the NOTICEs of the packages and of the Apple TV app (tvos/NOTICE). packages/bdj-classlib/ (the BD-J class
+# library, GPLv2 with the Classpath Exception and the licences its NOTICE names) is not checked, except its
+# package.json. This fails
 # when:
 # - a file carries LGPL-2.1 but its leading comment block (within its first 15 lines) has no porting line ("Ported
 #   from", "Derived from", "Port of", "Based on", "Adapted from"), no upstream's copyright line, and no stated reason
@@ -45,26 +47,29 @@ while IFS= read -r file; do
   grep -qiE "$upstream" <<<"$header" && continue
   grep -i 'copyright' <<<"$header" | grep -qviE "$own_holder" && continue
   problem "$file is LGPL-2.1 but has no porting line, upstream copyright or stated reason; Seikou's own code is LGPL-3.0-or-later"
-done < <(git ls-files -- '*.ts' '*.tsx' '*.c' ':!packages/bdj-classlib/**')
+done < <(git ls-files -- '*.ts' '*.tsx' '*.c' '*.metal' ':!packages/bdj-classlib/**')
 
 # Derived files, as each NOTICE lists them: under a libbluray, libudfread, FFmpeg or libass heading, the lines after
-# "Derived file(s)" up to a blank line whose first word is a .ts path, or a .c path under native/, followed (perhaps after
-# a note) by "from". (A .c path elsewhere is an upstream's file, named in a note's continuation line.)
+# "Derived file(s)" up to a blank line whose first word is a .ts or .metal path, or a .c path under native/,
+# followed (perhaps after a note) by "from". (A .c path elsewhere is an upstream's file, named in a note's continuation
+# line.)
 derived() {
   awk '
     /^[^ \t]/ { upstream = ($0 ~ /^(libbluray|libudfread|FFmpeg|libass) /); inlist = 0; next }
     /^[ \t]*$/ { inlist = 0; next }
     upstream && /^[ \t]+Derived files?[ :(]/ { inlist = 1; next }
-    inlist && match($0, /^[ \t]+([A-Za-z0-9_.\/-]+\.ts|native\/[A-Za-z0-9_.\/-]+\.c)[ \t]+(.*[ \t])?from[ \t]/) {
+    inlist && match($0, /^[ \t]+([A-Za-z0-9_.\/-]+\.(ts|metal)|native\/[A-Za-z0-9_.\/-]+\.c)[ \t]+(.*[ \t])?from[ \t]/) {
       split(substr($0, RSTART, RLENGTH), f, /[ \t]+/); print f[2]
     }' "$1" | sort -u
 }
 # Each NOTICE with its paths' base: a package's are relative to its src/, but for a path starting native/, which is
-# relative to the package's root (the base's parent: packages/bdj/native's C files).
+# relative to the package's root (the base's parent: packages/bdj/native's C files). The Apple TV app's are relative to
+# its Sources/.
 count=0
 for pair in packages/ass/NOTICE:packages/ass/src packages/bdmv/NOTICE:packages/bdmv/src \
   packages/engine/NOTICE:packages/engine/src packages/pg/NOTICE:packages/pg/src packages/bdj/NOTICE:packages/bdj/src \
-  packages/dvd/NOTICE:packages/dvd/src packages/hddvd/NOTICE:packages/hddvd/src; do
+  packages/dvd/NOTICE:packages/dvd/src packages/hddvd/NOTICE:packages/hddvd/src \
+  tvos/NOTICE:tvos/app/Sources; do
   notice="${pair%%:*}" base="${pair#*:}"
   while IFS= read -r path; do
     count=$((count + 1))

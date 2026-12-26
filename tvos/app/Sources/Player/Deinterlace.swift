@@ -37,6 +37,24 @@ final class Deinterlace {
         deinit { held.removeAll() }
     }
 
+    /** A picture the GPU draws. Guarded by `state`. */
+    private final class Drawing {
+        let picture: CVPixelBuffer
+        /** The GPU is through with it. */
+        var finished = false
+
+        init(_ picture: CVPixelBuffer) { self.picture = picture }
+    }
+
+    /** `Field` in DeinterlaceBwdif.metal, member for member; the size is each plane's own. */
+    private struct Field {
+        var width: Int32 = 0, height: Int32 = 0
+        let parity, dspParity, intra, cheap: Int32
+    }
+
+    /** A pass's pipelines, one a plane. */
+    private typealias Pass = (luma: MTLRenderPipelineState, chroma: MTLRenderPipelineState)
+
     /** Nil without a Metal device, or when a shader does not build. */
     static let shared: Deinterlace? = MTLCreateSystemDefaultDevice().flatMap { Deinterlace(device: $0) }
 
@@ -55,6 +73,7 @@ final class Deinterlace {
     private let commands: MTLCommandQueue
     private let textures: CVMetalTextureCache
     private let blocks, cells, final: MTLComputePipelineState
+    private let rows, field: Pass
     private let queue = DispatchQueue(label: "deinterlace", qos: .userInitiated, autoreleaseFrequency: .workItem)
     /** Everything queued and everything the GPU still has. */
     private let group = DispatchGroup()
@@ -72,22 +91,40 @@ final class Deinterlace {
     /** What `leaves` was when the queue's present work was let through. Of the queue. */
     private var leavesSeen = 0
     private var spare: [MTLBuffer] = []
+    /** The picture drawn last and not yet shown. */
+    private var last: Drawing?
 
     /** The first two kernels' sums, of the size measured last. Of the queue. The GPU does its work one after another, so one of each is enough. */
     private var sums: (width: Int, height: Int, blocks: MTLBuffer, cells: MTLBuffer)?
+    /** Where drawn pictures come from, of the size drawn last. Of the queue. */
+    private var pool: (width: Int, height: Int, buffers: CVPixelBufferPool)?
 
     init?(device: MTLDevice, slots: Int = 10) {
-        guard let commands = device.makeCommandQueue(), let library = Self.library("Deinterlace", device) else { return nil }
+        guard let commands = device.makeCommandQueue(), let library = Self.library("Deinterlace", device), let bwdif = Self.library("DeinterlaceBwdif", device) else { return nil }
         let kernel = { (name: String) in Self.pipeline(name) { try library.makeFunction(name: name).map { try device.makeComputePipelineState(function: $0) } } }
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
         guard let cache, let blocks = kernel("measureBlocks"), let cells = kernel("measureCells"), let final = kernel("measureFinal") else { return nil }
+        let pass = { (from: MTLLibrary, name: String, format: MTLPixelFormat) -> MTLRenderPipelineState? in
+            Self.pipeline(name) {
+                guard let fragment = from.makeFunction(name: name) else { return nil }
+                let how = MTLRenderPipelineDescriptor()
+                how.vertexFunction = library.makeFunction(name: "whole")
+                how.fragmentFunction = fragment
+                how.colorAttachments[0].pixelFormat = format
+                return try device.makeRenderPipelineState(descriptor: how)
+            }
+        }
+        guard let lumaRows = pass(library, "rowsFragment", .r8Unorm), let chromaRows = pass(library, "rowsFragment", .rg8Unorm),
+              let lumaField = pass(bwdif, "lumaField", .r8Unorm), let chromaField = pass(bwdif, "chromaField", .rg8Unorm) else { return nil }
         self.device = device
         self.commands = commands
         textures = cache
         self.blocks = blocks
         self.cells = cells
         self.final = final
+        rows = (lumaRows, chromaRows)
+        field = (lumaField, chromaField)
         self.slots = Array(repeating: nil, count: slots)
     }
 
@@ -146,12 +183,14 @@ final class Deinterlace {
         if first { onNews?() }
     }
 
-    /** What the slots hold, or nil after a failure for one that is empty. */
+    /** What the slots hold, or nil after a failure: one is empty, or the pictures are not of one size. */
     private func pictures(in numbers: [Int], _ asked: Int) -> [Slot]? {
         let (found, current) = locked { (numbers.map { slots.indices.contains($0) ? slots[$0] : nil }, asked == generation) }
         guard current else { return nil }
         if let empty = found.firstIndex(where: { $0 == nil }) { fail("nothing in slot \(numbers[empty])", asked); return nil }
-        return found.compactMap { $0 }
+        let pictures = found.compactMap { $0 }
+        guard pictures.allSatisfy({ $0.luma.width == pictures[0].luma.width && $0.luma.height == pictures[0].luma.height }) else { fail("pictures of two sizes", asked); return nil }
+        return pictures
     }
 
     /**
@@ -208,17 +247,21 @@ final class Deinterlace {
         guard slots.indices.contains(slot) else { return fail("no slot \(slot)", asked) }
         // it holds on to pictures the decoder would use again, and a film may play for hours without a reset
         CVMetalTextureCacheFlush(textures, 0)
-        guard let luma = texture(of: picture, plane: 0), let chroma = texture(of: picture, plane: 1) else { return fail("no texture of a picture", asked) }
-        locked {
-            if asked == generation { slots[slot] = Slot(picture, luma, chroma, textures) }
-        }
+        guard let seen = planes(of: picture, for: .shaderRead) else { return fail("no texture of a picture", asked) }
+        locked { if asked == generation { slots[slot] = seen } }
+    }
+
+    /** `picture` with its planes as textures. */
+    private func planes(of picture: CVPixelBuffer, for usage: MTLTextureUsage) -> Slot? {
+        guard let luma = texture(of: picture, plane: 0, usage), let chroma = texture(of: picture, plane: 1, usage) else { return nil }
+        return Slot(picture, luma, chroma, textures)
     }
 
     /** A plane as a texture over the picture's own memory, with the object that keeps it good. */
-    private func texture(of picture: CVPixelBuffer, plane: Int) -> (MTLTexture, CVMetalTexture)? {
+    private func texture(of picture: CVPixelBuffer, plane: Int, _ usage: MTLTextureUsage) -> (MTLTexture, CVMetalTexture)? {
         var made: CVMetalTexture?
         CVMetalTextureCacheCreateTextureFromImage(
-            nil, textures, picture, [kCVMetalTextureUsage: MTLTextureUsage.shaderRead.rawValue] as CFDictionary, plane == 0 ? .r8Unorm : .rg8Unorm,
+            nil, textures, picture, [kCVMetalTextureUsage: usage.rawValue] as CFDictionary, plane == 0 ? .r8Unorm : .rg8Unorm,
             CVPixelBufferGetWidthOfPlane(picture, plane), CVPixelBufferGetHeightOfPlane(picture, plane), plane, &made)
         guard let made, let seen = CVMetalTextureGetTexture(made) else { return nil }
         return (seen, made)
@@ -229,7 +272,6 @@ final class Deinterlace {
         inOrder { [self] asked in
             guard let found = pictures(in: [prev, cur, next], asked) else { return }
             let width = found[0].luma.width, height = found[0].luma.height
-            guard found.allSatisfy({ $0.luma.width == width && $0.luma.height == height }) else { return fail("pictures of two sizes", asked) }
             let bytes = Self.words * MemoryLayout<UInt32>.stride
             guard let result = locked({ spare.popLast() }) ?? device.makeBuffer(length: bytes, options: .storageModeShared) else { return fail("no memory to measure in", asked) }
             onGPU(asked, { self.encode($0, cur: found[1].luma, prev: found[0].luma, next: found[2].luma, into: result) }, done: { [self] worked in
@@ -283,6 +325,74 @@ final class Deinterlace {
             threadsPerThreadgroup: MTLSize(width: across, height: down, depth: 1))
     }
 
+    /** Queued: a new picture with rows 0, 2, … of each plane from slot `even` and rows 1, 3, … from `odd`. */
+    func drawRows(even: Int, odd: Int) { draw(from: [even, odd], like: 0, rows) }
+
+    /** Queued: a new picture of one field of `cur`, the other rows interpolated as the site's bwdif shader does, or with `cheap` averaged. */
+    func drawField(prev: Int, cur: Int, next: Int, parity: Int, dspParity: Int, intra: Bool, cheap: Bool) {
+        draw(from: [prev, cur, next], like: 1, field, Field(parity: Int32(parity), dspParity: Int32(dspParity), intra: intra ? 1 : 0, cheap: cheap ? 1 : 0))
+    }
+
+    /** The picture drawn last and not yet shown, once the GPU has finished it (tests; `settle` first). */
+    var drawn: CVPixelBuffer? { locked { last.flatMap { $0.finished ? $0.picture : nil } } }
+
+    /** Queued: a new picture by `pass` from the slots `numbers`, with the colour and shape of the one at `like` among them. */
+    private func draw(from numbers: [Int], like: Int, _ pass: Pass, _ how: Field? = nil) {
+        inOrder { [self] asked in
+            guard let found = pictures(in: numbers, asked) else { return }
+            guard let out = blank(like: found[like].picture), let target = planes(of: out, for: .renderTarget) else { return fail("no memory to draw in", asked) }
+            let drawing = Drawing(out)
+            locked { if asked == generation { last = drawing } }
+            onGPU(asked, { work in
+                Self.encode(work, pass.luma, found.map(\.luma), into: target.luma, how) && Self.encode(work, pass.chroma, found.map(\.chroma), into: target.chroma, how)
+            }, done: { [self] worked in
+                // the slots may hold other pictures by now: these had to live until here
+                withExtendedLifetime((found, target)) {}
+                guard worked else { return fail("a picture could not be drawn", asked) }
+                locked { drawing.finished = true }
+            })
+        }
+    }
+
+    /** Draws one plane, whole. */
+    private static func encode(_ work: MTLCommandBuffer, _ pipeline: MTLRenderPipelineState, _ planes: [MTLTexture], into target: MTLTexture, _ how: Field?) -> Bool {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = work.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentTextures(planes, range: 0..<planes.count)
+        if var how {
+            (how.width, how.height) = (Int32(target.width), Int32(target.height))
+            encoder.setFragmentBytes(&how, length: MemoryLayout<Field>.stride, index: 0)
+        }
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        return true
+    }
+
+    /** A buffer to draw in, of `source`'s size, which says of itself what `source` does but that it has fields. Of the queue. */
+    private func blank(like source: CVPixelBuffer) -> CVPixelBuffer? {
+        let width = CVPixelBufferGetWidth(source), height = CVPixelBufferGetHeight(source)
+        if pool?.width != width || pool?.height != height {
+            let how: [CFString: Any] = [
+                kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height, kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary, kCVPixelBufferMetalCompatibilityKey: true,
+            ]
+            var made: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(nil, nil, how as CFDictionary, &made)
+            pool = made.map { (width, height, $0) }
+        }
+        var out: CVPixelBuffer?
+        guard let pool, CVPixelBufferPoolCreatePixelBuffer(nil, pool.buffers, &out) == kCVReturnSuccess, let out else { return nil }
+        // it may have held another picture
+        CVBufferRemoveAllAttachments(out)
+        if let said = CVBufferCopyAttachments(source, .shouldPropagate) { CVBufferSetAttachments(out, said, .shouldPropagate) }
+        for key in [kCVImageBufferFieldCountKey, kCVImageBufferFieldDetailKey] { CVBufferRemoveAttachment(out, key) }
+        return out
+    }
+
     /**
      * At once: drops every slot and kept picture, every call queued and not yet done, and what `take` had to tell. A
      * bind that waits for its picture gives up without a failure, and what the GPU still answers is not told. What is
@@ -293,9 +403,12 @@ final class Deinterlace {
             generation += 1
             stopped = false
             news = News()
-            defer { slots = slots.map { _ in nil } }
+            defer {
+                slots = slots.map { _ in nil }
+                last = nil
+            }
             state.broadcast()
-            return slots
+            return (slots, last)
         }
         kept.reset()
         // let go of outside the lock

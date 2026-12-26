@@ -3,7 +3,9 @@
 // code, a port of the three measuring passes in packages/engine/src/deinterlace/gl-backend.ts. Kernel by kernel:
 // measureBlocks is its BLOCK_FRAGMENT, measureCells its CELL_FRAGMENT and measureFinal its FINAL_FRAGMENT, and the ten
 // words of the last must equal what packages/engine/src/deinterlace/metrics-cpu.ts counts in the same frames, in the
-// order metricsFromCounts reads them. Nothing here decides anything.
+// order metricsFromCounts reads them. After them come the vertex function every drawn picture goes through, and the pass
+// that takes a picture's rows from kept ones; the one that interpolates a field is in DeinterlaceBwdif.metal. Nothing
+// here decides anything.
 //
 // The app compiles this file at its first use (Deinterlace.swift), so building the app needs no Metal compiler.
 
@@ -125,4 +127,15 @@ kernel void measureFinal(device const uint *cells [[buffer(0)]], constant int2 &
   for (uint k = 0; k < 5; k++) out[k] = wmax[k];
   for (uint k = 1; k < 5; k++) out[4 + k] = total[k];
   out[9] = diff;
+}
+
+/** The whole of a plane, as one triangle that reaches past it. */
+vertex float4 whole(uint corner [[vertex_id]]) {
+  return float4(corner == 1 ? 3.0 : -1.0, corner == 2 ? 3.0 : -1.0, 0, 1);
+}
+
+/** A pixel of either plane: rows 0, 2, ... from `even` and rows 1, 3, ... from `odd`, counted in the plane's own rows. */
+fragment float4 rowsFragment(float4 at [[position]], texture2d<float, access::read> even [[texture(0)]], texture2d<float, access::read> odd [[texture(1)]]) {
+  uint2 pixel = uint2(at.xy);
+  return (pixel.y & 1) == 0 ? even.read(pixel) : odd.read(pixel);
 }
