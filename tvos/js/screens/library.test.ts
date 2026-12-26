@@ -12,7 +12,7 @@ import { fakeHost } from '../fake-host';
 import { artId, continueItem, manyTitles, namedTitle, titleSummary } from '../fixtures/titles';
 import { makeNasClient } from '../nas-host';
 import type { ViewState } from '../view-state';
-import { LibraryScreen, leadOf } from './library';
+import { CLOSED_GATE_TEXT, LibraryScreen, leadOf } from './library';
 
 const BASE = 'https://nas.invalid/bluray/api/';
 
@@ -30,8 +30,6 @@ interface Nas {
   /** What the list of titles waits for before it is answered. */
   hold?: Promise<void>;
 }
-
-const art = (id: string) => ({ id, url: `url:${id}` });
 
 const pushed = (name: string): Screen => ({ state: () => ({ screen: 'pair', busy: false, error: name }), act: () => {} });
 
@@ -92,7 +90,7 @@ async function setUp(over: Partial<Nas> = {}) {
 
 describe('a title’s lead', () => {
   it('gives the year, how much there is, the languages and the HDR badge', () => {
-    const lead = leadOf(titleSummary({ dynamicRange: 'hdr10' }), null, art);
+    const lead = leadOf(titleSummary({ dynamicRange: 'hdr10' }), null);
     expect(lead).toEqual({
       titleId: 'anilist:1',
       name: 'Starfall Wanderer',
@@ -100,26 +98,26 @@ describe('a title’s lead', () => {
       facts: ['2021', '2 seasons', 'Japanese, English'],
       badges: ['HDR10'],
       left: null,
-      art: art(artId(1)),
+      art: { id: artId(1) },
     });
   });
 
   it('says Film for a movie, and counts discs where there are no seasons', () => {
-    expect(leadOf(titleSummary({ kind: 'movie', seasons: 0 }), null, art).facts[1]).toBe('Film');
-    expect(leadOf(titleSummary({ seasons: 0, discs: 3 }), null, art).facts[1]).toBe('3 discs');
-    expect(leadOf(titleSummary({ seasons: 1 }), null, art).facts[1]).toBe('1 season');
+    expect(leadOf(titleSummary({ kind: 'movie', seasons: 0 }), null).facts[1]).toBe('Film');
+    expect(leadOf(titleSummary({ seasons: 0, discs: 3 }), null).facts[1]).toBe('3 discs');
+    expect(leadOf(titleSummary({ seasons: 1 }), null).facts[1]).toBe('1 season');
   });
 
   it('leaves out what is not known', () => {
-    const lead = leadOf(titleSummary({ year: null, languages: null, poster: null, dynamicRange: undefined }), null, art);
+    const lead = leadOf(titleSummary({ year: null, languages: null, poster: null, dynamicRange: undefined }), null);
     expect(lead.facts).toEqual(['2 seasons']);
     expect(lead.badges).toEqual([]);
     expect(lead.art).toBeNull();
   });
 
   it('says where a started title was left, as Continue watching does', () => {
-    expect(leadOf(titleSummary(), continueItem(), art).left).toEqual({ line: 'S2 · Episode 5 · 11 min left', percent: 54 });
-    expect(leadOf(titleSummary(), continueItem({ kind: 'up-next' }), art).left).toEqual({ line: 'Up next · S2 · Episode 5', percent: 0 });
+    expect(leadOf(titleSummary(), continueItem()).left).toEqual({ line: 'S2 · Episode 5 · 11 min left', percent: 54 });
+    expect(leadOf(titleSummary(), continueItem({ kind: 'up-next' })).left).toEqual({ line: 'Up next · S2 · Episode 5', percent: 0 });
   });
 });
 
@@ -158,7 +156,7 @@ describe('the library screen', () => {
       id: 'anilist:1',
       name: 'Starfall Wanderer',
       nameJa: '星降る旅人',
-      poster: { id: artId(1), url: `${BASE}art/${artId(1)}?size=large&t=token-1` },
+      poster: { id: artId(1) },
       action: { do: 'openTitle', id: 'anilist:1' },
     });
     expect(state.continuing).toEqual([
@@ -207,9 +205,10 @@ describe('the library screen', () => {
     expect(libraries).toHaveLength(1);
   });
 
-  it('says the library is being prepared when its gate is closed, with no titles', async () => {
+  it('says the title library is not available when its gate is closed, with no titles', async () => {
     const { last } = await setUp({ titles: 404 });
-    expect(last().message).toBe(emptyLibraryText(false, null));
+    expect(CLOSED_GATE_TEXT).toBe("The title library isn't available on this NAS yet.");
+    expect(last().message).toBe(CLOSED_GATE_TEXT);
     expect(last().titles).toEqual([]);
     expect(last().letters).toEqual([]);
     expect(last().idle).toEqual([]);
@@ -224,20 +223,18 @@ describe('the library screen', () => {
     expect(owner.last().message).toBe(emptyLibraryText(true, { running: true, groupsDone: 2, groupsTotal: 9 }));
   });
 
-  it('keeps 1,500 titles under a megabyte, each with a lead', async () => {
+  it('keeps 1,500 titles under a megabyte, each with a lead and no token', async () => {
     const titles = manyTitles(1500);
-    const { last } = await setUp({ titles });
+    // as long as the NAS's session tokens are
+    const token = 'x'.repeat(92);
+    const { last, asked } = await setUp({ titles, token });
     const state = last();
     expect(state.titles).toHaveLength(1500);
     expect(titles.every((t) => state.leads[t.id] !== undefined)).toBe(true);
-    expect(JSON.stringify(state).length).toBeLessThan(1_000_000);
-  });
-
-  // a session token is 92 characters, and each poster's URL carries it twice: in the card and in the lead
-  it.fails('keeps 1,500 titles under a megabyte with a token as long as the NAS’s', async () => {
-    const { last } = await setUp({ titles: manyTitles(1500), token: 'x'.repeat(92) });
-    expect(last().titles).toHaveLength(1500);
-    expect(JSON.stringify(last()).length).toBeLessThan(1_000_000);
+    const json = JSON.stringify(state);
+    expect(json).not.toContain(token);
+    expect(json.length).toBeLessThan(1_000_000);
+    expect(asked.filter((p) => p.startsWith('art/'))).toEqual([]);
   });
 
   it('has no picture for a title with no poster', async () => {
@@ -246,12 +243,15 @@ describe('the library screen', () => {
     expect(last().leads['anilist:1']!.art).toBeNull();
   });
 
-  it('says the NAS is lost, and loads at the next action once it is back', async () => {
+  it('says the NAS is lost, and loads on retry once it is back', async () => {
     const { app, served, last, settle } = await setUp({ titles: 'lost' });
     expect(last().message).toBe(NAS_LOST_MESSAGE);
     expect(last().titles).toEqual([]);
     served.titles = [titleSummary()];
     app.act({ do: 'key', key: 'select' });
+    await settle();
+    expect(last().message).toBe(NAS_LOST_MESSAGE);
+    app.act({ do: 'retry' });
     await settle();
     expect(last().message).toBeNull();
     expect(last().titles).toHaveLength(1);
@@ -275,6 +275,73 @@ describe('the library screen', () => {
     void libraries[0]!.load();
     await settle();
     expect(asked.filter((p) => p === 'me/playback')).toHaveLength(1);
+  });
+
+  it('asks Continue watching again when it is uncovered, keeping the focus and not asking for the titles', async () => {
+    const { app, served, asked, last, settle } = await setUp({ titles: [titleSummary(), namedTitle('t2', 'Lantern Road')] });
+    expect(last().continuing).toEqual([]);
+    app.act({ do: 'openTitle', id: 't2' });
+    await settle();
+    served.continuing = [continueItem()];
+    asked.length = 0;
+    app.act({ do: 'back' });
+    await settle();
+    expect(last().continuing.map((c) => c.id)).toEqual(['f.lantern/00001']);
+    expect(last().leads['anilist:1']!.left?.percent).toBe(54);
+    expect(last().idle).toEqual(['t2']);
+    expect(last().focus).toBe('t2');
+    expect(asked).not.toContain('titles');
+
+    app.act(last().continuing[0]!.action);
+    await settle();
+    served.continuing = [];
+    app.act({ do: 'back' });
+    await settle();
+    expect(last().continuing).toEqual([]);
+    expect(last().leads['anilist:1']!.left).toBeNull();
+  });
+
+  it('shows nothing anew when Continue watching is as it was, or does not come', async () => {
+    const { fh, served, libraries, last, settle } = await setUp({ continuing: [continueItem()] });
+    const before = last();
+    const shown = fh.shown.length;
+    await libraries[0]!.resume();
+    served.titles = 'lost';
+    await libraries[0]!.resume();
+    await settle();
+    expect(fh.shown).toHaveLength(shown);
+    expect(libraries[0]!.state()).toEqual(before);
+  });
+
+  it('keeps the closed gate\u2019s message when Continue watching changes', async () => {
+    const { served, libraries, last, settle } = await setUp({ titles: 404 });
+    served.continuing = [continueItem()];
+    await libraries[0]!.resume();
+    await settle();
+    expect(last().message).toBe(CLOSED_GATE_TEXT);
+    expect(last().continuing).toHaveLength(1);
+  });
+
+  it('makes no rows on being uncovered before its titles have loaded', async () => {
+    const { served, libraries, asked, settle } = await setUp({ titles: 'lost' });
+    served.titles = [titleSummary()];
+    asked.length = 0;
+    await libraries[0]!.resume();
+    await settle();
+    expect(asked).toEqual([]);
+  });
+
+  it('does nothing with a Continue list that arrives after it has left', async () => {
+    const { fh, served, libraries, settle } = await setUp();
+    served.continuing = [continueItem()];
+    const before = libraries[0]!.state();
+    const shown = fh.shown.length;
+    const resumed = libraries[0]!.resume();
+    libraries[0]!.dispose();
+    await resumed;
+    await settle();
+    expect(fh.shown).toHaveLength(shown);
+    expect(libraries[0]!.state()).toEqual(before);
   });
 
   it('gives way to the pair screen, saying why, when the NAS has forgotten the device', async () => {

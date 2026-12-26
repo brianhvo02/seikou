@@ -13,7 +13,7 @@ const lead: Lead = {
   facts: ['2021', '2 seasons'],
   badges: ['HDR10'],
   left: { line: '11 minutes left', percent: 52.5 },
-  art: { id: 'a1', url: 'https://nas.invalid/art/a1?token=x' },
+  art: { id: 'a1' },
 };
 const open: Action = { do: 'openTitle', id: 't1' };
 

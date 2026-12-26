@@ -8,7 +8,6 @@ enum SeasonTab: String, Codable {
 
 struct Art: Codable {
     let id: String
-    let url: String
 }
 
 struct Lead: Codable {
@@ -264,6 +263,7 @@ enum Action: Codable {
     case play
     case level(level: String)
     case back
+    case retry
     case key(key: ActionKey)
 
     private enum CodingKeys: String, CodingKey {
@@ -328,6 +328,8 @@ enum Action: Codable {
             )
         case "back":
             self = .back
+        case "retry":
+            self = .retry
         case "key":
             self = .key(
                 key: try values.decode(ActionKey.self, forKey: .key)
@@ -378,6 +380,8 @@ enum Action: Codable {
             try values.encode(level, forKey: .level)
         case .back:
             try values.encode("back", forKey: .`do`)
+        case .retry:
+            try values.encode("retry", forKey: .`do`)
         case let .key(key):
             try values.encode("key", forKey: .`do`)
             try values.encode(key, forKey: .key)

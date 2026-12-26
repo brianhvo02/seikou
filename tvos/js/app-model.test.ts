@@ -142,6 +142,41 @@ describe('the screen stack', () => {
     expect(made.library[0].disposed).toBe(0);
   });
 
+  it.each(['back', 'pop'])('resumes the screen a %s uncovers, after disposing the one above', async (how) => {
+    const { app, made } = setUp({ paired: true });
+    await app.start();
+    const events: string[] = [];
+    const below: Screen = { ...fake(() => libraryState()), resume: () => void events.push('resume') };
+    app.replaceAll(below);
+    app.push({ ...fake(() => titleState), resume: () => void events.push('resumed the top'), dispose: () => void events.push('dispose') });
+    expect(events).toEqual([]);
+    if (how === 'back') app.act({ do: 'back' });
+    else app.pop();
+    expect(events).toEqual(['dispose', 'resume']);
+    app.pop();
+    expect(events).toEqual(['dispose', 'resume']);
+    expect(made.library[0].disposed).toBe(1);
+  });
+
+  it.each([
+    [
+      'thrown',
+      (): void => {
+        throw new Error('The disc is gone.');
+      },
+    ],
+    ['rejected', (): Promise<void> => Promise.reject(new Error('The disc is gone.'))],
+  ])('shows the message of an error %s by resuming a screen', async (_, fail) => {
+    const { app, fh, last } = setUp({ paired: true });
+    await app.start();
+    app.replaceAll({ ...fake(() => libraryState()), resume: fail });
+    app.push(fake(() => titleState));
+    app.act({ do: 'back' });
+    await turn();
+    expect(last()).toEqual({ ...libraryState(), message: 'The disc is gone.' });
+    expect(fh.logged).toEqual(['resume failed: The disc is gone.']);
+  });
+
   it('does nothing on back or pop at the last screen', async () => {
     const { app, fh, made } = setUp({ paired: true });
     await app.start();

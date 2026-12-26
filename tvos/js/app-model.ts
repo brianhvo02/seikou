@@ -9,6 +9,8 @@ export interface Screen {
   state(): ViewState;
   /** Takes an action other than `back`, which the stack handles itself. */
   act(a: Action): void | Promise<void>;
+  /** Called when the screen above this one is popped and it is shown again. */
+  resume?(): void | Promise<void>;
   /** Called when the screen leaves the stack. */
   dispose?(): void;
 }
@@ -92,16 +94,24 @@ export class AppModel {
       entry.message = null;
       this.refresh();
     }
+    this.run(entry, a.do, () => (a.do === 'unpair' ? this.unpair() : entry.screen.act(a)));
+  }
+
+  /**
+   * Runs what `entry`'s screen was asked to do, named `what` in the log. A failure is said by the screen on top, unless
+   * the viewer left the one that was asked.
+   */
+  private run(entry: Entry, what: string, task: () => void | Promise<void>): void {
     const failed = (err: unknown): void => {
       const message = messageOf(err);
-      this.host.log(`${a.do} failed: ${message}`);
+      this.host.log(`${what} failed: ${message}`);
       const top = this.top();
       if (!top || entry.abandoned) return;
       top.message = message;
       this.refresh();
     };
     try {
-      void (a.do === 'unpair' ? this.unpair() : entry.screen.act(a))?.catch(failed);
+      void task()?.catch(failed);
     } catch (err) {
       failed(err);
     }
@@ -120,11 +130,13 @@ export class AppModel {
     this.refresh();
   }
 
-  /** Takes the top screen off and disposes it. The last screen stays. */
+  /** Takes the top screen off and disposes it, and resumes the one it uncovers. The last screen stays. */
   pop(): void {
     if (this.stack.length < 2) return;
     this.dispose(this.stack.pop()!);
     this.refresh();
+    const uncovered = this.top()!;
+    this.run(uncovered, 'resume', () => uncovered.screen.resume?.());
   }
 
   /** Disposes every screen, top first, and leaves `s` as the only one. */

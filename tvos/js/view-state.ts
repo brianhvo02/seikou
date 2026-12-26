@@ -5,10 +5,9 @@ import type { SeasonTab } from '../../src/ui/nas/title-screen-model';
 // viewer did. Both cross as JSON. The Swift types are generated from this file (`npm run tvos:states`), which reads only
 // the shapes used here.
 
-/** A picture on the NAS: its URL carries the token, and the app caches it by id. */
+/** A picture on the NAS, named by its art id; the app asks for its address when it fetches it and caches by id. */
 export interface Art {
   readonly id: string;
-  readonly url: string;
 }
 
 /** What the top of a screen says about one title. */
@@ -116,4 +115,6 @@ export type Action =
   | { readonly do: 'play' }
   | { readonly do: 'level'; readonly level: string }
   | { readonly do: 'back' }
+  /** Ask again after a failed load. */
+  | { readonly do: 'retry' }
   | { readonly do: 'key'; readonly key: 'up' | 'down' | 'left' | 'right' | 'select' | 'playPause' };

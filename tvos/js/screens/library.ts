@@ -12,7 +12,13 @@ import type { Navigator, Screen, ScreenFactories } from '../app-model';
 import type { Host } from '../host';
 import { idleOrder } from '../idle-cycle';
 import { nasErrorText } from '../nas-host';
-import type { Action, Art, Card, Lead, ViewState } from '../view-state';
+import type { Action, Card, Lead, ViewState } from '../view-state';
+
+/**
+ * What the library says to a person its title gate is closed to. The site has no words for it: it shows its folders
+ * there instead.
+ */
+export const CLOSED_GATE_TEXT = "The title library isn't available on this NAS yet.";
 
 /** How much there is of a title: a film is one, a series counts its seasons, and anything else its discs. */
 function sizeOf(t: TitleSummary): string {
@@ -26,8 +32,8 @@ function leftOf(item: ContinueItem): NonNullable<Lead['left']> {
   return { line, percent: percent ?? 0 };
 }
 
-/** What the top of the library says about `t`, with where it was `left` if it was started; `art` gives a picture by id. */
-export function leadOf(t: TitleSummary, left: ContinueItem | null, art: (id: string) => Art): Lead {
+/** What the top of the library says about `t`, with where it was `left` if it was started. */
+export function leadOf(t: TitleSummary, left: ContinueItem | null): Lead {
   const languages = discLanguageMarks(t.languages, Infinity).shown.map((l) => l.name).join(', ');
   const badge = dynamicRangeBadge(t.dynamicRange);
   return {
@@ -37,7 +43,7 @@ export function leadOf(t: TitleSummary, left: ContinueItem | null, art: (id: str
     facts: [...(t.year === null ? [] : [String(t.year)]), sizeOf(t), ...(languages ? [languages] : [])],
     badges: badge ? [badge] : [],
     left: left ? leftOf(left) : null,
-    art: t.poster === null ? null : art(t.poster),
+    art: t.poster === null ? null : { id: t.poster },
   };
 }
 
@@ -48,18 +54,21 @@ type Rows = Omit<LibraryState, 'screen' | 'message' | 'focus'>;
 const NOTHING: Rows = { who: '', continuing: [], titles: [], letters: [], leads: {}, idle: [] };
 
 /**
- * The library: Continue watching, then every series and film A to Z, each card with its lead. It loads when made; after
- * a load that failed, which leaves what was shown, the next action loads again. A NAS that has forgotten this device
- * gives way to pairing.
+ * The library: Continue watching, then every series and film A to Z, each card with its lead. It loads when made; a
+ * load that failed leaves what was shown, and `retry` loads again. Each time the screen is uncovered it asks Continue
+ * watching again. A NAS that has forgotten this device gives way to pairing.
  */
 export class LibraryScreen implements Screen {
   private rows = NOTHING;
   private message: string | null = null;
   private focus: string | null = null;
+  /** The series and films the rows were made from; null until a load has succeeded. */
+  private listed: readonly TitleSummary[] | null = null;
   /** The Continue watching list as the NAS last gave it. */
   private items: readonly ContinueItem[] = [];
   private loading = false;
-  private failed = false;
+  /** Counts what has been asked of the NAS, so that only the latest answer is shown. */
+  private asks = 0;
   private disposed = false;
   private readonly unsubscribe: () => void;
 
@@ -79,10 +88,10 @@ export class LibraryScreen implements Screen {
     return { screen: 'library', ...this.rows, message: this.message, focus: this.focus };
   }
 
-  /** Opens a title or a Continue watching card, which keeps the focus; any action first retries a load that failed. */
-  act(a: Action): void {
+  /** Opens a title or a Continue watching card, which keeps the focus; `retry` loads again. */
+  act(a: Action): void | Promise<void> {
     if (this.disposed) return;
-    if (this.failed) void this.load();
+    if (a.do === 'retry') return this.load();
     if (a.do === 'openTitle') {
       this.focus = a.id;
       this.app.push(this.make.title(this.app, a.id));
@@ -101,11 +110,11 @@ export class LibraryScreen implements Screen {
   async load(): Promise<void> {
     if (this.disposed || this.loading) return;
     this.loading = true;
-    this.failed = false;
+    this.asks++;
     try {
       const loaded = await this.read();
       if (this.disposed) return;
-      ({ rows: this.rows, message: this.message, items: this.items } = loaded);
+      ({ rows: this.rows, message: this.message, listed: this.listed, items: this.items } = loaded);
     } catch (err) {
       if (this.disposed) return;
       const message = nasErrorText(err);
@@ -113,10 +122,26 @@ export class LibraryScreen implements Screen {
       if (message === NAS_MESSAGES.unpaired) return this.toPair();
       this.host.log(`library failed: ${message}`);
       this.message = message;
-      this.failed = true;
     } finally {
       this.loading = false;
     }
+    this.app.refresh();
+  }
+
+  /**
+   * Asks Continue watching again, as what was opened from here may have changed it, and shows the rows anew if it did.
+   * The titles are not asked for, the focus stays, and as on the site a list that doesn't come changes nothing.
+   */
+  async resume(): Promise<void> {
+    const { listed } = this;
+    if (this.disposed || this.loading || listed === null) return;
+    const ask = ++this.asks;
+    const items = await this.nas.continueWatching().catch(() => null);
+    if (items === null || this.disposed || ask !== this.asks || JSON.stringify(items) === JSON.stringify(this.items)) return;
+    const rows = await this.build(this.rows.who, listed, items);
+    if (this.disposed || ask !== this.asks) return;
+    this.rows = rows;
+    this.items = items;
     this.app.refresh();
   }
 
@@ -131,7 +156,7 @@ export class LibraryScreen implements Screen {
     if (!this.disposed) this.app.replaceAll(this.make.pair(this.app, NAS_MESSAGES.unpaired));
   }
 
-  private async read(): Promise<{ rows: Rows; message: string | null; items: readonly ContinueItem[] }> {
+  private async read(): Promise<{ rows: Rows; message: string | null; listed: readonly TitleSummary[]; items: readonly ContinueItem[] }> {
     const [pairing, titles, items] = await Promise.all([
       this.nas.pairing(),
       // null: the library's gate is closed to this person
@@ -145,23 +170,23 @@ export class LibraryScreen implements Screen {
     const listed = watchable(titles ?? []);
 
     let message: string | null = null;
-    if (titles === null) message = emptyLibraryText(false, null);
+    if (titles === null) message = CLOSED_GATE_TEXT;
     else if (listed.length === 0) {
       const owner = pairing?.owner === true;
       message = emptyLibraryText(owner, owner ? await this.nas.admin.titleStatus().catch(() => null) : null);
     }
+    return { rows: await this.build(pairing?.personName ?? '', listed, items), message, listed, items };
+  }
 
-    const posters = new Set([...listed, ...items].map((x) => x.poster).filter((id) => id !== null));
-    const urls = new Map(await Promise.all([...posters].map(async (id) => [id, await this.nas.artUrl(id, 'large')] as const)));
-    const art = (id: string): Art => ({ id, url: urls.get(id)! });
-
+  /** The rows of `who`'s library of `listed` titles, with `items` to continue. */
+  private async build(who: string, listed: readonly TitleSummary[], items: readonly ContinueItem[]): Promise<Rows> {
     const byId = new Map(listed.map((t) => [t.id, t]));
     const leads: Record<string, Lead> = {};
     /** The newest place of each started title: the list is newest first. */
     const left = new Map<string, ContinueItem>();
     for (const item of items) if (item.titleId !== null && !left.has(item.titleId)) left.set(item.titleId, item);
     const cards = listed.map((t): Card => {
-      const lead = (leads[t.id] = leadOf(t, left.get(t.id) ?? null, art));
+      const lead = (leads[t.id] = leadOf(t, left.get(t.id) ?? null));
       return { id: t.id, name: lead.name, nameJa: lead.nameJa, poster: lead.art, action: { do: 'openTitle', id: t.id } };
     });
 
@@ -170,11 +195,11 @@ export class LibraryScreen implements Screen {
         const discName = needsDiscName(item) ? await this.nas.resolveDisc(item.discKey).then((d) => d?.name ?? null, () => null) : null;
         const name = continueCard(item, discName).title;
         const title = item.titleId === null ? undefined : byId.get(item.titleId);
-        const poster = item.poster === null ? null : art(item.poster);
+        const poster = item.poster === null ? null : { id: item.poster };
         const { discKey, playlistId } = continueTarget(item);
         const id = `${discKey}/${playlistId}`;
         leads[id] = title
-          ? leadOf(title, item, art)
+          ? leadOf(title, item)
           : { titleId: item.titleId ?? '', name, nameJa: null, facts: [], badges: [], left: leftOf(item), art: poster };
         return { id, name, nameJa: title ? secondaryName(title) : null, poster, action: { do: 'continue', discKey, playlistId } };
       }),
@@ -186,7 +211,6 @@ export class LibraryScreen implements Screen {
       const id = firsts.get(letter);
       return id === undefined ? [] : [{ letter, index: at.get(id)! }];
     });
-    const who = pairing?.personName ?? '';
-    return { rows: { who, continuing, titles: cards, letters, leads, idle: idleOrder(listed, items, this.random) }, message, items };
+    return { who, continuing, titles: cards, letters, leads, idle: idleOrder(listed, items, this.random) };
   }
 }
