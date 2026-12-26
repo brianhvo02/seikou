@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { CodingType } from '@seikou/bdmv/stream-types';
-import type { DiscManifest, DiscPlaces, LevelInfo, PlaceSettings } from '@seikou/nas/nas-api';
+import type { PlayerController } from '@seikou/engine/controller/player-controller';
+import type { DiscManifest, DiscPlaces, LevelInfo, PlaceSettings, TitleDetail } from '@seikou/nas/nas-api';
 import { buildMpls } from '../../../tests/helpers/bdmv-builders';
 import type { PreflightRun } from '../../../src/ui/nas/preflight-run';
 import { AppModel, type PlayTarget, type Screen, type ScreenFactories } from '../app-model';
 import { makeController } from '../engine-host';
 import { fakeHost } from '../fake-host';
 import { makeNasClient } from '../nas-host';
-import { playHarness } from '../play-harness';
-import { BUSY_MS, Playback } from '../playback';
+import { playHarness, type PlayHarness } from '../play-harness';
+import { BUSY_MS, Playback, SWITCHING_TEXT, type KeyPhase, type RemoteKey } from '../playback';
 import { PreflightScreen } from '../screens/preflight';
 import type { Action, ViewState } from '../view-state';
 import { recordedLibraries } from './library-states';
 import { TITLE_CASES } from './title-states';
+import { episodeRef, seasonDetail, titleDetail } from './titles';
 
 const BASE = 'https://nas.invalid/bluray/api/';
 const NOW = 1_800_000_000_000;
@@ -144,73 +146,182 @@ export const SHEET_CASES = {
   overLibrary: async () => sheetState({ places: PLACES, levels: LEVELS }, [], await libraryFarDown()),
 } as const satisfies Readonly<Record<string, () => Promise<ViewState>>>;
 
-/** What the real player shows of a committed disc from its slow opening on, by name. */
-async function playerStates(): Promise<Readonly<Record<string, ViewState>>> {
-  const states: Record<string, ViewState> = {};
-  const h = playHarness('disc-menu');
+type Playing = Extract<ViewState, { screen: 'playing' }>;
+
+/** The qualities of the disc that plays: one can't be had. */
+const DISC_LEVELS: readonly LevelInfo[] = [...LEVELS, { level: 'hevc-1080', label: '1080p HEVC', budgetMbps: 8, available: false, reason: 'busy' }];
+
+/** The real player over the committed disc `disc`, and what a viewer does with it. */
+interface Stage {
+  readonly h: PlayHarness;
+  readonly controller: PlayerController;
+  readonly playback: Playback;
+  /** What the app shows now, while that is the player. */
+  playing(): Playing | null;
+  /** The same; it fails on another screen. */
+  shown(): Playing;
+  /** Runs the player until what it shows is so. */
+  until(is: (s: Playing) => boolean, ms?: number): Promise<void>;
+  act(...actions: readonly Action[]): void;
+  key(key: RemoteKey, ...phases: readonly KeyPhase[]): void;
+  /** Starts the disc at `timeUs` of its first playlist, or with its own program where that is null. */
+  open(timeUs: number | null): Promise<void>;
+}
+
+/** Has `record` use the player on `disc`, which plays an episode of `detail` where that is given, and stops it. */
+async function onStage(disc: string, detail: TitleDetail | null, record: (stage: Stage) => Promise<void>): Promise<void> {
+  const h = playHarness(disc);
   const restore = h.installTimers();
   try {
     const controller = makeController(h.engine, h.engine.audio, 'constrained');
     const app = new AppModel(h.fh.host, h.nas, {} as ScreenFactories);
     const below: Screen = { state: () => ({ screen: 'starting', message: null }), act: () => undefined };
-    const playback = new Playback(h.fh.host, h.nas, controller, h.engine, app, { title: () => Promise.reject(new Error('no title is asked for')) });
+    const title = (): Promise<TitleDetail> => (detail ? Promise.resolve(detail) : Promise.reject(new Error('no title is asked for')));
+    const playback = new Playback(h.fh.host, h.nas, controller, h.engine, app, { title });
     app.replaceAll(below);
     app.push(below);
     const run = {
       inputs: () => ({ manifest: h.manifest, stored: null, mbps: 100, caps: { hevc: true, hevc10: true, hdrDisplay: false, phone: false } }),
-      view: () => ({ discKey: 'f.lantern', levelList: [ORIGINAL], levelAudio: 1, originalMbps: 20, wasmCoding: null }),
+      view: () => ({ discKey: 'f.lantern', levelList: detail ? DISC_LEVELS : [ORIGINAL], levelAudio: 1, originalMbps: 20, wasmCoding: null }),
     } as unknown as PreflightRun;
-    const shown = (): ViewState => h.fh.shown.at(-1)!;
-    const playing = (): Extract<ViewState, { screen: 'playing' }> | null => {
+    const playing = (): Playing | null => {
       const state = h.fh.shown.at(-1);
       return state?.screen === 'playing' ? state : null;
     };
-
-    // the disc's files are slow to come
-    const clips = h.manifest.files.map((f) => `GET discs/d1/files/${f.path.toUpperCase()}`).filter((name) => name.endsWith('.M2TS'));
-    for (const clip of clips) h.served.held.add(clip);
-    const opening = playback.open({
-      disc: { id: 'd1', name: 'Lantern Road', kind: 'folder', sizeBytes: null },
-      title: null,
-      launch: { settings: undefined, start: { playlistId: '00000', timeUs: 0, hdmv: null, playback: null } },
-      level: ORIGINAL, run, signal: new AbortController().signal,
+    await record({
+      h, controller, playback, playing,
+      shown() {
+        const state = playing();
+        if (!state) throw new Error('the player is not on the screen');
+        return state;
+      },
+      until: (is, ms) =>
+        h.until(() => {
+          const state = playing();
+          return state !== null && is(state);
+        }, ms),
+      act: (...actions) => actions.forEach((a) => app.act(a)),
+      key: (key, ...phases) => phases.forEach((phase) => playback.key(key, phase)),
+      open: (timeUs) =>
+        playback.open({
+          disc: { id: 'd1', name: 'Lantern Road', kind: 'folder', sizeBytes: null },
+          title: detail && { id: detail.title.id, name: 'Starfall Wanderer' },
+          launch: { settings: undefined, start: timeUs === null ? undefined : { playlistId: '00000', timeUs, hdmv: null, playback: null } },
+          level: ORIGINAL, run, signal: new AbortController().signal,
+        }),
     });
-    await h.until(() => playing()?.busy != null, BUSY_MS + 5000);
-    states['opening'] = shown();
-    h.served.held.clear();
-    await opening;
-    await h.until(() => controller.getSnapshot().engineState === 'playing' && playing()?.busy === null);
-    states['playing'] = shown();
-    controller.showNotice('level', 'The quality stays as it is.');
-    await h.until(() => playing()?.message != null);
-    states['message'] = shown();
-    await h.until(() => playing()?.message === null);
-    // Play/Pause shows the bar, which Back closes
-    playback.key('playPause');
-    app.act({ do: 'back' });
-    await h.until(() => playing()?.paused === true && playing()?.bar === null);
-    states['paused'] = shown();
-    playback.key('playPause');
-    app.act({ do: 'back' });
-    await h.until(() => playing()?.paused === false && playing()?.bar === null);
-    for (const phase of ['down', 'held', 'up'] as const) playback.key('select', phase);
-    await h.until(() => playing()?.menuUp === true);
-    states['menu'] = shown();
-    playback.setActive(false);
-    await h.until(() => playing()?.paused === true);
-    states['pausedMenu'] = shown();
     const stopped = playback.stop();
     await h.until(() => playing() === null);
     await stopped;
   } finally {
     restore();
   }
+}
+
+/** What the player shows from a disc's slow opening on, with none of its controls up. */
+async function plainStates(): Promise<Readonly<Record<string, ViewState>>> {
+  const states: Record<string, ViewState> = {};
+  await onStage('disc-menu', null, async ({ h, controller, playback, playing, shown, until, act, key, open }) => {
+    // the disc's files are slow to come
+    const clips = h.manifest.files.map((f) => `GET discs/d1/files/${f.path.toUpperCase()}`).filter((name) => name.endsWith('.M2TS'));
+    for (const clip of clips) h.served.held.add(clip);
+    const opening = open(0);
+    await until((s) => s.busy !== null, BUSY_MS + 5000);
+    states['opening'] = shown();
+    h.served.held.clear();
+    await opening;
+    await h.until(() => controller.getSnapshot().engineState === 'playing' && playing()?.busy === null);
+    states['playing'] = shown();
+    controller.showNotice('level', 'The quality stays as it is.');
+    await until((s) => s.message !== null);
+    states['message'] = shown();
+    await until((s) => s.message === null);
+    // Play/Pause shows the bar, which Back closes
+    key('playPause', 'down');
+    act({ do: 'back' });
+    await until((s) => s.paused && s.bar === null);
+    states['paused'] = shown();
+    key('playPause', 'down');
+    act({ do: 'back' });
+    await until((s) => !s.paused && s.bar === null);
+    key('select', 'down', 'held', 'up');
+    await until((s) => s.menuUp);
+    states['menu'] = shown();
+    playback.setActive(false);
+    await until((s) => s.paused);
+    states['pausedMenu'] = shown();
+  });
   return states;
 }
 
-/** Every one of `SHEET_CASES`, and the player's screen while a disc opens, plays, is paused and has its menu up. */
+/** The bar, the panel at each of its tabs and the question, over an episode with two sound tracks and qualities to choose from. */
+async function controlStates(): Promise<Readonly<Record<string, ViewState>>> {
+  const states: Record<string, ViewState> = {};
+  const detail = titleDetail({ seasons: [seasonDetail('one', 1), seasonDetail('two', 2, { episodes: [episodeRef(5, 'd1', '00000', { name: 'The Long Tunnel' })] })] });
+  await onStage('disc-levels', detail, async ({ h, controller, shown, until, act, key, open }) => {
+    const state = (): string => controller.getSnapshot().engineState;
+    // well inside a second and a chapter, so that how long the start takes changes nothing
+    const opening = open(6.2e6);
+    await h.until(() => state() === 'playing');
+    await opening;
+    key('select', 'down', 'up');
+    await until((s) => s.bar?.line != null && s.bar.mayHide);
+    states['bar'] = shown();
+    act({ do: 'scrub', timeUs: 3.5e6 });
+    await until((s) => s.bar?.scrub != null);
+    states['barScrubbing'] = shown();
+    act({ do: 'endScrub' });
+    for (const [name, tab] of [['panelChapters', 'chapters'], ['panelSound', 'sound'], ['panelSubtitles', 'subtitles'], ['panelQuality', 'quality']] as const) {
+      act({ do: 'panel', tab });
+      await until((s) => s.panel?.tab === tab);
+      states[name] = shown();
+    }
+    act({ do: 'level', level: 'h264-1080' });
+    await until((s) => s.busy === SWITCHING_TEXT);
+    states['switching'] = shown();
+    await h.until(() => state() === 'playing' && controller.getSnapshot().levelSwitch === 'idle');
+    // the panel, the bar, and then there is only the film to leave
+    act({ do: 'back' }, { do: 'back' }, { do: 'back' });
+    await until((s) => s.ask !== null);
+    states['ask'] = shown();
+    act({ do: 'keepPlaying' });
+    key('playPause', 'down', 'up');
+    await until((s) => s.paused && s.bar !== null);
+    states['barPaused'] = shown();
+    key('right', 'down', 'held');
+    await until((s) => s.bar?.scan != null);
+    states['barScanning'] = shown();
+  });
+  return states;
+}
+
+/** The bar and the panel where the disc masks the time search, which counts only once its own program plays the film. */
+async function maskedStates(): Promise<Readonly<Record<string, ViewState>>> {
+  const states: Record<string, ViewState> = {};
+  await onStage('disc-menu', null, async ({ h, controller, shown, until, act, key, open }) => {
+    const opening = open(null);
+    await until((s) => s.menuUp);
+    await opening;
+    // the menu's first button plays the film
+    key('select', 'down', 'up');
+    await h.until(() => controller.getSnapshot().currentPlaylistId === '00000' && controller.getSnapshot().engineState === 'playing');
+    await until((s) => !s.menuUp);
+    key('select', 'down', 'up');
+    await until((s) => s.bar?.mayHide === true);
+    states['barMasked'] = shown();
+    act({ do: 'panel', tab: 'chapters' });
+    await until((s) => s.panel !== null);
+    states['panelMasked'] = shown();
+  });
+  return states;
+}
+
+/**
+ * Every one of `SHEET_CASES`, and the player's screen while a disc opens, plays, is paused and has its menu up, and with
+ * each of the player's controls up.
+ */
 export async function recordedPlayers(): Promise<Readonly<Record<'sheet' | 'player', Readonly<Record<string, ViewState>>>>> {
   const sheet: Record<string, ViewState> = {};
   for (const [name, state] of Object.entries(SHEET_CASES)) sheet[name] = await state();
-  return { sheet, player: await playerStates() };
+  return { sheet, player: { ...(await plainStates()), ...(await controlStates()), ...(await maskedStates()) } };
 }

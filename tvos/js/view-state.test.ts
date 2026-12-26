@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { recordedPlayers } from './fixtures/player-states';
 import { bareStates, sampleActions, sampleStates } from './fixtures/view-states';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -15,6 +16,17 @@ describe('the screen contract', () => {
 
   it('leaves nothing null or empty in the full samples, where the Swift tests would not miss it', () => {
     expect(JSON.stringify(sampleStates)).not.toMatch(/null|\[\]|\{\}|""/);
+  });
+
+  it('records the player with each of its controls up, the same every time', async () => {
+    const { player } = await recordedPlayers();
+    expect(Object.keys(player).sort()).toEqual([
+      'ask', 'bar', 'barMasked', 'barPaused', 'barScanning', 'barScrubbing', 'menu', 'message', 'opening', 'panelChapters', 'panelMasked',
+      'panelQuality', 'panelSound', 'panelSubtitles', 'paused', 'pausedMenu', 'playing', 'switching',
+    ]);
+    expect(player['paused']).toMatchObject({ paused: true, bar: null });
+    expect(player['barPaused']).toMatchObject({ paused: true, bar: { scrub: null, scan: null } });
+    expect(JSON.stringify((await recordedPlayers()).player)).toBe(JSON.stringify(player));
   });
 
   it.each([...Object.values(sampleStates), ...Object.values(bareStates)])('carries the $screen screen through JSON unchanged', (state) => {
