@@ -89,6 +89,7 @@ interface Launched {
   readonly launch: Launch;
   readonly level: LevelInfo;
   readonly run: PreflightRun;
+  readonly signal: AbortSignal;
   done(): void;
   fail(err: unknown): void;
 }
@@ -142,6 +143,7 @@ async function setUp(over: Partial<Nas> = {}, target: Partial<PlayTarget> = {}) 
   fh.kept.set('pairing', JSON.stringify({ base: BASE, deviceId: 'device-1', deviceName: 'Bedroom TV', personName: 'Robin', owner: false, key: { handle } }));
   const nas: NasClient = makeNasClient(fh.host, undefined);
   const launches: Launched[] = [];
+  const forgotten: string[] = [];
   const screens: PreflightScreen[] = [];
   const make: ScreenFactories = {
     pair: (_, error) => stub(() => ({ screen: 'pair', busy: false, error: error ?? null })),
@@ -151,7 +153,10 @@ async function setUp(over: Partial<Nas> = {}, target: Partial<PlayTarget> = {}) 
     preflight: (app, playTarget, below) => {
       const screen = new PreflightScreen(
         fh.host, nas, app, make, playTarget, below,
-        (launch, level, run) => new Promise<void>((done, fail) => void launches.push({ launch, level, run, done: () => done(), fail })),
+        {
+          launch: (launch, level, run, signal) => new Promise<void>((done, fail) => void launches.push({ launch, level, run, signal, done: () => done(), fail })),
+          forget: async (place) => void forgotten.push(place.playlistId),
+        },
         () => Promise.resolve(CAPS),
       );
       screens.push(screen);
@@ -170,6 +175,7 @@ async function setUp(over: Partial<Nas> = {}, target: Partial<PlayTarget> = {}) 
     served,
     asked,
     launches,
+    forgotten,
     screen: screens[0]!,
     last,
     /** The sheet as last shown. */
@@ -303,7 +309,7 @@ describe('a stored place', () => {
     t.launches[0]!.done();
     await settle();
     expect(t.last()).toEqual(under);
-    expect(t.asked.filter((a) => a.startsWith('DELETE'))).toEqual([]);
+    expect(t.forgotten).toEqual([]);
   });
 
   it('starts an episode over from its beginning', async () => {
@@ -312,11 +318,11 @@ describe('a stored place', () => {
     expect(t.launches[0]!.launch.start).toMatchObject({ playlistId: '00002', timeUs: 0 });
   });
 
-  it('forgets the place on the NAS when a whole disc starts over', async () => {
+  it('forgets the place when a whole disc starts over', async () => {
     const t = await setUp({ places: places(place()) }, { playlistId: undefined });
     await t.act({ do: 'startOver' });
     expect(t.launches[0]!.launch).toMatchObject({ start: undefined, settings: undefined });
-    expect(t.asked).toContain('DELETE me/playback/f.x/00002');
+    expect(t.forgotten).toEqual(['00002']);
   });
 
   it('says a disc has changed since, and offers only the beginning', async () => {
@@ -457,5 +463,39 @@ describe('failures and leaving', () => {
     await settle();
     run.pick('phone-720');
     expect(run.inputs().picked).toBeNull();
+  });
+});
+
+describe('the launch it started', () => {
+  it('is told to stop when the viewer goes back while it opens', async () => {
+    const t = await setUp({ places: places(place()) });
+    await t.act({ do: 'resume' });
+    expect(t.launches[0]!.signal.aborted).toBe(false);
+    await t.act({ do: 'back' });
+    expect(t.launches[0]!.signal.aborted).toBe(true);
+  });
+
+  it('is told to stop when the device is unpaired', async () => {
+    const t = await setUp();
+    await t.act({ do: 'unpair' });
+    expect(t.launches[0]!.signal.aborted).toBe(true);
+  });
+
+  it('goes on when the player takes the place of the sheet, which leaves nothing more to pop', async () => {
+    const t = await setUp();
+    const player: ViewState = { screen: 'playing', paused: false, menuUp: false, message: null };
+    t.app.replaceTop(stub(() => player));
+    t.launches[0]!.done();
+    await settle();
+    expect(t.last()).toEqual(player);
+    expect(t.launches[0]!.signal.aborted).toBe(false);
+  });
+
+  it('is not told to stop by the sheet leaving after it succeeded with nothing to show', async () => {
+    const t = await setUp();
+    t.launches[0]!.done();
+    await settle();
+    expect(t.last()).toEqual(under);
+    expect(t.launches[0]!.signal.aborted).toBe(false);
   });
 });

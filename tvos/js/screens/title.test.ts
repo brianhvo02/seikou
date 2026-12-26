@@ -463,3 +463,45 @@ describe('a Continue item’s target', () => {
     expect(continuePlayTarget(item, null)).toMatchObject({ discId: 'disc-1', playlistId: '00001', startTimeS: 780, resume: true });
   });
 });
+
+describe('coming back from something that played to its end', () => {
+  const progress = (n: number): Progress => ({ 'two-1': Object.fromEntries(Array.from({ length: n }, (_, i) => [`0000${i + 1}`, { timeUs: 1_440e6, durationUs: 1_440e6, finished: true }])) });
+
+  it('has the next episode in focus', async () => {
+    const t = await setUp({ continuing: [resumeAt({ episode: 2, discId: 'two-1', playlistId: '00002' })] });
+    await t.act({ do: 'episode', key: `${S2}#2` });
+    t.served.continuing = [resumeAt({ kind: 'up-next', episode: 3, discId: 'two-1', playlistId: '00003' })];
+    t.served.progress = progress(2);
+    t.app.pop({ ended: true });
+    await t.settle();
+    expect(t.last().focus).toBe(`${S2}#3`);
+  });
+
+  it('shows the next season when the episode was the last of its own', async () => {
+    const t = await setUp({ continuing: [resumeAt({ seasonId: S1, seasonNumber: 1, episode: 4, discId: 'one-1', playlistId: '00004' })] });
+    await t.act({ do: 'episode', key: `${S1}#4` });
+    t.served.continuing = [resumeAt({ kind: 'up-next', episode: 1, discId: 'two-1', playlistId: '00001' })];
+    t.app.pop({ ended: true });
+    await t.settle();
+    expect(t.last().seasons.find((s) => s.shown)?.id).toBe(S2);
+    expect(t.last().focus).toBe(`${S2}#1`);
+  });
+
+  it('keeps what was playing in focus when it was left before its end', async () => {
+    const t = await setUp({ continuing: [resumeAt({ episode: 2, discId: 'two-1', playlistId: '00002' })] });
+    await t.act({ do: 'episode', key: `${S2}#2` });
+    t.served.continuing = [resumeAt({ kind: 'up-next', episode: 3, discId: 'two-1', playlistId: '00003' })];
+    t.app.pop();
+    await t.settle();
+    expect(t.last().focus).toBe(`${S2}#2`);
+  });
+
+  it('keeps the focus when the NAS cannot say what is next', async () => {
+    const t = await setUp({ continuing: [resumeAt({ episode: 2, discId: 'two-1', playlistId: '00002' })] });
+    await t.act({ do: 'episode', key: `${S2}#2` });
+    t.served.detail = 'lost';
+    t.app.pop({ ended: true });
+    await t.settle();
+    expect(t.last().focus).toBe(`${S2}#2`);
+  });
+});

@@ -423,3 +423,70 @@ describe('the screen stack', () => {
     expect(fh.shown).toHaveLength(2);
   });
 });
+
+describe('a screen that takes the place of another', () => {
+  it('disposes the top screen as replaced, and never resumes the one below', async () => {
+    const { app, last } = setUp();
+    const disposals: (boolean | undefined)[] = [];
+    let resumed = 0;
+    const below: Screen = { ...fake(() => libraryState()), resume: () => void resumed++ };
+    const sheet: Screen = { ...fake(() => pairState), dispose: (replaced) => void disposals.push(replaced) };
+    app.replaceAll(below);
+    app.push(sheet);
+    app.replaceTop(fake(() => titleState));
+    await turn();
+    expect(last()).toEqual(titleState);
+    expect(disposals).toEqual([true]);
+    expect(resumed).toBe(0);
+    app.pop();
+    await turn();
+    expect(last()).toEqual(libraryState());
+    expect(resumed).toBe(1);
+  });
+
+  it('is the only screen when there was none', async () => {
+    const { app, last } = setUp();
+    app.replaceTop(fake(() => titleState));
+    await turn();
+    expect(last()).toEqual(titleState);
+  });
+
+  it('tells a screen that leaves in any other way that nothing replaced it', async () => {
+    const { app } = setUp();
+    const disposals: (boolean | undefined)[] = [];
+    app.replaceAll(fake(() => libraryState()));
+    app.push({ ...fake(() => titleState), dispose: (replaced) => void disposals.push(replaced) });
+    app.act({ do: 'back' });
+    expect(disposals).toEqual([undefined]);
+  });
+});
+
+describe('going back with something to say', () => {
+  it('asks the top screen first, and leaves it up when it took Back itself', async () => {
+    const { app, last } = setUp();
+    let taken = true;
+    app.replaceAll(fake(() => libraryState()));
+    app.push({ ...fake(() => titleState), back: () => taken });
+    app.act({ do: 'back' });
+    await turn();
+    expect(last()).toEqual(titleState);
+    taken = false;
+    app.act({ do: 'back' });
+    await turn();
+    expect(last()).toEqual(libraryState());
+  });
+
+  it('hands what the screen came back with to the one uncovered, and says its message there', async () => {
+    const { app, last } = setUp();
+    const back: unknown[] = [];
+    app.replaceAll({ ...fake(() => libraryState()), resume: (r) => void back.push(r) });
+    app.push(fake(() => titleState));
+    app.pop({ ended: true, message: 'The connection to the NAS was lost.' });
+    await turn();
+    expect(back).toEqual([{ ended: true, message: 'The connection to the NAS was lost.' }]);
+    expect(last()).toEqual({ ...libraryState(), message: 'The connection to the NAS was lost.' });
+    app.push(fake(() => titleState));
+    app.pop();
+    expect(back[1]).toEqual({});
+  });
+});

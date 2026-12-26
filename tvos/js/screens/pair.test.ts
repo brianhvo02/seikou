@@ -79,7 +79,7 @@ describe('the pair screen', () => {
   it('says why the viewer is back at it, until a code is tried', async () => {
     const fh = fakeHost();
     const nas = makeNasClient(fh.host, RENDEZVOUS);
-    const screen = new PairScreen(fh.host, nas, { push() {}, pop() {}, replaceAll() {}, refresh() {} }, () => screen, NAS_MESSAGES.unpaired);
+    const screen = new PairScreen(fh.host, nas, { push() {}, pop() {}, replaceTop() {}, replaceAll() {}, refresh() {} }, () => screen, NAS_MESSAGES.unpaired);
     expect(screen.state()).toEqual({ screen: 'pair', busy: false, error: NAS_MESSAGES.unpaired });
   });
 

@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { LevelInfo } from '@seikou/nas/nas-api';
+import { NAS_LOST_MESSAGE } from '@seikou/engine/disc/http-transport';
+import type { PlayerDeps } from '@seikou/engine/player';
+import type { StartPoint } from '@seikou/engine/protocol';
+import { levelSessionOf } from '../../src/ui/nas/level-session';
+import type { PreflightRun } from '../../src/ui/nas/preflight-run';
+import { AppModel, type Result, type Screen, type ScreenFactories } from './app-model';
+import { makeController, type NativeEngine } from './engine-host';
+import { playHarness } from './play-harness';
+import { Playback } from './playback';
+import type { ViewState } from './view-state';
+
+const ORIGINAL: LevelInfo = { level: 'original', label: 'Original', budgetMbps: 0, available: true };
+const FULL: LevelInfo = { level: 'h264-1080', label: '1080p', budgetMbps: 10, available: true };
+/** So little read ahead that playing on needs the NAS every second. */
+const SHORT = { chunkBytes: 65_536, readAheadBytes: 131_072 };
+const WANTED = { stream: 2, seq: 1 };
+const VIEWING = 'DELETE discs/d1/viewing?level=h264-1080&audio=1';
+
+type Playing = Extract<ViewState, { screen: 'playing' }>;
+
+const under: ViewState = { screen: 'pair', busy: false, error: 'title' };
+let restore = (): void => {};
+
+/** The player over a stand-in for a title's screen, itself over another, with the sheet that launches on top. */
+async function setUp(disc = 'disc-textst', remoteLimits: PlayerDeps['remoteLimits'] = undefined) {
+  const h = playHarness(disc);
+  restore = h.installTimers();
+  const engine = remoteLimits ? (Object.create(h.engine, { deps: { value: { ...h.engine.deps, remoteLimits } } }) as NativeEngine) : h.engine;
+  const controller = makeController(engine, h.engine.audio, 'constrained');
+  const results: Result[] = [];
+  const app = new AppModel(h.fh.host, h.nas, {} as ScreenFactories);
+  const screen = (state: ViewState, more: Partial<Screen> = {}): Screen => ({ state: () => state, act: () => {}, ...more });
+  const playback = new Playback(h.fh.host, h.nas, controller, h.engine, app);
+  app.replaceAll(screen({ screen: 'pair', busy: false, error: 'library' }));
+  app.push(screen(under, { resume: (r) => void results.push(r) }));
+  app.push(screen({ screen: 'pair', busy: false, error: 'sheet' }));
+  const run = {
+    inputs: () => ({ manifest: h.manifest, mbps: 100, caps: { hevc: true, hevc10: true, hdrDisplay: false, phone: false } }),
+    view: () => ({ discKey: 'f.lantern', levelList: [ORIGINAL, FULL], levelAudio: 1, originalMbps: 20, wasmCoding: null }),
+  } as unknown as PreflightRun;
+  const stop = new AbortController();
+  const open = (at: { start?: Partial<StartPoint>; level?: LevelInfo } = {}): Promise<void> =>
+    playback.open({
+      disc: { id: 'd1', name: 'Lantern Road', kind: 'folder', sizeBytes: null },
+      launch: { settings: undefined, start: { playlistId: '00000', timeUs: 0, hdmv: null, playback: null, ...at.start } },
+      level: at.level ?? ORIGINAL,
+      run,
+      signal: stop.signal,
+    });
+  const last = () => h.fh.shown[h.fh.shown.length - 1]!;
+  const playing = () => last() as Playing;
+  const snapshot = () => controller.getSnapshot();
+  /** Opens, and runs until it plays. */
+  const start = async (at: Parameters<typeof open>[0] = {}) => {
+    const opening = open(at);
+    await h.until(() => snapshot().engineState === 'playing');
+    await opening;
+  };
+  return { ...h, controller, app, playback, results, stop, open, start, last, playing, snapshot };
+}
+
+afterEach(() => restore());
+
+describe('opening and stopping', () => {
+  it('begins where it is told to, and saves the place it stops at before it gives the viewing back', async () => {
+    const t = await setUp();
+    await t.start({ start: { timeUs: 20e6 }, level: FULL });
+    expect(t.last()).toEqual({ screen: 'playing', paused: false, menuUp: false, message: null });
+    expect(Math.abs(t.snapshot().timeUs - 20e6)).toBeLessThan(1e6);
+    await t.run(1500);
+    const at = t.snapshot().timeUs;
+    expect(at).toBeGreaterThan(20.5e6);
+    const stopped = t.playback.stop();
+    await t.until(() => t.results.length > 0);
+    await stopped;
+    const place = t.saved.at(-1)!;
+    expect(place).toMatchObject({ discKey: 'f.lantern', discId: 'd1', playlistId: '00000', finished: false, deviceName: 'Bedroom TV' });
+    expect(Math.abs(place.timeUs - at)).toBeLessThan(200_000);
+    const put = t.asked.findLastIndex((a) => a.startsWith('PUT me/playback/'));
+    expect(t.asked.indexOf(VIEWING)).toBeGreaterThan(put);
+    expect(t.asked.filter((a) => a === VIEWING)).toHaveLength(1);
+    expect(t.last()).toEqual(under);
+    expect(t.results).toEqual([{}]);
+    expect(t.snapshot().currentPlaylistId).toBeNull();
+    expect(t.fh.kept.has('place-outbox')).toBe(false);
+  });
+
+  it('stops once however often it is asked, and does nothing with nothing playing', async () => {
+    const t = await setUp();
+    await t.playback.stop();
+    expect(t.results).toEqual([]);
+    await t.start({ level: FULL });
+    const first = t.playback.stop();
+    const second = t.playback.stop();
+    await t.until(() => t.results.length > 0);
+    await Promise.all([first, second]);
+    await t.run(200);
+    expect(t.results).toHaveLength(1);
+    expect(t.asked.filter((a) => a === VIEWING)).toHaveLength(1);
+    expect(t.last()).toEqual(under);
+  });
+
+  it('plays another disc after one was stopped', async () => {
+    const t = await setUp();
+    await t.start();
+    void t.playback.stop();
+    await t.until(() => t.results.length > 0);
+    t.app.push({ state: () => ({ screen: 'pair', busy: false, error: 'sheet' }), act: () => {} });
+    await t.start({ start: { timeUs: 10e6 } });
+    await t.run(500);
+    expect(t.snapshot().timeUs).toBeGreaterThan(10e6);
+    expect(t.playing().screen).toBe('playing');
+  });
+});
+
+describe('a launch given up', () => {
+  it('gives back the viewing it was granted meanwhile, and never shows the player', async () => {
+    const t = await setUp();
+    t.served.held.add('GET discs/d1/manifest');
+    let settled = false;
+    const opening = t.open({ level: FULL }).then(() => (settled = true));
+    await t.until(() => t.asked.some((a) => a.startsWith('GET discs/d1/manifest?')));
+    t.stop.abort();
+    t.served.held.clear();
+    await t.until(() => settled && t.asked.includes(VIEWING));
+    await opening;
+    await t.run(300);
+    expect(t.fh.shown.some((s) => s.screen === 'playing')).toBe(false);
+    expect(t.snapshot().engineState).toBe('idle');
+  });
+
+  it('takes no viewing when it is given up before one is asked for', async () => {
+    const t = await setUp();
+    t.served.held.add('POST session');
+    const opening = t.open({ level: FULL });
+    await t.until(() => t.asked.includes('POST session'));
+    t.stop.abort();
+    t.served.held.clear();
+    await t.run(300);
+    await opening;
+    expect(t.asked.filter((a) => a.includes('d1'))).toEqual([]);
+    expect(t.fh.shown.some((s) => s.screen === 'playing')).toBe(false);
+  });
+
+  it('is given up by a stop too, and says nothing of a failure after that', async () => {
+    const t = await setUp();
+    t.served.held.add('GET discs/d1/manifest');
+    const opening = t.open({ level: FULL });
+    await t.until(() => t.asked.some((a) => a.startsWith('GET discs/d1/manifest?')));
+    await t.playback.stop();
+    t.served.lost = true;
+    t.served.held.clear();
+    await t.run(300);
+    await opening;
+    expect(t.fh.shown.some((s) => s.screen === 'playing')).toBe(false);
+  });
+
+  it('gives the viewing back when the player refuses the disc', async () => {
+    const t = await setUp();
+    vi.spyOn(t.controller, 'openRemote').mockImplementation(() => {
+      throw new Error('refused');
+    });
+    const failed = expect(t.open({ level: FULL })).rejects.toThrow('refused');
+    await t.until(() => t.asked.includes(VIEWING));
+    await failed;
+    expect(t.fh.shown.some((s) => s.screen === 'playing')).toBe(false);
+  });
+
+  it('tells the sheet when the disc cannot be opened', async () => {
+    const t = await setUp();
+    t.served.lost = true;
+    const failed = expect(t.open()).rejects.toThrow();
+    await t.run(500);
+    await failed;
+    expect(t.fh.shown.some((s) => s.screen === 'playing')).toBe(false);
+  });
+});
+
+describe('the remote', () => {
+  it('opens the pop-up on Select, closes it on Back without stopping, and stops on the next Back', async () => {
+    const t = await setUp('disc-menu');
+    await t.start();
+    const keys = vi.spyOn(t.controller, 'menuKey');
+    t.app.act({ do: 'key', key: 'select' });
+    await t.until(() => t.playing().menuUp);
+    t.app.act({ do: 'back' });
+    await t.until(() => !t.playing().menuUp);
+    expect(keys.mock.calls).toEqual([['popup'], ['popup']]);
+    expect(t.snapshot().engineState).toBe('playing');
+    expect(t.results).toEqual([]);
+    t.app.act({ do: 'back' });
+    await t.until(() => t.results.length > 0);
+    expect(t.last()).toEqual(under);
+  });
+
+  it('gives a menu the arrows and Select, and never seeks', async () => {
+    const t = await setUp('disc-menu');
+    await t.start();
+    const keys = vi.spyOn(t.controller, 'menuKey');
+    t.app.act({ do: 'key', key: 'right' });
+    t.app.act({ do: 'key', key: 'select' });
+    await t.until(() => t.playing().menuUp);
+    t.app.act({ do: 'key', key: 'select' });
+    expect(keys.mock.calls).toEqual([['right'], ['popup'], ['ok']]);
+  });
+
+  it('pauses and plays', async () => {
+    const t = await setUp();
+    await t.start();
+    t.app.act({ do: 'key', key: 'playPause' });
+    await t.until(() => t.playing().paused);
+    expect(t.snapshot().engineState).toBe('paused');
+    const at = t.snapshot().timeUs;
+    await t.run(500);
+    expect(t.snapshot().timeUs).toBe(at);
+    t.app.act({ do: 'key', key: 'playPause' });
+    await t.until(() => !t.playing().paused && t.snapshot().timeUs > at);
+  });
+
+  it('holds a disc that refuses to pause', async () => {
+    const t = await setUp();
+    await t.start();
+    vi.spyOn(t.controller, 'pause').mockImplementation(() => {});
+    t.app.act({ do: 'key', key: 'playPause' });
+    await t.until(() => t.playing().paused);
+    expect(t.engine.held).toBe(true);
+    const at = t.snapshot().timeUs;
+    await t.run(500);
+    expect(t.snapshot().timeUs).toBe(at);
+    t.app.act({ do: 'key', key: 'playPause' });
+    await t.until(() => !t.playing().paused && t.snapshot().timeUs > at);
+    expect(t.engine.held).toBe(false);
+  });
+});
+
+describe('leaving the app', () => {
+  it('holds playback and saves the place, and stays held on return until the viewer plays', async () => {
+    const t = await setUp();
+    await t.start({ start: { timeUs: 10e6 } });
+    await t.run(500);
+    t.playback.setActive(false);
+    await t.until(() => t.saved.length > 0);
+    expect(t.playing().paused).toBe(true);
+    const at = t.snapshot().timeUs;
+    t.playback.setActive(true);
+    expect(t.fake.calls).toContain('vtResume');
+    await t.run(1000);
+    expect(t.playing().paused).toBe(true);
+    expect(t.snapshot().timeUs).toBe(at);
+    t.app.act({ do: 'key', key: 'playPause' });
+    await t.until(() => t.snapshot().timeUs > at);
+    expect(t.playing().paused).toBe(false);
+  });
+
+  it('opens held when the app was left while the disc was opening', async () => {
+    const t = await setUp();
+    const opening = t.open();
+    t.playback.setActive(false);
+    await t.until(() => t.last().screen === 'playing');
+    await opening;
+    t.playback.setActive(true);
+    await t.run(1000);
+    expect(t.playing().paused).toBe(true);
+    expect(t.fake.heard()).toBe(0);
+  });
+});
+
+describe('the end', () => {
+  it('stops by itself when the playlist ends, its place saved as finished', async () => {
+    const t = await setUp();
+    await t.start({ start: { timeUs: 28e6 } });
+    await t.until(() => t.results.length > 0, 10_000);
+    expect(t.results).toEqual([{ ended: true }]);
+    expect(t.saved.at(-1)).toMatchObject({ playlistId: '00000', finished: true });
+    expect(t.last()).toEqual(under);
+  });
+});
+
+describe('trouble on the way', () => {
+  it('comes back with the reason when the NAS is lost, keeping the place for when it is there again', async () => {
+    const t = await setUp('disc-textst', SHORT);
+    await t.start({ start: { timeUs: 4e6 }, level: FULL });
+    await t.run(500);
+    const at = t.snapshot().timeUs;
+    t.served.lost = true;
+    await t.until(() => t.results.length > 0, 120_000);
+    expect(t.results[0]!.message).toBe(NAS_LOST_MESSAGE);
+    expect(t.asked).toContain(VIEWING);
+    expect(t.last()).toEqual({ ...under, error: t.results[0]!.message });
+    const { place } = Object.values(JSON.parse(t.fh.kept.get('place-outbox')!) as Record<string, { place: { playlistId: string; timeUs: number } }>)[0]!;
+    expect(place.playlistId).toBe('00000');
+    expect(place.timeUs).toBeGreaterThanOrEqual(at - 200_000);
+    // the next session with the NAS sends it
+    t.served.lost = false;
+    t.saved.length = 0;
+    const session = t.nas.freshSession(t.served.token);
+    await t.until(() => t.saved.length > 0);
+    await session;
+    await t.until(() => !t.fh.kept.has('place-outbox'));
+  });
+
+  it('plays on when its session runs out: the client signs in again', async () => {
+    const t = await setUp('disc-textst', SHORT);
+    await t.start();
+    const refreshed = vi.spyOn(t.nas, 'freshSession');
+    t.served.token = 'expired';
+    const at = t.snapshot().timeUs;
+    // the engine's own reads ask for it, by the token they were refused with
+    await t.until(() => refreshed.mock.calls.length > 0, 60_000);
+    await t.run(10_000);
+    expect(t.snapshot().engineState).toBe('playing');
+    expect(t.snapshot().timeUs).toBeGreaterThan(at + 9e6);
+    expect(t.results).toEqual([]);
+  });
+
+  it('closes without a word when the device is unpaired', async () => {
+    const t = await setUp();
+    await t.start({ level: FULL });
+    t.app.replaceAll({ state: () => ({ screen: 'pair', busy: false, error: null }), act: () => {} });
+    await t.until(() => t.asked.includes(VIEWING));
+    expect(t.results).toEqual([]);
+    expect(t.last()).toEqual({ screen: 'pair', busy: false, error: null });
+    expect(t.snapshot().currentPlaylistId).toBeNull();
+  });
+
+  it('never puts a token or a code in a state, the log or what it keeps', async () => {
+    const t = await setUp();
+    await t.start({ level: FULL });
+    void t.playback.stop();
+    await t.until(() => t.results.length > 0);
+    expect(JSON.stringify([t.fh.shown, t.fh.logged, t.fh.kept.get('place-outbox') ?? ''])).not.toMatch(/tok-/);
+  });
+});
+
+describe('a level', () => {
+  it('follows an audio stream the disc chose, saying so when it cannot', async () => {
+    const t = await setUp();
+    await t.start({ level: FULL });
+    const levels = levelSessionOf(t.nas);
+    vi.spyOn(levels, 'audioSwitch').mockImplementation((stream) => ({ level: 'h264-1080', audio: stream }));
+    const switched = vi.spyOn(levels, 'switchTo').mockRejectedValue(new Error('The NAS answered 500.'));
+    const real = t.controller.getSnapshot();
+    vi.spyOn(t.controller, 'getSnapshot').mockImplementation(() => ({ ...real, levelAudioWanted: WANTED }));
+    t.controller.setVolume(0.5);
+    await t.until(() => t.playing().message !== null);
+    expect(switched.mock.calls.map(([at]) => at)).toEqual([{ level: 'h264-1080', audio: 2 }]);
+    expect(t.playing().message).toBe("Couldn't switch quality: The NAS answered 500.");
+  });
+});
+
+describe('what is said over the picture', () => {
+  it('says a notice for a while', async () => {
+    const t = await setUp();
+    await t.start();
+    t.controller.showNotice('level', 'The quality stays as it is.');
+    await t.until(() => t.playing().message === 'The quality stays as it is.');
+    await t.until(() => t.playing().message === null, 10_000);
+    expect(t.snapshot().engineState).toBe('playing');
+  });
+});

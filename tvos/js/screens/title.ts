@@ -21,7 +21,7 @@ import {
   type PreflightDisc,
   type SeasonTab,
 } from '../../../src/ui/nas/title-screen-model';
-import type { Navigator, PlayTarget, Screen, ScreenFactories } from '../app-model';
+import type { Navigator, PlayTarget, Result, Screen, ScreenFactories } from '../app-model';
 import type { Host } from '../host';
 import { nasErrorText } from '../nas-host';
 import { NOT_PLAYABLE_TEXT, playableOnTv } from '../playable';
@@ -51,7 +51,7 @@ function slotKey(slot: DiscSlot): string {
 }
 
 /** Whether the disc with this id is one the television plays; a disc the detail doesn't list is taken to be. */
-function playableDisc(detail: TitleDetail, discId: string): boolean {
+export function playableDisc(detail: TitleDetail, discId: string): boolean {
   const copy = slotsOf(detail).flatMap((s) => s.copies).find((c) => c.discId === discId);
   return copy === undefined || playableOnTv(copy);
 }
@@ -233,10 +233,29 @@ export class TitleScreen implements Screen {
     this.app.refresh();
   }
 
-  /** Asks the viewer's place and progress again, as what was played from here may have changed them. */
-  async resume(): Promise<void> {
+  /**
+   * Asks the viewer's place and progress again, as what was played from here may have changed them. After something
+   * that played to its end, what the main button now plays has the focus.
+   */
+  async resume(result: Result = {}): Promise<void> {
     if (this.disposed || this.loading || !this.detail) return;
-    if ((await this.readPlace()) && !this.disposed) this.app.refresh();
+    if (!(await this.readPlace()) || this.disposed) return;
+    if (result.ended) this.focusNext(this.detail);
+    this.app.refresh();
+  }
+
+  /** The episode the main button plays in focus, with its season in view. */
+  private focusNext(detail: TitleDetail): void {
+    const next = this.next(detail, this.season(detail)?.id ?? '');
+    if (next?.kind !== 'resume' && next?.kind !== 'play') return;
+    const season = detail.seasons.find((s) => s.id === next.seasonId);
+    const episode = season?.episodes?.find((e) => e.number === next.episode);
+    if (!season || !episode) return;
+    if (season.id !== this.seasonId) {
+      this.seasonId = season.id;
+      this.tab = seasonTabs(season)[0]!;
+    }
+    this.focus = episodeKey(season, episode);
   }
 
   dispose(): void {

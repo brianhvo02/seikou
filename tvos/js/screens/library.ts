@@ -102,7 +102,7 @@ export class LibraryScreen implements Screen {
       });
       if (!item) return;
       this.focus = `${a.discKey}/${a.playlistId}`;
-      this.app.push(this.make.continue(this.app, item));
+      this.app.push(this.make.continue(this.app, item, () => this.state()));
     }
   }
 

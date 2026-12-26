@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import type { PlayerController, PlayerSnapshot } from '@seikou/engine/controller/player-controller';
+import type { LevelAt, LevelInfo } from '@seikou/nas/nas-api';
+import { LaunchSettingsApplier } from '../../src/ui/place-apply';
+import { LOCAL_DEVICE_NAME, PlaceSaver } from '../../src/ui/place-saver';
+import { nasDiscSpec } from '../../src/ui/nas/disc-spec';
+import { launchManifest, levelSessionOf, type LevelSession } from '../../src/ui/nas/level-session';
+import { mainPlaylistId, openFailed } from '../../src/ui/nas/library-model';
+import { noticeMissingStart } from '../../src/ui/nas/missing-start-notice';
+import type { NasClient } from '../../src/ui/nas/nas-client';
+import { pairingKey } from '../../src/ui/nas/nas-store';
+import type { Launch } from '../../src/ui/nas/preflight-model';
+import type { PreflightRun } from '../../src/ui/nas/preflight-run';
+import type { PreflightDisc } from '../../src/ui/nas/title-screen-model';
+import type { Navigator, Result, Screen } from './app-model';
+import { settled, type NativeEngine } from './engine-host';
+import type { Host } from './host';
+import { keepPlaceStore } from './keep-place-store';
+import { nasErrorText } from './nas-host';
+import type { Action, ViewState } from './view-state';
+
+type PlayingState = Extract<ViewState, { screen: 'playing' }>;
+
+/** A button of the remote while something plays. */
+export type RemoteKey = Extract<Action, { do: 'key' }>['key'] | 'back';
+
+/** What to play, as the sheet decided it. */
+export interface PlaybackOpen {
+  readonly disc: PreflightDisc;
+  readonly launch: Launch;
+  readonly level: LevelInfo;
+  /** What the sheet knows of the disc: its manifest, its levels and the audio a level is asked with. */
+  readonly run: Pick<PreflightRun, 'inputs' | 'view'>;
+  /** Aborts when the viewer gives the launch up. */
+  readonly signal: AbortSignal;
+}
+
+/** A notice is said over the picture for this long (ms). */
+const NOTICE_MS = 6000;
+/** Coming back waits this long (ms) for the NAS to take the place, so that the screen behind shows it. */
+const PLACE_WAIT_MS = 1500;
+
+/** The remote's buttons that a disc's menus take as they are. */
+const isArrow = (k: RemoteKey): k is 'up' | 'down' | 'left' | 'right' => k === 'up' || k === 'down' || k === 'left' || k === 'right';
+
+/** Whether a menu of the disc is up: one of its own, or what its Java program draws. */
+const menuUp = (s: PlayerSnapshot): boolean => s.menuActive || s.bdjMenuVisible;
+
+/** The disc that is playing: what is remembered of it from its opening to its stop. */
+interface Session {
+  readonly screen: Screen;
+  /** Stops following the controller. */
+  readonly leave: () => void;
+  /** The viewer opened the pop-up menu, so Back closes it. */
+  popupAsked: boolean;
+  /** What the last snapshot was read for, so that only a change is acted on. */
+  seen: Pick<PlayerSnapshot, 'notices' | 'levelAudioWanted' | 'currentPlaylistId'> & { readonly menuUp: boolean };
+  /** What is said over the picture, and the timer that takes it away. */
+  notice: string | null;
+  noticeTimer: unknown;
+  /** Whether that notice's time is up; it is then said only while there is nothing else to see. */
+  noticeOver: boolean;
+  /** The playing state as last shown. */
+  shown: string;
+}
+
+/**
+ * Plays a NAS disc over the app's screens: the site's controller, places and quality levels, and the remote. The disc
+ * opens in the place of the sheet that launched it. It stops by itself at the end of what was launched and when
+ * reading fails, and what is left on the screen is the one the sheet was opened over.
+ */
+export class Playback {
+  private readonly levels: LevelSession;
+  private readonly places: PlaceSaver;
+  private readonly applier: LaunchSettingsApplier;
+  private session: Session | null = null;
+  /** The stop under way. */
+  private stopping: Promise<void> | null = null;
+  /** Counts the opens and stops, so that a launch overtaken by one is given up. */
+  private attempts = 0;
+  /** The app is on the screen. */
+  private active = true;
+
+  constructor(
+    private readonly host: Host,
+    private readonly nas: NasClient,
+    private readonly controller: PlayerController,
+    private readonly engine: NativeEngine,
+    private readonly app: Navigator,
+  ) {
+    this.levels = levelSessionOf(nas);
+    const log = (message: string, err: unknown): void => host.log(`${message}: ${nasErrorText(err)}`);
+    this.places = new PlaceSaver({
+      store: keepPlaceStore(host),
+      nas,
+      readPlace: () => controller.readPlace(),
+      discOpens: () => controller.discOpens,
+      nowMs: host.now,
+      setTimer: host.setTimer,
+      clearTimer: host.clearTimer,
+      log,
+      levelAudio: () => {
+        const at = this.levels.get()?.at;
+        return at && at.level !== 'original' ? at.audio : null;
+      },
+    });
+    // no `nas`: a resumed place's text subtitles are left out, as nothing draws text here
+    this.applier = new LaunchSettingsApplier({ controller, places: this.places, nowMs: host.now, log });
+    nas.onSession(() => void this.places.drainOutbox());
+    nas.onPairingChange(() => void this.places.pairingChanged());
+  }
+
+  /**
+   * Opens the disc and puts the player in the place of the top screen. It rejects when the disc cannot be opened. A
+   * launch given up meanwhile, by its signal, a stop or another open, gives back the viewing it was granted and
+   * resolves with nothing shown.
+   */
+  async open(o: PlaybackOpen): Promise<void> {
+    const attempt = ++this.attempts;
+    const current = (): boolean => attempt === this.attempts && !o.signal.aborted;
+    try {
+      await this.launch(o, current);
+    } catch (err) {
+      if (current()) throw err;
+    }
+  }
+
+  /** Forgets a place, on the NAS and here; it never rejects. */
+  forget: PlaceSaver['forget'] = (place) => this.places.forget(place);
+
+  /** Takes a button of the remote. It does nothing with nothing playing. */
+  key(k: RemoteKey): void {
+    const { session, controller, engine } = this;
+    if (!session || this.stopping) return;
+    if (k === 'playPause') return this.playPause(session);
+    const up = menuUp(controller.getSnapshot());
+    if (k === 'back') {
+      if (!session.popupAsked || !up || engine.held) return void this.stop();
+      // once: a menu that stays up all the same doesn't keep the viewer here
+      session.popupAsked = false;
+      controller.menuKey('popup');
+      return;
+    }
+    // held, the disc's menus stand still too
+    if (engine.held) return;
+    if (isArrow(k)) controller.menuKey(k);
+    else if (up) controller.menuKey('ok');
+    else {
+      session.popupAsked = true;
+      controller.menuKey('popup');
+    }
+  }
+
+  /**
+   * The app has left the screen (false) or is back on it (true). What plays is held and its place saved; back on the
+   * screen it stays held until the viewer plays it.
+   */
+  setActive(on: boolean): void {
+    this.active = on;
+    if (!this.session || this.stopping) return;
+    if (on) return this.engine.shown();
+    this.engine.hold();
+    void this.places.flushNow({ keepalive: true });
+    this.controller.flushSaves();
+    this.changed();
+  }
+
+  /**
+   * Stops what plays, or gives up what is opening: the place is saved, then the viewing given back, and the screen
+   * below comes back with `result`. One stop at a time: a second is the first.
+   */
+  stop(result: Result = {}): Promise<void> {
+    if (this.stopping) return this.stopping;
+    this.attempts++;
+    const { session } = this;
+    if (!session) return Promise.resolve();
+    this.stopping = this.close(session).then(() => {
+      this.stopping = null;
+      // unpairing may have taken every screen away meanwhile
+      if (this.session !== session) return;
+      this.session = null;
+      this.app.pop(result);
+    });
+    return this.stopping;
+  }
+
+  private async launch({ disc, launch, level, run }: PlaybackOpen, current: () => boolean): Promise<void> {
+    const { nas, controller, levels } = this;
+    const { manifest, mbps, caps } = run.inputs();
+    const { discKey, levelList, levelAudio, originalMbps, wasmCoding } = run.view();
+    if (manifest === null || discKey === null) throw new Error('This disc has not been read yet.');
+    const [base, session, pairing] = await Promise.all([nas.discBase(disc.id), nas.session(), nas.pairing(), controller.startAudio()]);
+    if (!current()) return;
+    levels.end();
+    const at: LevelAt = { level: level.level, audio: levelAudio };
+    const opened = await launchManifest(nas, disc.id, at, manifest, current);
+    if (opened === null) return;
+    // the level session gives the viewing back from here on, however this ends
+    levels.begin({
+      discId: disc.id, levels: levelList, at, original: manifest,
+      choice: { connectionMbps: mbps ?? Infinity, phone: caps?.phone ?? false, originalMbps }, wasmVideo: wasmCoding !== null,
+    });
+    if (!current()) return levels.end();
+    try {
+      // nothing here waits, so nothing can overtake it
+      const { start, settings } = launch;
+      // the engine asks again only after the NAS refused the token it has, so that one is never handed back
+      let { token } = session;
+      const { spec, release } = nasDiscSpec(base, token, opened, nas.discFetch, at.level === 'original' ? undefined : { at, original: manifest });
+      const refresh = async (): Promise<string> => (token = (await nas.freshSession(token)).token);
+      controller.openRemote(spec, refresh, release, undefined, start);
+      this.places.begin(
+        {
+          discKey, discId: disc.id, remote: true, chosen: start?.playlistId ?? null, mainPlaylistId: mainPlaylistId(manifest),
+          deviceName: pairing?.deviceName ?? LOCAL_DEVICE_NAME, pairing: pairing ? pairingKey(pairing) : null,
+        },
+        settings,
+      );
+      this.show(start ? noticeMissingStart(controller) : () => undefined);
+    } catch (err) {
+      this.places.end();
+      controller.closeDisc();
+      levels.end();
+      throw err;
+    }
+  }
+
+  /** Puts the player's screen up over the disc just opened. */
+  private show(letGo: () => void): void {
+    const unsubscribe = this.controller.subscribe(() => this.observe());
+    const session: Session = {
+      screen: {
+        state: () => this.state(session),
+        act: (a) => {
+          if (a.do === 'key') this.key(a.key);
+        },
+        back: () => {
+          this.key('back');
+          return true;
+        },
+        dispose: () => this.taken(session),
+      },
+      leave: () => {
+        unsubscribe();
+        letGo();
+        this.host.clearTimer(session.noticeTimer);
+      },
+      popupAsked: false,
+      seen: { notices: [], levelAudioWanted: null, currentPlaylistId: null, menuUp: false },
+      notice: null,
+      noticeTimer: null,
+      noticeOver: true,
+      shown: '',
+    };
+    this.session = session;
+    if (!this.active) this.engine.hold();
+    this.app.replaceTop(session.screen);
+  }
+
+  /** The player's screen has left the stack: after a stop there is nothing more to do, else the disc closes. */
+  private taken(session: Session): void {
+    if (this.session !== session) return;
+    this.session = null;
+    this.attempts++;
+    if (!this.stopping) void this.close(session);
+  }
+
+  /** Closes the disc: its place is saved first, and the viewing goes back once the NAS has had a moment to take that. */
+  private async close(session: Session): Promise<void> {
+    const { places, engine, controller } = this;
+    session.leave();
+    // a disc's shutdown needs its timers
+    engine.release();
+    const saved = places.flushNow({ keepalive: false });
+    places.end();
+    controller.closeDisc();
+    await saved;
+    // the place carries the level's audio, so the level ends after it
+    await this.within(places.drainOutbox(), PLACE_WAIT_MS);
+    this.levels.end();
+  }
+
+  /** `p`, for `ms` at the most. */
+  private within(p: Promise<void>, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = this.host.setTimer(resolve, ms);
+      void p.finally(() => {
+        this.host.clearTimer(timer);
+        resolve();
+      });
+    });
+  }
+
+  private state({ notice, noticeOver }: Session): PlayingState {
+    const s = this.controller.getSnapshot();
+    const nothing = s.currentPlaylistId === null && !menuUp(s);
+    return { screen: 'playing', paused: this.engine.held || s.engineState === 'paused', menuUp: menuUp(s), message: noticeOver && !nothing ? null : notice };
+  }
+
+  /** Each snapshot of the player. */
+  private observe(): void {
+    const { session, controller, levels } = this;
+    if (!session || this.stopping) return;
+    const s = controller.getSnapshot();
+    this.places.observe(s, null);
+    this.applier.observe(s);
+    const { seen } = session;
+    session.seen = { notices: s.notices, levelAudioWanted: s.levelAudioWanted, currentPlaylistId: s.currentPlaylistId, menuUp: menuUp(s) };
+    if ((seen.menuUp && !menuUp(s)) || seen.currentPlaylistId !== s.currentPlaylistId) session.popupAsked = false;
+    if (seen.notices !== s.notices) this.notice(session, s.notices.findLast((n) => !seen.notices.includes(n))?.message);
+
+    // the engine closed the disc after a failed switch: the level's viewing goes with it
+    if (typeof s.levelSwitch === 'object') levels.end();
+    if (openFailed(s)) return void this.stop({ message: s.error?.message ?? 'This disc cannot be played.' });
+    if (s.engineState === 'ended' && !menuUp(s)) return void this.stop({ ended: true });
+    if (s.levelAudioWanted && s.levelAudioWanted !== seen.levelAudioWanted) this.followAudio(session, s.levelAudioWanted.stream, s.currentPlaylistId);
+    this.changed();
+  }
+
+  /** Shows the player's screen again when it says something else than before. */
+  private changed(): void {
+    const { session } = this;
+    if (!session) return;
+    const shown = JSON.stringify(this.state(session));
+    if (shown === session.shown) return;
+    session.shown = shown;
+    this.app.refresh();
+  }
+
+  /** Says `message` over the picture for a while. */
+  private notice(session: Session, message: string | undefined): void {
+    if (message === undefined) return;
+    this.host.clearTimer(session.noticeTimer);
+    session.notice = message;
+    session.noticeOver = false;
+    session.noticeTimer = this.host.setTimer(() => {
+      session.noticeOver = true;
+      this.changed();
+    }, NOTICE_MS);
+  }
+
+  /** The disc chose an audio stream the level doesn't carry: the level is asked for again with it. */
+  private followAudio(session: Session, stream: number, playlistId: string | null): void {
+    const { nas, controller, levels } = this;
+    const at = levels.audioSwitch(stream, playlistId);
+    const discId = levels.get()?.discId;
+    if (!at || discId === undefined) return;
+    Promise.all([nas.discBase(discId), nas.session()])
+      .then(([base, { token }]) => levels.switchTo(at, { controller, base, token }))
+      .catch((err: unknown) => {
+        if (this.session !== session || this.stopping) return;
+        this.notice(session, `Couldn't switch quality: ${nasErrorText(err)}`);
+        this.changed();
+      });
+  }
+
+  private playPause(session: Session): void {
+    const { controller, engine } = this;
+    const paused = controller.getSnapshot().engineState === 'paused';
+    if (engine.held || paused) {
+      engine.release();
+      if (paused) controller.play();
+      return this.changed();
+    }
+    controller.pause();
+    void settled(controller).then(() => {
+      if (this.session !== session || this.stopping || engine.held) return;
+      const { engineState } = controller.getSnapshot();
+      if (engineState !== 'playing' && engineState !== 'buffering') return;
+      // the disc refused the pause, or took the button for itself
+      engine.hold();
+      session.noticeOver = true;
+      this.changed();
+    });
+  }
+}

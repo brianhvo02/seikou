@@ -4,7 +4,8 @@ The Apple TV app, in progress. SwiftUI draws the screens; the site's own TypeScr
 
 ## Layout
 
-- `js/`: TypeScript that runs in the app's script engine, starting with the contract (`view-state.ts`).
+- `js/`: TypeScript that runs in the app's script engine: the contract (`view-state.ts`), the screens, and the player
+  (`playback.ts`) on the app's natives (`engine-host.ts`), joined by `makeApp` (`app.ts`).
 - `app/`: the Swift sources. `app/Sources/Generated/` is written by a tool and committed.
 - `tools/`: the folder's own build tools.
 

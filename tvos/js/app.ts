@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import type { MemoryProfileName } from '@seikou/engine/memory-profile';
+import { titleCacheOf } from '../../src/ui/nas/title-cache';
+import { AppModel, type PlayTarget, type ScreenFactories } from './app-model';
+import { makeController, type NativeEngine } from './engine-host';
+import type { Host } from './host';
+import { makeNasClient } from './nas-host';
+import { Playback } from './playback';
+import { ContinueScreen } from './screens/continue';
+import { LibraryScreen } from './screens/library';
+import { PairScreen } from './screens/pair';
+import { PreflightScreen, type DeviceCaps, type SheetPlayer } from './screens/preflight';
+import { TitleScreen } from './screens/title';
+import type { Action } from './view-state';
+
+/** What the app is told of the device and the site it belongs to. */
+export interface AppOptions {
+  /** The engine's memory limits: `constrained` on a television. */
+  readonly profile: MemoryProfileName;
+  readonly videoCaps: DeviceCaps;
+  /** The address pairing codes are looked up at; without it a code cannot be used. */
+  readonly rendezvousUrl?: string;
+}
+
+/** The app as its native side drives it, besides the engine's own `frame` and `idle`. */
+export interface TvApp {
+  /** Puts up the first screen. */
+  start(): Promise<void>;
+  /** Takes what the viewer did. */
+  act(a: Action): void;
+  /** The app has left the screen (false) or is back on it (true). What plays is then held until the viewer plays it. */
+  setActive(on: boolean): void;
+}
+
+/**
+ * The whole app: its screens, the site's NAS client and the player, joined. `host.fetch` is to be `engine.fetch`, and
+ * the script's `setTimeout` and `clearTimeout` the engine's timers, before this is called.
+ */
+export function makeApp(host: Host, engine: NativeEngine, { profile, videoCaps, rendezvousUrl }: AppOptions): TvApp {
+  const nas = makeNasClient(host, rendezvousUrl);
+  const cache = titleCacheOf(nas);
+  const playerFor = ({ disc }: PlayTarget): SheetPlayer => ({
+    launch: (launch, level, run, signal) => playback.open({ disc, launch, level, run, signal }),
+    forget: playback.forget,
+  });
+  const make: ScreenFactories = {
+    pair: (app, error) => new PairScreen(host, nas, app, make.library, error),
+    library: (app) => new LibraryScreen(host, nas, cache, app, make),
+    title: (app, titleId) => new TitleScreen(host, nas, cache, app, make, titleId),
+    continue: (app, item, under) => new ContinueScreen(host, cache, app, make, item, under),
+    preflight: (app, target, under) => new PreflightScreen(host, nas, app, make, target, under, playerFor(target), videoCaps),
+  };
+  const app = new AppModel(host, nas, make);
+  const playback = new Playback(host, nas, makeController(engine, engine.audio, profile), engine, app);
+  return {
+    start: () => app.start(),
+    act: (a) => app.act(a),
+    setActive: (on) => playback.setActive(on),
+  };
+}

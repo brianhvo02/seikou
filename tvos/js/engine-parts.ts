@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { Control, type RingViews } from '@seikou/engine/audio/ring';
+import type { BdjProvider } from '@seikou/engine/bdj-provider';
+import type { GraphicsPlaneReaderLike, WorkerLike } from '@seikou/engine/bdj-types';
+import type { VideoCodecApi, VideoDecoderLike } from '@seikou/engine/decode/video-decoder';
+import type { OverlayPlane } from '@seikou/pg';
+import { sendMail, takeMail, type MailNatives } from './mail';
+
+/** An answer to a request: its id, the HTTP status (0 when the network failed), the whole body, and Retry-After or ''. */
+export type NetAnswer = readonly [id: number, status: number, body: Uint8Array<ArrayBuffer>, retryAfter: string];
+
+/** The app's HTTP. An empty string stands for a header or a body that is not sent. */
+export interface NetNatives {
+  /** Starts a request; `id` names it in `netCancel` and in its answer. */
+  netStart(id: number, url: string, range: string, authorization: string, body: string, method: string, contentType: string): void;
+  /** Drops a request; it is never answered. */
+  netCancel(id: number): void;
+  /** The answers that have come since the last call. */
+  netTake(): readonly NetAnswer[];
+}
+
+/** The app's hardware video decoder, which shows each picture itself at its time. Times are microseconds of the playlist. */
+export interface VideoNatives {
+  /** Takes one access unit. */
+  vtDecode(data: Uint8Array, us: number, key: boolean, hevc: boolean): void;
+  /** Drops the pictures not shown yet: another stream follows. */
+  vtFlush(): void;
+  /** The stream has ended: shows the pictures still inside the decoder. */
+  vtDrain(): void;
+}
+
+/** The app's layers over the picture: 0 subtitles, 1 the disc's menu, 2 what Java draws. */
+export interface OverlayNatives {
+  /** A changed rectangle of a palette plane: four bytes a pixel (Y, Cr, Cb, transparency), in BT.601 or BT.709. */
+  overlayRect(which: number, ycrcbt: Uint8Array, x: number, y: number, w: number, h: number, planeWidth: number, planeHeight: number, bt601: boolean): void;
+  /** A changed rectangle of Java's plane, read from `plane` itself (its header, then ARGB words). */
+  overlayArgb(which: number, plane: ArrayBufferLike, x: number, y: number, w: number, h: number, planeWidth: number, planeHeight: number): void;
+  overlayHide(which: number): void;
+}
+
+interface Timer {
+  readonly due: number;
+  readonly fn: () => void;
+}
+
+/** Timers and queued turns for a script engine that has none, on the clock `now` in milliseconds. They run when asked. */
+export class EngineTimers {
+  private readonly timers = new Map<number, Timer>();
+  private readonly turns: (() => void)[] = [];
+  private next = 1;
+
+  constructor(private readonly now: () => number) {}
+
+  /** `setTimeout`. */
+  set(fn: () => void, ms = 0): number {
+    this.timers.set(this.next, { due: this.now() + ms, fn });
+    return this.next++;
+  }
+
+  /** `setInterval`; `clear` stops it. */
+  every(fn: () => void, ms = 0): number {
+    const id = this.next++;
+    const again = (): void => {
+      this.timers.set(id, {
+        due: this.now() + ms,
+        fn: () => {
+          again();
+          fn();
+        },
+      });
+    };
+    again();
+    return id;
+  }
+
+  /** `clearTimeout` and `clearInterval`. */
+  clear(id: number): void {
+    this.timers.delete(id);
+  }
+
+  /** `setImmediate`: `fn` runs at the next `turn`. */
+  soon(fn: () => void): void {
+    this.turns.push(fn);
+  }
+
+  /** Runs the timers due now. One that throws leaves the others for the next call. */
+  runDue(): void {
+    const at = this.now();
+    const due = [...this.timers].filter(([, timer]) => timer.due <= at);
+    for (const [id, timer] of due) {
+      if (this.timers.get(id) !== timer) continue;
+      this.timers.delete(id);
+      timer.fn();
+    }
+  }
+
+  /** Runs the turns queued so far, and says whether more have been queued since. */
+  turn(): boolean {
+    for (const fn of this.turns.splice(0)) fn();
+    return this.turns.length > 0;
+  }
+
+  /** Whether a turn is queued. */
+  get waiting(): boolean {
+    return this.turns.length > 0;
+  }
+
+  /** Milliseconds until the earliest timer is due, or -1 with none. */
+  nextMs(): number {
+    if (this.timers.size === 0) return -1;
+    let due = Infinity;
+    for (const timer of this.timers.values()) due = Math.min(due, timer.due);
+    return Math.max(0, due - this.now());
+  }
+}
+
+/** The header `name` of a request, from a plain object or a `Headers`; '' when it has none. */
+function headerOf(headers: HeadersInit | undefined, name: string): string {
+  if (!headers) return '';
+  if (typeof (headers as Headers).get === 'function') return (headers as Headers).get(name) ?? '';
+  const pairs = Array.isArray(headers) ? headers : Object.entries(headers);
+  return pairs.find(([key]) => key!.toLowerCase() === name.toLowerCase())?.[1] ?? '';
+}
+
+function answerOf(status: number, body: Uint8Array<ArrayBuffer>, retryAfter: string): Response {
+  const header = (name: string): string | null => (name.toLowerCase() === 'retry-after' && retryAfter !== '' ? retryAfter : null);
+  const text = (): string => new TextDecoder().decode(body);
+  const answer = {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: { get: header, has: (name: string) => header(name) !== null },
+    // the bytes stay readable, so a clone is the answer itself
+    clone: () => answer,
+    arrayBuffer: async () => body.buffer,
+    text: async () => text(),
+    json: async () => JSON.parse(text()) as unknown,
+  };
+  return answer as unknown as Response;
+}
+
+const abortReason = (signal: AbortSignal): unknown => signal.reason ?? new DOMException('aborted', 'AbortError');
+
+/**
+ * `fetch` over the app's HTTP, as far as the engine and the NAS client use it: a method, the Range, Authorization and
+ * Content-Type headers, a text body, a signal; and of an answer its status, Retry-After and body.
+ */
+export class HttpBridge {
+  private readonly waiting = new Map<number, { resolve(answer: Response): void; reject(err: unknown): void }>();
+  private next = 1;
+
+  constructor(private readonly net: NetNatives) {}
+
+  readonly fetch: typeof globalThis.fetch = (input, init = {}) =>
+    new Promise((resolve, reject) => {
+      const { signal, headers, body } = init;
+      if (signal?.aborted) return reject(abortReason(signal));
+      const id = this.next++;
+      this.waiting.set(id, { resolve, reject });
+      this.net.netStart(
+        id, String(input), headerOf(headers, 'Range'), headerOf(headers, 'Authorization'), typeof body === 'string' ? body : '', init.method ?? 'GET',
+        headerOf(headers, 'Content-Type'),
+      );
+      signal?.addEventListener('abort', () => {
+        if (!this.waiting.delete(id)) return;
+        this.net.netCancel(id);
+        reject(abortReason(signal));
+      });
+    });
+
+  /** Settles the requests the app has answers for. */
+  pump(): void {
+    for (const [id, status, body, retryAfter] of this.net.netTake()) {
+      const asked = this.waiting.get(id);
+      if (!asked) continue;
+      this.waiting.delete(id);
+      if (status === 0) asked.reject(new TypeError('network failed'));
+      else asked.resolve(answerOf(status, body, retryAfter));
+    }
+  }
+}
+
+/** Pictures the engine is not told of yet, so that the hardware decoder has most of a second in hand. */
+export const HELD_PICTURES = 12;
+
+/**
+ * WebCodecs' video decoder over the app's. The app shows each picture itself, so the engine is told that a picture came
+ * out without ever holding one. It hears of the last `held` pictures late, as from a decoder with pictures still inside
+ * it: it keeps only a third of a second of them ahead, which a busy moment in the script can outlast. The first picture
+ * of a stream is told at once, as playback starts with it and a stream may be shorter than `held` pictures.
+ */
+export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES): VideoCodecApi {
+  const create = (init: VideoDecoderInit): VideoDecoderLike => {
+    // a new decoder is a new stream: pictures left from the last one would keep their later times ahead of the new ones
+    native.vtFlush();
+    const inside: EncodedVideoChunk[] = [];
+    let state: CodecState = 'unconfigured';
+    let hevc = false;
+    let first = true;
+    const out = (chunk: EncodedVideoChunk): void =>
+      init.output({
+        timestamp: chunk.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined,
+      } as unknown as VideoFrame);
+    return {
+      get state() {
+        return state;
+      },
+      decodeQueueSize: 0,
+      configure(config) {
+        state = 'configured';
+        hevc = /^(hvc|hev)/.test(config.codec);
+      },
+      decode(chunk) {
+        // what makeChunk made: the unit's bytes are still there to read
+        const { data } = chunk as unknown as { data: Uint8Array };
+        native.vtDecode(data, chunk.timestamp, chunk.type === 'key', hevc);
+        if (first) {
+          first = false;
+          out(chunk);
+          return;
+        }
+        inside.push(chunk);
+        if (inside.length > held) out(inside.shift()!);
+      },
+      async flush() {
+        while (inside.length > 0) out(inside.shift()!);
+        native.vtDrain();
+      },
+      reset() {
+        inside.length = 0;
+        first = true;
+        state = 'unconfigured';
+        native.vtFlush();
+      },
+      close() {
+        state = 'closed';
+      },
+    };
+  };
+  return {
+    create,
+    isConfigSupported: async (config) => ({ supported: true, config }),
+    makeChunk: (init) => init as unknown as EncodedVideoChunk,
+  };
+}
+
+/** Hands the app a palette plane's changed rectangle, if it has one, as the plane holds it. Says whether it did. */
+export function copyOverlay(native: Pick<OverlayNatives, 'overlayRect'>, which: number, plane: OverlayPlane): boolean {
+  const dirty = plane.takeDirty();
+  if (!dirty) return false;
+  const x = Math.max(0, dirty.x);
+  const y = Math.max(0, dirty.y);
+  const w = Math.min(plane.width, dirty.x + dirty.w) - x;
+  const h = Math.min(plane.height, dirty.y + dirty.h) - y;
+  if (w <= 0 || h <= 0) return false;
+  // the app turns the plane's own bytes into colours: a whole screen took the script a third of a second
+  const { px } = plane as unknown as { px: Uint8Array };
+  const row = w * 4;
+  const raw = new Uint8Array(row * h);
+  for (let j = 0; j < h; j++) {
+    const at = ((y + j) * plane.width + x) * 4;
+    raw.set(px.subarray(at, at + row), j * row);
+  }
+  native.overlayRect(which, raw, x, y, w, h, plane.width, plane.height, plane.matrix === 'bt601');
+  return true;
+}
+
+/** The app's layer Java's plane is drawn on. */
+const BDJ_LAYER = 2;
+/** The words of a graphics plane's header read here (`@seikou/bdj/graphics-plane`): its lock, size, dirty rectangle and version. */
+const Plane = { Lock: 0, Width: 1, Height: 2, DirtyX0: 3, DirtyY0: 4, DirtyX1: 5, DirtyY1: 6, Version: 9 } as const;
+/** A frame waits this long (ms) for Java to let go of the plane. */
+const PLANE_WAIT_MS = 3;
+
+/**
+ * Java's graphics plane on the app's layer: each frame its changed rectangle, read by the app from the plane itself, as
+ * converting a screen of pixels in the script took a quarter of a second. `lock` is given when Java runs on a thread of
+ * its own: the plane is then held while it is read, and a frame that cannot have it soon leaves the drawing to the next.
+ */
+export class BdjPlaneView {
+  private current: GraphicsPlaneReaderLike | null = null;
+  private visible = false;
+
+  constructor(
+    private readonly native: Pick<OverlayNatives, 'overlayArgb' | 'overlayHide'>,
+    private readonly lock: { now(): number; napUs(us: number): void } | null,
+    private readonly events: { drawn?(width: number, height: number): void; shown?(shown: boolean): void } = {},
+  ) {}
+
+  /** Whether Java has something on the screen. */
+  get shown(): boolean {
+    return this.visible;
+  }
+
+  /** Draws what changed. */
+  draw(plane: GraphicsPlaneReaderLike): void {
+    const header = new Int32Array(plane.buffer, 0, 16);
+    const { lock } = this;
+    if (lock) {
+      const until = lock.now() + PLANE_WAIT_MS;
+      while (Atomics.compareExchange(header, Plane.Lock, 0, 1) !== 0) {
+        if (lock.now() >= until) return;
+        lock.napUs(100);
+      }
+    }
+    try {
+      this.copy(plane, header);
+    } finally {
+      if (lock) Atomics.store(header, Plane.Lock, 0);
+    }
+    this.show(this.current === plane && plane.visible());
+  }
+
+  /** Java has stopped: nothing of it stays on the screen. */
+  clear(): void {
+    this.current = null;
+    this.visible = false;
+    this.native.overlayHide(BDJ_LAYER);
+  }
+
+  private show(shown: boolean): void {
+    if (shown === this.visible) return;
+    this.visible = shown;
+    if (!shown) this.native.overlayHide(BDJ_LAYER);
+    this.events.shown?.(shown);
+  }
+
+  private copy(plane: GraphicsPlaneReaderLike, header: Int32Array): void {
+    const whole = this.current !== plane;
+    let [x0, y0, x1, y1] = [header[Plane.DirtyX0]!, header[Plane.DirtyY0]!, header[Plane.DirtyX1]!, header[Plane.DirtyY1]!];
+    if (!whole && x1 < 0) return;
+    header[Plane.DirtyX0] = 1920;
+    header[Plane.DirtyY0] = 1080;
+    header[Plane.DirtyX1] = -1;
+    header[Plane.DirtyY1] = -1;
+    if (whole) [x0, y0, x1, y1] = [0, 0, 1919, 1079];
+    if (x1 < x0 || y1 < y0) return;
+    // what copiedVersion() then tells the player
+    (plane as unknown as { copied: number }).copied = header[Plane.Version]!;
+    this.current = plane;
+    const width = header[Plane.Width]!;
+    const height = header[Plane.Height]!;
+    this.native.overlayArgb(BDJ_LAYER, plane.buffer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, width || 1920, height || 1080);
+    this.events.drawn?.(width, height);
+  }
+}
+
+/** `AudioNatives.audioPushRing`. */
+type PushRing = (ring: Float32Array, at: number, available: number, capacity: number, frames: number) => number;
+
+/** The ring's counters: frames written and frames read. */
+const WRITTEN = 0;
+const READ = 1;
+
+/**
+ * Hands the output `frames` frames of the ring as the audio thread of a browser takes them (`renderChannels`), but the
+ * app copies the samples. Answers the peak of what was handed over.
+ */
+export function pushFromRing(views: RingViews, push: PushRing, frames: number): number {
+  const { counters, control, data, capacity } = views;
+  Atomics.add(control, Control.Heartbeat, 1);
+  if (Atomics.load(control, Control.DiscardRequest) === 1) {
+    Atomics.store(counters, READ, Atomics.load(counters, WRITTEN));
+    Atomics.store(control, Control.DiscardRequest, 0);
+  }
+  if (Atomics.load(control, Control.Playing) !== 1) return push(data, 0, 0, capacity, frames);
+  const read = Number(Atomics.load(counters, READ));
+  const available = Math.max(0, Math.min(frames, Number(Atomics.load(counters, WRITTEN)) - read));
+  if (available < frames && Atomics.load(control, Control.Draining) !== 1) Atomics.add(control, Control.Underruns, 1);
+  Atomics.store(counters, READ, BigInt(read + frames));
+  return push(data, read % capacity, available, capacity, frames);
+}
+
+/**
+ * `provider` giving a disc 60 s, not 20, to show something or pick a playlist before the player falls back to its list
+ * of titles: with no JIT, Java runs several times slower than in a browser.
+ */
+export function patientBdj(provider: BdjProvider): BdjProvider {
+  return { ...provider, createSession: (deps) => provider.createSession({ ...deps, selectTimeoutMs: 60_000 }) };
+}
+
+/** BD-J workers in Java's own script engine, on its own thread, reached by mail. One runs at a time. */
+export class JavaWorkers {
+  private current: { readonly id: number; readonly worker: WorkerLike } | null = null;
+  private made = 0;
+
+  constructor(private readonly mail: MailNatives) {}
+
+  /** A new worker, in the place of the last: what that one still sends is dropped. */
+  createWorker(): WorkerLike {
+    const id = ++this.made;
+    const send = (m: unknown): void => sendMail(this.mail, { w: id, m });
+    const worker: WorkerLike = {
+      onmessage: null,
+      postMessage: send,
+      terminate: () => {
+        send({ type: '$terminate' });
+        if (this.current?.id === id) this.current = null;
+      },
+    };
+    this.current = { id, worker };
+    return worker;
+  }
+
+  /** Hands on the messages Java has sent, as a worker's `onmessage` gets them. */
+  deliver(): void {
+    for (const { w, m } of takeMail(this.mail) as { w: number; m: never }[]) {
+      if (this.current?.id === w) this.current.worker.onmessage?.({ data: m } as unknown as MessageEvent);
+    }
+  }
+}

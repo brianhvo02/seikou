@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { LevelInfo } from '@seikou/nas/nas-api';
+import type { PlaceSaver } from '../../../src/ui/place-saver';
 import { promptLines } from '../../../src/ui/place-model';
 import { busyMessage, levelRows } from '../../../src/ui/nas/level-model';
 import { NAS_MESSAGES, NasBusyError, type NasClient } from '../../../src/ui/nas/nas-client';
@@ -17,14 +18,19 @@ type SheetState = Extract<ViewState, { screen: 'preflight' }>;
 type Choice = SheetState['choices'][number];
 
 /** The parts of the NAS client the sheet asks. */
-export type PreflightNas = Pick<NasClient, 'manifest' | 'probe' | 'playbackPlaces' | 'continueWatching' | 'levels' | 'deletePlace' | 'onUnpaired'>;
+export type PreflightNas = Pick<NasClient, 'manifest' | 'probe' | 'playbackPlaces' | 'continueWatching' | 'levels' | 'onUnpaired'>;
 
 /**
- * Starts playing what the sheet decided on. It resolves once the disc is opening and rejects when it cannot be opened.
- * The sheet then takes itself off the top of the stack, so nothing is put on the stack before this resolves. `run`
- * ends when the sheet leaves.
+ * Starts playing what the sheet decided on, and puts the player in the sheet's place (`replaceTop`). It rejects when
+ * the disc cannot be opened, which the sheet then says. `run` ends when the sheet leaves. `signal` aborts when the
+ * sheet leaves in any way but giving its place to the player: the launch then undoes what it did and shows nothing.
  */
-export type LaunchPlayback = (launch: Launch, level: LevelInfo, run: PreflightRun) => Promise<void>;
+export type LaunchPlayback = (launch: Launch, level: LevelInfo, run: PreflightRun, signal: AbortSignal) => Promise<void>;
+
+/** What the sheet has the player do. */
+export interface SheetPlayer extends Pick<PlaceSaver, 'forget'> {
+  readonly launch: LaunchPlayback;
+}
 
 /**
  * What this television plays and shows, as the level rule reads it: HEVC and 10-bit HEVC decoding, whether the display
@@ -65,6 +71,7 @@ export class PreflightScreen implements Screen {
   /** Why the latest launch failed. */
   private failure: string | null = null;
   private disposed = false;
+  private readonly launching = new AbortController();
   private readonly unsubscribe: () => void;
 
   constructor(
@@ -74,7 +81,7 @@ export class PreflightScreen implements Screen {
     private readonly make: Pick<ScreenFactories, 'pair'>,
     private readonly target: PlayTarget,
     private readonly under: () => ViewState,
-    private readonly launch: LaunchPlayback,
+    private readonly player: SheetPlayer,
     private readonly videoCaps: DeviceCaps,
   ) {
     this.unsubscribe = nas.onUnpaired(() => this.toPair());
@@ -120,8 +127,10 @@ export class PreflightScreen implements Screen {
     else if (a.do === 'startOver') void this.open(this.run.startOver());
   }
 
-  dispose(): void {
+  dispose(replaced = false): void {
+    if (this.disposed) return;
     this.disposed = true;
+    if (!replaced) this.launching.abort();
     this.unsubscribe();
     this.run.dispose();
   }
@@ -130,11 +139,7 @@ export class PreflightScreen implements Screen {
     this.run = new PreflightRun(
       {
         nas: this.nas,
-        // a place on the NAS is kept there alone
-        places: {
-          forget: (place) =>
-            this.nas.deletePlace(place.discKey, place.playlistId).catch((err: unknown) => this.host.log(`forgetting the place failed: ${nasErrorText(err)}`)),
-        },
+        places: this.player,
         videoCaps: this.videoCaps,
         // there is no MPEG-2 or VC-1 decoder here
         probeVideoDecoder: () => Promise.resolve(UNKNOWN_PLAYABILITY),
@@ -210,14 +215,14 @@ export class PreflightScreen implements Screen {
     this.app.refresh();
   }
 
-  /** Launches, and leaves the stack once that has succeeded; a failure is said on the sheet. */
+  /** Launches; a failure is said on the sheet, which leaves the stack when a launch ends with nothing in its place. */
   private async open(launch: Launch): Promise<void> {
     const { run } = this;
     this.opening = true;
     this.failure = null;
     this.app.refresh();
     try {
-      await this.launch(launch, run.view().selected, run);
+      await this.player.launch(launch, run.view().selected, run, this.launching.signal);
     } catch (err) {
       if (this.disposed) return;
       const message = nasErrorText(preflightError(err));
@@ -231,7 +236,7 @@ export class PreflightScreen implements Screen {
       return;
     }
     if (this.disposed) return;
-    this.dispose();
+    this.dispose(true);
     this.app.pop();
   }
 

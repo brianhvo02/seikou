@@ -6,19 +6,29 @@ import type { PreflightDisc } from '../../src/ui/nas/title-screen-model';
 import type { Host } from './host';
 import type { Action, ViewState } from './view-state';
 
+/** What a screen that leaves by itself tells the one it uncovers. */
+export interface Result {
+  /** Why it left, said on the screen it uncovers. */
+  readonly message?: string;
+  /** What it was playing had reached its end. */
+  readonly ended?: boolean;
+}
+
 /** One screen of the app: what it shows now, and what it does with the viewer's actions. */
 export interface Screen {
   state(): ViewState;
   /** Takes an action other than `back`, which the stack handles itself. */
   act(a: Action): void | Promise<void>;
-  /** Called when the screen above this one is popped and it is shown again. */
-  resume?(): void | Promise<void>;
-  /** Called when the screen leaves the stack. */
-  dispose?(): void;
+  /** Asked first when the viewer goes back: true when the screen has seen to it itself, and stays for now. */
+  back?(): boolean;
+  /** Called when the screen above this one is popped and it is shown again, with what that one left with. */
+  resume?(result: Result): void | Promise<void>;
+  /** Called when the screen leaves the stack; `replaced` is true when what it led to took its place. */
+  dispose?(replaced?: boolean): void;
 }
 
 /** What a screen is given to move between screens and to have itself shown again. */
-export type Navigator = Pick<AppModel, 'push' | 'pop' | 'replaceAll' | 'refresh'>;
+export type Navigator = Pick<AppModel, 'push' | 'pop' | 'replaceTop' | 'replaceAll' | 'refresh'>;
 
 /** Something a viewer asked to play, as the sheet before it is given it. */
 export interface PlayTarget extends PreflightTarget {
@@ -39,8 +49,8 @@ export interface ScreenFactories {
   library(app: Navigator): Screen;
   /** One title's screen. */
   title(app: Navigator, titleId: string): Screen;
-  /** What a Continue watching card opens: its place, or the next episode. */
-  continue(app: Navigator, item: ContinueItem): Screen;
+  /** What a Continue watching card opens, its place or the next episode, over what `under` shows. */
+  continue(app: Navigator, item: ContinueItem, under: () => ViewState): Screen;
   /** The sheet before `target` plays, drawn over what `under` shows. */
   preflight(app: Navigator, target: PlayTarget, under: () => ViewState): Screen;
 }
@@ -92,14 +102,15 @@ export class AppModel {
   }
 
   /**
-   * Gives the viewer's action to the top screen; `back` pops it instead, and `unpair`, which any screen may send,
-   * forgets the pairing and leaves only pairing. When an action fails, the top screen shows the error's message until
-   * its next action, also when the action had left its own screen; the failure of a screen the viewer left, by `back`
-   * or `unpair`, is only logged.
+   * Gives the viewer's action to the top screen; `back` pops it instead, unless it sees to that itself, and `unpair`,
+   * which any screen may send, forgets the pairing and leaves only pairing. When an action fails, the top screen shows
+   * the error's message until its next action, also when the action had left its own screen; the failure of a screen
+   * the viewer left, by `back` or `unpair`, is only logged.
    */
   act(a: Action): void {
     if (a.do === 'back') {
       const left = this.top();
+      if (left?.screen.back?.()) return;
       if (left && this.stack.length > 1) left.abandoned = true;
       this.pop();
       return;
@@ -146,13 +157,21 @@ export class AppModel {
     this.refresh();
   }
 
-  /** Takes the top screen off and disposes it, and resumes the one it uncovers. The last screen stays. */
-  pop(): void {
+  /** Takes the top screen off and disposes it, and resumes the one it uncovers with `result`. The last screen stays. */
+  pop(result: Result = {}): void {
     if (this.stack.length < 2) return;
     this.dispose(this.stack.pop()!);
     this.refresh();
     const uncovered = this.top()!;
-    this.run(uncovered, 'resume', () => uncovered.screen.resume?.());
+    if (result.message !== undefined) uncovered.message = result.message;
+    this.run(uncovered, 'resume', () => uncovered.screen.resume?.(result));
+  }
+
+  /** Puts `s` in the place of the top screen, which is disposed as replaced. The one below stays covered. */
+  replaceTop(s: Screen): void {
+    const left = this.stack.pop();
+    if (left) this.dispose(left, true);
+    this.push(s);
   }
 
   /** Disposes every screen, top first, and leaves `s` as the only one. */
@@ -179,9 +198,9 @@ export class AppModel {
   }
 
   /** Disposes a screen that has left the stack; a failure is only logged, so the change of screens goes on. */
-  private dispose({ screen }: Entry): void {
+  private dispose({ screen }: Entry, replaced?: boolean): void {
     try {
-      screen.dispose?.();
+      screen.dispose?.(replaced);
     } catch (err) {
       this.host.log(`dispose failed: ${messageOf(err)}`);
     }
