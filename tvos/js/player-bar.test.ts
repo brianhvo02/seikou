@@ -89,6 +89,13 @@ describe("the player's bar", () => {
     expect(bar({ ...s, timeUs: 1200e6 }).chapter).toEqual({ name: 'Chapter 5', back: true, forward: false });
   });
 
+  it('names the first chapter before its mark, so that it can be skipped to', () => {
+    const chapters = CHAPTERS.slice(1);
+    expect(bar({ chapters, timeUs: 5e6 }).chapter).toEqual({ name: 'Chapter 2', back: true, forward: true });
+    expect(bar({ chapters: chapters.slice(0, 1), timeUs: 5e6 }).chapter?.forward).toBe(true);
+    expect(bar({ chapters }, { markUs: 5e6 }).scrub?.chapter).toBe('Chapter 2');
+  });
+
   it('says where the marker under the thumb stands, the film staying where it is', () => {
     const b = bar({ chapters: CHAPTERS, timeUs: 61e6 }, { markUs: 725e6 });
     expect(b.scrub).toEqual({ timeUs: 725e6, time: '12:05', chapter: 'Chapter 4' });

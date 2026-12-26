@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { INITIAL_SNAPSHOT, type PlayerSnapshot } from '@seikou/engine/controller/player-controller';
 import { fakeHost } from './fake-host';
-import { NO_POPUP_MESSAGE, Transport, type ActionKey } from './transport';
+import { MARK_MS, NO_POPUP_MESSAGE, SKIP_US, Transport, type ActionKey } from './transport';
 
 /** A film with a pop-up menu, playing. */
 const FILM: Partial<PlayerSnapshot> = { engineState: 'playing', currentPlaylistId: '00001', durationUs: 1443e6, timeUs: 60e6, popupAvailable: true };
@@ -13,6 +13,9 @@ function setup(first: Partial<PlayerSnapshot> = {}) {
   const calls: string[] = [];
   const said: string[] = [];
   const seen = { changes: 0, hushed: 0, begun: true };
+  const { host, advance } = fakeHost();
+  /** What waits for `settled` while a test answers it by hand; null while it answers at once. */
+  let waiting: (() => void)[] | null = null;
   const note = (name: string) => (arg?: unknown): void => void calls.push(typeof arg === 'string' ? `${name} ${arg}` : name);
   const engine = {
     held: false,
@@ -31,7 +34,7 @@ function setup(first: Partial<PlayerSnapshot> = {}) {
       getSnapshot: () => s,
       play: note('play'),
       pause: (system) => void calls.push(system ? 'pause system' : 'pause'),
-      seek: note('seek'),
+      seek: (us) => void calls.push(`seek ${us / 1e6}`),
       fastForward: note('fastForward'),
       rewind: note('rewind'),
       nextChapter: note('nextChapter'),
@@ -46,8 +49,8 @@ function setup(first: Partial<PlayerSnapshot> = {}) {
       },
     },
     engine,
-    host: fakeHost().host,
-    settled: () => Promise.resolve(),
+    host,
+    settled: () => (waiting ? new Promise<void>((resolve) => waiting?.push(resolve)) : Promise.resolve()),
     begun: () => seen.begun,
     changed: () => void seen.changes++,
     say: (message) => void said.push(message),
@@ -56,7 +59,16 @@ function setup(first: Partial<PlayerSnapshot> = {}) {
   });
   t.observe(s);
   return {
-    t, calls, said, seen, engine,
+    t, calls, said, seen, engine, advance,
+    /** From here on the commands sent are carried out only when `settle` says so. */
+    byHand: () => void (waiting = []),
+    /** The player says `next`, and every command sent so far has been carried out. */
+    settle: async (next: Partial<PlayerSnapshot> = {}) => {
+      s = { ...s, ...next };
+      t.observe(s);
+      for (const answer of waiting?.splice(0) ?? []) answer();
+      await turn();
+    },
     /** The next snapshot, given to the transport as the player's screen does. */
     now: (next: Partial<PlayerSnapshot>) => {
       s = { ...s, ...next };
@@ -483,6 +495,320 @@ describe('the transport', () => {
     expect(seen.changes).toBe(1);
     t.back();
     expect(seen.changes).toBe(2);
+  });
+
+  describe('skipping', () => {
+    it('skips ten seconds on release, from where the film is', () => {
+      expect(SKIP_US).toBe(10_000_000);
+      for (const [key, sent] of [['right', 'seek 70'], ['left', 'seek 50']] as const) {
+        const { t, calls, up } = setup();
+        t.key(key, 'down');
+        expect([calls, up()]).toEqual([[], NOTHING]);
+        t.key(key, 'up');
+        expect([calls, up()]).toEqual([[sent], { ...NOTHING, bar: true }]);
+      }
+    });
+
+    it('adds up quick presses with one seek on its way', async () => {
+      const { t, calls, tap, byHand, settle } = setup();
+      byHand();
+      for (let i = 0; i < 5; i++) tap('right');
+      expect([t.view.aimUs, calls]).toEqual([110e6, ['seek 70']]);
+      await settle({ timeUs: 70e6 });
+      expect([t.view.aimUs, calls]).toEqual([110e6, ['seek 70', 'seek 110']]);
+      await settle({ timeUs: 110e6 });
+      expect([t.view.aimUs, calls]).toEqual([null, ['seek 70', 'seek 110']]);
+    });
+
+    it('starts no other read while the player still waits for the last one', async () => {
+      const { t, calls, tap, now, byHand, settle, advance } = setup();
+      byHand();
+      tap('right');
+      // the engine answers as the read starts, and is at the target by then
+      await settle({ timeUs: 70e6, engineState: 'buffering' });
+      for (let i = 0; i < 4; i++) {
+        tap('right');
+        now({});
+        advance(500);
+      }
+      expect([t.view.aimUs, calls]).toEqual([110e6, ['seek 70']]);
+      now({ engineState: 'playing' });
+      expect(calls).toEqual(['seek 70', 'seek 110']);
+
+      // a read that brings nothing is given three seconds, and the target that waits is kept until then
+      await settle({ timeUs: 110e6, engineState: 'buffering' });
+      tap('left');
+      advance(2999);
+      expect([t.view.aimUs, calls.length]).toEqual([100e6, 2]);
+      advance(1);
+      expect(calls).toEqual(['seek 70', 'seek 110', 'seek 100']);
+    });
+
+    it('keeps a target that waits for as long as the seek before it is not carried out', () => {
+      const { t, calls, tap, byHand, advance } = setup();
+      byHand();
+      tap('right');
+      tap('right');
+      advance(60_000);
+      expect([t.view.aimUs, calls]).toEqual([80e6, ['seek 70']]);
+    });
+
+    it('goes on after a seek that fails or never arrives', async () => {
+      const { t, calls, tap, byHand, settle, advance, seen } = setup();
+      byHand();
+      tap('right');
+      await settle();
+      expect(t.view.aimUs).toBe(70e6);
+      const { changes } = seen;
+      advance(3000);
+      expect([t.view.aimUs, seen.changes]).toEqual([null, changes + 1]);
+      tap('right');
+      expect(calls).toEqual(['seek 70', 'seek 70']);
+    });
+
+    it('drops a waiting skip the disc has masked meanwhile', async () => {
+      const { t, calls, said, tap, byHand, settle } = setup();
+      byHand();
+      tap('right');
+      tap('right');
+      await settle({ timeUs: 70e6, uoMask: ['timeSearch'] });
+      expect([t.view.aimUs, calls, said]).toEqual([null, ['seek 70'], ['masked timeSearch']]);
+    });
+
+    it('stays between the start and the end', () => {
+      const start = setup({ timeUs: 3e6 });
+      start.tap('left');
+      expect(start.calls).toEqual(['seek 0']);
+      const end = setup({ timeUs: 1440e6 });
+      end.tap('right');
+      expect(end.calls).toEqual(['seek 1443']);
+    });
+
+    it('says a masked skip, with the bar up and nothing sent', () => {
+      const { t, calls, said, tap } = setup({ uoMask: ['timeSearch'] });
+      tap('right');
+      expect([t.view.bar, t.view.aimUs, calls, said]).toEqual([true, null, [], ['masked timeSearch']]);
+    });
+
+    it('keeps a paused film paused, and ends a hold first', () => {
+      const paused = setup({ engineState: 'paused' });
+      paused.tap('right');
+      expect(paused.calls).toEqual(['seek 70']);
+      const held = setup();
+      held.engine.held = true;
+      held.tap('right');
+      expect(held.calls).toEqual(['pause system', 'release', 'seek 70']);
+      const refused = setup({ uoMask: ['timeSearch'] });
+      refused.engine.held = true;
+      refused.tap('right');
+      expect(refused.calls).toEqual([]);
+    });
+
+    it('sends a waiting skip before a hold begins, as sending it later would end the hold', async () => {
+      const left = setup();
+      left.byHand();
+      left.tap('right');
+      left.tap('right');
+      left.t.away();
+      left.engine.hold();
+      await left.settle({ timeUs: 70e6 });
+      left.advance(10_000);
+      expect([left.calls, left.engine.held]).toEqual([['seek 70', 'seek 80', 'hold'], true]);
+
+      const paused = setup({ uoMask: ['pauseOn'] });
+      paused.byHand();
+      paused.tap('right');
+      paused.tap('right');
+      paused.tap('playPause');
+      expect(paused.t.view.aimUs).toBe(80e6);
+      await paused.settle();
+      paused.advance(10_000);
+      expect([paused.calls, paused.engine.held]).toEqual([['seek 70', 'seek 80', 'pause', 'hold'], true]);
+    });
+
+    it('sends no waiting skip into the menu that was called', async () => {
+      const { t, calls, tap, byHand, settle } = setup();
+      byHand();
+      tap('right');
+      tap('right');
+      t.act({ do: 'topMenu' });
+      await settle({ timeUs: 70e6 });
+      expect([t.view.aimUs, calls]).toEqual([null, ['seek 70', 'menuCall']]);
+    });
+  });
+
+  describe('scrubbing', () => {
+    const scrub = (first: Partial<PlayerSnapshot> = {}) => {
+      const a = setup(first);
+      a.t.act({ do: 'scrub', timeUs: 300e6 });
+      return a;
+    };
+
+    it('moves a marker and nothing else', () => {
+      const { t, calls, up } = scrub();
+      expect([t.view.markUs, calls, up()]).toEqual([300e6, [], { ...NOTHING, bar: true }]);
+      t.act({ do: 'scrub', timeUs: 9999e6 });
+      expect(t.view.markUs).toBe(1443e6);
+      t.act({ do: 'scrub', timeUs: -1 });
+      expect(t.view.markUs).toBe(0);
+    });
+
+    it('sets no marker where the disc masks a time search, and says so', () => {
+      const { t, calls, said } = scrub({ uoMask: ['timeSearch'] });
+      expect([t.view.markUs, t.view.bar, said]).toEqual([null, true, ['masked timeSearch']]);
+      t.act({ do: 'seek', timeUs: 300e6 });
+      expect(calls).toEqual([]);
+    });
+
+    it('commits once on Select, or with seek', () => {
+      const a = scrub();
+      a.tap('select');
+      a.t.act({ do: 'seek', timeUs: 301e6 });
+      expect([a.calls, a.t.view.markUs, a.t.view.aimUs, a.t.view.bar]).toEqual([['seek 300'], null, 300e6, true]);
+      const b = scrub();
+      b.t.act({ do: 'seek', timeUs: 301e6 });
+      expect([b.calls, b.t.view.markUs]).toEqual([['seek 301'], null]);
+    });
+
+    it('commits with Play/Pause, which plays a paused film and does not pause a playing one', () => {
+      const playing = scrub();
+      playing.tap('playPause');
+      expect([playing.calls, playing.t.view.markUs]).toEqual([['seek 300'], null]);
+      const paused = scrub({ engineState: 'paused' });
+      paused.tap('playPause');
+      expect(paused.calls).toEqual(['seek 300', 'play']);
+      const held = scrub();
+      held.engine.held = true;
+      held.tap('playPause');
+      expect(held.calls).toEqual(['release', 'seek 300']);
+    });
+
+    it('says a commit the disc has masked meanwhile, and sends nothing', () => {
+      const { t, calls, said, now, tap } = scrub();
+      now({ uoMask: ['timeSearch'] });
+      tap('select');
+      expect([t.view.markUs, t.view.aimUs, calls, said]).toEqual([null, null, [], ['masked timeSearch']]);
+    });
+
+    it('moves the marker by ten seconds with Left and Right', () => {
+      const { t, calls, tap, hold } = scrub();
+      tap('right');
+      tap('right');
+      tap('left');
+      expect(t.view.markUs).toBe(310e6);
+      // held, once
+      hold('right');
+      expect([t.view.markUs, calls]).toEqual([320e6, []]);
+    });
+
+    it('gives the marker up on Back, on endScrub, and 5 s after the last touch', () => {
+      expect(MARK_MS).toBe(5000);
+      const back = scrub();
+      back.t.back();
+      expect([back.t.view.markUs, back.up()]).toEqual([null, { ...NOTHING, bar: true }]);
+      const end = scrub();
+      end.t.act({ do: 'endScrub' });
+      expect(end.t.view.markUs).toBeNull();
+      const left = scrub();
+      left.advance(4000);
+      left.t.act({ do: 'scrub', timeUs: 310e6 });
+      left.advance(4000);
+      left.tap('right');
+      left.advance(4999);
+      expect(left.t.view.markUs).toBe(320e6);
+      const { changes } = left.seen;
+      left.advance(1);
+      expect([left.t.view.markUs, left.seen.changes]).toEqual([null, changes + 1]);
+      for (const { calls } of [back, end, left]) expect(calls).toEqual([]);
+    });
+
+    it('gives the marker up when a menu comes up or the panel opens', () => {
+      const menu = scrub();
+      menu.now({ menuActive: true });
+      menu.t.act({ do: 'scrub', timeUs: 310e6 });
+      expect(menu.t.view.markUs).toBeNull();
+      const panel = scrub();
+      panel.t.act({ do: 'panel', tab: 'sound' });
+      panel.t.act({ do: 'scrub', timeUs: 310e6 });
+      expect(panel.t.view.markUs).toBeNull();
+    });
+
+    it('gives the marker and the aim up when another playlist plays', async () => {
+      const { t, calls, tap, now, byHand, settle } = setup();
+      byHand();
+      tap('right');
+      tap('right');
+      t.act({ do: 'scrub', timeUs: 300e6 });
+      now({ currentPlaylistId: '00002', timeUs: 0 });
+      expect([t.view.markUs, t.view.aimUs]).toEqual([null, null]);
+      await settle();
+      expect(calls).toEqual(['seek 70']);
+      tap('right');
+      expect(calls).toEqual(['seek 70', 'seek 10']);
+    });
+  });
+
+  describe('chapters', () => {
+    // a chapter's index is not its place in this list
+    const chapters = [{ index: 1, startUs: 240e6 }, { index: 2, startUs: 492e6 }, { index: 3, startUs: 725e6 }];
+
+    it('goes to a chapter from the list and closes the panel and the bar', () => {
+      const { t, calls, tap, up } = setup({ chapters });
+      tap('select');
+      t.act({ do: 'panel', tab: 'chapters' });
+      t.act({ do: 'chapter', index: 9 });
+      expect([calls, up()]).toEqual([[], { bar: true, panel: 'chapters', ask: false }]);
+      t.act({ do: 'chapter', index: 2 });
+      expect([calls, up()]).toEqual([['seek 492'], NOTHING]);
+    });
+
+    it('leaves the list open where the disc masks a time search', () => {
+      const { t, calls, said, up } = setup({ chapters, uoMask: ['timeSearch'] });
+      t.act({ do: 'panel', tab: 'chapters' });
+      t.act({ do: 'chapter', index: 2 });
+      expect([calls, said, up().panel]).toEqual([[], ['masked timeSearch'], 'chapters']);
+    });
+
+    it('skips a chapter from its line under its own masks', () => {
+      const a = setup({ chapters, uoMask: ['timeSearch'] });
+      a.t.act({ do: 'skipChapter', forward: true });
+      a.t.act({ do: 'skipChapter', forward: false });
+      expect([a.calls, a.said]).toEqual([['nextChapter', 'prevChapter'], []]);
+      const b = setup({ chapters, uoMask: ['skipToNextPoint', 'skipBackToPreviousPoint'] });
+      b.t.act({ do: 'skipChapter', forward: true });
+      b.t.act({ do: 'skipChapter', forward: false });
+      expect([b.calls, b.said]).toEqual([[], ['masked skipToNextPoint', 'masked skipBackToPreviousPoint']]);
+    });
+
+    it('skips a chapter from where the skips before it lead, and nothing follows it', async () => {
+      const { t, calls, tap, byHand, settle } = setup({ chapters });
+      byHand();
+      tap('right');
+      tap('right');
+      t.act({ do: 'skipChapter', forward: true });
+      await settle({ timeUs: 240e6 });
+      expect([t.view.aimUs, calls]).toEqual([null, ['seek 70', 'seek 80', 'nextChapter']]);
+    });
+
+    it('ends a hold before a chapter is skipped', () => {
+      const { t, calls, engine } = setup({ chapters });
+      engine.held = true;
+      t.act({ do: 'skipChapter', forward: true });
+      expect(calls).toEqual(['pause system', 'release', 'nextChapter']);
+    });
+  });
+
+  it('sends no waiting skip and tells of no marker after dispose', async () => {
+    const { t, calls, seen, tap, byHand, settle, advance } = setup();
+    byHand();
+    tap('right');
+    tap('right');
+    t.act({ do: 'scrub', timeUs: 300e6 });
+    const { changes } = seen;
+    t.dispose();
+    await settle({ timeUs: 70e6 });
+    advance(10_000);
+    expect([t.view.markUs, t.view.aimUs, calls, seen.changes]).toEqual([null, null, ['seek 70'], changes]);
   });
 
   it('does nothing after dispose', async () => {

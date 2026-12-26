@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { PlayerController, PlayerSnapshot } from '@seikou/engine/controller/player-controller';
-import { popupOperation } from '../../src/ui/transport-model';
+import { SEEK_SETTLE_MS, popupOperation, seekSettled } from '../../src/ui/transport-model';
 import type { NativeEngine } from './engine-host';
 import type { Host } from './host';
 import type { KeyPhase } from './playback';
@@ -39,6 +39,18 @@ export interface TransportDeps {
 /** What is said when Select is held on a disc that has no pop-up menu at that moment. */
 export const NO_POPUP_MESSAGE = 'There is no pop-up menu here.';
 
+/** How far a tap of Left or Right goes (µs). */
+export const SKIP_US = 10_000_000;
+/** A marker nobody moves is given up after this long (ms). */
+export const MARK_MS = 5000;
+
+/** A seek that was sent. It is over once the player has started its read and buffers no more, or has buffered too long. */
+interface Seek {
+  readonly targetUs: number;
+  /** When the player had carried it out; null until then. */
+  answeredMs: number | null;
+}
+
 /** Whether a menu of the disc is up: one of its own, or what its Java program draws. */
 const menuUp = (s: PlayerSnapshot): boolean => s.menuActive || s.bdjMenuVisible;
 
@@ -59,6 +71,14 @@ export class Transport {
   private readonly presses = new Map<ActionKey, { held: boolean }>();
   /** The viewer opened the pop-up menu, so Back closes it. */
   private popupAsked = false;
+  /** Where the marker under the thumb stands, and the timer that gives it up. */
+  private markUs: number | null = null;
+  private markTimer: unknown;
+  /** The seek last sent, until the film is where it goes, and the timer that no longer waits for that. */
+  private sent: Seek | null = null;
+  private sentTimer: unknown;
+  /** Where to go once that seek is over: each reads the disc, so there is one at a time. */
+  private nextUs: number | null = null;
   /** What the last snapshot was read for, so that a menu's end and another playlist are noticed. */
   private seen = { menuUp: false, playlist: null as string | null };
   /** The view as last told of. */
@@ -75,8 +95,8 @@ export class Transport {
       bar: this.bar,
       panel: this.panel,
       ask: this.ask,
-      markUs: null,
-      aimUs: null,
+      markUs: this.markUs,
+      aimUs: this.nextUs ?? this.sent?.targetUs ?? null,
       pressed: [...this.presses.values()].some((p) => p.held),
     };
   }
@@ -110,6 +130,7 @@ export class Transport {
     if (place === 'opening') return this.deps.stop();
     if (place === 'ask') this.ask = false;
     else if (place === 'panel') this.panel = null;
+    else if (this.markUs !== null) this.dropMark();
     else if (place === 'bar') this.bar = false;
     else if (place === 'menu' && this.popupAsked) {
       // once: a menu that stays up all the same doesn't keep the viewer here
@@ -138,7 +159,15 @@ export class Transport {
       if (a.do === 'panel') this.openPanel({ tab: a.tab, inList: true });
       else if (a.do === 'popup') this.openPopup();
       else if (a.do === 'topMenu') this.callTopMenu();
-      else if (a.do === 'hideControls' && barMayHide(this.deps.controller.getSnapshot(), this.view, this.paused())) this.bar = false;
+      else if (a.do === 'skipChapter') this.skipChapter(a.forward);
+      else if (a.do === 'chapter') this.toChapter(a.index);
+      else if (a.do === 'endScrub') this.dropMark();
+      else if (a.do === 'scrub') {
+        if (place !== 'panel') this.scrub(a.timeUs);
+      } else if (a.do === 'seek') {
+        // without a marker it was committed before, given up, or never allowed
+        if (this.markUs !== null) this.commit(a.timeUs);
+      } else if (a.do === 'hideControls' && barMayHide(this.deps.controller.getSnapshot(), this.view, this.paused())) this.bar = false;
     }
     this.tell();
   }
@@ -165,7 +194,12 @@ export class Transport {
     const { seen } = this;
     this.seen = { menuUp: menuUp(s), playlist: s.currentPlaylistId };
     if ((seen.menuUp && !this.seen.menuUp) || seen.playlist !== this.seen.playlist) this.popupAsked = false;
+    if (seen.playlist !== this.seen.playlist) {
+      this.dropMark();
+      this.dropSeek();
+    }
     if (this.seen.menuUp) this.clear();
+    this.follow();
     this.tell();
   }
 
@@ -173,6 +207,8 @@ export class Transport {
   away(): void {
     if (this.disposed) return;
     this.presses.clear();
+    // the app holds the engine next, which a seek sent later would end
+    this.hurry();
     this.tell();
   }
 
@@ -180,6 +216,8 @@ export class Transport {
   dispose(): void {
     this.disposed = true;
     this.presses.clear();
+    this.dropMark();
+    this.dropSeek();
   }
 
   private place(): Place {
@@ -206,7 +244,8 @@ export class Transport {
     if (place === 'film' || place === 'bar') this.popupAsked = false;
     if (key === 'playPause') {
       if (place === 'film') this.bar = true;
-      this.playPause();
+      if (this.markUs === null) this.playPause();
+      else this.commitAndPlay(this.markUs);
     } else if (place === 'menu') {
       // held, the disc's menus stand still too
       if (!this.deps.engine.held) this.deps.controller.menuKey(key === 'select' ? 'ok' : key);
@@ -221,7 +260,9 @@ export class Transport {
 
   /** A key came up over the film before it was a hold. */
   private tapped(key: ActionKey): void {
+    if (key === 'left' || key === 'right') return this.skip(key === 'right');
     if (key !== 'select') return;
+    if (this.markUs !== null) return this.commit(this.markUs);
     // the bar opens with its timeline in focus, where Select plays or pauses
     if (this.bar) this.playPause();
     else this.bar = true;
@@ -230,10 +271,139 @@ export class Transport {
   /** A key has been held over the film for a while. */
   private heldDown(key: ActionKey): void {
     if (key === 'select') this.openPopup();
+    // a marker moves on by the step of a tap
+    else if ((key === 'left' || key === 'right') && this.markUs !== null) this.skip(key === 'right');
+  }
+
+  /** Ten seconds on or back: the marker where one is up, else the film, from where it is going. */
+  private skip(forward: boolean): void {
+    this.bar = true;
+    const by = forward ? SKIP_US : -SKIP_US;
+    if (this.markUs !== null) this.mark(this.markUs + by);
+    else this.goTo((this.view.aimUs ?? this.deps.controller.getSnapshot().timeUs) + by);
+  }
+
+  /** The thumb moves the marker, which comes up where the disc allows a time search. */
+  private scrub(timeUs: number): void {
+    this.bar = true;
+    if (this.markUs !== null || this.deps.controller.allow('timeSearch')) this.mark(timeUs);
+  }
+
+  private mark(timeUs: number): void {
+    const { host } = this.deps;
+    this.markUs = this.within(timeUs);
+    host.clearTimer(this.markTimer);
+    this.markTimer = host.setTimer(() => {
+      this.dropMark();
+      this.tell();
+    }, MARK_MS);
+  }
+
+  private dropMark(): void {
+    this.markUs = null;
+    this.deps.host.clearTimer(this.markTimer);
+  }
+
+  private commit(timeUs: number): void {
+    this.dropMark();
+    this.goTo(timeUs);
+  }
+
+  /** Play/Pause with a marker up: a film that plays is not paused, and one that is paused plays from there. */
+  private commitAndPlay(timeUs: number): void {
+    const { controller, engine } = this.deps;
+    const { engineState } = controller.getSnapshot();
+    if (engine.held) {
+      engine.release();
+      this.deps.changed();
+    }
+    this.commit(timeUs);
+    if (engineState === 'paused') controller.play();
+  }
+
+  /** A time of the film, held between its start and its end. */
+  private within(timeUs: number): number {
+    return Math.min(Math.max(0, timeUs), this.deps.controller.getSnapshot().durationUs);
+  }
+
+  /** Has the film go to a time, now or once the seek on its way is over; false where the disc masks it. */
+  private goTo(timeUs: number): boolean {
+    if (!this.deps.controller.allow('timeSearch')) return false;
+    this.nextUs = this.within(timeUs);
+    this.follow();
+    return true;
+  }
+
+  /** Sends the target that waits once the seek before it is over, and forgets a seek whose place the film has reached. */
+  private follow(): void {
+    const { controller, host } = this.deps;
+    const { sent } = this;
+    if (sent) {
+      if (sent.answeredMs === null) return;
+      const { engineState, timeUs } = controller.getSnapshot();
+      const sinceMs = host.now() - sent.answeredMs;
+      if (engineState === 'buffering' && sinceMs < SEEK_SETTLE_MS) return;
+      if (this.nextUs === null) {
+        if (seekSettled(sent.targetUs, timeUs, sinceMs)) this.dropSeek();
+        return;
+      }
+    }
+    const targetUs = this.nextUs;
+    this.dropSeek();
+    // the disc may have masked it since the key was pressed
+    if (targetUs !== null && controller.allow('timeSearch')) this.send(targetUs);
+  }
+
+  private send(targetUs: number): void {
+    const { controller, host, settled } = this.deps;
+    const seek: Seek = { targetUs, answeredMs: null };
+    this.sent = seek;
+    this.withTime(() => controller.seek(targetUs));
+    void settled().then(() => {
+      if (this.sent !== seek) return;
+      seek.answeredMs = host.now();
+      this.sentTimer = host.setTimer(() => {
+        this.follow();
+        this.tell();
+      }, SEEK_SETTLE_MS);
+      this.follow();
+      this.tell();
+    });
+  }
+
+  /** Forgets where the film is going, and what waits; a seek already sent is carried out. */
+  private dropSeek(): void {
+    this.sent = null;
+    this.nextUs = null;
+    this.deps.host.clearTimer(this.sentTimer);
+  }
+
+  /** Sends the target that waits at once, whatever is on its way: what comes next has to come after it. */
+  private hurry(): void {
+    const targetUs = this.nextUs;
+    if (targetUs === null) return;
+    this.dropSeek();
+    if (this.deps.controller.allow('timeSearch')) this.send(targetUs);
+  }
+
+  private skipChapter(forward: boolean): void {
+    const { controller } = this.deps;
+    if (!controller.allow(forward ? 'skipToNextPoint' : 'skipBackToPreviousPoint')) return;
+    this.dropMark();
+    // the chapter counts from where the skips lead, and is the last word on where the film goes
+    this.hurry();
+    this.dropSeek();
+    this.withTime(() => (forward ? controller.nextChapter() : controller.prevChapter()));
+  }
+
+  private toChapter(index: number): void {
+    const chapter = this.deps.controller.getSnapshot().chapters.find((c) => c.index === index);
+    if (this.panel && chapter && this.goTo(chapter.startUs)) this.clear();
   }
 
   private openPanel(panel: NonNullable<TransportView['panel']>): void {
     this.panel = panel;
+    this.dropMark();
     this.presses.clear();
   }
 
@@ -241,6 +411,7 @@ export class Transport {
   private clear(): void {
     this.bar = false;
     this.panel = null;
+    this.dropMark();
     this.presses.clear();
   }
 
@@ -259,6 +430,8 @@ export class Transport {
     const { controller } = this.deps;
     if (!controller.allow('menuCall')) return;
     this.clear();
+    // it would be carried out in the menu
+    this.dropSeek();
     this.withTime(() => controller.menuCall());
   }
 
@@ -278,6 +451,8 @@ export class Transport {
       if (s.engineState === 'paused' || still) controller.play();
       return;
     }
+    // sent later, it would end the hold a refused pause becomes
+    this.hurry();
     controller.pause();
     void this.deps.settled().then(() => {
       if (this.disposed || engine.held) return;

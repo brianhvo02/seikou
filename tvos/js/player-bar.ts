@@ -28,9 +28,9 @@ type Button = PlayerBar['buttons'][number];
 
 const panelButton = (tab: PanelTab, label: string): Button => ({ key: tab, label, available: true, action: { do: 'panel', tab } });
 
-/** The name of the chapter at a time; null before the first, and without chapters. */
+/** The name of the chapter at a time, which before the first one's start is the first; null only without chapters. */
 function nameAt(chapters: PlayerSnapshot['chapters'], timeUs: number): string | null {
-  const chapter = chapters[chapterAt(chapters, timeUs)];
+  const chapter = chapters[Math.max(0, chapterAt(chapters, timeUs))];
   return chapter ? chapterName(chapter) : null;
 }
 
