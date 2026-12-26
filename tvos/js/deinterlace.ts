@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Deinterlacing in the app: the engine's `Deinterlacer` decides what each picture is made of and when it shows, and the
+// app, which keeps the decoded pictures, measures and draws them as it is told. The script holds no picture: it names
+// each by its time.
+
+import { LOOKAHEAD, type FrameMetrics } from '@seikou/engine/deinterlace/cadence';
+import { Deinterlacer, type DeinterlaceBackend, type DeinterlaceStats, type Picture } from '@seikou/engine/deinterlace/deinterlacer';
+import { drawPlan } from '@seikou/engine/deinterlace/draw-plan';
+import type { FieldFlags, PlaneMatrix, YuvPlanes } from '@seikou/engine/deinterlace/field-input';
+import { metricsFromCounts } from '@seikou/engine/deinterlace/gl-backend';
+import type { DeinterlaceNatives, MeasureAnswer } from './engine-parts';
+
+/** Units held back so that a later one with an earlier time can still pass them: what the app's decoder holds. */
+export const REORDER = 6;
+/** Slots in the ring. */
+export const DEINTERLACE_RING = 10;
+/** Pictures an interlaced stream is decoded further ahead: those the feed and the cadence detector hold back. */
+export const DEINTERLACE_DELAY = REORDER + LOOKAHEAD + 1;
+/** Evenly spaced pictures in a row before the television is asked for their rate. */
+export const RATE_PICTURES = 30;
+/** How long another rate must last before the television is asked for it, in microseconds. */
+export const RATE_HOLD_US = 10_000_000;
+/** Steps between pictures' times within this much of each other are the same rate, in microseconds. */
+const SAME_STEP_US = 500;
+
+/** A picture the app keeps, as the deinterlacer's planes: no bytes, and the time the app knows it by. */
+export interface KeptPlanes extends YuvPlanes {
+  readonly us: number;
+}
+
+/** The planes of the picture the app keeps under `us`. */
+export function keptPlanes(us: number, matrix: PlaneMatrix): KeptPlanes {
+  return { format: 'NV12', width: 0, height: 0, data: new Uint8Array(0), layout: [], matrix, us };
+}
+
+/** The deinterlacer's backend over the app. */
+export interface NativeBackend extends DeinterlaceBackend {
+  /** Settles the measurements the app has answered; one that failed rejects. */
+  settle(answers: readonly MeasureAnswer[]): void;
+  /** Rejects every measurement still out: the app has dropped them. */
+  abandon(reason: string): void;
+}
+
+/** A measurement the app has not answered. */
+interface Asked {
+  readonly have: Parameters<typeof metricsFromCounts>[1];
+  resolve(metrics: FrameMetrics): void;
+  reject(err: Error): void;
+}
+
+/** The backend whose pictures are bound, measured and drawn by `native`. */
+export function nativeBackend(native: Pick<DeinterlaceNatives, 'vtBind' | 'vtMeasure' | 'vtDrawRows' | 'vtDrawField'>): NativeBackend {
+  const asked = new Map<number, Asked>();
+  let last = 0;
+  // the picture drawn stays in the app, which shows it: there is no canvas to hand back
+  const drawn = {} as OffscreenCanvas;
+  return {
+    gpuMs: null,
+    upload: (slot, planes) => native.vtBind(slot, (planes as KeptPlanes).us),
+    measure(prev, cur, next, fieldOrder) {
+      const id = ++last;
+      return new Promise((resolve, reject) => {
+        asked.set(id, { have: { prev: prev !== null, next: next !== null, fieldOrder }, resolve, reject });
+        native.vtMeasure(id, prev ?? cur, cur, next ?? cur);
+      });
+    },
+    render(op, slots, fieldOrder, _matrix, cheap) {
+      const plan = drawPlan(op, slots, fieldOrder);
+      if (plan.kind === 'rows') native.vtDrawRows(plan.even, plan.odd);
+      else native.vtDrawField(plan.prev, plan.cur, plan.next, plan.parity, plan.dspParity, plan.intra, cheap);
+      return drawn;
+    },
+    settle(answers) {
+      for (const [id, counts, pixels] of answers) {
+        const one = asked.get(id);
+        if (!one) continue;
+        asked.delete(id);
+        if (counts) one.resolve(metricsFromCounts(counts, one.have, pixels));
+        else one.reject(new Error('the app could not measure a picture'));
+      }
+    },
+    abandon(reason) {
+      const dropped = [...asked.values()];
+      asked.clear();
+      for (const one of dropped) one.reject(new Error(reason));
+    },
+    dispose: () => undefined,
+  };
+}
+
+/** What an `InterlacedFeed` is built with. */
+export interface FeedDeps {
+  readonly native: DeinterlaceNatives;
+  /** The stream's frame duration in microseconds. */
+  readonly frameDurationUs: number;
+  readonly nowMs: () => number;
+  readonly log: (line: string) => void;
+  /** `nativeBackend(native)` unless a test measures for itself. */
+  readonly backend?: NativeBackend;
+}
+
+/** A unit whose picture the app keeps. */
+interface Entry {
+  readonly us: number;
+  readonly flags: FieldFlags;
+  readonly matrix: PlaneMatrix;
+}
+
+/** A unit in its turn for a slot, or the end of a stream behind the units that wait for one. */
+type Parked = { readonly entry: Entry } | { readonly ended: () => void };
+
+/** Pictures in a row whose times are evenly spaced. */
+interface EvenRun {
+  readonly step: number;
+  /** The first picture's time. */
+  readonly fromUs: number;
+  steps: number;
+}
+
+/** One interlaced stream's way from units to pictures on the screen. */
+export class InterlacedFeed {
+  private readonly native: DeinterlaceNatives;
+  private readonly log: (line: string) => void;
+  private readonly backend: NativeBackend;
+  private readonly deinterlacer: Deinterlacer;
+  /** Units a later one may still pass, by time. */
+  private readonly held: Entry[] = [];
+  /** The time of the unit that left `held` last. */
+  private enteredUs = -Infinity;
+  private parked: Parked[] = [];
+  /** Ends the deinterlacer has begun and not finished. */
+  private readonly ending = new Set<() => void>();
+  private why: string | null = null;
+  private said = '';
+  private shownUs: number | null = null;
+  private run: EvenRun | null = null;
+  /** The step between pictures at the rate the television was asked for. */
+  private askedStep: number | null = null;
+
+  constructor(deps: FeedDeps) {
+    this.native = deps.native;
+    this.log = deps.log;
+    this.backend = deps.backend ?? nativeBackend(deps.native);
+    this.deinterlacer = new Deinterlacer({
+      backend: this.backend,
+      ringSize: DEINTERLACE_RING,
+      frameDurationUs: deps.frameDurationUs,
+      onPictures: (pictures) => this.show(pictures),
+    });
+  }
+
+  /** Why it stopped, or null while it works. Once set, `add` does nothing. */
+  get failure(): string | null {
+    return this.why;
+  }
+
+  /** What the deinterlacer is doing. */
+  get stats(): DeinterlaceStats {
+    return this.deinterlacer.stats;
+  }
+
+  /** A unit that was given to `vtKeep`, in decode order. */
+  add(us: number, flags: FieldFlags, matrix: PlaneMatrix): void {
+    if (this.why !== null) return;
+    let at = this.held.length;
+    while (at > 0 && this.held[at - 1]!.us > us) at--;
+    this.held.splice(at, 0, { us, flags, matrix });
+    while (this.held.length > REORDER) this.enter(this.held.shift()!);
+    this.pushParked();
+  }
+
+  /**
+   * The stream ends here: every unit added becomes pictures. Settles once they are shown, or it has failed or been
+   * reset. Units added after it start a new stream.
+   */
+  flush(): Promise<void> {
+    if (this.why !== null) return Promise.resolve();
+    for (const entry of this.held.splice(0)) this.enter(entry);
+    this.enteredUs = -Infinity;
+    return new Promise((ended) => {
+      this.parked.push({ ended });
+      this.pushParked();
+    });
+  }
+
+  /** A seek: nothing added so far is shown. */
+  reset(): void {
+    if (this.why === null) this.drop('reset');
+  }
+
+  /** Takes what the app has to tell, and pushes what waited for a slot. Each frame and between frames. */
+  pump(): void {
+    if (this.why !== null) return;
+    const [answers, failure] = this.native.vtDeinterlaceTake();
+    if (failure !== '') {
+      this.fail(failure);
+      return;
+    }
+    this.backend.settle(answers);
+    this.pushParked();
+  }
+
+  /** `entry` takes its turn for a slot, unless a later picture has gone before it. */
+  private enter(entry: Entry): void {
+    if (entry.us <= this.enteredUs) {
+      this.native.vtForget(entry.us);
+      return;
+    }
+    this.enteredUs = entry.us;
+    this.parked.push({ entry });
+  }
+
+  /** Gives the deinterlacer what waits, as far as there are slots. Never from `show`, inside the deinterlacer's own loop. */
+  private pushParked(): void {
+    const { deinterlacer } = this;
+    while (this.why === null) {
+      if (deinterlacer.error) {
+        this.fail(deinterlacer.error.message);
+        return;
+      }
+      const head = this.parked[0];
+      if (!head || ('entry' in head && deinterlacer.freeSlots() === 0)) return;
+      this.parked.shift();
+      if ('entry' in head) {
+        const { us, flags, matrix } = head.entry;
+        deinterlacer.push({ planes: keptPlanes(us, matrix), timestampUs: us, durationUs: 0, flags, displayWidth: 0, displayHeight: 0 });
+      } else {
+        this.end(head.ended);
+      }
+    }
+  }
+
+  private end(ended: () => void): void {
+    this.ending.add(ended);
+    this.deinterlacer.flush().then(
+      () => {
+        if (this.ending.delete(ended)) ended();
+      },
+      (err: Error) => this.fail(err.message),
+    );
+  }
+
+  private show(pictures: readonly Picture[]): void {
+    for (const picture of pictures) {
+      this.deinterlacer.render(picture);
+      this.native.vtShow(picture.timestamp, picture.duration);
+      picture.close();
+      this.noteStep(picture.timestamp);
+    }
+    const { mode, fieldOrder } = this.deinterlacer.stats;
+    const line = `deinterlace: ${mode}, ${fieldOrder === 'tff' ? 'top' : 'bottom'} field first`;
+    if (line !== this.said) this.log(line);
+    this.said = line;
+  }
+
+  /**
+   * Asks the television for the pictures' rate. Film is found only after some of its frames have gone out as video, so
+   * the first even run says the rate; after that the television changes its mode only for a rate that lasts, not for
+   * every insert in a film.
+   */
+  private noteStep(us: number): void {
+    const before = this.shownUs;
+    this.shownUs = us;
+    if (before === null) return;
+    const step = us - before;
+    if (this.run && Math.abs(step - this.run.step) <= SAME_STEP_US) this.run.steps++;
+    else this.run = { step, fromUs: before, steps: 1 };
+    const { fromUs, steps } = this.run;
+    const due =
+      this.askedStep === null
+        ? steps >= RATE_PICTURES
+        : Math.abs(this.run.step - this.askedStep) > SAME_STEP_US && us - fromUs >= RATE_HOLD_US;
+    if (!due) return;
+    // the mean over the run: a single step is rounded to whole microseconds
+    this.askedStep = (us - fromUs) / steps;
+    this.native.vtRate(1e6 / this.askedStep);
+  }
+
+  /** Forgets every unit and picture, here and in the app, and settles whoever waits for an end. */
+  private drop(reason: string): void {
+    const ends = [...this.ending, ...this.parked.flatMap((p) => ('ended' in p ? [p.ended] : []))];
+    this.ending.clear();
+    this.parked = [];
+    this.held.length = 0;
+    this.enteredUs = -Infinity;
+    this.shownUs = null;
+    this.run = null;
+    this.deinterlacer.reset();
+    this.backend.abandon(reason);
+    this.native.vtDeinterlaceReset();
+    for (const ended of ends) ended();
+  }
+
+  private fail(why: string): void {
+    if (this.why !== null) return;
+    this.why = why;
+    this.log(`Deinterlacing off for this stream: ${why}`);
+    this.drop(why);
+  }
+}
