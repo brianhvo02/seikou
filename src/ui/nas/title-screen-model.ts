@@ -2,7 +2,7 @@
 import type { SeasonDetail, TitleDetail } from '@seikou/nas/nas-api';
 import { NasHttpError } from './nas-client';
 
-/** The title and season screens' rules. */
+// The title and season screens' rules.
 
 const seasonIdCache = new WeakMap<TitleDetail, readonly string[]>();
 

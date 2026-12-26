@@ -153,7 +153,6 @@ interface SeasonScreenProps {
 }
 
 type Tab = SeasonTab;
-const TABS: readonly Tab[] = ['episodes', 'discs'];
 
 /**
  * A season: Episodes and Discs tabs, or the discs alone when its episodes aren't known; on a season of two or more
@@ -204,19 +203,20 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
   const [adding, setAdding] = useState(false);
   const [uploading, setUploading] = useState(false);
   const uploadPanel = useId();
-  const [tab, setTab] = useState<Tab>(seasonTabs(season)[0]!);
+  const tabs = seasonTabs(season);
+  const [tab, setTab] = useState<Tab>(tabs[0]!);
   const ids = useId();
   const tabId = (t: Tab): string => `${ids}-tab-${t}`;
   const panelId = (t: Tab): string => `${ids}-panel-${t}`;
   const tabRefs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   /** Arrow keys, Home and End move between the tabs, selecting as they go (roving tabIndex). */
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>): void => {
-    const at = TABS.indexOf(tab);
-    const next = e.key === 'ArrowRight' ? (at + 1) % TABS.length : e.key === 'ArrowLeft' ? (at + TABS.length - 1) % TABS.length : e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : -1;
+    const at = tabs.indexOf(tab);
+    const next = e.key === 'ArrowRight' ? (at + 1) % tabs.length : e.key === 'ArrowLeft' ? (at + tabs.length - 1) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
     if (next < 0) return;
     e.preventDefault();
-    setTab(TABS[next]!);
-    tabRefs.current[TABS[next]!]?.focus();
+    setTab(tabs[next]!);
+    tabRefs.current[tabs[next]!]?.focus();
   };
 
   const playEpisode = (e: EpisodeRef): void => {
@@ -264,9 +264,9 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
       )}
       {owner && episodes && <FansubLine nas={owner.nas} titleId={titleId} seasonId={season.id} onChanged={reload} onState={setFansub} />}
       {onPickEdition && <EditionSwitch titleId={titleId} season={season} onPick={onPickEdition} />}
-      {episodes && (
+      {tabs.length > 1 && (
         <div className="segmented" role="tablist" aria-label="Season view">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <button
               key={t}
               ref={(el) => {
@@ -331,7 +331,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
           })}
         </ul>
       )}
-      <div {...(episodes ? { role: 'tabpanel', id: panelId('discs'), 'aria-labelledby': tabId('discs'), hidden: tab !== 'discs' } : {})}>
+      <div {...(tabs.length > 1 ? { role: 'tabpanel', id: panelId('discs'), 'aria-labelledby': tabId('discs'), hidden: tab !== 'discs' } : {})}>
         <DiscList season={season} discs={season.discs} onOpen={onOpen} owner={owner} title={{ id: titleId, name: seriesName }} />
         {season.extras.length > 0 && (
           <>

@@ -35,6 +35,18 @@ describe('TitleCache', () => {
     expect(nas.title).toHaveBeenCalledTimes(2);
   });
 
+  it('forgets one title and keeps another cached', async () => {
+    const nas = client();
+    const cache = new TitleCache(nas);
+    await cache.title('lantern');
+    await cache.title('orchard');
+    cache.forgetTitle('lantern');
+    await cache.title('orchard');
+    expect(nas.title).toHaveBeenCalledTimes(2);
+    await cache.title('lantern');
+    expect(nas.title).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps each set of filters its own entry, and forgets them together', async () => {
     const nas = client();
     const cache = new TitleCache(nas);
