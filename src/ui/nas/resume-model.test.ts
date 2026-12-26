@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ContinueItem, DiscPlaces, PlaceSettings, PlaybackPlace } from '@seikou/nas/nas-api';
-import { carriedSettings, continueCard, episodeProgress, resumeOffer, startFromBeginning, startOver, UNTITLED_DISC, within } from './resume-model';
+import { carriedSettings, continueCard, episodePlace, episodeProgress, resumeOffer, startFromBeginning, startOver, UNTITLED_DISC, within } from './resume-model';
 
 const settings: PlaceSettings = {
   audioLanguage: 'jpn', pgLanguage: 'eng', textFiles: [], psr1: 2, psr2: 0x80000001, psr3: 1, textOn: false, textScale: 1, shaderSet: null, volume: 0.8, muted: false,
@@ -168,5 +168,16 @@ describe('an episode that is one part of a play-all', () => {
     expect(episodeProgress(progress(36, true), 'd1', '00003', part)).toBeNull();
     // the same place on a playlist that is one episode counts the whole playlist
     expect(episodeProgress(progress(36), 'd1', '00003')).toBe(38);
+  });
+});
+
+describe('episodePlace', () => {
+  it('gives the disc\'s place for the playlist as the NAS sent it, finished or not, else null', () => {
+    const at = { timeUs: 10, durationUs: 20, finished: true };
+    const progress = { d1: { '00001': at } };
+    expect(episodePlace(progress, 'd1', '00001')).toBe(at);
+    expect(episodePlace(progress, 'd1', '00002')).toBeNull();
+    expect(episodePlace(progress, 'd2', '00001')).toBeNull();
+    expect(episodePlace(null, 'd1', '00001')).toBeNull();
   });
 });

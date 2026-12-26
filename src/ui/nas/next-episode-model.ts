@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { ContinueItem, EpisodeRef, PlaylistProgress, TitleDetail } from '@seikou/nas/nas-api';
-import { episodePart } from './resume-model';
+import { episodePart, episodePlace } from './resume-model';
 
 /** What a title's main button plays. */
 
@@ -13,7 +13,7 @@ export type MainAction =
 
 /** Watched to the end: its playlist's place is finished or, for one part of a play-all, is past that part. */
 function watched(e: EpisodeRef, progress: Record<string, Record<string, PlaylistProgress>> | null): boolean {
-  const place = progress?.[e.discId]?.[e.playlistId];
+  const place = episodePlace(progress, e.discId, e.playlistId);
   if (!place) return false;
   const part = episodePart(e);
   return place.finished || (part !== undefined && place.timeUs >= part.endS * 1e6);
@@ -51,6 +51,6 @@ export function mainAction(o: {
   if (next) return { kind: 'play', seasonId: season.id, episode: next.number, label: `Play episode ${next.number}` };
   const disc = season.discs[0];
   if (!disc) return null;
-  // a disc with no number counts as the first, and the button doesn't name a number the site never shows
-  return { kind: 'disc', seasonId: season.id, disc: disc.number ?? 1, label: disc.number === null ? 'Play' : `Play disc ${disc.number}` };
+  // a disc with no number counts by its position, and is named as the site names it
+  return { kind: 'disc', seasonId: season.id, disc: disc.number ?? 1, label: disc.number === null ? `Play ${disc.label}` : `Play disc ${disc.number}` };
 }

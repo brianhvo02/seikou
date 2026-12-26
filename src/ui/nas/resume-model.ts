@@ -130,6 +130,13 @@ export function progressPercent(p: Pick<PlaylistProgress, 'timeUs' | 'durationUs
   return Math.min(100, Math.max(0, Math.round((p.timeUs / p.durationUs) * 100)));
 }
 
+/** The place kept for a disc's playlist in a title's progress, as the NAS sent it; null when there is none. */
+export function episodePlace(
+  progress: Readonly<Record<string, Readonly<Record<string, PlaylistProgress>>>> | null, discId: string, playlistId: string,
+): PlaylistProgress | null {
+  return progress?.[discId]?.[playlistId] ?? null;
+}
+
 /**
  * An episode row's progress: its disc's place for its playlist, when unfinished. For an episode that is a `part` of
  * the playlist, how far the place is through that part: none before it, none once the place is past it.
@@ -137,7 +144,7 @@ export function progressPercent(p: Pick<PlaylistProgress, 'timeUs' | 'durationUs
 export function episodeProgress(
   progress: Readonly<Record<string, Readonly<Record<string, PlaylistProgress>>>> | null, discId: string, playlistId: string, part?: EpisodePart,
 ): number | null {
-  const p = progress?.[discId]?.[playlistId];
+  const p = episodePlace(progress, discId, playlistId);
   if (!p) return null;
   if (part === undefined) return progressPercent(p);
   const atS = p.timeUs / 1e6;

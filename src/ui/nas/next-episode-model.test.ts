@@ -42,11 +42,13 @@ describe('mainAction', () => {
     expect(action({ progress })).toEqual({ kind: 'play', seasonId: 's1', episode: 1, label: 'Play episode 1' });
   });
 
-  it('counts an episode inside a play-all finished once the place is past its end', () => {
-    const playAll = season({ episodes: [1, 2, 3].map((n) => episode(n, { playlistId: '00000', startS: (n - 1) * 1440, endS: n * 1440 })) });
+  it('counts an episode inside a play-all finished once the place reaches its end, or the playlist is finished', () => {
+    const part = (n: number) => episode(n, { playlistId: '00000', startS: (n - 1) * 1440, endS: n * 1440 });
+    const playAll = season({ episodes: [part(1), part(2), episode(3)] });
     const shown = (p: PlaylistProgress) => action({ detail: detail([playAll]), progress: { d1: { '00000': p } } });
-    expect(shown({ timeUs: 2_000_000_000, durationUs: 4_320_000_000, finished: false })).toMatchObject({ episode: 2 });
-    expect(shown({ timeUs: 4_320_000_000, durationUs: 4_320_000_000, finished: true })).toMatchObject({ episode: 1 });
+    expect(shown({ timeUs: 1_439_000_000, durationUs: 2_880_000_000, finished: false })).toMatchObject({ episode: 1 });
+    expect(shown({ timeUs: 1_440_000_000, durationUs: 2_880_000_000, finished: false })).toMatchObject({ episode: 2 });
+    expect(shown({ timeUs: 600_000_000, durationUs: 2_880_000_000, finished: true })).toMatchObject({ episode: 3 });
   });
 
   it('plays the first disc of a season whose episodes are not known', () => {
@@ -54,9 +56,9 @@ describe('mainAction', () => {
     expect(action({ detail: detail([unknown]) })).toEqual({ kind: 'disc', seasonId: 's1', disc: 3, label: 'Play disc 3' });
   });
 
-  it('says only Play for a disc with no number', () => {
-    const unknown = season({ episodes: null, discs: [disc(null, 'THE_GLASS_ORCHARD')] });
-    expect(action({ detail: detail([unknown]) })).toEqual({ kind: 'disc', seasonId: 's1', disc: 1, label: 'Play' });
+  it('names a disc with no number by its label', () => {
+    const unknown = season({ episodes: null, discs: [disc(null, 'THE_GLASS_ORCHARD'), disc(null, 'LANTERN_ROAD')] });
+    expect(action({ detail: detail([unknown]) })).toEqual({ kind: 'disc', seasonId: 's1', disc: 1, label: 'Play THE_GLASS_ORCHARD' });
   });
 
   it('plays or resumes a film', () => {
