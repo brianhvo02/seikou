@@ -279,7 +279,7 @@ async function controlStates(): Promise<Readonly<Record<string, ViewState>>> {
     act({ do: 'level', level: 'h264-1080' });
     await until((s) => s.busy === SWITCHING_TEXT);
     states['switching'] = shown();
-    await h.until(() => state() === 'playing' && controller.getSnapshot().levelSwitch === 'idle');
+    await until((s) => s.busy === null && state() === 'playing');
     // the panel, the bar, and then there is only the film to leave
     act({ do: 'back' }, { do: 'back' }, { do: 'back' });
     await until((s) => s.ask !== null);

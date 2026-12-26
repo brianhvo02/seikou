@@ -1460,6 +1460,28 @@ describe('choosing in the panel', () => {
     }
   });
 
+  it('goes on where it was after skips pressed while the quality changes', async () => {
+    const t = await setUp('disc-levels');
+    await t.start({ start: { timeUs: 3e6 } });
+    await openPanel(t, 'quality');
+    t.app.act({ do: 'level', level: 'h264-1080' });
+    t.app.act({ do: 'back' });
+    await t.until(() => t.snapshot().levelSwitch === 'switching' && t.snapshot().currentPlaylistId === null);
+    const seeks = vi.spyOn(t.controller, 'seek');
+    t.tap('left');
+    t.tap('right');
+    await switchedTo(t, 'h264-1080');
+    await t.until(() => t.snapshot().engineState === 'playing');
+    expect(Math.abs(t.snapshot().timeUs - 3e6)).toBeLessThan(1e6);
+    await t.run(1000);
+    expect(t.snapshot().timeUs).toBeGreaterThan(3.5e6);
+    expect(seeks).not.toHaveBeenCalled();
+    expect(t.playing().message).toBeNull();
+    // the film has a place again
+    t.tap('left');
+    await t.until(() => seeks.mock.calls.length > 0);
+  });
+
   it('gives no viewing back when it was the original that played, which holds none', async () => {
     const t = await setUp('disc-levels');
     await t.start();
@@ -1481,6 +1503,8 @@ describe('choosing in the panel', () => {
     // pressed twice, it is asked for once
     for (const level of ['h264-1080', 'h264-1080', 'phone-720'] as const) t.app.act({ do: 'level', level });
     await t.until(() => manifests(t).length > 0);
+    // the NAS has not answered, and it is said already
+    expect(t.playing().busy).toBe('Switching quality…');
     await t.run(300);
     expect(manifests(t)).toEqual([levelAsked('h264-1080')]);
     t.served.held.clear();

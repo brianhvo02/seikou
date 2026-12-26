@@ -1100,6 +1100,65 @@ describe('the transport', () => {
     });
   });
 
+  describe('while the film has no place', () => {
+    const GONE: Partial<PlayerSnapshot> = { currentPlaylistId: null, durationUs: 0, timeUs: 0, chapters: [] };
+    /** The states of a quality switch: asked for, the playlist gone, and open again with its time not known yet; then between two playlists. */
+    const PLACELESS: readonly Partial<PlayerSnapshot>[] = [
+      { levelSwitch: 'switching' },
+      { ...GONE, levelSwitch: 'switching' },
+      { levelSwitch: 'switching', timeUs: 0 },
+      GONE,
+      { durationUs: 0 },
+    ];
+
+    it('drops skips, scrubs, chapter skips and scans without a word, also those the disc masks', async () => {
+      for (const at of PLACELESS) {
+        const { t, calls, said, now, tap, hold } = setup();
+        now({ ...at, uoMask: ['timeSearch', 'skipToNextPoint', 'skipBackToPreviousPoint', 'forwardPlay', 'backwardPlay'] });
+        for (const key of ['left', 'right'] as const) {
+          tap(key);
+          hold(key);
+        }
+        t.act({ do: 'scrub', timeUs: 90e6 });
+        t.act({ do: 'seek', timeUs: 90e6 });
+        for (const forward of [false, true]) t.act({ do: 'skipChapter', forward });
+        await turn();
+        expect([calls, said]).toEqual([[], []]);
+        expect(t.view).toMatchObject({ markUs: null, aimUs: null });
+      }
+    });
+
+    it('leaves the hold of the app as it is', () => {
+      const { engine, now, tap, hold } = setup();
+      engine.held = true;
+      now(GONE);
+      tap('right');
+      hold('right');
+      expect(engine.held).toBe(true);
+    });
+
+    it('sends no target and no marker from before once the film is back', async () => {
+      const a = setup();
+      a.byHand();
+      a.tap('right');
+      a.tap('right');
+      const b = setup();
+      b.t.act({ do: 'scrub', timeUs: 90e6 });
+      expect([a.calls, b.t.view.markUs]).toEqual([['seek 70'], 90e6]);
+      for (const { t, now, settle, advance } of [a, b]) {
+        now({ ...GONE, levelSwitch: 'switching' });
+        now({ ...FILM, timeUs: 70e6, levelSwitch: 'idle' });
+        t.act({ do: 'seek', timeUs: 90e6 });
+        await settle();
+        advance(MARK_MS);
+        expect(t.view).toMatchObject({ markUs: null, aimUs: null });
+      }
+      expect([a.calls, b.calls]).toEqual([['seek 70'], []]);
+      a.tap('right');
+      expect(a.calls).toEqual(['seek 70', 'seek 80']);
+    });
+  });
+
   it('sends no waiting skip and tells of no marker after dispose', async () => {
     const { t, calls, seen, tap, byHand, settle, advance } = setup();
     byHand();

@@ -313,7 +313,7 @@ export class Transport {
     const { controller, engine } = this.deps;
     this.bar = true;
     const s = controller.getSnapshot();
-    if (s.stillHeld || !controller.allow(key === 'right' ? 'forwardPlay' : 'backwardPlay')) return;
+    if (!this.placed() || s.stillHeld || !controller.allow(key === 'right' ? 'forwardPlay' : 'backwardPlay')) return;
     // the engine calls a film that scans paused; and under a hold the pause is only about to be asked for
     const playing = this.scan?.playing ?? (s.engineState !== 'paused' && (!engine.held || controller.isMasked('pauseOn')));
     // the scan starts from where the skips lead, and is the last word on where the film goes
@@ -377,6 +377,7 @@ export class Transport {
   /** The thumb moves the marker, which comes up where the disc allows a time search. */
   private scrub(timeUs: number): void {
     this.bar = true;
+    if (!this.placed()) return;
     if (this.markUs !== null || this.deps.controller.allow('timeSearch')) this.mark(timeUs);
   }
 
@@ -412,14 +413,23 @@ export class Transport {
     if (engineState === 'paused') controller.play();
   }
 
+  /**
+   * Whether the film has a place to move from. It has none between two playlists, nor while the quality changes: the
+   * player opens the playlist again then, and tells its time last. What needs a place does nothing meanwhile.
+   */
+  private placed(): boolean {
+    const s = this.deps.controller.getSnapshot();
+    return s.currentPlaylistId !== null && s.durationUs > 0 && s.levelSwitch !== 'switching';
+  }
+
   /** A time of the film, held between its start and its end. */
   private within(timeUs: number): number {
     return Math.min(Math.max(0, timeUs), this.deps.controller.getSnapshot().durationUs);
   }
 
-  /** Has the film go to a time, now or once the seek on its way is over; false where the disc masks it. */
+  /** Has the film go to a time, now or once the seek on its way is over; false where the disc masks it, or the film has no place. */
   private goTo(timeUs: number): boolean {
-    if (!this.deps.controller.allow('timeSearch')) return false;
+    if (!this.placed() || !this.deps.controller.allow('timeSearch')) return false;
     this.nextUs = this.within(timeUs);
     // under a hold what is on its way may need the time this one starts again
     if (this.deps.engine.held) this.hurry();
@@ -483,7 +493,7 @@ export class Transport {
 
   private skipChapter(forward: boolean): void {
     const { controller } = this.deps;
-    if (!controller.allow(forward ? 'skipToNextPoint' : 'skipBackToPreviousPoint')) return;
+    if (!this.placed() || !controller.allow(forward ? 'skipToNextPoint' : 'skipBackToPreviousPoint')) return;
     this.dropMark();
     // the chapter counts from where the skips lead, and is the last word on where the film goes
     this.hurry();

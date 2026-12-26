@@ -503,7 +503,8 @@ export class Playback {
       screen: 'playing',
       paused,
       menuUp: menuUp(s),
-      busy: switching ? SWITCHING_TEXT : busyShown ? this.waitedFor(session, s) : null,
+      // the NAS is asked for the other version first, which the player knows nothing of
+      busy: switching || session.asked !== null ? SWITCHING_TEXT : busyShown ? this.waitedFor(session, s) : null,
       message: noticeOver && !nothing ? null : notice,
       bar: view?.bar ? playerBar({ s: switching ? { ...s, engineState: 'buffering' } : s, view, paused, title: this.title(session, s) }) : null,
       panel: view?.panel ? this.panel(session, s, view.panel) : null,
@@ -663,6 +664,7 @@ export class Playback {
     const discId = levels.get()?.discId;
     if (!session || discId === undefined) return;
     session.asked = at;
+    this.changed();
     Promise.all([nas.discBase(discId), nas.session()])
       .then(([base, { token }]) => levels.switchTo(at, { controller, base, token }))
       .catch((err: unknown) => {
@@ -671,7 +673,9 @@ export class Playback {
         this.changed();
       })
       .finally(() => {
-        if (session.asked === at) session.asked = null;
+        if (session.asked !== at) return;
+        session.asked = null;
+        if (this.session === session && !this.stopping) this.changed();
       });
   }
 
