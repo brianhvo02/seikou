@@ -101,6 +101,11 @@ export default defineConfig({
         },
       },
       {
+        // The Apple TV app's script side. One test runs the Swift generator in a child process, slow beside the suite.
+        extends: true,
+        test: { name: 'tvos', include: ['tvos/js/**/*.test.ts'], testTimeout: 30_000, sequence: { groupOrder: 0 } },
+      },
+      {
         // The developer's real discs (they skip where fixtures/local is absent, as on CI). Their replays run against wall-time
         // limits, so they run after every other test, one file at a time, instead of racing the whole suite for the CPU.
         extends: true,

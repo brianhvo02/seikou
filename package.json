@@ -18,6 +18,7 @@
     "seikou-encode": "tsx encoder/src/cli.ts",
     "encoder:web:build": "vite build --config encoder/web/vite.config.ts",
     "encoder:web:dev": "vite --config encoder/web/vite.config.ts",
+    "tvos:states": "tsx tvos/tools/gen-swift-states.ts",
     "licence-check": "bash scripts/licence-check.sh",
     "release": "tsx scripts/release.ts",
     "package-smoke": "bash scripts/package-smoke.sh",
