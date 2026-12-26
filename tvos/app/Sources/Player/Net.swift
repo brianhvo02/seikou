@@ -28,6 +28,7 @@ final class Net {
     var onDone: (() -> Void)?
     private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
+        c.urlCache = nil
         c.httpMaximumConnectionsPerHost = 6
         c.timeoutIntervalForRequest = 60
         return URLSession(configuration: c)
