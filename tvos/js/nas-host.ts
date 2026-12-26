@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { NAS_MESSAGES, NasClient } from '../../src/ui/nas/nas-client';
+import type { NasPairing, NasStore } from '../../src/ui/nas/nas-store';
+import type { Host } from './host';
+
+const KEY = 'pairing';
+
+/** One half of a device key as the script has it: the keychain's name for it, and the public key while it is new. */
+interface HostKey {
+  readonly handle: string;
+  readonly jwk?: JsonWebKey;
+}
+
+const isHostKey = (value: unknown): boolean => typeof (value as Partial<HostKey> | null | undefined)?.handle === 'string';
+
+/** A key pair standing for the key `handle`: `NasClient` only passes its halves back to `subtle`. */
+const keyPair = (handle: string, jwk?: JsonWebKey): CryptoKeyPair =>
+  ({ privateKey: { handle }, publicKey: { handle, ...(jwk ? { jwk } : {}) } }) as unknown as CryptoKeyPair;
+
+/** The handle of a key pair made by `keyPair`. */
+const handleOf = (pair: CryptoKeyPair): string => (pair.privateKey as unknown as HostKey).handle;
+
+/**
+ * The pairing as JSON under `keep`'s 'pairing', its key only as `{ handle }`. A key leaves the keychain with its
+ * pairing: when the pairing is cleared, or replaced by one with another key.
+ */
+export function hostNasStore(host: Host): NasStore {
+  const read = (): NasPairing | null => {
+    const text = host.keep.get(KEY);
+    if (text === null) return null;
+    const { key, ...rest } = JSON.parse(text) as Omit<NasPairing, 'key'> & { key?: HostKey };
+    return { ...rest, key: (isHostKey(key) ? keyPair(key!.handle) : undefined) as CryptoKeyPair };
+  };
+  const forgetKey = (except?: string): void => {
+    const old = read()?.key;
+    if (old && handleOf(old) !== except) host.keys.forget(handleOf(old));
+  };
+  return {
+    async get() {
+      return read();
+    },
+    async put(pairing) {
+      const handle = handleOf(pairing.key);
+      forgetKey(handle);
+      host.keep.set(KEY, JSON.stringify({ ...pairing, key: { handle } }));
+    },
+    async clear() {
+      forgetKey();
+      host.keep.set(KEY, null);
+    },
+  };
+}
+
+/** The parts of `SubtleCrypto` that `NasClient` never calls. */
+const UNSUPPORTED = ['decrypt', 'deriveBits', 'deriveKey', 'digest', 'encrypt', 'importKey', 'unwrapKey', 'verify', 'wrapKey'] as const;
+
+/**
+ * `SubtleCrypto` over `Host.keys`, as far as `NasClient` uses it: `generateKey` (a P-256 pair held by the app),
+ * `exportKey` of a new public key as a JWK, and `sign` (ECDSA SHA-256, raw r||s as WebCrypto gives it). Every other
+ * method throws.
+ */
+export function hostSubtle(host: Host): SubtleCrypto {
+  const others = Object.fromEntries(
+    UNSUPPORTED.map((method) => [
+      method,
+      () => {
+        throw new Error(`SubtleCrypto.${method} is not supported here.`);
+      },
+    ]),
+  );
+  return {
+    ...others,
+    async generateKey() {
+      const { handle, jwk } = host.keys.make();
+      return keyPair(handle, jwk);
+    },
+    async exportKey(format: string, key: CryptoKey) {
+      const { jwk } = key as unknown as HostKey;
+      if (format !== 'jwk' || !jwk) throw new Error('SubtleCrypto.exportKey gives only a new public key, as a JWK.');
+      return jwk;
+    },
+    async sign(_algorithm: unknown, key: CryptoKey, data: BufferSource) {
+      const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+      return new Uint8Array(host.keys.sign((key as unknown as HostKey).handle, bytes)).buffer;
+    },
+  } as unknown as SubtleCrypto;
+}
+
+/**
+ * The site's NAS client on the app's network, keys and storage. There is no WebRTC here, so a NAS that only that would
+ * reach is one with no route.
+ */
+export function makeNasClient(host: Host, rendezvousUrl: string | undefined): NasClient {
+  return new NasClient({
+    fetch: host.fetch,
+    subtle: hostSubtle(host),
+    store: hostNasStore(host),
+    now: host.now,
+    rendezvousUrl,
+    isKey: isHostKey,
+    openRtc: () => Promise.reject(new Error(NAS_MESSAGES.noRoute)),
+  });
+}

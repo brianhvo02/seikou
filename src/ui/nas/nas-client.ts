@@ -170,6 +170,11 @@ export interface NasClientDeps {
    * upload goes through `fetch` and reports its size once it has gone.
    */
   readonly sendWithProgress?: SendWithProgress;
+  /**
+   * Whether a stored pairing's key is one `subtle` can sign with; by default, whether it is a `CryptoKey`. A pairing
+   * whose keys fail this is cleared.
+   */
+  readonly isKey?: (value: unknown) => boolean;
 }
 
 /** `rtc://<nasId>/…`: a URL that goes through the WebRTC connection to that NAS. */
@@ -264,11 +269,14 @@ function laterTicket(stored: string | undefined, offered: unknown, nasId: string
   return kept === null || kept.nasId !== nasId || ticket.exp > kept.exp ? (offered as string) : stored;
 }
 
+/** The default `isKey`. `CryptoKey` is read only when a key is checked, as not every host has that global. */
+const isCryptoKey = (value: unknown): boolean => value instanceof CryptoKey;
+
 /**
  * A stored record usable as a pairing: a missing or damaged key pair (say, after storage was tampered with) is not.
  * A pairing stored before people has no `personName`, and stays usable.
  */
-function isPairing(value: unknown): value is NasPairing {
+function isPairing(value: unknown, isKey: (value: unknown) => boolean): value is NasPairing {
   if (typeof value !== 'object' || value === null) return false;
   const { base, nasId, rendezvousUrl, direct, deviceId, deviceName, personName, owner, key } = value as Partial<Record<keyof NasPairing, unknown>>;
   const k = key as Partial<CryptoKeyPair> | null | undefined;
@@ -282,8 +290,8 @@ function isPairing(value: unknown): value is NasPairing {
     typeof deviceName === 'string' &&
     (personName === undefined || typeof personName === 'string') &&
     typeof owner === 'boolean' &&
-    k?.privateKey instanceof CryptoKey &&
-    k.publicKey instanceof CryptoKey
+    isKey(k?.privateKey) &&
+    isKey(k?.publicKey)
   );
 }
 
@@ -572,8 +580,11 @@ export class NasClient {
       ...(ownWorker === undefined ? {} : { rendezvousUrl: ownWorker }),
       ...(via.nas !== undefined && rv === undefined ? { direct: true as const } : {}),
     };
-    const inviteHash = (await codeHashOf(code)) ?? undefined;
-    const route = await chooseRoute(target, { fetch: this.deps.fetch, connect: (id) => this.connect(id, { inviteHash }, rv) });
+    const route = await chooseRoute(target, {
+      fetch: this.deps.fetch,
+      // hashed only for a WebRTC connection: pairing over HTTPS needs no digest
+      connect: async (id) => this.connect(id, { inviteHash: (await codeHashOf(code)) ?? undefined }, rv),
+    });
     let pairing: NasPairing;
     try {
       const apiBase = route.kind === 'https' ? route.base : RTC_BASE(nasId!);
@@ -1146,7 +1157,7 @@ export class NasClient {
     const generation = this.generation;
     const stored = await this.deps.store.get();
     if (generation !== this.generation) return this.current ?? null;
-    const pairing = isPairing(stored) ? stored : null;
+    const pairing = isPairing(stored, this.deps.isKey ?? isCryptoKey) ? stored : null;
     if (stored && !pairing) await this.deps.store.clear();
     if (generation !== this.generation) return this.current ?? null;
     this.current = pairing;

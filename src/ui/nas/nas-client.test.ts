@@ -877,6 +877,47 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
+describe('NasClient keys and code hashes', () => {
+  /** A key that is not a `CryptoKey`: a name for one held elsewhere. */
+  const handle = { privateKey: { handle: 'k1' }, publicKey: { handle: 'k1' } } as unknown as CryptoKeyPair;
+  const stored: NasPairing = { base: BASE, deviceId: 'd1', deviceName: 'Bedroom TV', owner: true, key: handle };
+  const isKey = (v: unknown): boolean => typeof (v as { handle?: unknown } | null)?.handle === 'string';
+
+  it('keeps a stored pairing whose keys its own check knows, where there is no CryptoKey', async () => {
+    vi.stubGlobal('CryptoKey', undefined);
+    try {
+      const store = memoryStore();
+      store.value = stored;
+      const nas = new NasClient({ fetch: fakeServer().fetch, subtle: crypto.subtle, store, now, rendezvousUrl: RENDEZVOUS, isKey });
+      expect(await nas.pairing()).toBe(stored);
+      expect(store.value).toBe(stored);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clears a stored pairing whose keys are not CryptoKeys by default', async () => {
+    const store = memoryStore();
+    store.value = stored;
+    expect(await client(fakeServer(), store).pairing()).toBeNull();
+    expect(store.value).toBeNull();
+  });
+
+  it('hashes no code when it pairs over HTTPS', async () => {
+    const server = fakeServer();
+    const code = await server.code({ https: BASE, webrtc: { nasId: 'n'.repeat(43) } });
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      const nas = client(server);
+      await nas.pair(code, 'iPad');
+      expect(await nas.pairing()).not.toBeNull();
+      expect(digest).not.toHaveBeenCalled();
+    } finally {
+      digest.mockRestore();
+    }
+  });
+});
+
 describe('NasClient signal tickets', () => {
   /** A code whose NAS has a rendezvous, so the pairing has the NAS id its tickets name. */
   const signalling = (): CodeRoutes => ({ https: BASE, webrtc: { nasId: NAS_ID } });
