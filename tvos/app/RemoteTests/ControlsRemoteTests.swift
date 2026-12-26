@@ -148,15 +148,26 @@ final class ControlsRemoteTests: RemoteTestCase {
         defer { other.terminate() }
         press(.select)
         comesIntoFocus("Timeline")
+        let left = try XCTUnwrap(seconds)
         other.activate()
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        // long enough away for a film that ran on to be well past the margin
+        sleep(4)
         app.activate()
         comesBackPaused()
+        // it plays until the other app is in front
+        let back = try XCTUnwrap(seconds)
+        XCTAssertTrue((left...left + 3).contains(back), "left at \(left) s, back at \(back) s")
         press(.playPause)
         playsOn()
 
         // the test's Home is not taken while a key is down, so another app comes up instead
-        hold(.right, 2.5, lookingAt: 1.2) { other.activate() }
+        var during = ""
+        hold(.right, 2.5, lookingAt: 1.2) {
+            during = self.timelineSays
+            other.activate()
+        }
+        XCTAssertTrue(during.hasPrefix("Scanning forward, "), "as the app was left the timeline said: \(during)")
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
         app.activate()
         comesBackPaused()
@@ -170,8 +181,10 @@ final class ControlsRemoteTests: RemoteTestCase {
         wait("the app is back with its film", timeout: 15, line: line) { app.state == .runningForeground && (pauseSign.exists || timelineSays.hasPrefix("Paused")) }
         if !timeline.exists { press(.select) }
         wait("the film waits", line: line) { timelineSays.hasPrefix("Paused") }
+        let time = seconds
         // a key pressed as the app still comes to the front does nothing, and no state tells when that is over
         sleep(1)
+        XCTAssertEqual(seconds, time, "the film stands still", line: line)
     }
 
     private func row(_ start: String) -> XCUIElement {

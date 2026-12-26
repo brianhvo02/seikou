@@ -124,13 +124,16 @@ async function remote(id: string, name: string, tests: readonly string[], env: N
 /** Runs one test of EndToEndRemoteTests. */
 const endToEnd = (id: string, test: string, env: NodeJS.ProcessEnv): Promise<string> => remote(id, test, [`EndToEndRemoteTests/${test}`], env);
 
-/** The remote's other tests that need the NAS and skip without it. */
+/** The remote's other tests that need the NAS and skip without it: all of ControlsRemoteTests, and three by name. */
 const NAS_TESTS = [
   'ControlsRemoteTests',
   'PlayerRemoteTests/testPlaysAnEpisodeAndGoesOnWhereItStopped',
   'PlayerRemoteTests/testADiscsMenuAndLeavingTheApp',
   'TitleRemoteTests/testOpensATitleOfTheLibraryAndComesBackToIt',
 ];
+
+/** How many tests those are: one that was renamed would not run, and nothing else would tell. */
+const NAS_TEST_COUNT = 8;
 
 /** How many tests of a run ended with each result. */
 function results(path: string): { readonly passedTests: number; readonly failedTests: number; readonly skippedTests: number } {
@@ -214,7 +217,7 @@ try {
 
   // the app stays paired, so the code is only what the tests ask for
   const more = results(await remote(sim.id, 'nas-tests', NAS_TESTS, { TEST_RUNNER_NAS: STANDIN_BASE, TEST_RUNNER_CODE: newCode() }));
-  check(more.passedTests > 0 && more.failedTests === 0 && more.skippedTests === 0, `the other tests on the NAS: ${more.passedTests} passed, none skipped`);
+  check(more.passedTests === NAS_TEST_COUNT && more.failedTests === 0 && more.skippedTests === 0, `the other tests on the NAS: ${more.passedTests} of ${NAS_TEST_COUNT} passed, ${more.failedTests} failed, ${more.skippedTests} skipped`);
 
   check(SHOTS.every((shot) => existsSync(shot)), 'every screenshot was taken');
   say('passed');
