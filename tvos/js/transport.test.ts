@@ -309,6 +309,20 @@ describe('the transport', () => {
     expect([calls, t.view.ask]).toEqual([['menuKey popup', 'play'], true]);
   });
 
+  it('still closes a pop-up a disc’s program was slow to draw, whatever was pressed meanwhile', () => {
+    const { t, calls, now, tap, hold } = setup(JAVA);
+    hold('select');
+    tap('up');
+    now({ bdjMenuVisible: true });
+    t.back();
+    expect([calls, t.view.ask]).toEqual([['menuKey popup', 'menuKey popup'], false]);
+    // once that is gone it is forgotten
+    now({ bdjMenuVisible: false });
+    now({ bdjMenuVisible: true });
+    t.back();
+    expect([calls.length, t.view.ask]).toEqual([2, true]);
+  });
+
   it('asks every time, and in a menu that is not a pop-up; Back again or Keep playing takes the question away', () => {
     for (const s of [{}, { timeUs: 0 }, { engineState: 'paused' as const }, { menuActive: true }]) {
       const { t, calls, tap, up } = setup(s);

@@ -289,8 +289,8 @@ export class Transport {
       }
       return;
     }
-    // no menu is up, so a pop-up asked for before never came
-    if (place === 'film' || place === 'bar') this.popupAsked = false;
+    // no menu is up, so a pop-up asked for before never came; only a disc's Java may still be drawing it
+    if ((place === 'film' || place === 'bar') && !this.deps.controller.getSnapshot().bdjActive) this.popupAsked = false;
     if (key === 'playPause') {
       if (place === 'film') this.bar = true;
       if (this.markUs === null) this.playPause();

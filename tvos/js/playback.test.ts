@@ -756,6 +756,39 @@ describe('leaving the app', () => {
     expect(t.playing().bar).not.toBeNull();
   });
 
+  it('leaves once, however often it is told that the app is off the screen', async () => {
+    const t = await setUp();
+    await t.start({ start: { timeUs: 10e6 } });
+    await t.run(500);
+    const before = t.saved.length;
+    const holds = vi.spyOn(t.engine, 'hold');
+    t.playback.setActive(false);
+    t.playback.setActive(false);
+    await t.run(500);
+    expect(t.saved.length).toBe(before + 1);
+    expect(holds).toHaveBeenCalledTimes(1);
+    // on the way back the app says it once more before it is on the screen
+    t.playback.setActive(false);
+    t.playback.setActive(true);
+    await t.run(500);
+    expect(t.saved.length).toBe(before + 1);
+    expect(t.playing().paused).toBe(true);
+  });
+
+  it('plays on when Play comes just before the app is said to be off the screen again', async () => {
+    const t = await setUp();
+    await t.start({ start: { timeUs: 10e6 } });
+    await t.run(500);
+    t.playback.setActive(false);
+    await t.run(200);
+    const at = t.snapshot().timeUs;
+    t.tap('playPause');
+    t.playback.setActive(false);
+    t.playback.setActive(true);
+    await t.until(() => t.snapshot().timeUs > at + 500_000);
+    expect(t.playing().paused).toBe(false);
+  });
+
   it('opens held when the app was left while the disc was opening', async () => {
     const t = await setUp();
     const opening = t.open();

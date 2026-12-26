@@ -247,9 +247,11 @@ export class Playback {
 
   /**
    * The app has left the screen (false) or is back on it (true). What plays is held and its place saved; back on the
-   * screen it stays held until the viewer plays it.
+   * screen it stays held until the viewer plays it. The app says false for each step of leaving and once more on the way
+   * back; only the first counts.
    */
   setActive(on: boolean): void {
+    if (!on && !this.active) return;
     this.active = on;
     if (!this.session || this.stopping) return;
     if (on) return this.engine.shown();
