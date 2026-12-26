@@ -171,6 +171,16 @@ function setup(opts: { levelAudio?: () => number | null; remote?: boolean; targe
 const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
 describe('PlaceSaver', () => {
+  it('keeps the text settings a target gives for a playlist, and for no other', async () => {
+    const kept = { textFiles: [{ name: 'ep01.ass', size: 9, startUs: 0, offsetMs: 0, subtitleId: 'sub-1', language: 'en' }], textOn: true, textScale: 1.25 };
+    const t = setup({ target: { keptText: { '00001': kept } } });
+    await t.play(10_000);
+    expect(t.store.saves.at(-1)!.settings).toMatchObject(kept);
+    t.show({ currentPlaylistId: '00002', timeUs: 0 });
+    await t.play(10_000);
+    expect(t.store.saves.at(-1)).toMatchObject({ playlistId: '00002', settings: { textFiles: [], textOn: false, textScale: 1 } });
+  });
+
   it("at a level, the saved PSR1 is the level's audio number", async () => {
     const t = setup({ levelAudio: () => 3 });
     t.show({ timeUs: 600 * S }); // a seek saves at once

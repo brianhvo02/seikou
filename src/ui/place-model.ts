@@ -49,6 +49,9 @@ export function isFinished(s: {
  */
 export type StoredSubtitleNote = { readonly size: number; readonly language: string; readonly source?: PlaceSubtitleSource } & ({ readonly id: string } | { readonly fansub: PlaceFansub });
 
+/** The text subtitles of a place already saved, for a player that cannot show them to save again as they were. */
+export type KeptText = Pick<PlaceSettings, 'textFiles' | 'textOn' | 'textScale'>;
+
 /**
  * Builds the place to save from the player's snapshot and the engine's registers (`place`). `discKey` and `discId` name the
  * disc, `nowMs` stamps `updatedAt`; the text files' sizes and the NAS-sourced subtitles are added by file name.
@@ -60,6 +63,8 @@ export function buildPlace(input: {
   readonly textFileSizes?: Readonly<Record<string, number>>;
   /** The subtitles in the text set that came from the NAS, by file name: their id, size and language. */
   readonly storedSubtitles?: Readonly<Record<string, StoredSubtitleNote>>;
+  /** The text subtitles to save while the player has no text files of its own (a player that draws none); without it the player's, as they are. */
+  readonly keptText?: KeptText;
 }): PlaybackPlace {
   const { snapshot: s, place } = input;
   const audio = s.audioTracks.find((t) => t.index === s.selectedAudio);
@@ -85,6 +90,10 @@ export function buildPlace(input: {
     volume: s.volume,
     muted: s.muted,
   };
+  if (input.keptText && settings.textFiles.length === 0) {
+    const { textFiles, textOn, textScale } = input.keptText;
+    Object.assign(settings, { textFiles, textOn, textScale });
+  }
   return {
     discKey: input.discKey, discId: input.discId, playlistId: s.currentPlaylistId ?? '',
     timeUs: s.timeUs, durationUs: s.durationUs, finished: isFinished(s),

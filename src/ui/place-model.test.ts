@@ -99,6 +99,13 @@ describe('buildPlace', () => {
     const p = buildPlace({ discKey: 'k', discId: 'd', snapshot: sn, place: { mode: 'none', title: null, psrs: [], gprs: null }, shaderSet: null, deviceName: 'x', nowMs: 1 });
     expect(p.settings).toMatchObject({ pgLanguage: 'eng', textFiles: [], psr2: 0x80000003 });
   });
+  it('keeps the text settings it is given only while the player has no text files of its own', () => {
+    const keptText = { textFiles: [{ name: 'ep02.ass', size: 9, startUs: 0, offsetMs: 200, subtitleId: 'sub-9', language: 'en' }], textOn: true, textScale: 1.25 };
+    const base = { discKey: 'k', discId: 'd', place: { mode: 'none' as const, title: null, psrs: [], gprs: null }, shaderSet: null, deviceName: 'x', nowMs: 1, keptText };
+    const none = { ...snapshot, subtitles: { pg: [{ index: 3, language: 'eng' }], text: null, selected: { pg: 3 }, scale: 1 } } as unknown as PlayerSnapshot;
+    expect(buildPlace({ ...base, snapshot: none }).settings).toMatchObject({ ...keptText, pgLanguage: 'eng', psr2: 0x80000003 });
+    expect(buildPlace({ ...base, snapshot }).settings).toMatchObject({ textFiles: [{ name: 'ep03.en.ass' }], textOn: true, textScale: 1.5 });
+  });
   it('falls back to the snapshot when there are no PSRs', () => {
     const p = buildPlace({ discKey: 'k', discId: 'd', snapshot, place: { mode: 'none', title: null, psrs: [], gprs: null }, shaderSet: null, deviceName: 'x', nowMs: 1 });
     expect(p.settings.psr1).toBe(2);

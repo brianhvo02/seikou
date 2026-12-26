@@ -3,7 +3,7 @@ import type { PlaceState } from '@seikou/engine/protocol';
 import { isFontName, pickedSubtitles, splitPick } from '@seikou/engine/controller/drop-files';
 import type { PlayerSnapshot } from '@seikou/engine/controller/player-controller';
 import { NasHttpError, type NasClient } from './nas/nas-client';
-import { buildPlace, PLACE_MIN_DURATION_US, qualifies, type StoredSubtitleNote, type TrackNames } from './place-model';
+import { buildPlace, PLACE_MIN_DURATION_US, qualifies, type KeptText, type StoredSubtitleNote, type TrackNames } from './place-model';
 import { pairingKey } from './nas/nas-store';
 import { isRemote, MAX_TEXT_FILE_BYTES, MAX_TEXT_FILES_BYTES, placeKey, type PlaceStore, type StoredTextFile } from './place-store';
 
@@ -44,6 +44,11 @@ export interface PlaceTarget {
   readonly encode?: boolean;
   /** Already saved finished (Next episode moved on, then failed to open the next): every save stays finished. */
   readonly finished?: boolean;
+  /**
+   * By playlist id, the text subtitles its place already has, from a player that draws none: each save of that playlist
+   * keeps them (`buildPlace`). Left out, a place has the player's own text subtitles or none.
+   */
+  readonly keptText?: Readonly<Record<string, KeptText>>;
 }
 
 /**
@@ -449,9 +454,11 @@ export class PlaceSaver {
 
   /** `ended`: the playlist was left at its end, so the place is finished whatever isFinished says. Answers the place. */
   private async write(t: Active, seen: Seen, registers: PlaceState, notes: TextNotes, keepalive: boolean, ended = false): Promise<PlaybackPlace> {
+    const kept = t.keptText?.[seen.snapshot.currentPlaylistId ?? ''];
     const built = buildPlace({
       discKey: t.discKey, discId: t.discId ?? '', snapshot: seen.snapshot, place: t.encode ? ENCODE_REGISTERS : registers,
       shaderSet: seen.shaderSet, deviceName: t.deviceName, nowMs: this.deps.nowMs(), textFileSizes: notes.sizes, storedSubtitles: notes.stored,
+      ...(kept ? { keptText: kept } : {}),
     });
     const levelAudio = this.deps.levelAudio?.() ?? null;
     const place: PlaybackPlace = {
