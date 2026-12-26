@@ -101,9 +101,18 @@ export type ViewState =
         readonly available: boolean;
       }[];
       readonly status: 'checking' | 'ready' | 'opening';
+      /** What is being waited for; null when `ready`. */
+      readonly busy: string | null;
       readonly message: string | null;
     }
-  | { readonly screen: 'playing'; readonly paused: boolean; readonly menuUp: boolean; readonly message: string | null };
+  | {
+      readonly screen: 'playing';
+      readonly paused: boolean;
+      readonly menuUp: boolean;
+      /** What is being waited for with nothing moving on the screen, once that has taken a moment. */
+      readonly busy: string | null;
+      readonly message: string | null;
+    };
 
 /** What the viewer did; `do` names it. */
 export type Action =

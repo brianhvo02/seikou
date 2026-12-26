@@ -58,7 +58,8 @@ a screen can be looked at without a NAS; its pictures are drawn gradients. `tool
 the script would send it for any number of made-up titles (1,500 unless told). `--frames <path>` beside it writes a line a
 second there: frames drawn, frames dropped singly, frames later than that, the longest, the app's memory, and how many
 calls the script would have had. `tools/title-state.ts <case>` prints a title's screen the same way; without a case it
-names those there are. `--sent <path>` adds each action chosen to that file. Do not commit any of them.
+names those there are. `tools/player-state.ts sheet|player <case>` does so for the sheet before something plays and the
+player's screen (words only: no picture comes without the script). `--sent <path>` adds each action chosen to that file. Do not commit any of them.
 
 ```sh
 npx tsx tvos/tools/library-state.ts 1500 > /tmp/library.json
@@ -91,8 +92,9 @@ test that is not `async`, as the screen's own tasks would otherwise wait for it 
 `LibraryTests` also scrolls 1,500 titles from end to end and prints what the frames and the memory did (`LIBRARY SCROLL`).
 
 The scheme `SeikouRemoteTests` presses the remote's keys in the running app, on a state from a file. It is not part of the
-tests above. The library's skip without `STATE_FILE`; a title's screen uses the states in `app/Tests/title-states.json`, and
-its way from the library and back runs against `tools/standin.ts` with `TEST_RUNNER_NAS` and `TEST_RUNNER_CODE` set to
+tests above. The library's skip without `STATE_FILE`; a title's screen uses the states in `app/Tests/title-states.json`,
+the sheet and the player those in `player-states.json`. The tests that go from the library to a title, play an episode,
+go on where it stopped, use a disc's menu and leave the app run against `tools/standin.ts` with `TEST_RUNNER_NAS` and `TEST_RUNNER_CODE` set to
 the address and the code that prints. `SHOTS` names a folder for screenshots, the frame counts and the actions sent (a
 temporary folder without it):
 

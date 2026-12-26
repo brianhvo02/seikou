@@ -57,8 +57,8 @@ indirect enum ViewState: Codable {
     case pair(busy: Bool, error: String?)
     case library(who: String, message: String?, continuing: [Card], titles: [Card], letters: [LibraryLetter], leads: [String: Lead], idle: [String], focus: String?)
     case title(lead: Lead, main: TitleMain?, second: TitleSecond?, notPlayable: String?, seasons: [TitleSeason], related: [TitleRelated], tabs: [SeasonTab], tab: SeasonTab, episodes: [EpisodeRow], discs: [DiscRow], editions: [TitleEdition], focus: String?, message: String?)
-    case preflight(under: ViewState, heading: String, sub: String, choices: [PreflightChoice], focus: String?, quality: [PreflightQuality], status: PreflightStatus, message: String?)
-    case playing(paused: Bool, menuUp: Bool, message: String?)
+    case preflight(under: ViewState, heading: String, sub: String, choices: [PreflightChoice], focus: String?, quality: [PreflightQuality], status: PreflightStatus, busy: String?, message: String?)
+    case playing(paused: Bool, menuUp: Bool, busy: String?, message: String?)
 
     private enum CodingKeys: String, CodingKey {
         case screen
@@ -142,12 +142,14 @@ indirect enum ViewState: Codable {
                 focus: try values.decodeIfPresent(String.self, forKey: .focus),
                 quality: try values.decode([PreflightQuality].self, forKey: .quality),
                 status: try values.decode(PreflightStatus.self, forKey: .status),
+                busy: try values.decodeIfPresent(String.self, forKey: .busy),
                 message: try values.decodeIfPresent(String.self, forKey: .message)
             )
         case "playing":
             self = .playing(
                 paused: try values.decode(Bool.self, forKey: .paused),
                 menuUp: try values.decode(Bool.self, forKey: .menuUp),
+                busy: try values.decodeIfPresent(String.self, forKey: .busy),
                 message: try values.decodeIfPresent(String.self, forKey: .message)
             )
         default:
@@ -190,7 +192,7 @@ indirect enum ViewState: Codable {
             try values.encode(editions, forKey: .editions)
             try values.encode(focus, forKey: .focus)
             try values.encode(message, forKey: .message)
-        case let .preflight(under, heading, sub, choices, focus, quality, status, message):
+        case let .preflight(under, heading, sub, choices, focus, quality, status, busy, message):
             try values.encode("preflight", forKey: .screen)
             try values.encode(under, forKey: .under)
             try values.encode(heading, forKey: .heading)
@@ -199,11 +201,13 @@ indirect enum ViewState: Codable {
             try values.encode(focus, forKey: .focus)
             try values.encode(quality, forKey: .quality)
             try values.encode(status, forKey: .status)
+            try values.encode(busy, forKey: .busy)
             try values.encode(message, forKey: .message)
-        case let .playing(paused, menuUp, message):
+        case let .playing(paused, menuUp, busy, message):
             try values.encode("playing", forKey: .screen)
             try values.encode(paused, forKey: .paused)
             try values.encode(menuUp, forKey: .menuUp)
+            try values.encode(busy, forKey: .busy)
             try values.encode(message, forKey: .message)
         }
     }

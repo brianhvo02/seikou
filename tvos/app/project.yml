@@ -108,6 +108,8 @@ targets:
         buildPhase: resources
       - path: Tests/title-states.json
         buildPhase: resources
+      - path: Tests/player-states.json
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv.tests
@@ -122,6 +124,8 @@ targets:
     sources:
       - RemoteTests
       - path: Tests/title-states.json
+        buildPhase: resources
+      - path: Tests/player-states.json
         buildPhase: resources
     settings:
       base:

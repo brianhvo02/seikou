@@ -196,13 +196,15 @@
           "available": true
         }
       ],
-      "status": "ready",
+      "status": "opening",
+      "busy": "Opening…",
       "message": "The connection is slow."
     },
     {
       "screen": "playing",
       "paused": true,
       "menuUp": true,
+      "busy": "Loading…",
       "message": "Lost the NAS."
     },
     {
@@ -303,12 +305,14 @@
       "focus": null,
       "quality": [],
       "status": "checking",
+      "busy": null,
       "message": null
     },
     {
       "screen": "playing",
       "paused": false,
       "menuUp": false,
+      "busy": null,
       "message": null
     }
   ],

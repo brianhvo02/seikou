@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import SwiftUI
+import XCTest
+@testable import Seikou
+
+/** The sheet before something plays and the player's screen, on states the script's own code wrote (js/fixtures/player-states.ts). */
+@MainActor
+final class PlayerTests: XCTestCase {
+    private var window: UIWindow?
+    private var cache: ArtCache?
+
+    override func setUp() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let cache = ArtCache(fetcher: FixedFetcher(data: try XCTUnwrap(gradientPoster().pngData())), directory: directory)
+        for n in 1...4 { _ = await cache.image(String(repeating: "0", count: 31) + String(n), large: true) }
+        self.cache = cache
+    }
+
+    override func tearDown() async throws {
+        window?.isHidden = true
+        window = nil
+    }
+
+    // MARK: what the sheet looks like, with the focus where it puts it
+
+    func testResume() throws { try draw("resume") }
+    func testTooSlow() throws { try draw("tooSlow") }
+    func testChecking() throws { try draw("checking") }
+    func testOpening() throws { try draw("opening") }
+    func testUnplayable() throws { try draw("unplayable") }
+
+    private func draw(_ name: String, line: UInt = #line) throws {
+        // the system's own sign of a wait never looks the same twice
+        UIView.setAnimationsEnabled(false)
+        defer { UIView.setAnimationsEnabled(true) }
+        let view = PreflightSheet(state: try sheet(name)) { _ in }.environment(\.artCache, cache)
+        Snapshot.assert(view, named: "sheet-\(name)", after: 1.5, focused: true, line: line)
+    }
+
+    // MARK: where the sheet's focus goes
+
+    func testTheFocusStartsAtTheChoiceTheScriptNames() throws {
+        XCTAssertEqual(try show("resume").focus, .choice("resume"))
+        XCTAssertEqual(try show("tooSlow").focus, .choice("level"))
+        XCTAssertEqual(try show(altered("resume") { $0["focus"] = NSNull() }).focus, .choice("resume"))
+        XCTAssertEqual(try show(altered("resume") { $0["focus"] = "gone" }).focus, .choice("resume"))
+    }
+
+    /** With nothing that can be in focus, Menu would leave the app. */
+    func testSomethingIsAlwaysInFocus() throws {
+        XCTAssertEqual(try show("checking").focus, .back)
+        XCTAssertEqual(try show("unplayable").focus, .back)
+        XCTAssertEqual(try show("opening").focus, .choice("resume"))
+    }
+
+    func testTheFocusFollowsWhatTheScriptNamesNext() throws {
+        let stage = try show("checking")
+        stage.go(to: try sheet("resume"))
+        XCTAssertEqual(stage.focus, .choice("resume"))
+        stage.go(to: try sheet("tooSlow"))
+        XCTAssertEqual(stage.focus, .choice("level"))
+        stage.go(to: try sheet("checking"))
+        XCTAssertEqual(stage.focus, .back)
+        XCTAssertEqual(stage.sent.count, 0)
+    }
+
+    /** What lies under the sheet can take neither the focus nor Menu, whether it is a title or the library. */
+    func testTheLibraryUnderTheSheetTakesNothing() throws {
+        let library = try JSONSerialization.jsonObject(with: file("library-states")) as? [String: Any]
+        let stage = try show(altered("resume") { $0["under"] = library?["full"] })
+        XCTAssertEqual(stage.focus, .choice("resume"))
+        XCTAssertTrue(MenuToTop(position: LibraryPosition(), top: "a", inFront: true) {}.takes("b"))
+        XCTAssertFalse(MenuToTop(position: LibraryPosition(), top: "a", inFront: true) {}.takes("a"))
+        XCTAssertFalse(MenuToTop(position: LibraryPosition(), top: nil, inFront: true) {}.takes("b"))
+        XCTAssertFalse(MenuToTop(position: LibraryPosition(), top: "a", inFront: false) {}.takes("b"))
+    }
+
+    // MARK: the player
+
+    func testWhatIsSaidOverThePicture() throws {
+        for name in ["opening", "playing", "message", "paused", "pausedMenu"] {
+            Snapshot.assert(PlayerWords(state: try playing(name)).background(Color(white: 0.35)), named: "player-\(name)")
+        }
+    }
+
+    func testThePictureFillsTheScreenUnderThePlanesAndHasTheFocus() throws {
+        let window = try put(PlayerView(state: try playing("playing")) { _ in })
+        run(0.5)
+        let surface = try XCTUnwrap(surfaces(window).first)
+        XCTAssertEqual(surface.convert(surface.bounds, to: window), CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        XCTAssertTrue(surface.isFocused)
+        let layers = try XCTUnwrap(surface.layer.sublayers)
+        XCTAssertTrue(layers.first === VideoOut.shared.layer)
+        XCTAssertEqual(layers.dropFirst().map(ObjectIdentifier.init), Overlay.planes.map { ObjectIdentifier($0.layer) })
+        XCTAssertTrue(layers.allSatisfy { $0.frame == surface.bounds })
+    }
+
+    /** Nothing here is a player to the system, whose screen saver would come over a film. */
+    func testTheScreenStaysOnOnlyWhileSomethingPlays() throws {
+        for (name, stays) in [("playing", true), ("paused", false), ("menu", true)] {
+            _ = try put(PlayerView(state: try playing(name)) { _ in })
+            run(0.3)
+            XCTAssertEqual(UIApplication.shared.isIdleTimerDisabled, stays, name)
+            _ = try put(StartingView(message: nil))
+            run(0.3)
+            XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled, "after \(name)")
+        }
+    }
+
+    func testEveryButtonOfTheRemoteIsTheScripts() throws {
+        let buttons: [(UIPress.PressType, String)] = [
+            (.upArrow, "up"), (.downArrow, "down"), (.leftArrow, "left"), (.rightArrow, "right"), (.select, "select"), (.playPause, "playPause"),
+        ]
+        for (button, key) in buttons {
+            guard case let .key(sent) = Remote.action(for: button) else { return XCTFail("\(key) is not sent") }
+            XCTAssertEqual(sent.rawValue, key)
+        }
+        guard case .back = Remote.action(for: .menu) else { return XCTFail("Menu is not back") }
+        let swipes: [(UISwipeGestureRecognizer.Direction, ActionKey)] = [(.up, .up), (.down, .down), (.left, .left), (.right, .right)]
+        for (swipe, key) in swipes {
+            guard case let .key(sent) = Remote.action(for: swipe) else { return XCTFail("\(key) is not sent") }
+            XCTAssertEqual(sent, key)
+        }
+        XCTAssertNil(Remote.action(for: [.up, .left]))
+    }
+
+    // MARK: help
+
+    @MainActor
+    private final class Stage: ObservableObject {
+        @Published var state: SheetState
+        var focus: SheetPlace?
+        var sent: [Action] = []
+        let run: (Double) -> Void
+
+        init(_ state: SheetState, run: @escaping (Double) -> Void) { (self.state, self.run) = (state, run) }
+
+        func go(to state: SheetState) {
+            self.state = state
+            run(1)
+        }
+    }
+
+    private struct Staged: View {
+        @ObservedObject var stage: Stage
+        var body: some View { PreflightSheet(state: stage.state, send: { stage.sent.append($0) }, onFocus: { stage.focus = $0 }) }
+    }
+
+    private func show(_ name: String) throws -> Stage { try show(try sheet(name)) }
+
+    private func show(_ state: SheetState) throws -> Stage {
+        let stage = Stage(state, run: run)
+        _ = try put(Staged(stage: stage))
+        run(1)
+        return stage
+    }
+
+    private func put(_ view: some View) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window?.isHidden = true
+        window?.rootViewController = nil
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        self.window = window
+        return window
+    }
+
+    private func run(_ seconds: Double) { RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds)) }
+    private func surfaces(_ view: UIView) -> [PlayerSurface] { (view as? PlayerSurface).map { [$0] } ?? view.subviews.flatMap(surfaces) }
+
+    private func file(_ name: String) throws -> Data {
+        try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "json")))
+    }
+
+    private func recorded(_ kind: String, _ name: String) throws -> [String: Any] {
+        let all = try XCTUnwrap(JSONSerialization.jsonObject(with: file("player-states")) as? [String: [String: [String: Any]]])
+        return try XCTUnwrap(all[kind]?[name])
+    }
+
+    private func decoded(_ state: [String: Any]) throws -> ViewState { try JSONDecoder().decode(ViewState.self, from: JSONSerialization.data(withJSONObject: state)) }
+    private func sheet(_ name: String) throws -> SheetState { try altered(name) { _ in } }
+    private func playing(_ name: String) throws -> PlayingState { try XCTUnwrap(PlayingState(try decoded(recorded("player", name)))) }
+
+    /** A recorded sheet with something of it changed. */
+    private func altered(_ name: String, _ change: (inout [String: Any]) -> Void) throws -> SheetState {
+        var state = try recorded("sheet", name)
+        change(&state)
+        return try XCTUnwrap(SheetState(try decoded(state)))
+    }
+}

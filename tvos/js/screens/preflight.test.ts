@@ -267,7 +267,7 @@ describe('when there is nothing to ask', () => {
     expect(labels(t.sheet())).toEqual(['Play']);
     await t.act({ do: 'play' });
     expect(t.launches).toHaveLength(2);
-    expect(t.sheet()).toMatchObject({ status: 'opening', message: null });
+    expect(t.sheet()).toMatchObject({ status: 'opening', busy: 'Opening…', message: null });
   });
 });
 
@@ -287,6 +287,7 @@ describe('a stored place', () => {
       focus: 'resume',
       quality: [{ level: 'original', label: 'Original', detail: 'plays now', shown: true, available: true }],
       status: 'ready',
+      busy: null,
       message: null,
     });
     expect(JSON.stringify(t.sheet())).not.toContain('token-');
@@ -294,9 +295,9 @@ describe('a stored place', () => {
 
   it('says it is checking once the place is known and the levels are still out', async () => {
     const t = await setUp({ places: places(place()), held: new Set(['levels']) });
-    expect(t.sheet()).toMatchObject({ status: 'checking', choices: [], focus: null, quality: [], message: null });
+    expect(t.sheet()).toMatchObject({ status: 'checking', busy: 'Checking the disc…', choices: [], focus: null, quality: [], message: null });
     await t.release('levels');
-    expect(t.sheet().status).toBe('ready');
+    expect(t.sheet()).toMatchObject({ status: 'ready', busy: null });
     expect(t.sheet().choices).toHaveLength(2);
   });
 
@@ -530,7 +531,7 @@ describe('the launch it started', () => {
 
   it('goes on when the player takes the place of the sheet, which leaves nothing more to pop', async () => {
     const t = await setUp();
-    const player: ViewState = { screen: 'playing', paused: false, menuUp: false, message: null };
+    const player: ViewState = { screen: 'playing', paused: false, menuUp: false, busy: null, message: null };
     t.app.replaceTop(stub(() => player));
     t.launches[0]!.done();
     await settle();

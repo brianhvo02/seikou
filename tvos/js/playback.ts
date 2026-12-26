@@ -60,6 +60,11 @@ export const ENDED_SETTLE_MS = 500;
 const SETTLE_MS = 2000;
 /** The same for a disc's Java once it has shown something: it takes its time over what comes next. Before that it is JAVA_START_MS. */
 const JAVA_SETTLE_MS = 10_000;
+/** What is said while the disc opens, and while the player reads or the disc's program gets ready. */
+export const OPENING_TEXT = 'Opening…';
+export const LOADING_TEXT = 'Loading…';
+/** A wait is said once it has lasted this long (ms): the moment between two playlists says nothing. */
+export const BUSY_MS = 500;
 /** Coming back waits this long (ms) for the NAS to take the place, so that the screen behind shows it. */
 const PLACE_WAIT_MS = 1500;
 
@@ -96,6 +101,10 @@ interface Session {
   noticeTimer: unknown;
   /** Whether that notice's time is up; it is then said only while there is nothing else to see. */
   noticeOver: boolean;
+  /** The timer that says what is waited for, set when the wait began; null when nothing is. */
+  busyTimer: { readonly handle: unknown } | null;
+  /** Whether the wait has lasted long enough to be said. */
+  busyShown: boolean;
   /** The playing state as last shown. */
   shown: string;
 }
@@ -289,6 +298,7 @@ export class Playback {
         unsubscribe();
         letGo();
         this.host.clearTimer(session.noticeTimer);
+        this.host.clearTimer(session.busyTimer?.handle);
         this.stopWaiting(session);
       },
       popupAsked: false,
@@ -303,10 +313,13 @@ export class Playback {
       notice: null,
       noticeTimer: null,
       noticeOver: true,
+      busyTimer: null,
+      busyShown: false,
       shown: '',
     };
     this.session = session;
     if (!this.active) this.engine.hold();
+    this.timeBusy(session);
     this.app.replaceTop(session.screen);
   }
 
@@ -344,10 +357,47 @@ export class Playback {
     });
   }
 
-  private state({ notice, noticeOver }: Session): PlayingState {
+  private state(session: Session): PlayingState {
+    const { notice, noticeOver, busyShown } = session;
     const s = this.controller.getSnapshot();
     const nothing = s.currentPlaylistId === null && !menuUp(s);
-    return { screen: 'playing', paused: this.engine.held || s.engineState === 'paused', menuUp: menuUp(s), message: noticeOver && !nothing ? null : notice };
+    return {
+      screen: 'playing',
+      paused: this.engine.held || s.engineState === 'paused',
+      menuUp: menuUp(s),
+      busy: busyShown ? this.waitedFor(session, s) : null,
+      message: noticeOver && !nothing ? null : notice,
+    };
+  }
+
+  /**
+   * What the viewer waits for with nothing moving on the screen; null when that is a menu, a still the disc holds, a
+   * failure already said or the viewer's own pause.
+   */
+  private waitedFor({ trouble }: Session, s: PlayerSnapshot): string | null {
+    if (this.engine.held) return null;
+    if (s.engineState === 'loading') return OPENING_TEXT;
+    if (menuUp(s)) return null;
+    if (s.engineState === 'buffering') return LOADING_TEXT;
+    const between = s.engineState === 'idle' || (s.engineState === 'ended' && s.bdjActive);
+    if (!between || s.programWaiting || trouble !== null) return null;
+    return s.playlists.length > 0 ? LOADING_TEXT : OPENING_TEXT;
+  }
+
+  /** Has the wait said once it has lasted, and no longer once it is over. */
+  private timeBusy(session: Session): void {
+    if (this.waitedFor(session, this.controller.getSnapshot()) === null) {
+      this.host.clearTimer(session.busyTimer?.handle);
+      session.busyTimer = null;
+      session.busyShown = false;
+    } else {
+      session.busyTimer ??= {
+        handle: this.host.setTimer(() => {
+          session.busyShown = true;
+          this.changed();
+        }, BUSY_MS),
+      };
+    }
   }
 
   /** Each snapshot of the player. */
@@ -423,6 +473,7 @@ export class Playback {
   private changed(): void {
     const { session } = this;
     if (!session) return;
+    this.timeBusy(session);
     const shown = JSON.stringify(this.state(session));
     if (shown === session.shown) return;
     session.shown = shown;

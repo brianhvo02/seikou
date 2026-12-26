@@ -81,9 +81,10 @@ struct RootView: View {
             if let state = LibraryState(host.state) { LibraryView(state: state, inFront: true, send: send) }
         case .title:
             if let state = TitleState(host.state) { TitleView(state: state, send: send).id(state.lead.titleId) }
-        default:
-            // the screens not drawn yet are only named
-            Text(host.state.screen).font(.largeTitle)
+        case .preflight:
+            if let state = SheetState(host.state) { PreflightSheet(state: state, send: send) }
+        case .playing:
+            if let state = PlayingState(host.state) { PlayerView(state: state, send: send) }
         }
     }
 }

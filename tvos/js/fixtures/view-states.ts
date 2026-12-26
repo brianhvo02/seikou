@@ -57,10 +57,11 @@ export const sampleStates: States = {
     choices: [{ key: 'play', label: 'Play', detail: 'From the start', action: { do: 'play' } }],
     focus: 'play',
     quality: [{ level: 'original', label: 'Original', detail: '38 Mbps', shown: true, available: true }],
-    status: 'ready',
+    status: 'opening',
+    busy: 'Opening…',
     message: 'The connection is slow.',
   },
-  playing: { screen: 'playing', paused: true, menuUp: true, message: 'Lost the NAS.' },
+  playing: { screen: 'playing', paused: true, menuUp: true, busy: 'Loading…', message: 'Lost the NAS.' },
 };
 
 /** The same screens with every value null, and every list empty, that may be. */
@@ -93,9 +94,10 @@ export const bareStates: States = {
     focus: null,
     quality: [],
     status: 'checking',
+    busy: null,
     message: null,
   },
-  playing: { screen: 'playing', paused: false, menuUp: false, message: null },
+  playing: { screen: 'playing', paused: false, menuUp: false, busy: null, message: null },
 };
 
 /** One action of each kind; the type makes a kind without one an error. */

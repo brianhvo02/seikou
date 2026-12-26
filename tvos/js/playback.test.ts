@@ -16,7 +16,7 @@ import { makeController, type JavaNatives, type NativeEngine } from './engine-ho
 import { playHarness } from './play-harness';
 import { javaInProcess, type JavaInProcess } from './java-harness';
 import { EPISODE_MISSING } from '../../src/ui/nas/missing-start-notice';
-import { ENDED_SETTLE_MS, MENU_MESSAGE, NOTHING_MESSAGE, Playback } from './playback';
+import { BUSY_MS, ENDED_SETTLE_MS, LOADING_TEXT, MENU_MESSAGE, NOTHING_MESSAGE, OPENING_TEXT, Playback } from './playback';
 import { JAVA_START_MS } from './engine-parts';
 import type { ViewState } from './view-state';
 
@@ -86,7 +86,7 @@ describe('opening and stopping', () => {
   it('begins where it is told to, and saves the place it stops at before it gives the viewing back', async () => {
     const t = await setUp();
     await t.start({ start: { timeUs: 20e6 }, level: FULL });
-    expect(t.last()).toEqual({ screen: 'playing', paused: false, menuUp: false, message: null });
+    expect(t.last()).toEqual({ screen: 'playing', paused: false, menuUp: false, busy: null, message: null });
     expect(Math.abs(t.snapshot().timeUs - 20e6)).toBeLessThan(1e6);
     await t.run(1500);
     const at = t.snapshot().timeUs;
@@ -840,6 +840,67 @@ describe('a level', () => {
     await t.until(() => t.playing().message !== null);
     expect(switched.mock.calls.map(([at]) => at)).toEqual([{ level: 'h264-1080', audio: 2 }]);
     expect(t.playing().message).toBe("Couldn't switch quality: The NAS answered 500.");
+  });
+});
+
+describe('a slow start', () => {
+  it('says what it waits for until the first picture is there', async () => {
+    const t = await setUp();
+    t.served.held.add('GET discs/d1/files/BDMV/STREAM/00000.M2TS');
+    void t.open();
+    await t.until(() => t.last().screen === 'playing');
+    await t.run(BUSY_MS + 1000);
+    expect(t.playing()).toMatchObject({ paused: false, busy: OPENING_TEXT, message: null });
+    t.served.held.clear();
+    await t.until(() => t.snapshot().engineState === 'playing');
+    expect(t.playing().busy).toBeNull();
+  });
+
+  it('says that it is loading while the player waits for the disc, and nothing between two playlists', async () => {
+    const t = await setUp();
+    await t.start();
+    // the player stays out of the events below
+    t.controller.pause();
+    await t.run(100);
+    const emit = (e: EngineEvent): void => t.player.deps.emit(e);
+    emit({ type: 'state', state: 'buffering' });
+    await t.run(BUSY_MS - 100);
+    expect(t.playing().busy).toBeNull();
+    emit({ type: 'state', state: 'playing' });
+    await t.run(200);
+    emit({ type: 'state', state: 'buffering' });
+    await t.run(BUSY_MS - 100);
+    expect(t.playing().busy).toBeNull();
+    await t.run(200);
+    expect(t.playing().busy).toBe(LOADING_TEXT);
+    emit({ type: 'state', state: 'loading' });
+    await t.run(16);
+    expect(t.playing().busy).toBe(OPENING_TEXT);
+    emit({ type: 'state', state: 'playing' });
+    await t.run(16);
+    expect(t.playing().busy).toBeNull();
+    await t.run(1000);
+    expect(t.playing().busy).toBeNull();
+  });
+
+  it('says that it is loading while a disc’s Java shows nothing, not under its menu or in a pause', async () => {
+    const t = await setUp();
+    await t.start();
+    t.controller.pause();
+    await t.run(100);
+    const emit = (e: EngineEvent): void => t.player.deps.emit(e);
+    for (const e of [{ type: 'bdjActive', active: true }, { type: 'playlistCleared' }, { type: 'state', state: 'idle' }] satisfies EngineEvent[]) emit(e);
+    await t.run(BUSY_MS + 100);
+    expect(t.playing().busy).toBe(LOADING_TEXT);
+    emit({ type: 'bdjMenu', visible: true });
+    await t.run(16);
+    expect(t.playing().busy).toBeNull();
+    emit({ type: 'bdjMenu', visible: false });
+    await t.run(BUSY_MS + 100);
+    expect(t.playing().busy).toBe(LOADING_TEXT);
+    t.playback.setActive(false);
+    await t.run(16);
+    expect(t.playing()).toMatchObject({ paused: true, busy: null });
   });
 });
 

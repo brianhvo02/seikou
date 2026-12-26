@@ -218,7 +218,7 @@ struct LibraryView: View {
         // the whole screen, whatever the television leaves at its edges: a screen is always this many points
         .frame(width: LibraryLayout.screen.width, height: LibraryLayout.screen.height, alignment: .topLeading)
         .ignoresSafeArea()
-        .modifier(MenuToTop(position: position, top: tab == .library ? state.top : nil) { toTop += 1 })
+        .modifier(MenuToTop(position: position, top: tab == .library ? state.top : nil, inFront: inFront) { toTop += 1 })
         .background { KeyWatch(onDown: cycle.pressed, onUp: cycle.released) }
         .onAppear { cycle.take(state.idle) }
         .onChange(of: state.idle) { _, ids in cycle.take(ids) }
@@ -433,15 +433,20 @@ private struct PositionFollower: View {
  * Menu goes back to the first card, and from there leaves the app as the system has it. Apart, so that no move redraws
  * the screen.
  */
-private struct MenuToTop: ViewModifier {
+struct MenuToTop: ViewModifier {
     let position: LibraryPosition
     /** The first card; nil where Menu is the system's. */
     let top: String?
+    /** Under another screen Menu is that screen's. */
+    let inFront: Bool
     let go: () -> Void
 
     func body(content: Content) -> some View {
-        content.onExitCommand(perform: top == nil || position.card == top ? nil : go)
+        content.onExitCommand(perform: takes(position.card) ? go : nil)
     }
+
+    /** Whether Menu goes to the first card while `card` is the one described. */
+    func takes(_ card: String?) -> Bool { inFront && top != nil && card != top }
 }
 
 private struct ContinueRow: View {

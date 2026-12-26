@@ -42,6 +42,10 @@ export type DeviceCaps = () => Promise<VideoCaps>;
 const pictureless = (view: PreflightView, level: LevelId): boolean => view.wasmCoding !== null && level === 'original';
 const noPicture = (view: PreflightView): boolean => pictureless(view, view.selected.level);
 
+/** What is said while the sheet asks what it decides from, and while the disc opens. */
+const CHECKING_TEXT = 'Checking the disc…';
+const OPENING_TEXT = 'Opening…';
+
 /** The key of the choice to focus first: the level suggested, where one is, else the first, which is Resume or Play. */
 const firstFocus = (choices: readonly Choice[]): string | null => (choices.find((c) => c.action.do === 'level') ?? choices[0])?.key ?? null;
 
@@ -103,6 +107,7 @@ export class PreflightScreen implements Screen {
     const error = this.run.error();
     const listed = settled && error === null;
     const choices = listed ? this.choices(view) : [];
+    const status = this.opening ? 'opening' : settled ? 'ready' : 'checking';
     return {
       screen: 'preflight',
       under,
@@ -111,7 +116,8 @@ export class PreflightScreen implements Screen {
       choices,
       focus: firstFocus(choices),
       quality: listed && this.levelsLost(view) === null ? qualityRows(view, this.run.inputs().mbps) : [],
-      status: this.opening ? 'opening' : settled ? 'ready' : 'checking',
+      status,
+      busy: status === 'opening' ? OPENING_TEXT : status === 'checking' ? CHECKING_TEXT : null,
       message: this.failure ?? (error !== null ? nasErrorText(error) : settled ? this.warning(view) : null),
     };
   }
