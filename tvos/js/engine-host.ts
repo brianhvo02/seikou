@@ -14,6 +14,7 @@ import {
   type DeinterlaceNatives, type NetNatives, type OverlayNatives, type StillNatives, type VideoNatives,
 } from './engine-parts';
 import type { MailNatives } from './mail';
+import { StillScreen, tellingUnits } from './stills';
 
 /** The app's sound output: 48 kHz stereo. Frames are counted from the app's start. */
 export interface AudioNatives {
@@ -151,10 +152,14 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   let lastUs = -1;
   let movedAt = 0;
 
-  const video = hardwareVideo(native, undefined, { native, nowMs: time, log: (line) => native.log(line) });
+  const stills = new StillScreen(native, (line) => native.log(line));
+  // interlaced units go to the app through the deinterlacer's natives, the others through the picture's
+  const told = tellingUnits(native, () => stills.unitGiven());
+  const video = hardwareVideo(told, undefined, { native: told, nowMs: time, log: (line) => native.log(line) });
   const deps: PlayerDeps = {
     emit: (event) => {
       if (event.type === 'state') state = event.state;
+      if (event.type === 'playlistCleared') stills.playlistCleared();
     },
     videoCodecApi: video,
     nowMs: time,
@@ -170,11 +175,13 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       drawIg: (p) => void copyOverlay(native, 1, p),
       drawBdj: (p) => plane.draw(p),
       clearBdj: () => plane.clear(),
+      setBackground: (still) => stills.setBackground(still),
+      setVideoArea: (area) => stills.setVideoArea(area),
     }),
     ...(java && workers
       ? {
           bdj: patientBdj({
-            ...seikouBdjProvider({ missing: [], createWorker: () => workers.createWorker(), loadClassLibrary: () => java.classLibrary() }),
+            ...seikouBdjProvider({ missing: [], createWorker: () => workers.createWorker(), loadClassLibrary: () => java.classLibrary(), decodeImage: stills.decode }),
             createGraphicsPlane: () => new GraphicsPlaneReader(java.newPlane() as ArrayBuffer),
           }),
         }
@@ -280,6 +287,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       lastUs = -1;
       native.vtClear();
       for (const which of [0, 1, 2]) native.overlayHide(which);
+      stills.reset();
     },
   };
 }

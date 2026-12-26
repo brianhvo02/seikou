@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Player } from '@seikou/engine/player';
 import type { EngineCommand } from '@seikou/engine/protocol';
@@ -6,14 +7,18 @@ import { simMetrics, telecine, videoFrames, type SimFrame } from '@seikou/engine
 import { fixtureDiscFiles } from '../../tests/helpers/fixture-disc';
 import { fakeNas } from '../../tests/helpers/fake-nas';
 import { InterlacedFeed, REORDER } from './deinterlace';
-import { createNativeEngine, makeController, settled, type NativeEngine } from './engine-host';
+import { createNativeEngine, makeController, settled, type JavaNatives, type NativeEngine } from './engine-host';
 import { countsFor, fakeNatives, FAKE_PIXELS, type FakeNatives } from './fake-natives';
+import { javaInProcess } from './java-harness';
 
 const nextTurn = globalThis.setImmediate;
+/** A made-up still, 64 by 36 (tests/bdj/xlets/src/bdjweb/background). */
+const STILL = new Uint8Array(readFileSync(new URL('../../tests/bdj/xlets/src/bdjweb/background/bg.png', import.meta.url)));
+const start = { playlistId: '00000', timeUs: 0, hdmv: null, playback: null };
 
-async function setUp(disc = 'disc1') {
+async function setUp(disc = 'disc1', java: JavaNatives | null = null) {
   const nas = fakeNas(await fixtureDiscFiles(disc));
-  const fake = fakeNatives(nas.fetch);
+  const fake = fakeNatives(nas.fetch, java);
   const engine = createNativeEngine(fake.natives);
   vi.stubGlobal('setTimeout', (fn: () => void, ms?: number) => engine.timers.set(fn, ms));
   vi.stubGlobal('clearTimeout', (id: number) => engine.timers.clear(id));
@@ -156,6 +161,69 @@ describe('makeController', () => {
     const heard = fake.heard();
     await run(fake, engine, 500);
     expect(fake.heard()).toBe(heard);
+  });
+
+  it('asks nothing of the app for stills or the video’s place on a disc with no Java', async () => {
+    const { nas, fake, engine, controller } = await setUp();
+    controller.openRemote(nas.spec, undefined, undefined, undefined, start);
+    await run(fake, engine, 1000);
+    controller.playPlaylist('00001');
+    await run(fake, engine, 500);
+    const ours = (): string[] => fake.calls.filter((c) => /^(still|video|vtClear)/.test(c));
+    expect(ours()).toEqual([]);
+    controller.closeDisc();
+    await settled(controller);
+    // the close's own clear, and no other
+    expect(ours()).toEqual(['vtClear']);
+    expect(fake.stills.files).toEqual([]);
+  });
+
+  it('puts the video where the compositor is told', async () => {
+    const { fake, engine } = await setUp();
+    const compositor = engine.deps.createCompositor({} as OffscreenCanvas);
+    compositor.setVideoArea?.({ area: { x: 0.25, y: 0.5, width: 0.5, height: 0.5 }, clip: { x: 0, y: 0, width: 1, height: 1 } });
+    compositor.setVideoArea?.(null);
+    expect(fake.calls).toEqual(['videoPlace 0.25 0.5 0.5 0.5', 'videoWhole']);
+  });
+
+  it('takes the ended playlist’s picture away under a still, once, and never the next one’s', async () => {
+    const java = javaInProcess();
+    const { nas, fake, engine, controller } = await setUp('disc1', java.natives);
+    try {
+      controller.openRemote(nas.spec, undefined, undefined, undefined, start);
+      await run(fake, engine, 500);
+      const image = await engine.deps.bdj!.decodeImage!(STILL);
+      engine.deps.createCompositor({} as OffscreenCanvas).setBackground?.({ image, rect: { x: 0, y: 0, width: 1, height: 1 } });
+      expect(fake.calls).toEqual(['stillShow 1 0 0 1 1']);
+      const before = fake.deinterlace.decoded.length;
+      controller.playPlaylist('00001');
+      await run(fake, engine, 1000);
+      expect(fake.calls.filter((c) => c === 'vtClear')).toEqual(['vtClear']);
+      // the next playlist's units went to the app after the clear, and were left alone
+      expect(fake.deinterlace.decoded.length).toBeGreaterThan(before + 10);
+    } finally {
+      java.close();
+    }
+  });
+
+  it('leaves interlaced video alone under a still too, and takes its last picture away once it has ended', async () => {
+    const java = javaInProcess();
+    const { nas, fake, engine, controller } = await setUp('disc-interlaced', java.natives);
+    try {
+      measures(fake, videoFrames(0, 200));
+      controller.openRemote(nas.spec, undefined, undefined, undefined, start);
+      await run(fake, engine, 500);
+      expect(fake.deinterlace.kept.length).toBeGreaterThan(3);
+      const image = await engine.deps.bdj!.decodeImage!(STILL);
+      engine.deps.createCompositor({} as OffscreenCanvas).setBackground?.({ image, rect: { x: 0, y: 0, width: 1, height: 1 } });
+      await run(fake, engine, 200);
+      expect(fake.calls).toEqual(['stillShow 1 0 0 1 1']);
+      controller.playPlaylist('00002');
+      await run(fake, engine, 500);
+      expect(fake.calls).toEqual(['stillShow 1 0 0 1 1', 'vtClear']);
+    } finally {
+      java.close();
+    }
   });
 
   it('asks nothing of the deinterlacer for a progressive disc', async () => {
