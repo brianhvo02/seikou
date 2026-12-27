@@ -2,7 +2,7 @@ import { PLANE_HEIGHT, PLANE_WIDTH } from '../bdj-provider';
 import type { GraphicsPlaneReaderLike, ScreenRect, ShownStill, VideoArea } from '../bdj-types';
 import type { OverlayPlane, PlaneColours } from '@seikou/pg';
 import type { ShaderStage } from '../shaders/stage';
-import { pqPlaneColours } from './graphics-colour';
+import { pqPixelColours, pqPlaneColours, type PixelColours } from './graphics-colour';
 import { SDR_WHITE_NITS, toneMapPeak } from './tone-map';
 import type { ToneMapper } from './tone-mapper';
 import type { HdrOverlayPresenter } from './hdr-presenter';
@@ -199,6 +199,8 @@ interface BdjCanvas {
   readonly ctx: OffscreenCanvasRenderingContext2D;
   readonly image: ImageData;
   plane: GraphicsPlaneReaderLike | null;
+  /** The key of the colours the image's pixels were converted with; null as the plane holds them. */
+  colours: string | null;
 }
 
 /**
@@ -251,6 +253,13 @@ export class Compositor implements CompositorLike {
   /** The last video frame drawn on the canvas was PQ: PG and IG palettes are then BT.2020 PQ too. */
   private pqVideo = false;
   private planeColoursValue: PlaneColours | null = null;
+  /**
+   * The video last shown was PQ, so a disc's Java graphics are BT.2020 PQ too. Unlike `pqVideo` it is kept between
+   * playlists and while nothing plays: a menu's pictures are coded one way for the whole disc, and reading them
+   * another way until the next frame would flash them dark.
+   */
+  private bdjPq = false;
+  private pixelColoursValue: PixelColours | null = null;
   private background: ShownStill | null = null;
   /** Where a BD-J title has the video drawn (setVideoArea); null: fitted to the canvas. */
   private videoArea: VideoArea | null = null;
@@ -400,6 +409,17 @@ export class Compositor implements CompositorLike {
     return this.planeColoursValue;
   }
 
+  /**
+   * How the Java plane's pixels are read now: null as they are (sRGB), else as BT.2020 with the PQ curve, for the
+   * same peak as the palettes of {@link planeColours}.
+   */
+  private pixelColours(): PixelColours | null {
+    if (!this.bdjPq) return null;
+    const peak = this.layer ? SDR_WHITE_NITS : toneMapPeak(this.hdrPeak);
+    if (this.pixelColoursValue?.key !== pqPlaneColours.key(peak)) this.pixelColoursValue = pqPixelColours(peak);
+    return this.pixelColoursValue;
+  }
+
   setBackground(still: ShownStill | null): void {
     this.background = still;
   }
@@ -509,7 +529,7 @@ export class Compositor implements CompositorLike {
       // a pair is drawn whole at its place: a clip region a BD-J title sets is not applied to it
       const whole = frame as VideoFrame;
       this.storageSize = { width: (whole.visibleRect?.width ?? whole.codedWidth) / 2, height: whole.visibleRect?.height ?? whole.codedHeight };
-      this.pqVideo = false;
+      this.pqVideo = this.bdjPq = false;
       this.drawPair(whole, r);
       return;
     }
@@ -534,7 +554,7 @@ export class Compositor implements CompositorLike {
       return;
     }
     this.storageSize = { width: frame.visibleRect?.width ?? frame.codedWidth, height: frame.visibleRect?.height ?? frame.codedHeight };
-    this.pqVideo = isPq(frame);
+    this.pqVideo = this.bdjPq = isPq(frame);
     const sdr = this.toSdr(frame);
     // the converted picture is on the tone mapper's one canvas: the frame names what it holds
     const image = output ? (sdr ? this.stage?.process(sdr, output, frame) : this.stage?.process(frame, output)) : null;
@@ -676,10 +696,15 @@ export class Compositor implements CompositorLike {
       const canvas = this.createCanvas(PLANE_WIDTH, PLANE_HEIGHT);
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('2D canvas context is unavailable');
-      b = this.bdj = { canvas, ctx, image: new ImageData(new Uint8ClampedArray(PLANE_WIDTH * PLANE_HEIGHT * 4), PLANE_WIDTH, PLANE_HEIGHT), plane: null };
+      b = this.bdj = { canvas, ctx, image: new ImageData(new Uint8ClampedArray(PLANE_WIDTH * PLANE_HEIGHT * 4), PLANE_WIDTH, PLANE_HEIGHT), plane: null, colours: null };
     }
-    const rect = plane.copyDirtyInto(b.image, b.plane !== plane);
+    // over HDR video the pixels are converted where they were copied; read another way, the whole plane is copied again
+    const colours = this.pixelColours();
+    const key = colours?.key ?? null;
+    const rect = plane.copyDirtyInto(b.image, b.plane !== plane || b.colours !== key);
     if (rect) {
+      colours?.convert(b.image.data, PLANE_WIDTH, rect);
+      b.colours = key;
       b.ctx.putImageData(b.image, 0, 0, rect.x, rect.y, rect.width, rect.height);
       b.plane = plane;
     }
@@ -709,6 +734,7 @@ export class Compositor implements CompositorLike {
     this.pqVideo = false;
     this.element = opts?.element !== undefined;
     this.elementHdr = this.element && opts?.hdr === true;
+    if (this.element) this.bdjPq = this.elementHdr;
     this.elementShown = false;
     this.updateTarget();
     if (opts?.element) this.setElementSize(opts.element);

@@ -3,12 +3,14 @@
  * The colours of PG and IG palettes over HDR video. On an Ultra HD disc whose video is HDR, the palettes of subtitles
  * and menus are coded like the video: BT.2020 primaries and matrix with the PQ (SMPTE ST 2084) curve, where white
  * text sits near 203 cd/m², a mid grey when read as BT.709. {@link pqPlaneColours} reads an entry that way and puts
- * it through the video's HDR to SDR conversion (`tone-map.ts`).
+ * it through the video's HDR to SDR conversion (`tone-map.ts`). A disc's Java draws its menus in full colour, not
+ * through a palette, and codes them the same way: {@link pqPixelColours} converts such pixels.
  * @internal
  */
 import type { PlaneColours } from '@seikou/pg';
 import { ycrcbToRgb } from '@seikou/pg/palette';
-import { toneMapPixel } from './tone-map';
+import { pqEotf } from './hdr-overlay';
+import { BT2020_TO_BT709, SDR_WHITE_NITS, toneCurve, toneMapPixel } from './tone-map';
 
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 
@@ -29,3 +31,75 @@ export function pqPlaneColours(peakNits: number): PlaneColours {
 
 /** The `PlaneColours.key` of {@link pqPlaneColours} for a peak. */
 pqPlaneColours.key = (peakNits: number): string => `bt2020-pq:${peakNits}`;
+
+/** How the pixels of a full-colour plane (a disc's Java graphics) are read over HDR video. */
+export interface PixelColours {
+  /** Names the conversion: pixels converted under another key are converted again from the plane. */
+  readonly key: string;
+  /**
+   * Converts the pixels of `rect` in `data` (RGBA, straight alpha, `stride` pixels a row) in place. Alpha is kept, and
+   * a wholly transparent pixel is left as it is.
+   */
+  convert(data: Uint8ClampedArray, stride: number, rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): void;
+}
+
+/** Steps of the scale table per cd/m², and its last entry (PQ's 10000 cd/m²). */
+const SCALE_STEPS = 4;
+const SCALE_LAST = 10000 * SCALE_STEPS;
+/** The last entry of the sRGB encoding table: fine enough that a step is a fifth of a code value at black. */
+const ENCODE_LAST = 16384;
+
+const srgbEncode = (v: number): number => (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+
+/**
+ * Pixels read as BT.2020 PQ and converted to sRGB for a peak of `peakNits` cd/m², as {@link pqPlaneColours} converts
+ * a palette entry, from tables: a plane has two million pixels, and a menu's page change redraws most of them. The
+ * result is within one code value of `toneMapPixel`.
+ */
+export function pqPixelColours(peakNits: number): PixelColours {
+  const nits = new Float32Array(256);
+  for (let i = 0; i < 256; i++) nits[i] = pqEotf(i / 255);
+  // what a linear BT.709 value in cd/m² is multiplied by to give light in [0, 1] of SDR white, by its brightest channel
+  const scale = new Float32Array(SCALE_LAST + 1);
+  for (let i = 0; i <= SCALE_LAST; i++) {
+    const n = Math.max(i, 0.2) / SCALE_STEPS;
+    scale[i] = toneCurve(n, peakNits) / n / SDR_WHITE_NITS;
+  }
+  const encode = new Uint8Array(ENCODE_LAST + 1);
+  for (let i = 0; i <= ENCODE_LAST; i++) encode[i] = Math.round(255 * srgbEncode(i / ENCODE_LAST));
+  const [m0, m1, m2] = BT2020_TO_BT709;
+  const out = (v: number): number => encode[v >= 1 ? ENCODE_LAST : Math.round(v * ENCODE_LAST)]!;
+  return {
+    key: pqPlaneColours.key(peakNits),
+    convert: (data, stride, rect) => {
+      // a menu's flat areas repeat one colour: the last pixel's answer is kept
+      let last = -1;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let y = rect.y; y < rect.y + rect.height; y++) {
+        let o = (y * stride + rect.x) * 4;
+        for (let x = 0; x < rect.width; x++, o += 4) {
+          if (data[o + 3] === 0) continue;
+          const packed = (data[o]! << 16) | (data[o + 1]! << 8) | data[o + 2]!;
+          if (packed !== last) {
+            last = packed;
+            const lr = nits[data[o]!]!;
+            const lg = nits[data[o + 1]!]!;
+            const lb = nits[data[o + 2]!]!;
+            const cr = Math.max(0, m0[0] * lr + m0[1] * lg + m0[2] * lb);
+            const cg = Math.max(0, m1[0] * lr + m1[1] * lg + m1[2] * lb);
+            const cb = Math.max(0, m2[0] * lr + m2[1] * lg + m2[2] * lb);
+            const k = scale[Math.min(SCALE_LAST, Math.round(Math.max(cr, cg, cb) * SCALE_STEPS))]!;
+            r = out(cr * k);
+            g = out(cg * k);
+            b = out(cb * k);
+          }
+          data[o] = r;
+          data[o + 1] = g;
+          data[o + 2] = b;
+        }
+      }
+    },
+  };
+}
