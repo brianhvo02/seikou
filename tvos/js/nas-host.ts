@@ -145,7 +145,18 @@ function signedFetch(host: Host): typeof fetch {
       // no TypeError, which would say that the NAS is out of reach
       throw new Error(KEYCHAIN_MESSAGE);
     }
-    return host.fetch(input, init);
+    if (!String(input).split('?')[0]!.endsWith('/probe')) return host.fetch(input, init);
+    // the speed check's own timing, for a television that reads a fast link as slow: figures only, never the address
+    const started = Date.now();
+    const res = await host.fetch(input, init);
+    const answered = Date.now() - started;
+    const read = res.arrayBuffer.bind(res);
+    res.arrayBuffer = async () => {
+      const bytes = await read();
+      host.log(`speed check: answered after ${answered} ms, ${bytes.byteLength} bytes after ${Date.now() - started} ms`);
+      return bytes;
+    };
+    return res;
   };
 }
 
