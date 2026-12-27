@@ -97,6 +97,14 @@ func installPlayerNatives(_ ctx: JSContext) {
     set("overlayRect", rect)
     set("overlayArgb", argb)
     set("overlayHide", hide)
+    let colours: @convention(block) (JSValue, JSValue, JSValue, Double, JSValue) -> Void = { nits, matrix, scale, steps, encode in
+        func floats(_ v: JSValue) -> [Float] { typedArrayBytes(v).map { Array($0.bindMemory(to: Float.self)) } ?? [] }
+        let codes = typedArrayBytes(encode).map { Array($0.bindMemory(to: UInt8.self)) } ?? []
+        Overlay.colours = OverlayColours(nits: floats(nits), matrix: floats(matrix), scale: floats(scale), steps: Float(steps), encode: codes)
+    }
+    let plain: @convention(block) () -> Void = { Overlay.colours = nil }
+    set("overlayColours", colours)
+    set("overlayPlain", plain)
 
     // `StillNatives` in js/engine-parts.ts
     let stillDecode: @convention(block) (JSValue) -> Any = { file in

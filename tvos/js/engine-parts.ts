@@ -5,6 +5,9 @@ import type { GraphicsPlaneReaderLike, WorkerLike } from '@seikou/engine/bdj-typ
 import type { VideoCodecApi, VideoDecoderLike } from '@seikou/engine/decode/video-decoder';
 import { flagsFromPicStruct, matrixByHeight, matrixFromCoefficients, type PlaneMatrix } from '@seikou/engine/deinterlace/field-input';
 import { analyzeAvc, avcIsInterlaced, avcPicStruct, avcTiming, type AvcTiming } from '@seikou/bdmv/codecs/h264';
+import { findParameterSets, readHevcSps } from '@seikou/bdmv/codecs/param-sets';
+import { pqColourTables } from '@seikou/engine/render/graphics-colour';
+import { SDR_WHITE_NITS } from '@seikou/engine/render/tone-map';
 import type { OverlayPlane } from '@seikou/pg';
 import { DEINTERLACE_DELAY, InterlacedFeed, streamPictureUs } from './deinterlace';
 import { sendMail, takeMail, type MailNatives } from './mail';
@@ -84,6 +87,13 @@ export interface OverlayNatives {
   /** A changed rectangle of Java's plane, read from `plane` itself (its header, then ARGB words). */
   overlayArgb(which: number, plane: ArrayBufferLike, x: number, y: number, w: number, h: number, planeWidth: number, planeHeight: number): void;
   overlayHide(which: number): void;
+  /**
+   * From now on the pixels handed over are an Ultra HD disc's over HDR video, BT.2020 with the PQ curve, and the app
+   * converts them by these tables (`PqColourTables`). What it shows already is handed over again by the caller.
+   */
+  overlayColours(nits: Float32Array, matrix: Float32Array, scale: Float32Array, scaleSteps: number, encode: Uint8Array): void;
+  /** From now on the pixels handed over are shown as they are, as at the start. */
+  overlayPlain(): void;
 }
 
 /**
@@ -416,6 +426,8 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
     latest = stream;
     let state: CodecState = 'unconfigured';
     let hevc = false;
+    /** The stream's pictures are HDR with the PQ curve, as its first sequence parameter set says. */
+    let pq = false;
     let first = true;
     /** Counts the streams begun: a flush from before a reset has nothing left to drain. */
     let streams = 0;
@@ -431,6 +443,7 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
     const out = (chunk: EncodedVideoChunk): void =>
       init.output({
         timestamp: chunk.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined,
+        colorSpace: { transfer: pq ? 'pq' : null },
       } as unknown as VideoFrame);
     return {
       get state() {
@@ -455,6 +468,7 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
         }
         if (first) {
           first = false;
+          pq = hevc && hevcIsPq(data);
           out(chunk);
           return;
         }
@@ -496,9 +510,26 @@ export function hardwareVideo(native: VideoNatives, held = HELD_PICTURES, deinte
   };
 }
 
-/** Hands the app a palette plane's changed rectangle, if it has one, as the plane holds it. Says whether it did. */
-export function copyOverlay(native: Pick<OverlayNatives, 'overlayRect'>, which: number, plane: OverlayPlane): boolean {
-  const dirty = plane.takeDirty();
+/** H.273's code point of the PQ curve (SMPTE ST 2084) among transfer characteristics. */
+const TRANSFER_PQ = 16;
+
+/** Whether an H.265 access unit carries a sequence parameter set that says its pictures have the PQ curve. */
+export function hevcIsPq(unit: Uint8Array): boolean {
+  try {
+    const [sps] = findParameterSets(unit, 'hevc').sps;
+    return sps !== undefined && readHevcSps(sps).colour?.transfer === TRANSFER_PQ;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Hands the app a palette plane's changed rectangle, if it has one, as the plane holds it; with `whole`, all of the
+ * plane. Says whether it did.
+ */
+export function copyOverlay(native: Pick<OverlayNatives, 'overlayRect'>, which: number, plane: OverlayPlane, whole = false): boolean {
+  const changed = plane.takeDirty();
+  const dirty = whole ? { x: 0, y: 0, w: plane.width, h: plane.height } : changed;
   if (!dirty) return false;
   const x = Math.max(0, dirty.x);
   const y = Math.max(0, dirty.y);
@@ -515,6 +546,50 @@ export function copyOverlay(native: Pick<OverlayNatives, 'overlayRect'>, which: 
   }
   native.overlayRect(which, raw, x, y, w, h, plane.width, plane.height, plane.matrix === 'bt601');
   return true;
+}
+
+/**
+ * How the app reads the colours of the three layers: as they are, or, once a picture of HDR video (the PQ curve) has
+ * been shown, as an Ultra HD disc codes its subtitles and menus over such video, BT.2020 with the PQ curve, with
+ * graphics white (203 cd/m2) as the layers' white. The reading is kept between playlists and while nothing plays,
+ * until a picture says otherwise or the disc is closed; a change has every layer handed over again.
+ */
+export class OverlayColours {
+  private pq = false;
+  private readonly whole = [false, false];
+
+  constructor(
+    private readonly native: Pick<OverlayNatives, 'overlayColours' | 'overlayPlain'>,
+    private readonly redrawJava: () => void,
+  ) {}
+
+  /** A picture the player shows (null: none). */
+  video(frame: { readonly colorSpace?: { readonly transfer?: string | null } | null } | null): void {
+    if (frame) this.set((frame.colorSpace?.transfer ?? null) === 'pq');
+  }
+
+  /** The disc is closed: the next one starts with its colours as they are. */
+  reset(): void {
+    this.set(false);
+  }
+
+  /** Whether the palette plane `which` (0 subtitles, 1 the menu) is to be handed over whole now; asked once a change. */
+  takeWhole(which: 0 | 1): boolean {
+    const whole = this.whole[which]!;
+    this.whole[which] = false;
+    return whole;
+  }
+
+  private set(pq: boolean): void {
+    if (pq === this.pq) return;
+    this.pq = pq;
+    if (pq) {
+      const t = pqColourTables(SDR_WHITE_NITS);
+      this.native.overlayColours(t.nits, t.matrix, t.scale, t.scaleSteps, t.encode);
+    } else this.native.overlayPlain();
+    this.whole.fill(true);
+    this.redrawJava();
+  }
 }
 
 /** The app's layer Java's plane is drawn on. */
@@ -561,6 +636,11 @@ export class BdjPlaneView {
       if (lock) Atomics.store(header, Plane.Lock, 0);
     }
     this.show(this.current === plane && plane.visible());
+  }
+
+  /** The next drawing hands the whole plane over again: the app reads its colours another way now. */
+  redraw(): void {
+    this.current = null;
   }
 
   /** Java has stopped: nothing of it stays on the screen. */

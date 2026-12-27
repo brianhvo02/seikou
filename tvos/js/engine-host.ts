@@ -10,7 +10,7 @@ import type { MemoryProfileName } from '@seikou/engine/memory-profile';
 import { Player, type PlayerDeps } from '@seikou/engine/player';
 import type { EngineCommand, EngineEvent } from '@seikou/engine/protocol';
 import {
-  BdjPlaneView, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, patientBdj, pushFromRing,
+  BdjPlaneView, OverlayColours, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, patientBdj, pushFromRing,
   type DeinterlaceNatives, type NetNatives, type OverlayNatives, type StillNatives, type VideoNatives,
 } from './engine-parts';
 import type { MailNatives } from './mail';
@@ -133,6 +133,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   const http = new HttpBridge(native);
   const workers = java ? new JavaWorkers(java) : null;
   const plane = new BdjPlaneView(native, java ? { now: native.now, napUs: java.napUs } : null);
+  const colours = new OverlayColours(native, () => plane.redraw());
   const ring = createRing(OUTPUT_SAMPLE_RATE, RING_SECONDS);
   const views = ringViews(ring);
 
@@ -170,9 +171,9 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(native.readBin('audio.wasm'))),
     createCompositor: () => ({
       resize: () => undefined,
-      drawVideo: () => undefined,
-      drawPg: (p) => void copyOverlay(native, 0, p),
-      drawIg: (p) => void copyOverlay(native, 1, p),
+      drawVideo: (frame) => colours.video(frame as { colorSpace?: { transfer?: string | null } | null } | null),
+      drawPg: (p) => void copyOverlay(native, 0, p, colours.takeWhole(0)),
+      drawIg: (p) => void copyOverlay(native, 1, p, colours.takeWhole(1)),
       drawBdj: (p) => plane.draw(p),
       clearBdj: () => plane.clear(),
       setBackground: (still) => stills.setBackground(still),
@@ -287,6 +288,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       lastUs = -1;
       native.vtClear();
       for (const which of [0, 1, 2]) native.overlayHide(which);
+      colours.reset();
       stills.reset();
     },
   };

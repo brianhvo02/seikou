@@ -277,6 +277,8 @@ export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | 
     overlayRect: (which) => void overlays.push(which),
     overlayArgb: () => {},
     overlayHide: (which) => void calls.push(`hide ${which}`),
+    overlayColours: call('overlayColours'),
+    overlayPlain: call('overlayPlain'),
     audioPushRing(_ring, _at, available, _capacity, frames) {
       pushed += frames;
       heard += available;

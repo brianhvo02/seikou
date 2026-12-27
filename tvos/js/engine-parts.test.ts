@@ -9,7 +9,7 @@ import { metricsFromCounts } from '@seikou/engine/deinterlace/gl-backend';
 import { evenTimestamps, simMetrics, telecine, videoFrames } from '@seikou/engine/deinterlace/metric-sequences';
 import { DEINTERLACE_DELAY } from './deinterlace';
 import type { PlayerNatives } from './engine-host';
-import { BdjPlaneView, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, pushFromRing, type NativeVideo, type NetAnswer } from './engine-parts';
+import { BdjPlaneView, OverlayColours, hevcIsPq, EngineTimers, HttpBridge, JavaWorkers, copyOverlay, hardwareVideo, pushFromRing, type NativeVideo, type NetAnswer } from './engine-parts';
 import { countsFor, fakeNatives, FAKE_PIXELS, type FakeNatives } from './fake-natives';
 import { recordedUnits, type RecordedUnit } from './unit-harness';
 
@@ -600,6 +600,79 @@ describe('copyOverlay', () => {
     (plane as unknown as { px: Uint8Array }).px.fill(7);
     copyOverlay(native, 1, plane);
     expect(calls).toEqual([[1, new Uint8Array(2 * 2 * 4).fill(7), 6, 1, 2, 2, 8, 4, false]]);
+  });
+
+  it('hands on the whole plane when asked, changed or not', () => {
+    const plane = new OverlayPlane(4, 2);
+    const calls: unknown[][] = [];
+    plane.takeDirty();
+    copyOverlay({ overlayRect: (...a: unknown[]) => void calls.push(a) }, 0, plane, true);
+    expect(calls.map((c) => c.slice(2))).toEqual([[0, 0, 4, 2, 4, 2, false]]);
+  });
+
+  it('draws Java\'s plane whole again after a redraw', () => {
+    const buffer = createGraphicsPlane();
+    new GraphicsPlaneWriter(buffer).init(1920, 1080);
+    const drawn: number[][] = [];
+    const view = new BdjPlaneView({ overlayArgb: (which, _, ...rect) => void drawn.push([which, ...rect]), overlayHide: () => undefined }, null);
+    const plane = new GraphicsPlaneReader(buffer);
+    view.draw(plane);
+    view.draw(plane);
+    view.redraw();
+    view.draw(plane);
+    expect(drawn).toEqual([[2, 0, 0, 1920, 1080, 1920, 1080], [2, 0, 0, 1920, 1080, 1920, 1080]]);
+  });
+});
+
+describe('OverlayColours', () => {
+  function setUp() {
+    const calls: string[] = [];
+    const tables: unknown[][] = [];
+    const colours = new OverlayColours(
+      { overlayColours: (...t) => void (tables.push(t), calls.push('colours')), overlayPlain: () => void calls.push('plain') },
+      () => void calls.push('java'),
+    );
+    return { calls, tables, colours };
+  }
+  const pq = { colorSpace: { transfer: 'pq' } };
+  const sdr = { colorSpace: { transfer: null } };
+
+  it('has the app convert once a PQ picture is shown, with graphics white as white, and every layer handed over again', () => {
+    const { calls, tables, colours } = setUp();
+    colours.video(sdr);
+    colours.video(null);
+    expect(calls).toEqual([]);
+    expect(colours.takeWhole(0)).toBe(false);
+    colours.video(pq);
+    colours.video(pq);
+    expect(calls).toEqual(['colours', 'java']);
+    expect([colours.takeWhole(0), colours.takeWhole(0), colours.takeWhole(1)]).toEqual([true, false, true]);
+    const [nits, matrix, scale, steps, encode] = tables[0] as [Float32Array, Float32Array, Float32Array, number, Uint8Array];
+    // code 148 is 203 cd/m2, which the tables make white
+    const light = nits[148]! * matrix[0]! + nits[148]! * matrix[1]! + nits[148]! * matrix[2]!;
+    const out = light * scale[Math.round(light * steps)]!;
+    expect(encode[Math.min(encode.length - 1, Math.round(out * (encode.length - 1)))]).toBeGreaterThan(252);
+  });
+
+  it('keeps the reading while nothing is shown, and goes back at an SDR picture or when the disc is closed', () => {
+    const { calls, colours } = setUp();
+    colours.video(pq);
+    colours.video(null);
+    expect(calls).toEqual(['colours', 'java']);
+    colours.video(sdr);
+    expect(calls.slice(2)).toEqual(['plain', 'java']);
+    expect(colours.takeWhole(1)).toBe(true);
+    colours.video(pq);
+    colours.reset();
+    colours.reset();
+    expect(calls.slice(4)).toEqual(['colours', 'java', 'plain', 'java']);
+  });
+});
+
+describe('hevcIsPq', () => {
+  it('says no of a unit with no readable sequence parameter set', () => {
+    expect(hevcIsPq(new Uint8Array([0, 0, 1, 0x42, 1, 1, 2, 3]))).toBe(false);
+    expect(hevcIsPq(new Uint8Array(0))).toBe(false);
   });
 });
 

@@ -49,7 +49,7 @@ function launch(routes: Record<string, unknown> = {}, globals: Record<string, un
     netCancel: nothing,
     netTake: () => answers.splice(0),
     vtClear: nothing, vtResume: nothing, vtFlush: nothing, vtDrain: nothing, vtDecode: nothing, vtClock: nothing,
-    overlayRect: nothing, overlayArgb: nothing, overlayHide: nothing,
+    overlayRect: nothing, overlayArgb: nothing, overlayHide: nothing, overlayColours: nothing, overlayPlain: nothing,
     audioPushRing: () => 0, audioPlayed: () => 0, audioLatency: () => 0,
     displayHdr: () => false,
     hostShow: (json: string) => void shown.push(JSON.parse(json) as ViewState),

@@ -1778,6 +1778,17 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   switch to a film's frame rate or HDR and back when the player closes, and whether the pairing and the places waiting
   to be sent are still there days later (they are in the app's preferences, the only storage tvOS doesn't empty by
   itself). *Revisit with* the rest of the owner's check.
+- **Subtitle and menu colours over HDR video in the app rest on one disc, and on no television yet.** Since
+  2026-12-27 the app reads a disc's subtitles, menus and Java graphics as BT.2020 with the PQ curve once a picture of
+  an H.265 stream whose parameter set names that curve has been shown (`OverlayColours` in `tvos/js/engine-parts.ts`;
+  the script hands the app the engine's tables, `pqColourTables`, and `Overlay.swift` applies them a pixel at a
+  time), with graphics white (203 cd/m²) as the layers' white, as the site does on its HDR overlay route but without
+  that route's gain: how bright tvOS shows an ordinary layer's white over HDR video has not been measured. Before,
+  the app showed them as stored, which is dull and grey; the owner saw that on an Ultra HD disc's Java menu. The
+  reading is kept between playlists and until the disc is closed, for palettes too (the site's palettes go back at
+  each playlist until a frame comes). Checked by tests of the script and of the conversion's arithmetic only.
+  *Revisit when* the owner has looked at such a menu and at subtitles over an HDR film on the television: too dim or
+  too bright against the film is the gain; wrong colours are the tables or the matrix.
 - **Interlaced video is deinterlaced, and no television has shown it yet.** It has run in the simulator only, on two
   test discs made for it: live video, and film in 3:2 pulldown. An H.264 stream is taken for interlaced by its own
   parameter set, not by the clip's format as on the site, and the site's deinterlacer then decides everything

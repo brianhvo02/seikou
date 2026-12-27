@@ -15,6 +15,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 ### Fixed
 
 - **Dull Java menus on Ultra HD discs:** an Ultra HD disc with HDR video stores the colours of a Java menu in the HDR format too, and Seikō showed them as they were stored: grey, dark and washed out. They now have their colours, as subtitles and other menus already did.
+- **Apple TV, dull subtitles and menus on Ultra HD discs:** in the Apple TV app, the subtitles and menus of an Ultra HD disc with HDR video came out grey and washed out, Java menus most of all. The app now reads their colours as the disc means them.
 - **White lines beside HDR video, again:** in Chrome, thin white lines could still flash at the left and right edges of HDR video on some discs. The player now trims a sliver off the picture's edges there, which removes them.
 
 ## 1.5.0 — 2026-12-26
