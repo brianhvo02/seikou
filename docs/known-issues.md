@@ -1796,7 +1796,9 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   that route's gain: how bright tvOS shows an ordinary layer's white over HDR video has not been measured. Before,
   the app showed them as stored, which is dull and grey; the owner saw that on an Ultra HD disc's Java menu. The
   reading is kept between playlists and until the disc is closed, for palettes too (the site's palettes go back at
-  each playlist until a frame comes). Checked by tests of the script and of the conversion's arithmetic only.
+  each playlist until a frame comes). A Java plane drawn in ordinary colours is left as it is, judged as on the
+  site (`PqLikelihood`; the app counts the bright pixels, the script decides). Checked by tests of the script and of
+  the conversion's arithmetic only.
   *Revisit when* the owner has looked at such a menu and at subtitles over an HDR film on the television: too dim or
   too bright against the film is the gain; wrong colours are the tables or the matrix.
 - **Interlaced video is deinterlaced, and no television has shown it yet.** It has run in the simulator only, on two

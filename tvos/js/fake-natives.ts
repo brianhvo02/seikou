@@ -275,7 +275,7 @@ export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | 
       clock.playing = playing;
     },
     overlayRect: (which) => void overlays.push(which),
-    overlayArgb: () => {},
+    overlayArgb: () => undefined,
     overlayHide: (which) => void calls.push(`hide ${which}`),
     overlayColours: call('overlayColours'),
     overlayPlain: call('overlayPlain'),

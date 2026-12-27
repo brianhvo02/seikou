@@ -614,7 +614,7 @@ describe('copyOverlay', () => {
     const buffer = createGraphicsPlane();
     new GraphicsPlaneWriter(buffer).init(1920, 1080);
     const drawn: number[][] = [];
-    const view = new BdjPlaneView({ overlayArgb: (which, _, ...rect) => void drawn.push([which, ...rect]), overlayHide: () => undefined }, null);
+    const view = new BdjPlaneView({ overlayArgb: (which, _, ...rect) => void drawn.push([which, ...rect.slice(0, 6)]), overlayHide: () => undefined }, null);
     const plane = new GraphicsPlaneReader(buffer);
     view.draw(plane);
     view.draw(plane);
@@ -684,7 +684,7 @@ describe('BdjPlaneView', () => {
     const hidden: number[] = [];
     let now = 0;
     const view = new BdjPlaneView(
-      { overlayArgb: (which, _, ...rect) => void drawn.push([which, ...rect]), overlayHide: (which) => void hidden.push(which) },
+      { overlayArgb: (which, _, ...rect) => void drawn.push([which, ...rect.slice(0, 6)]), overlayHide: (which) => void hidden.push(which) },
       lock ? { now: () => now, napUs: (us) => void (now += us / 1000) } : null,
     );
     return { buffer, writer, plane: new GraphicsPlaneReader(buffer), view, drawn, hidden };
@@ -704,6 +704,35 @@ describe('BdjPlaneView', () => {
     view.clear();
     expect(view.shown).toBe(false);
     expect(hidden).toEqual([2]);
+  });
+
+  it('asks the app to count bright pixels, and has a plane of ordinary colours drawn again whole, as it is, for good', () => {
+    const buffer = createGraphicsPlane();
+    const writer = new GraphicsPlaneWriter(buffer);
+    writer.init(1920, 1080);
+    const calls: number[][] = [];
+    let counted: readonly [number, number] | undefined = [10_000, 100];
+    const view = new BdjPlaneView({ overlayArgb: (_w, _p, ...rest) => (calls.push(rest), rest[6]! > 0 ? counted : undefined), overlayHide: () => undefined }, null);
+    const plane = new GraphicsPlaneReader(buffer);
+    const draw = (): void => {
+      writer.draw(new Int32Array(1920 * 2).fill(-1), 1920, 0, 0, 1, 1);
+      writer.flush();
+      view.draw(plane);
+    };
+    draw();
+    expect(calls.map((c) => c[6])).toEqual([200]);
+    counted = [10_000, 9000];
+    draw();
+    // the count says ordinary: the whole plane again, unconverted, and so from then on
+    expect(calls.slice(1)).toEqual([[0, 0, 2, 2, 1920, 1080, 200], [0, 0, 1920, 1080, 1920, 1080, 0]]);
+    draw();
+    expect(calls.at(-1)![6]).toBe(0);
+    // another plane is judged afresh
+    const other = createGraphicsPlane();
+    new GraphicsPlaneWriter(other).init(1920, 1080);
+    counted = [10_000, 0];
+    view.draw(new GraphicsPlaneReader(other));
+    expect(calls.at(-1)![6]).toBe(200);
   });
 
   it('leaves the drawing to the next frame while Java holds the plane', () => {

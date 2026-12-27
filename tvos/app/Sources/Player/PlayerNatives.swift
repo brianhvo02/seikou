@@ -87,11 +87,12 @@ func installPlayerNatives(_ ctx: JSContext) {
         guard Overlay.planes.indices.contains(which), w > 0, h > 0, let b = typedArrayBytes(pixels), b.count >= w * h * 4, let at = b.bindMemory(to: UInt8.self).baseAddress else { return }
         Overlay.planes[which].update(at, x: x, y: y, w: w, h: h, planeW: planeW, planeH: planeH, bt601: bt601)
     }
-    let argb: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int) -> Void = { which, plane, x, y, w, h, planeW, planeH in
+    let argb: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int, Int) -> Any? = { which, plane, x, y, w, h, planeW, planeH, brightOver in
         let c = JSContext.current()!.jsGlobalContextRef
         guard Overlay.planes.indices.contains(which), let o = plane.jsValueRef, let at = JSObjectGetArrayBufferBytesPtr(c, o, nil),
-              JSObjectGetArrayBufferByteLength(c, o, nil) >= 64 + 1920 * 1080 * 4 else { return }
-        Overlay.planes[which].updateArgb(at, x: x, y: y, w: w, h: h, planeW: planeW, planeH: planeH)
+              JSObjectGetArrayBufferByteLength(c, o, nil) >= 64 + 1920 * 1080 * 4 else { return nil }
+        guard let counted = Overlay.planes[which].updateArgb(at, x: x, y: y, w: w, h: h, planeW: planeW, planeH: planeH, brightOver: brightOver) else { return nil }
+        return [counted.opaque, counted.bright]
     }
     let hide: @convention(block) (Int) -> Void = { which in if Overlay.planes.indices.contains(which) { Overlay.planes[which].hide() } }
     set("overlayRect", rect)

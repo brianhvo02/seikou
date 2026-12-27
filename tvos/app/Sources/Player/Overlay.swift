@@ -41,13 +41,18 @@ final class Overlay {
     init() { layer.contentsGravity = .resize; layer.actions = ["contents": NSNull()] }
 
     /** A changed rectangle straight from BD-J's plane buffer (a 64-byte header, then 1920×1080 little-endian ARGB words). */
-    func updateArgb(_ plane: UnsafeRawPointer, x: Int, y: Int, w: Int, h: Int, planeW: Int, planeH: Int) {
+    @discardableResult
+    func updateArgb(_ plane: UnsafeRawPointer, x: Int, y: Int, w: Int, h: Int, planeW: Int, planeH: Int, brightOver: Int = 0) -> (opaque: Int, bright: Int)? {
         if width != 1920 || height != 1080 { width = 1920; height = 1080; pixels = [UInt8](repeating: 0, count: 1920 * 1080 * 4) }
-        guard x >= 0, y >= 0, w > 0, h > 0, x + w <= width, y + h <= height else { return }
+        guard x >= 0, y >= 0, w > 0, h > 0, x + w <= width, y + h <= height else { return nil }
         let src = plane.advanced(by: 64)
+        // converted only when the script asks for the count that goes with it
+        let colours = brightOver > 0 ? Overlay.colours : nil
+        var opaque = 0, bright = 0
+        let over = UInt8(clamping: brightOver)
         pixels.withUnsafeMutableBytes { dst in
             let d = dst.baseAddress!
-            guard let colours = Overlay.colours else {
+            guard let colours else {
                 for row in 0..<h { let at = ((y + row) * 1920 + x) * 4; memcpy(d + at, src + at, w * 4) }
                 return
             }
@@ -59,6 +64,8 @@ final class Overlay {
                 for _ in 0..<w {
                     // B, G, R, A; a wholly transparent pixel is left as it is
                     if s[3] == 0 { o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = 0 } else {
+                        opaque += 1
+                        if s[0] > over || s[1] > over || s[2] > over { bright += 1 }
                         let word = UInt32(s[0]) | UInt32(s[1]) << 8 | UInt32(s[2]) << 16 | 1 << 24
                         if word != lastWord { lastWord = word; (r, g, b) = colours.convert(s[2], s[1], s[0]) }
                         o[0] = b; o[1] = g; o[2] = r; o[3] = s[3]
@@ -70,9 +77,10 @@ final class Overlay {
         updates += 1
         // the words' bytes are B, G, R, A in memory: 32-bit little-endian with alpha first, not premultiplied
         guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-              let image = CGImage(width: 1920, height: 1080, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 1920 * 4, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.first.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return }
+              let image = CGImage(width: 1920, height: 1080, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 1920 * 4, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.first.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
         let crop = CGRect(x: 0, y: 0, width: Double(planeW) / 1920, height: Double(planeH) / 1080)
         DispatchQueue.main.async { self.layer.contentsRect = crop; self.layer.contents = image }
+        return colours != nil ? (opaque, bright) : nil
     }
 
     func hide() { DispatchQueue.main.async { self.layer.contents = nil } }

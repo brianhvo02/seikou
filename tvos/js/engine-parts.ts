@@ -6,7 +6,7 @@ import type { VideoCodecApi, VideoDecoderLike } from '@seikou/engine/decode/vide
 import { flagsFromPicStruct, matrixByHeight, matrixFromCoefficients, type PlaneMatrix } from '@seikou/engine/deinterlace/field-input';
 import { analyzeAvc, avcIsInterlaced, avcPicStruct, avcTiming, type AvcTiming } from '@seikou/bdmv/codecs/h264';
 import { findParameterSets, readHevcSps } from '@seikou/bdmv/codecs/param-sets';
-import { pqColourTables } from '@seikou/engine/render/graphics-colour';
+import { PQ_BRIGHT_OVER, PqLikelihood, pqColourTables } from '@seikou/engine/render/graphics-colour';
 import { SDR_WHITE_NITS } from '@seikou/engine/render/tone-map';
 import type { OverlayPlane } from '@seikou/pg';
 import { DEINTERLACE_DELAY, InterlacedFeed, streamPictureUs } from './deinterlace';
@@ -84,8 +84,13 @@ export interface DeinterlaceNatives {
 export interface OverlayNatives {
   /** A changed rectangle of a palette plane: four bytes a pixel (Y, Cr, Cb, transparency), in BT.601 or BT.709. */
   overlayRect(which: number, ycrcbt: Uint8Array, x: number, y: number, w: number, h: number, planeWidth: number, planeHeight: number, bt601: boolean): void;
-  /** A changed rectangle of Java's plane, read from `plane` itself (its header, then ARGB words). */
-  overlayArgb(which: number, plane: ArrayBufferLike, x: number, y: number, w: number, h: number, planeWidth: number, planeHeight: number): void;
+  /**
+   * A changed rectangle of Java's plane, read from `plane` itself (its header, then ARGB words). With `brightOver`
+   * over 0 the pixels are converted as `overlayColours` said, if it has, and the answer counts the rectangle's
+   * pixels that are not transparent and those of them with a channel over that code; with 0, and while nothing is
+   * converted, they are shown as they are and nothing is answered.
+   */
+  overlayArgb(which: number, plane: ArrayBufferLike, x: number, y: number, w: number, h: number, planeWidth: number, planeHeight: number, brightOver: number): readonly [opaque: number, bright: number] | undefined;
   overlayHide(which: number): void;
   /**
    * From now on the pixels handed over are an Ultra HD disc's over HDR video, BT.2020 with the PQ curve, and the app
@@ -607,6 +612,9 @@ const PLANE_WAIT_MS = 3;
 export class BdjPlaneView {
   private current: GraphicsPlaneReaderLike | null = null;
   private visible = false;
+  /** The plane judged, and whether what Java draws on it looks coded for HDR: one that doesn't is never converted. */
+  private judged: GraphicsPlaneReaderLike | null = null;
+  private coded = new PqLikelihood();
 
   constructor(
     private readonly native: Pick<OverlayNatives, 'overlayArgb' | 'overlayHide'>,
@@ -672,7 +680,14 @@ export class BdjPlaneView {
     this.current = plane;
     const width = header[Plane.Width]!;
     const height = header[Plane.Height]!;
-    this.native.overlayArgb(BDJ_LAYER, plane.buffer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, width || 1920, height || 1080);
+    if (this.judged !== plane) {
+      this.judged = plane;
+      this.coded = new PqLikelihood();
+    }
+    const size = [width || 1920, height || 1080] as const;
+    const counted = this.native.overlayArgb(BDJ_LAYER, plane.buffer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, ...size, this.coded.likely ? PQ_BRIGHT_OVER : 0);
+    // ordinary colours after all: the whole plane again, as Java drew it
+    if (counted && !this.coded.add(counted[0], counted[1])) this.native.overlayArgb(BDJ_LAYER, plane.buffer, 0, 0, 1920, 1080, ...size, 0);
     this.events.drawn?.(width, height);
   }
 }
