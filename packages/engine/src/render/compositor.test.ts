@@ -860,6 +860,57 @@ describe('Compositor: PG and IG palettes over HDR video', () => {
     c.compositor.drawPg(plane());
     expect(c.puts.at(-1)!.data).toEqual(bt709);
   });
+
+  /** A disc's Java plane with graphics white at its first pixel; `copies` counts whole-plane copies. */
+  const javaPlane = () => {
+    const state = { pending: true, whole: 0 };
+    const reader = {
+      copyDirtyInto: (image: ImageData, all = false) => {
+        if (!all && !state.pending) return null;
+        state.pending = false;
+        if (all) state.whole++;
+        image.data.set([148, 148, 148, 255, 148, 148, 148, 0]);
+        return { x: 0, y: 0, width: 2, height: 1 };
+      },
+      size: () => ({ width: 1920, height: 1080 }),
+      visible: () => true,
+    } as unknown as Parameters<Compositor['drawBdj']>[0];
+    return { state, reader };
+  };
+
+  it('reads a disc\'s Java graphics as they are over SDR video and as BT.2020 PQ over PQ video', () => {
+    const { puts, compositor } = fake();
+    const { state, reader } = javaPlane();
+    compositor.drawVideo(sdr);
+    compositor.drawBdj(reader);
+    expect(puts.at(-1)!.data).toEqual(bt709);
+    compositor.setHdrPeak(600);
+    compositor.drawVideo(pq);
+    compositor.drawBdj(reader);
+    // nothing was published: the whole plane is copied and converted again
+    expect(state.whole).toBe(2);
+    const [want] = as(600);
+    for (const v of puts.at(-1)!.data.slice(0, 3)) expect(Math.abs(v - want!)).toBeLessThanOrEqual(1);
+    const count = puts.length;
+    compositor.drawVideo(pq);
+    compositor.drawBdj(reader);
+    expect(puts).toHaveLength(count);
+  });
+
+  it('keeps reading Java graphics as PQ between playlists, until a frame says otherwise', () => {
+    const { puts, compositor } = fake();
+    const { state, reader } = javaPlane();
+    compositor.drawVideo(pq);
+    compositor.drawBdj(reader);
+    const count = puts.length;
+    compositor.startPlaylist(true);
+    compositor.drawBdj(reader);
+    expect(puts).toHaveLength(count);
+    compositor.drawVideo(sdr);
+    compositor.drawBdj(reader);
+    expect(puts.at(-1)!.data).toEqual(bt709);
+    expect(state.whole).toBe(2);
+  });
 });
 
 describe('Compositor with a 3D pair', () => {

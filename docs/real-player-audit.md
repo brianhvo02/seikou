@@ -428,6 +428,8 @@ libbluray's lookup.*
   format does not provide support for Text based subtitles" (WPUHD).
 - Change: over HDR video on a UHD disc, read PG and IG palettes as BT.2020 with the PQ curve, on the HDR overlay
   route and when flattening to SDR.
+  Built 2026-12-03; a disc's Java graphics are read the same way since 2026-12-27, on the evidence of one disc
+  (known issues, HDR overlays).
 
 **D7. Palette entry 0xFF.** *libbluray only. Built 2026-12-03 in the PG decoder's palettes; not forced for IG or
 TextST.* "Entry 0xff is always transparent" (LB `overlay.h`; its maintainer on

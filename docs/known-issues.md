@@ -338,7 +338,14 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   `render/graphics-colour.ts`): on this route 203 cd/m² becomes the overlay's white, which the gain puts back at
   203 cd/m², so anything a disc draws brighter than that is held at 203 cd/m²; flattened to SDR they take the video's
   curve. Before, they were read as BT.709, which made white text a mid grey. No fixture or disc has been looked at
-  with such palettes: the rule is the format's white paper's. The BD-J graphics plane is still read as sRGB.
+  with such palettes: the rule is the format's white paper's. Since 2026-12-27 a disc's Java graphics are read the
+  same way (`pqPixelColours`, converted where the plane is copied): the owner's Ultra HD disc with a Java menu stores
+  its menu pictures with white near code 148 of 255, which is 203 cd/m² in PQ, and showed them as a dull grey; converted,
+  they have their colours. The white paper speaks only of palettes, so for Java graphics the rule rests on that disc.
+  The plane keeps its last reading between playlists and while nothing plays (a menu over no video, or the first
+  menu before any picture, is read as sRGB until a PQ frame has been shown). *Revisit if* a disc with HDR video draws
+  its Java menu in ordinary colours (it would come out too bright and too saturated), or a menu shown before any video
+  is dull. Background stills are not converted.
 - **The video element is placed by the player while the HDR overlay is up.** Fitted by the browser (`object-fit:
   contain`), a 16:9 picture's left and right edges fall between screen pixels in most windows, and Chrome on a Mac
   then flashed thin white strips beside HDR video under the HDR overlay canvas (seen by the owner on a 4K disc,
@@ -348,6 +355,10 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   (at most half a pixel from the fitted shape). Not reproduced with `disc-hdr` in Playwright's Chrome or in screen
   captures, so no test sees the strips: the tests check the rectangles only. *Revisit if* the strips show again, or
   where the canvas's box isn't on whole screen pixels itself.
+  They showed again on 2026-12-27 with the video and the canvas on one whole-pixel rectangle (the owner, a 4K disc's
+  studio logo): hiding the canvas removed them, trimming the canvas with `clip-path` did not, and trimming the video
+  by 1 px did, so the lines are in the video's own outermost columns and the controller now also sets
+  `clip-path: inset(1px)` on the placed video. Why Chrome draws them is not known.
 - **Safari 26 on a Mac gets no HDR overlay: its float canvas is opaque.** Safari 26.6 on macOS shows an
   `rgba16float` WebGPU canvas made in a worker as opaque, whatever `alphaMode` says, so the HDR overlay canvas hid
   the video: a black picture with subtitles and menus over it (seen by the owner on the built-in HDR screen,

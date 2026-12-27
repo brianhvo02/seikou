@@ -740,7 +740,10 @@ export class PlayerController {
    * Puts the video element on the picture's rectangle while the HDR overlay is up, stretched to it, in place of
    * fitting itself in the player's box: fitted, a 16:9 picture's edges fall between screen pixels in most windows, and
    * Chrome then flashes thin white strips beside HDR video under an HDR canvas (seen on a Mac, 2026-12-03). The
-   * rectangle is on whole canvas pixels and within half a pixel of the fitted one. Without the overlay the styles go.
+   * rectangle is on whole canvas pixels and within half a pixel of the fitted one. The video is also trimmed by one CSS
+   * pixel at each edge: on whole pixels too, Chrome flashed thin white lines in the video's own outermost columns
+   * (seen 2026-12-27, where trimming the video removed them and trimming the canvas did not). Without the overlay the
+   * styles go.
    */
   private placeVideo(): void {
     const style = this.videoOutput?.element.style;
@@ -749,7 +752,7 @@ export class PlayerController {
     if (!rect) {
       if (!this.videoPlaced) return;
       this.videoPlaced = false;
-      style.left = style.top = style.width = style.height = style.right = style.bottom = style.objectFit = '';
+      style.left = style.top = style.width = style.height = style.right = style.bottom = style.objectFit = style.clipPath = '';
       return;
     }
     const pct = (v: number): string => `${(v * 100).toFixed(6)}%`;
@@ -761,6 +764,7 @@ export class PlayerController {
     style.right = 'auto';
     style.bottom = 'auto';
     style.objectFit = 'fill';
+    style.clipPath = 'inset(1px)';
   }
 
   /**

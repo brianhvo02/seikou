@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { pqPlaneColours } from './graphics-colour';
+import { pqPixelColours, pqPlaneColours } from './graphics-colour';
 import { pqInverseEotf, toneMapPixel } from './tone-map';
 
 /** A grey entry whose PQ code stands for `nits`, limited range. */
@@ -38,5 +38,38 @@ describe('pqPlaneColours', () => {
   it('names itself by its peak, so a plane converted for another peak is converted again', () => {
     expect(pqPlaneColours(203).key).not.toBe(pqPlaneColours(1000).key);
     expect(pqPlaneColours(1000).key).toBe(pqPlaneColours(1000).key);
+  });
+});
+
+describe('pqPixelColours', () => {
+  const convert = (peak: number, pixels: number[]): number[] => {
+    const data = new Uint8ClampedArray(pixels);
+    pqPixelColours(peak).convert(data, pixels.length / 4, { x: 0, y: 0, width: pixels.length / 4, height: 1 });
+    return Array.from(data);
+  };
+
+  it('agrees with the video\'s conversion within one code value, for the overlay\'s peak and a stream\'s', () => {
+    for (const peak of [203, 600, 1000, 4000]) {
+      for (const [r, g, b] of [[148, 148, 148], [0, 0, 0], [255, 255, 255], [1, 1, 1], [20, 30, 40], [200, 40, 10], [10, 180, 90], [60, 60, 230], [120, 121, 119]]) {
+        const want = toneMapPixel([r! / 255, g! / 255, b! / 255], peak).map((v) => Math.round(v * 255));
+        const got = convert(peak, [r!, g!, b!, 255]);
+        for (let i = 0; i < 3; i++) expect(Math.abs(got[i]! - want[i]!), `${peak} ${r},${g},${b}`).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
+  it('shows graphics white as white for the overlay, keeps alpha and leaves transparent pixels alone', () => {
+    expect(convert(203, [148, 148, 148, 255, 148, 148, 148, 96, 7, 8, 9, 0])).toEqual([255, 255, 255, 255, 255, 255, 255, 96, 7, 8, 9, 0]);
+  });
+
+  it('converts only the rectangle asked for', () => {
+    const data = new Uint8ClampedArray(4 * 4 * 2).fill(148);
+    pqPixelColours(203).convert(data, 4, { x: 1, y: 1, width: 2, height: 1 });
+    expect(Array.from(data.slice(0, 16))).toEqual(new Array(16).fill(148));
+    expect(Array.from(data.slice(16))).toEqual([148, 148, 148, 148, 255, 255, 255, 148, 255, 255, 255, 148, 148, 148, 148, 148]);
+  });
+
+  it('names itself as the palettes\' conversion for the same peak', () => {
+    expect(pqPixelColours(600).key).toBe(pqPlaneColours(600).key);
   });
 });
