@@ -2,7 +2,7 @@ import { PLANE_HEIGHT, PLANE_WIDTH } from '../bdj-provider';
 import type { GraphicsPlaneReaderLike, ScreenRect, ShownStill, VideoArea } from '../bdj-types';
 import type { OverlayPlane, PlaneColours } from '@seikou/pg';
 import type { ShaderStage } from '../shaders/stage';
-import { pqPixelColours, pqPlaneColours, type PixelColours } from './graphics-colour';
+import { countBright, PqLikelihood, pqPixelColours, pqPlaneColours, type PixelColours } from './graphics-colour';
 import { SDR_WHITE_NITS, toneMapPeak } from './tone-map';
 import type { ToneMapper } from './tone-mapper';
 import type { HdrOverlayPresenter } from './hdr-presenter';
@@ -183,6 +183,9 @@ export interface StartPlaylistOptions {
 /** A plane's pixels at plane size, updated from its dirty rects. */
 interface PlaneCanvas { readonly canvas: OffscreenCanvas; readonly ctx: OffscreenCanvasRenderingContext2D; readonly plane: OverlayPlane; colours: string | null }
 
+/** `BdjCanvas.colours` while the image holds pixels of two readings: whatever is wanted, the plane is copied whole. */
+const NOT_COPIED = 'not copied';
+
 /** The BD-J plane's pixels at plane size: one canvas and one ImageData, reused while BD-J runs. */
 interface BdjCanvas {
   readonly canvas: OffscreenCanvas;
@@ -191,6 +194,8 @@ interface BdjCanvas {
   plane: GraphicsPlaneReaderLike | null;
   /** The key of the colours the image's pixels were converted with; null as the plane holds them. */
   colours: string | null;
+  /** Whether what this plane's Java draws looks coded for HDR; a plane that doesn't is never converted. */
+  coded: PqLikelihood;
 }
 
 /**
@@ -673,15 +678,24 @@ export class Compositor implements CompositorLike {
       const canvas = this.createCanvas(PLANE_WIDTH, PLANE_HEIGHT);
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('2D canvas context is unavailable');
-      b = this.bdj = { canvas, ctx, image: new ImageData(new Uint8ClampedArray(PLANE_WIDTH * PLANE_HEIGHT * 4), PLANE_WIDTH, PLANE_HEIGHT), plane: null, colours: null };
+      b = this.bdj = { canvas, ctx, image: new ImageData(new Uint8ClampedArray(PLANE_WIDTH * PLANE_HEIGHT * 4), PLANE_WIDTH, PLANE_HEIGHT), plane: null, colours: null, coded: new PqLikelihood() };
     }
+    if (b.plane !== plane) b.coded = new PqLikelihood();
     // over HDR video the pixels are converted where they were copied; read another way, the whole plane is copied again
-    const colours = this.pixelColours();
-    const key = colours?.key ?? null;
-    const rect = plane.copyDirtyInto(b.image, b.plane !== plane || b.colours !== key);
+    let colours = b.coded.likely ? this.pixelColours() : null;
+    let rect = plane.copyDirtyInto(b.image, b.plane !== plane || b.colours !== (colours?.key ?? null));
+    if (rect && colours) {
+      const { opaque, bright } = countBright(b.image.data, PLANE_WIDTH, rect);
+      if (!b.coded.add(opaque, bright)) {
+        // ordinary colours after all: the plane as Java drew it, whole; held by Java now, the next frame takes it
+        colours = null;
+        b.colours = NOT_COPIED;
+        rect = plane.copyDirtyInto(b.image, true);
+      }
+    }
     if (rect) {
       colours?.convert(b.image.data, PLANE_WIDTH, rect);
-      b.colours = key;
+      b.colours = colours?.key ?? null;
       b.ctx.putImageData(b.image, 0, 0, rect.x, rect.y, rect.width, rect.height);
       b.plane = plane;
     }

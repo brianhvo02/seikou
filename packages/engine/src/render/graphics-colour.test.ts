@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { pqPixelColours, pqPlaneColours } from './graphics-colour';
+import { countBright, PqLikelihood, pqPixelColours, pqPlaneColours } from './graphics-colour';
 import { pqInverseEotf, toneMapPixel } from './tone-map';
 
 /** A grey entry whose PQ code stands for `nits`, limited range. */
@@ -71,5 +71,27 @@ describe('pqPixelColours', () => {
 
   it('names itself as the palettes\' conversion for the same peak', () => {
     expect(pqPixelColours(600).key).toBe(pqPlaneColours(600).key);
+  });
+});
+
+describe('PqLikelihood', () => {
+  it('takes a plane as PQ-coded until a twentieth of enough opaque pixels are bright, then never again', () => {
+    const coded = new PqLikelihood();
+    // too few pixels to judge, however bright
+    expect(coded.add(1000, 1000)).toBe(true);
+    expect(coded.add(100_000, 3000)).toBe(true);
+    expect(coded.likely).toBe(true);
+    expect(coded.add(1000, 1000)).toBe(true);
+    expect(coded.add(10_000, 2000)).toBe(false);
+    expect(coded.add(10_000_000, 0)).toBe(false);
+    expect(coded.likely).toBe(false);
+  });
+});
+
+describe('countBright', () => {
+  it('counts the opaque pixels of the rectangle and those with a channel over the bright code', () => {
+    const data = new Uint8ClampedArray([255, 0, 0, 255, 200, 200, 200, 255, 0, 201, 0, 1, 255, 255, 255, 0, 9, 9, 9, 255, 250, 250, 250, 255]);
+    expect(countBright(data, 3, { x: 0, y: 0, width: 3, height: 2 })).toEqual({ opaque: 5, bright: 3 });
+    expect(countBright(data, 3, { x: 1, y: 0, width: 1, height: 2 })).toEqual({ opaque: 2, bright: 0 });
   });
 });

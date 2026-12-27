@@ -122,3 +122,51 @@ export function pqPixelColours(peakNits: number): PixelColours {
     },
   };
 }
+
+/** A channel over this code value would be brighter than about 1800 cd/m2 in PQ: no menu is drawn up there. */
+export const PQ_BRIGHT_OVER = 200;
+/** The fewest opaque pixels a judgement is made on, and the share of them (one in this many) that may be bright. */
+const PQ_JUDGED_PIXELS = 4096;
+const PQ_BRIGHT_SHARE = 20;
+
+/**
+ * Whether a disc's Java graphics over HDR video look coded as BT.2020 PQ, judged by what Java has drawn. An Ultra HD
+ * disc's Java says which way it draws through its graphics configuration (`org.blurayx.uhd.ui`), which the class
+ * library does not pass on; some discs draw HDR-coded pictures, with white near code 148, and others ordinary ones,
+ * which converted would be blown out. Pictures coded for HDR hardly use the codes over {@link PQ_BRIGHT_OVER}, and
+ * ordinary ones are full of them: once more than a twentieth of the opaque pixels counted are that bright, the
+ * plane is taken as ordinary, for good.
+ */
+export class PqLikelihood {
+  private opaque = 0;
+  private bright = 0;
+  private ordinary = false;
+
+  /** Counts a drawn area: its pixels that are not transparent, and those of them with a channel over {@link PQ_BRIGHT_OVER}. Says whether the plane still looks PQ-coded. */
+  add(opaque: number, bright: number): boolean {
+    this.opaque += opaque;
+    this.bright += bright;
+    if (this.opaque >= PQ_JUDGED_PIXELS && this.bright * PQ_BRIGHT_SHARE > this.opaque) this.ordinary = true;
+    return !this.ordinary;
+  }
+
+  /** Whether the plane still looks PQ-coded. */
+  get likely(): boolean {
+    return !this.ordinary;
+  }
+}
+
+/** The pixels of `rect` in `data` (RGBA, `stride` pixels a row) that are not transparent, and those of them with a channel over {@link PQ_BRIGHT_OVER}. */
+export function countBright(data: Uint8ClampedArray, stride: number, rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): { opaque: number; bright: number } {
+  let opaque = 0;
+  let bright = 0;
+  for (let y = rect.y; y < rect.y + rect.height; y++) {
+    let o = (y * stride + rect.x) * 4;
+    for (let x = 0; x < rect.width; x++, o += 4) {
+      if (data[o + 3] === 0) continue;
+      opaque++;
+      if (data[o]! > PQ_BRIGHT_OVER || data[o + 1]! > PQ_BRIGHT_OVER || data[o + 2]! > PQ_BRIGHT_OVER) bright++;
+    }
+  }
+  return { opaque, bright };
+}

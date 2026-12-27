@@ -341,7 +341,17 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   with such palettes: the rule is the format's white paper's. Since 2026-12-27 a disc's Java graphics are read the
   same way (`pqPixelColours`, converted where the plane is copied): the owner's Ultra HD disc with a Java menu stores
   its menu pictures with white near code 148 of 255, which is 203 cd/m² in PQ, and showed them as a dull grey; converted,
-  they have their colours. The white paper speaks only of palettes, so for Java graphics the rule rests on that disc.
+  they have their colours. The white paper speaks only of palettes, and not every disc does this: of the 72
+  discs with HDR clips in the owner's library check, 64 carry menu pictures coded that way and 8 only ordinary ones,
+  and one of those 8, run here, draws its plane at full range (97% of its opaque pixels over code 200). A disc's
+  Java says which it draws through its graphics configuration (`org.blurayx.uhd.ui`:
+  `HGraphicsConfigurationTemplateUHD.DYNAMIC_RANGE` with `DynamicRangeProperty.SDR` or `BDMV_HDR`, and the BDJO's
+  initial configuration, `UHD_1920_1080`), which libbluray's classes keep to themselves; 14 of the 72 name those
+  classes, and the initial configuration alone does not tell the two kinds apart. Until that is passed on, the
+  plane is judged by what is drawn (`PqLikelihood`): once more than a twentieth of the opaque pixels copied have a
+  channel over code 200 (about 1800 cd/m² in PQ), the plane is ordinary and is never converted. *Revisit by*
+  reading the configuration Java sets, or *if* a menu is converted that should not be (too bright, washed out) or
+  left dull.
   The plane keeps its last reading between playlists and while nothing plays (a menu over no video, or the first
   menu before any picture, is read as sRGB until a PQ frame has been shown). *Revisit if* a disc with HDR video draws
   its Java menu in ordinary colours (it would come out too bright and too saturated), or a menu shown before any video

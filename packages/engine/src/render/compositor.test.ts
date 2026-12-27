@@ -897,6 +897,31 @@ describe('Compositor: PG and IG palettes over HDR video', () => {
     expect(puts).toHaveLength(count);
   });
 
+  it('leaves a Java plane drawn in ordinary colours as it is over PQ video, for good', () => {
+    const { puts, compositor } = fake();
+    const state = { pending: true, whole: 0, value: 240 };
+    const reader = {
+      copyDirtyInto: (image: ImageData, all = false) => {
+        if (!all && !state.pending) return null;
+        state.pending = false;
+        if (all) state.whole++;
+        image.data.fill(state.value, 0, 80 * 80 * 4);
+        return { x: 0, y: 0, width: 80 * 80, height: 1 };
+      },
+      size: () => ({ width: 1920, height: 1080 }),
+      visible: () => true,
+    } as unknown as Parameters<Compositor['drawBdj']>[0];
+    compositor.drawVideo(pq);
+    compositor.drawBdj(reader);
+    // counted, found ordinary, and copied again whole without the conversion
+    expect(state.whole).toBe(2);
+    expect(puts.at(-1)!.data).toEqual([240, 240, 240, 240]);
+    state.pending = true;
+    state.value = 100;
+    compositor.drawBdj(reader);
+    expect(puts.at(-1)!.data).toEqual([100, 100, 100, 100]);
+  });
+
   it('keeps reading Java graphics as PQ between playlists, until a frame says otherwise', () => {
     const { puts, compositor } = fake();
     const { state, reader } = javaPlane();
