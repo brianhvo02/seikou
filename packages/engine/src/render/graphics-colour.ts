@@ -52,14 +52,23 @@ const ENCODE_LAST = 16384;
 const srgbEncode = (v: number): number => (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
 
 /**
- * Pixels read as BT.2020 PQ and converted to sRGB for a peak of `peakNits` cd/m², as {@link pqPlaneColours} converts
- * a palette entry, from tables: a plane has two million pixels, and a menu's page change redraws most of them. The
- * result is within one code value of `toneMapPixel`.
+ * The conversion of {@link pqPixelColours} as its tables, for a host that converts the pixels itself: a channel's code
+ * value to cd/m² (`nits`, 256 entries), BT.2020 to BT.709 in linear light (`matrix`, row by row), what the brightest
+ * channel's light, times `scaleSteps` and rounded, multiplies all three by to give light in [0, 1] of SDR white
+ * (`scale`), and the sRGB code of light in [0, 1] times the table's last index (`encode`).
  */
-export function pqPixelColours(peakNits: number): PixelColours {
+export interface PqColourTables {
+  readonly nits: Float32Array;
+  readonly matrix: Float32Array;
+  readonly scale: Float32Array;
+  readonly scaleSteps: number;
+  readonly encode: Uint8Array;
+}
+
+/** The tables of the conversion from BT.2020 PQ to sRGB for a peak of `peakNits` cd/m². */
+export function pqColourTables(peakNits: number): PqColourTables {
   const nits = new Float32Array(256);
   for (let i = 0; i < 256; i++) nits[i] = pqEotf(i / 255);
-  // what a linear BT.709 value in cd/m² is multiplied by to give light in [0, 1] of SDR white, by its brightest channel
   const scale = new Float32Array(SCALE_LAST + 1);
   for (let i = 0; i <= SCALE_LAST; i++) {
     const n = Math.max(i, 0.2) / SCALE_STEPS;
@@ -67,6 +76,16 @@ export function pqPixelColours(peakNits: number): PixelColours {
   }
   const encode = new Uint8Array(ENCODE_LAST + 1);
   for (let i = 0; i <= ENCODE_LAST; i++) encode[i] = Math.round(255 * srgbEncode(i / ENCODE_LAST));
+  return { nits, matrix: Float32Array.from(BT2020_TO_BT709.flat()), scale, scaleSteps: SCALE_STEPS, encode };
+}
+
+/**
+ * Pixels read as BT.2020 PQ and converted to sRGB for a peak of `peakNits` cd/m², as {@link pqPlaneColours} converts
+ * a palette entry, from tables: a plane has two million pixels, and a menu's page change redraws most of them. The
+ * result is within one code value of `toneMapPixel`.
+ */
+export function pqPixelColours(peakNits: number): PixelColours {
+  const { nits, scale, encode } = pqColourTables(peakNits);
   const [m0, m1, m2] = BT2020_TO_BT709;
   const out = (v: number): number => encode[v >= 1 ? ENCODE_LAST : Math.round(v * ENCODE_LAST)]!;
   return {
