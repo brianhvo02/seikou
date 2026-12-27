@@ -348,6 +348,10 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   (at most half a pixel from the fitted shape). Not reproduced with `disc-hdr` in Playwright's Chrome or in screen
   captures, so no test sees the strips: the tests check the rectangles only. *Revisit if* the strips show again, or
   where the canvas's box isn't on whole screen pixels itself.
+  They showed again on 2026-12-27 with the video and the canvas on one whole-pixel rectangle (the owner, a 4K disc's
+  studio logo): hiding the canvas removed them, trimming the canvas with `clip-path` did not, and trimming the video
+  by 1 px did, so the lines are in the video's own outermost columns and the controller now also sets
+  `clip-path: inset(1px)` on the placed video. Why Chrome draws them is not known.
 - **Safari 26 on a Mac gets no HDR overlay: its float canvas is opaque.** Safari 26.6 on macOS shows an
   `rgba16float` WebGPU canvas made in a worker as opaque, whatever `alphaMode` says, so the HDR overlay canvas hid
   the video: a black picture with subtitles and menus over it (seen by the owner on the built-in HDR screen,

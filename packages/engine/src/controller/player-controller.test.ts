@@ -1658,12 +1658,12 @@ describe('PlayerController.attachHdrCanvas', () => {
     // the place can come before the element is attached
     worker.emit({ type: 'hdrOverlayPlace', up: true, rect, picture: rect });
     controller.attachVideoElement(video);
-    const placed = { left: '25.000000%', top: '0.000000%', width: '50.000000%', height: '100.000000%', right: 'auto', bottom: 'auto', objectFit: 'fill' };
+    const placed = { left: '25.000000%', top: '0.000000%', width: '50.000000%', height: '100.000000%', right: 'auto', bottom: 'auto', objectFit: 'fill', clipPath: 'inset(1px)' };
     expect(style).toEqual(placed);
     worker.emit({ type: 'hdrOverlayPlace', up: true, rect, picture: { x: 0.125, y: 0, width: 0.75, height: 1 } });
     expect(style).toEqual({ ...placed, left: '12.500000%', width: '75.000000%' });
     worker.emit({ type: 'hdrOverlayPlace', up: false, rect, picture: null });
-    expect(style).toEqual({ left: '', top: '', width: '', height: '', right: '', bottom: '', objectFit: '' });
+    expect(style).toEqual({ left: '', top: '', width: '', height: '', right: '', bottom: '', objectFit: '', clipPath: '' });
   });
 
   it('reports what the page says instead of the media query when told (tests)', () => {

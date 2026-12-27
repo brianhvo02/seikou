@@ -6,6 +6,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Fixed
+
+- **White lines beside HDR video, again:** in Chrome, thin white lines could still flash at the left and right edges of HDR video on some discs. The player now trims a sliver off the picture's edges there, which removes them.
+
 ## 1.5.0 — 2026-12-26
 
 ### Added
