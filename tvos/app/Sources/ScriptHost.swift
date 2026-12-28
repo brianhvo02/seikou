@@ -73,7 +73,10 @@ final class ScriptHost: ObservableObject {
         started = true
         // an output that put itself away tells the script on the script's next turn
         AudioOut.shared.onRemake = { [weak self] in
-            self?.call { $0.objectForKeyedSubscript("soundRouteChanged").call(withArguments: []) }
+            self?.call { ctx in
+                // a change of route read meanwhile has told the script already
+                AudioOut.shared.ifAwaited { ctx.objectForKeyedSubscript("soundRouteChanged").call(withArguments: []) }
+            }
         }
         // the output is the script thread's: a change of the sound's route is taken there, and the script then told
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] _ in

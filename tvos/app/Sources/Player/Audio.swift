@@ -70,8 +70,8 @@ final class AudioOut {
         var maximum: () -> Int
         var channels: () -> Int
         var start: (AVAudioEngine) throws -> Void
-        /** Asks the session for two channels, and waits for it to have them. */
-        var askStereo: () -> Void
+        /** Asks the session for two channels, and waits for it to have them: nil, or why it has not. */
+        var askStereo: () -> String?
 
         static let session = System(
             ports: { AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portType.rawValue) \($0.uid)" } },
@@ -95,6 +95,15 @@ final class AudioOut {
     var onRemake: (() -> Void)?
     /** The script has been told and has not read the route since: what is queued meanwhile it would not know of. */
     private var awaitingScript = false
+    /** The route on which an output failed or was stopped: it is not asked for more than two channels. */
+    private var refused: Route?
+    /** How often the system has stopped the engine since the failures were last forgotten. */
+    private var stops = 0
+    /**
+     * The most times an engine the system stopped is made again. That, a failure and a refused route are forgotten when
+     * the route changes, a disc opens or the app comes back, so that nothing here goes on without end.
+     */
+    private static let mostStops = 3
 
     init(system: System = .session) { self.system = system }
 
@@ -108,14 +117,36 @@ final class AudioOut {
     /** The channels of the ring `pushRing` reads. */
     var channelsOfRing: Int { ringChannels }
 
-    /** Plays as `plan` says from the next time the output is started; an output that is running keeps its own. */
+    /**
+     * Plays as `plan` says from the next time the output is started, in stereo on a refused route; an output that is
+     * running keeps its own.
+     */
     func take(_ plan: Plan) {
         awaitingScript = false
         guard !started else { return }
         plannedOn = currentRoute()
-        self.plan = plan
-        format = plan.positions.isEmpty ? AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)! : Self.format(of: plan.positions)
+        self.plan = refused == plannedOn ? .stereo : plan
+        format = self.plan.positions.isEmpty ? AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)! : Self.format(of: self.plan.positions)
+    }
+
+    /** The channels the route is to be asked for. */
+    var channelsToAsk: Int { min(system.maximum(), refused == currentRoute() ? 2 : 8) }
+
+    private func forget() {
         failure = ""
+        refused = nil
+        stops = 0
+    }
+
+    /** A disc opens: the output is put away, and what failed before is tried once more. */
+    func release() {
+        stop()
+        forget()
+    }
+
+    /** `tell`, where the script has still to read the route it was to be told of. */
+    func ifAwaited(_ tell: () -> Void) {
+        if awaitingScript { tell() }
     }
 
     private func currentRoute() -> Route { Route(ports: system.ports(), maximum: system.maximum()) }
@@ -125,12 +156,17 @@ final class AudioOut {
      * away: the next sound makes one. The channels this app asks for itself do not count.
      */
     func routeChanged() -> Bool {
-        let taken = plan.channels > 2 && system.channels() != plan.channels
-        guard currentRoute() != plannedOn || taken else {
+        let route = currentRoute()
+        if route != plannedOn {
+            say("sound output: the route changed, so the output is made again")
+            forget()
+        } else if plan.channels > 2 && system.channels() != plan.channels {
+            say("sound output: the route took its channels back, so the output is made again in stereo")
+            refused = route
+        } else {
             say("sound output: a route change with the same route, the output is kept")
             return false
         }
-        say("sound output: the route changed, so the output is made again")
         stop()
         return true
     }
@@ -143,7 +179,6 @@ final class AudioOut {
         engine = AVAudioEngine()
         node = AVAudioPlayerNode()
         started = false
-        failure = ""
     }
 
     private func tellScript() {
@@ -155,8 +190,15 @@ final class AudioOut {
     /** An engine the system stopped, as it does when the hardware's channels or rate change, is put away. */
     private func checkEngine() {
         guard started, !engine.isRunning else { return }
-        say("sound output: the system stopped the engine, so the output is made again")
+        refused = currentRoute()
+        stops += 1
         stop()
+        guard stops <= Self.mostStops else {
+            failure = "the system keeps stopping the engine"
+            say("sound output: \(failure), so it is left until the route changes, a disc opens or the app comes back")
+            return
+        }
+        say("sound output: the system stopped the engine, so the output is made again")
         tellScript()
     }
 
@@ -214,15 +256,17 @@ final class AudioOut {
             failure = why
             return false
         }
-        system.askStereo()
+        refused = currentRoute()
+        if let why = system.askStereo() { say("sound output: asked for stereo: \(why)") }
         take(.stereo)
-        say("sound output: playing in stereo instead")
         if let why = attempt() {
             say("sound output: stereo did not start: \(why)")
             stop()
             failure = why
+        } else {
+            say("sound output: playing in stereo instead")
+            tellScript()
         }
-        tellScript()
         return true
     }
 
@@ -286,12 +330,21 @@ final class AudioOut {
         node.scheduleBuffer(buffer, completionHandler: nil)
     }
 
-    /** After the app was off screen: an output the system stopped meanwhile is made again. */
+    /**
+     * The app is back on screen. An output that runs is left as it is; one the system stopped meanwhile, or that failed
+     * or was refused, is made again with all of that forgotten.
+     */
     func resume() {
-        guard started else { return }
+        guard started || !failure.isEmpty || refused != nil else { return }
         try? AVAudioSession.sharedInstance().setActive(true)
-        checkEngine()
-        if started && !node.isPlaying { node.play() }
+        if started && engine.isRunning {
+            if !node.isPlaying { node.play() }
+            return
+        }
+        say("sound output: back in the app, the output is made again")
+        stop()
+        forget()
+        tellScript()
     }
 
     private var count = PlayedCount()

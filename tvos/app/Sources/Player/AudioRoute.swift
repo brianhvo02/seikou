@@ -144,7 +144,6 @@ enum AudioRoute {
      * Asks the session for stereo and waits for it to have it: an engine started while the hardware still changes is
      * stopped by the change. Why it did not, or nil.
      */
-    @discardableResult
     static func askStereo() -> String? {
         let session = AVAudioSession.sharedInstance()
         let wanted = min(2, session.maximumOutputNumberOfChannels)
@@ -160,7 +159,7 @@ enum AudioRoute {
      */
     static func report() -> RouteReport {
         let session = AVAudioSession.sharedInstance()
-        var note = "", asked = false
+        var note = "", asked = false, wide = true
         if AudioOut.shared.started {
             note = "not asked: the sound is playing"
         } else if session.isOtherAudioPlaying {
@@ -170,10 +169,16 @@ enum AudioRoute {
                 try session.setCategory(.playback)
                 try session.setActive(true)
                 asked = true
-                try session.setPreferredOutputNumberOfChannels(min(session.maximumOutputNumberOfChannels, 8))
+                let wanted = AudioOut.shared.channelsToAsk
+                wide = wanted > 2 || session.maximumOutputNumberOfChannels <= 2
+                if wide {
+                    try session.setPreferredOutputNumberOfChannels(wanted)
+                } else {
+                    note = ["asked for stereo only: the output failed or was stopped on this route", askStereo()].compactMap { $0 }.joined(separator: "; ")
+                }
             } catch { note = "not given: \(error.localizedDescription)" }
         }
-        let (waited, settled) = asked ? settle(session) : (0, true)
+        let (waited, settled) = asked && wide ? settle(session) : (0, true)
         if !settled { note = [note, "the route did not settle"].filter { !$0.isEmpty }.joined(separator: "; ") }
         let outputs = session.currentRoute.outputs
         let given = session.outputNumberOfChannels
@@ -194,7 +199,7 @@ enum AudioRoute {
             bitmap: bitmap,
             waited: waited,
             settled: settled)
-        if asked && place(report) == nil {
+        if asked && wide && place(report) == nil {
             // a route left in more channels is heard differently, so the log has to say
             if let why = askStereo() { report.note = [report.note, why].filter { !$0.isEmpty }.joined(separator: "; ") }
         }

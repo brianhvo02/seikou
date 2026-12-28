@@ -185,7 +185,7 @@ final class AudioRouteTests: XCTestCase {
         let ctx = try XCTUnwrap(JSContext())
         installPlayerNatives(ctx)
         // an output an earlier test started is put away, so the route is asked for its channels
-        AudioOut.shared.stop()
+        AudioOut.shared.release()
         XCTAssertFalse(AudioOut.shared.started)
         let told = try XCTUnwrap(ctx.evaluateScript("JSON.stringify(audioRoute())")?.toString())
         let route = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(told.utf8)) as? [String: Any])

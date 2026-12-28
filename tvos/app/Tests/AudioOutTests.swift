@@ -107,14 +107,15 @@ final class AudioOutTests: XCTestCase {
         var ports = ["HDMI one"], maximum = 8, channels = 8
         /** How many of the next starts of an engine fail. */
         var failing = 0
-        var askedStereo = 0, remade = 0
+        var askedStereo = 0, remade = 0, starts = 0
         lazy var system = AudioOut.System(
             ports: { [unowned self] in ports }, maximum: { [unowned self] in maximum }, channels: { [unowned self] in channels },
             start: { [unowned self] engine in
+                starts += 1
                 if failing > 0 { failing -= 1; throw NSError(domain: "test", code: 1) }
                 try engine.start()
             },
-            askStereo: { [unowned self] in askedStereo += 1; channels = 2 })
+            askStereo: { [unowned self] in askedStereo += 1; channels = 2; return nil })
     }
 
     private let five = AudioOut.Plan(channels: 6, place: [0, 1, 2, 3, 4, 5], positions: [
@@ -169,6 +170,7 @@ final class AudioOutTests: XCTestCase {
         XCTAssertFalse(out.engine === first, "the engine that failed is not used again")
         XCTAssertEqual(out.plan, .stereo)
         XCTAssertEqual(fake.askedStereo, 1)
+        XCTAssertEqual(out.channelsToAsk, 2)
         XCTAssertEqual(fake.remade, 1, "the script is told, to fold its ring")
         // the fallback is no change of route
         XCTAssertFalse(out.routeChanged())
@@ -199,9 +201,116 @@ final class AudioOutTests: XCTestCase {
         fake.maximum = 2
         XCTAssertTrue(out.routeChanged())
         out.take(five)
-        // the channels the output holds were taken away
+        // the channels the output holds were taken away: they are not asked for again on this route
         fake.channels = 2
         XCTAssertTrue(out.routeChanged())
+        XCTAssertEqual(out.channelsToAsk, 2)
+        out.take(five)
+        XCTAssertEqual(out.plan, .stereo)
+        XCTAssertFalse(out.routeChanged())
+    }
+
+    func testARouteWhoseOutputsBothFailIsAskedForStereoOnlyUntilADiscOpens() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.take(five)
+        fake.failing = 2
+        push(out)
+        XCTAssertFalse(out.started)
+        XCTAssertNotEqual(out.failure, "")
+        XCTAssertEqual(fake.starts, 2)
+        XCTAssertEqual(out.channelsToAsk, 2)
+        XCTAssertEqual(fake.remade, 0, "there is nothing to play on, so the script is not told")
+        // what the script reads next neither forgets the failure nor takes the wide plan
+        out.take(five)
+        XCTAssertEqual(out.plan, .stereo)
+        XCTAssertNotEqual(out.failure, "")
+        for _ in 0..<5 { push(out); _ = out.played() }
+        XCTAssertFalse(out.routeChanged())
+        XCTAssertEqual(fake.starts, 2)
+        out.release()
+        XCTAssertEqual(out.channelsToAsk, 8)
+        out.take(five)
+        fake.failing = 2
+        for _ in 0..<5 { push(out) }
+        XCTAssertEqual(fake.starts, 4, "one try of each at the next disc")
+    }
+
+    func testAnEngineStoppedAgainAndAgainOnOneRouteIsLeftStopped() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        for _ in 0..<8 {
+            out.take(.stereo)
+            push(out)
+            if out.started { out.engine.stop() }
+            _ = out.played()
+        }
+        XCTAssertEqual(fake.starts, 4)
+        XCTAssertEqual(fake.remade, 3)
+        XCTAssertNotEqual(out.failure, "")
+        XCTAssertEqual(out.channelsToAsk, 2, "a route whose output was stopped is not asked for more")
+        // another route is another count
+        fake.ports = ["HDMI two"]
+        XCTAssertTrue(out.routeChanged())
+        XCTAssertEqual(out.channelsToAsk, 8)
+        out.take(.stereo)
+        push(out)
+        XCTAssertTrue(out.started, out.failure)
+    }
+
+    func testComingBackTriesAgainAfterARestartThatFailed() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.take(.stereo)
+        push(out)
+        // the system stops the engine, and the session cannot be had while the interruption lasts
+        out.engine.stop()
+        _ = out.played()
+        out.take(.stereo)
+        fake.failing = 1
+        push(out)
+        XCTAssertFalse(out.started)
+        XCTAssertNotEqual(out.failure, "")
+        out.resume()
+        XCTAssertEqual(out.failure, "")
+        XCTAssertEqual(out.channelsToAsk, 8)
+        XCTAssertEqual(fake.remade, 2)
+        out.take(.stereo)
+        push(out)
+        XCTAssertTrue(out.started, out.failure)
+        // an output that runs is left as it is
+        let engine = out.engine
+        out.resume()
+        XCTAssertTrue(out.engine === engine)
+        XCTAssertEqual(fake.remade, 2)
+    }
+
+    func testAnOutputStoppedWhileTheAppWasAwayIsMadeAgainOnTheSameRoute() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.take(.stereo)
+        push(out)
+        out.engine.stop()
+        out.resume()
+        XCTAssertFalse(out.started)
+        XCTAssertEqual(out.channelsToAsk, 8, "a stop that goes with leaving the app refuses nothing")
+        XCTAssertEqual(fake.remade, 1)
+    }
+
+    func testARouteReadMeanwhileIsNotReadAgainForTheSameRemake() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.take(.stereo)
+        push(out)
+        out.engine.stop()
+        _ = out.played()
+        var told = 0
+        out.ifAwaited { told += 1 }
+        XCTAssertEqual(told, 1)
+        // a change of route has the script read it before the call of the remake comes
+        out.take(.stereo)
+        out.ifAwaited { told += 1 }
+        XCTAssertEqual(told, 1)
     }
 
     func testAnExceptionOfTheSystemsIsCaught() {
