@@ -51,6 +51,16 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertEqual(place(6, Array(repeating: unknown, count: 6), tag: kAudioChannelLayoutTag_MPEG_5_1_A), [0, 1, 2, 3, 4, 5])
     }
 
+    /** A tag says nothing where a channel's label says otherwise. */
+    func testATagThatALabelContradictsIsNotPlaced() {
+        XCTAssertNil(place(6, [L, R, Ls, Rs, unknown, unknown], tag: kAudioChannelLayoutTag_MPEG_5_1_A))
+        XCTAssertNil(place(6, [unknown, unknown, unknown, unknown, Rls, Rrs], tag: kAudioChannelLayoutTag_MPEG_5_1_A))
+        // labels for some of the channels only
+        XCTAssertNil(place(6, [L, R], tag: kAudioChannelLayoutTag_MPEG_5_1_A))
+        // those that agree take nothing from the tag
+        XCTAssertEqual(place(6, [L, R, unknown, unknown, Ls, Rs], tag: kAudioChannelLayoutTag_MPEG_5_1_A), [0, 1, 2, 3, 4, 5])
+    }
+
     func testOtherTagsAreNotPlaced() {
         XCTAssertNil(place(8, [], tag: kAudioChannelLayoutTag_MPEG_7_1_A))
         XCTAssertNil(place(8, [], tag: kAudioChannelLayoutTag_DiscreteInOrder | 8))
@@ -76,6 +86,8 @@ final class AudioRouteTests: XCTestCase {
     func testTheScriptReadsTheSimulatorsRoute() throws {
         let ctx = try XCTUnwrap(JSContext())
         installPlayerNatives(ctx)
+        // nothing before this test has started the app's sound, so the route is asked for its channels
+        XCTAssertFalse(AudioOut.shared.started)
         let told = try XCTUnwrap(ctx.evaluateScript("JSON.stringify(audioRoute())")?.toString())
         let route = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(told.utf8)) as? [String: Any])
         XCTAssertEqual(route["channels"] as? Int, 2, told)
@@ -84,9 +96,11 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertNotNil(route["tag"] as? Int, told)
         XCTAssertNotNil(route["labels"] as? [Int], told)
         XCTAssertFalse(try XCTUnwrap(route["port"] as? String).isEmpty, told)
+        XCTAssertEqual(route["note"] as? String, "", told)
         XCTAssertNil(ctx.exception)
         print("route in the simulator: \(told)")
         XCTAssertEqual(ctx.evaluateScript("audioPushRing(new Float32Array(2048), 0, 0, 1024, 1024)")?.toDouble(), 0)
         XCTAssertTrue(AudioOut.shared.started, AudioOut.shared.failure)
+        XCTAssertEqual(ctx.evaluateScript("audioRoute().note")?.toString(), "not asked: the sound is playing")
     }
 }

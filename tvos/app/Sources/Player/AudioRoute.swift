@@ -15,7 +15,7 @@ struct RouteReport {
     let labels: [UInt32]
     /** The port's type, such as `HDMI`, never its name. */
     let port: String
-    /** Why the route could not be asked for its channels, or empty. */
+    /** Why the route could not be asked for its channels, or could not be asked for stereo again; else empty. */
     var note = ""
 }
 
@@ -42,13 +42,18 @@ enum AudioRoute {
 
     /**
      * For each channel of the engine's ring (5.1: FL FR FC LFE SL SR; 7.1: FL FR FC LFE BL BR SL SR), the route's
-     * channel for that loudspeaker: by the labels when every channel has one, else by a tag of `orders`. Nil when the
-     * route is not six or eight channels, or does not say where each loudspeaker is.
+     * channel for that loudspeaker: by the labels when every channel has one, else by a tag of `orders` that no label
+     * contradicts. Nil when the route is not six or eight channels, or does not say where each loudspeaker is.
      */
     static func place(_ report: RouteReport) -> [Int]? {
         guard report.given == 6 || report.given == 8 else { return nil }
-        let labelled = !report.labels.isEmpty && report.labels.allSatisfy { $0 != kAudioChannelLabel_Unknown && $0 != kAudioChannelLabel_Unused }
-        guard let positions = labelled ? report.labels : orders[report.tag],
+        func known(_ label: AudioChannelLabel) -> Bool { label != kAudioChannelLabel_Unknown && label != kAudioChannelLabel_Unused }
+        let labelled = !report.labels.isEmpty && report.labels.allSatisfy(known)
+        // the tag speaks for channels without a label, never against one that has
+        let tagged = orders[report.tag].flatMap { order in
+            report.labels.isEmpty || report.labels.count == order.count && zip(report.labels, order).allSatisfy { !known($0) || $0 == $1 } ? order : nil
+        }
+        guard let positions = labelled ? report.labels : tagged,
               positions.count == report.given, Set(positions).count == report.given else { return nil }
         let sides = [kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround]
         let back = [kAudioChannelLabel_RearSurroundLeft, kAudioChannelLabel_RearSurroundRight]
@@ -84,14 +89,18 @@ enum AudioRoute {
         // the layout tag is the engine's output's to say. The node does not keep its engine, which has to outlive the question
         let engine = AVAudioEngine()
         let format = withExtendedLifetime(engine) { engine.outputNode.outputFormat(forBus: 0) }
-        let report = RouteReport(
+        var report = RouteReport(
             maximum: session.maximumOutputNumberOfChannels,
             given: given,
             tag: Int(format.channelCount) == given ? format.channelLayout?.layoutTag ?? 0 : 0,
             labels: outputs.flatMap { $0.channels ?? [] }.map { $0.channelLabel },
             port: outputs.map { $0.portType.rawValue }.joined(separator: "+"),
             note: note)
-        if asked { try? session.setPreferredOutputNumberOfChannels(min(2, session.maximumOutputNumberOfChannels)) }
+        if asked {
+            // a route left in more channels is heard differently, so the log has to say
+            do { try session.setPreferredOutputNumberOfChannels(min(2, session.maximumOutputNumberOfChannels)) }
+            catch { report.note = [report.note, "left as asked: \(error.localizedDescription)"].filter { !$0.isEmpty }.joined(separator: "; ") }
+        }
         return report
     }
 

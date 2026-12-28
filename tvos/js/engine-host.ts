@@ -29,7 +29,7 @@ export interface AudioRoute {
   readonly labels: readonly number[];
   /** The port's type, such as `HDMI`, never the device's name. */
   readonly port: string;
-  /** Why the route could not be asked for its channels, or empty. */
+  /** Why the route could not be asked for its channels, or could not be asked for stereo again; else empty. */
   readonly note: string;
 }
 
