@@ -108,7 +108,6 @@ const host: Host = {
 forgetKeysOfNoPairing(host, app.hostKeysAll());
 
 const tv = makeApp(host, engine, {
-  profile: 'constrained',
   // the hardware decoders of an Apple TV that take HEVC take its 10-bit profile
   videoCaps: async () => ({ hevc: app.hostHevc(), hevc10: app.hostHevc(), phone: false }),
   rendezvousUrl: RENDEZVOUS_URL,

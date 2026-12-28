@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PlayerController } from '@seikou/engine/controller/player-controller';
 import type { ContinueItem } from '@seikou/nas/nas-api';
 import { makeApp } from './app';
 import { continueItem, discRef, discSlot, episodeRef, seasonDetail, titleDetail, titleSummary } from './fixtures/titles';
@@ -31,7 +32,6 @@ async function setUp() {
     return undefined;
   };
   const app = makeApp(h.fh.host, h.engine, {
-    profile: 'constrained',
     videoCaps: async () => ({ hevc: true, hevc10: true, phone: false }),
   });
   const last = () => h.fh.shown[h.fh.shown.length - 1]!;
@@ -50,6 +50,18 @@ async function setUp() {
 }
 
 describe('makeApp', () => {
+  it.each([
+    ['asks for lossless sound with the app’s own decoders', true, 'constrained-lossless'],
+    ['asks for the cores without them', false, 'constrained'],
+  ])('%s', async (_, own, profile) => {
+    const given = vi.spyOn(PlayerController.prototype, 'setMemoryProfile');
+    const h = playHarness('disc-textst');
+    restore = h.installTimers();
+    makeApp(h.fh.host, { ...h.engine, nativeSound: own }, { videoCaps: async () => ({ hevc: true, hevc10: true, phone: false }) });
+    expect(given).toHaveBeenCalledExactlyOnceWith(profile);
+    given.mockRestore();
+  });
+
   it('goes from the library to a title, its episode, the player, and back', async () => {
     const t = await setUp();
     t.app.act({ do: 'openTitle', id: 'anilist:1' });

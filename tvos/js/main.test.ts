@@ -51,6 +51,8 @@ function launch(routes: Record<string, unknown> = {}, globals: Record<string, un
     vtClear: nothing, vtResume: nothing, vtFlush: nothing, vtDrain: nothing, vtDecode: nothing, vtClock: nothing,
     overlayRect: nothing, overlayArgb: nothing, overlayHide: nothing, overlayColours: nothing, overlayPlain: nothing,
     audioPushRing: () => 0, audioPlayed: () => 0, audioLatency: () => 0,
+    // an app built without the sound decoders
+    audioArena: () => null,
     displayHdr: () => false,
     hostShow: (json: string) => void shown.push(JSON.parse(json) as ViewState),
     hostKeepGet: (key: string) => kept.get(key) ?? null,
@@ -88,6 +90,7 @@ describe('the built script', () => {
     const app = launch();
     await app.until(() => app.last()?.screen === 'pair');
     expect(app.said).toContain('screen pair');
+    expect(app.said).toContain('sound decoders: audio.wasm (cores)');
     expect(app.forgotten).toEqual(['left-over']);
   });
 

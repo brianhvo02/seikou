@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { MemoryProfileName } from '@seikou/engine/memory-profile';
 import type { VideoCaps } from '../../src/ui/video-caps';
 import { titleCacheOf } from '../../src/ui/nas/title-cache';
 import { artAddress } from './art';
@@ -17,8 +16,6 @@ import type { Action } from './view-state';
 
 /** What the app is told of the device and the site it belongs to. */
 export interface AppOptions {
-  /** The engine's memory limits: `constrained` on a television. */
-  readonly profile: MemoryProfileName;
   /** What the device decodes. Whether its display shows HDR is the engine's to say, each time. */
   readonly videoCaps: () => Promise<Omit<VideoCaps, 'hdrDisplay'>>;
   /** The address pairing codes are looked up at; without it a code cannot be used. */
@@ -44,7 +41,7 @@ export interface TvApp {
  * The whole app: its screens, the site's NAS client and the player, joined. `host.fetch` is to be `engine.fetch`, and
  * the script's `setTimeout` and `clearTimeout` the engine's timers, before this is called.
  */
-export function makeApp(host: Host, engine: NativeEngine, { profile, videoCaps, rendezvousUrl }: AppOptions): TvApp {
+export function makeApp(host: Host, engine: NativeEngine, { videoCaps, rendezvousUrl }: AppOptions): TvApp {
   const nas = makeNasClient(host, rendezvousUrl);
   const cache = titleCacheOf(nas);
   const playerFor = ({ disc, title }: PlayTarget): SheetPlayer => ({
@@ -60,6 +57,8 @@ export function makeApp(host: Host, engine: NativeEngine, { profile, videoCaps, 
     preflight: (app, target, under) => new PreflightScreen(host, nas, app, make, target, under, playerFor(target), caps),
   };
   const app = new AppModel(host, nas, make);
+  // a television's memory limits, with the lossless tracks where the app's own decoders can keep up with them
+  const profile = engine.nativeSound ? 'constrained-lossless' : 'constrained';
   const playback = new Playback(host, nas, makeController(engine, engine.audio, profile), engine, app, cache);
   return {
     async start(invite) {

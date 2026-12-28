@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackgroundStill } from '@seikou/bdj/background';
+import { CodingType } from '@seikou/bdmv/stream-types';
+import { WasmCodec } from '@seikou/engine/decode/wasm-audio';
 import { Player } from '@seikou/engine/player';
 import type { EngineCommand } from '@seikou/engine/protocol';
 import { simMetrics, telecine, videoFrames, type SimFrame } from '@seikou/engine/deinterlace/metric-sequences';
@@ -205,6 +207,7 @@ describe('makeController', () => {
     bdjLog?.('BDJO: no such entry', true);
     bdjLog?.('drawing the background image', false);
     expect(fake.logged).toEqual([
+      'sound decoders: audio.wasm (cores)',
       'BD-J: a background image could not be decoded: the app could not decode it',
       'BD-J: a 3840x2160 background image (31.6 MB decoded) is over the memory budget of 16.0 MB',
       'BD-J: java.io.IOException: gone',
@@ -423,5 +426,49 @@ describe('makeController', () => {
     ticks.mockClear();
     await run(fake, engine, 100);
     expect(ticks).not.toHaveBeenCalled();
+  });
+});
+
+/** Natives of an app built with its own sound decoders, over an arena of its own. */
+function withDecoders(fake: FakeNatives) {
+  const arena = new ArrayBuffer(4 * 1024 * 1024);
+  const audioOpen = vi.fn((_codec: number, _outChannels: number) => 1);
+  const readBin = vi.spyOn(fake.natives, 'readBin');
+  Object.assign(fake.natives, { audioArena: () => arena, audioOpen });
+  return { audioOpen, readBin };
+}
+
+describe('the sound decoders', () => {
+  const fake = () => fakeNatives((async () => new Response('')) as typeof fetch);
+
+  it('decodes with the app’s own decoders when it has them', async () => {
+    const app = fake();
+    const { audioOpen, readBin } = withDecoders(app);
+    const engine = createNativeEngine(app.natives);
+    expect(engine.nativeSound).toBe(true);
+    (await engine.deps.createAudioDecoder(CodingType.AC3)).close();
+    expect(audioOpen).toHaveBeenCalledWith(WasmCodec.AC3, 2);
+    expect(readBin).not.toHaveBeenCalled();
+  });
+
+  it('falls back to audio.wasm without them, read on first use', async () => {
+    const app = fake();
+    const readBin = vi.spyOn(app.natives, 'readBin');
+    const engine = createNativeEngine(app.natives);
+    expect(engine.nativeSound).toBe(false);
+    expect(readBin).not.toHaveBeenCalled();
+    (await engine.deps.createAudioDecoder(CodingType.AC3)).close();
+    expect(readBin).toHaveBeenCalledExactlyOnceWith('audio.wasm');
+  });
+
+  it.each([
+    [true, 'sound decoders: native'],
+    [false, 'sound decoders: audio.wasm (cores)'],
+  ])('says once which decoders it has (its own: %s)', async (own, line) => {
+    const app = fake();
+    if (own) withDecoders(app);
+    const engine = createNativeEngine(app.natives);
+    await engine.deps.createAudioDecoder(CodingType.AC3);
+    expect(app.logged).toEqual([line]);
   });
 });

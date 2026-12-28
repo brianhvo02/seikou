@@ -72,7 +72,7 @@ one they are the player's:
 - The sounds of a disc's menus.
 - A title list for a disc whose menus cannot run: it says so and goes back.
 - What a disc's Java saves (its bookmarks and settings) lasts until the disc stops.
-- Surround and lossless sound: it plays in stereo, from the cores of TrueHD and DTS-HD. No night mode.
+- Surround sound: it plays in stereo. No night mode.
 - A switch to turn deinterlacing off, and anything on screen that says what it is doing.
 - The clip region of a film that a Java menu places, which is the part of the picture it wants seen: the whole picture is
   fitted into the place. And a still behind a Java menu that takes more than 16 MB decoded, as one of 3840×2160 does:
@@ -143,8 +143,12 @@ End a running copy (`xcrun simctl terminate booted dev.seikou.tv`) before launch
 `build-audio.sh` builds FFmpeg's decoders as static libraries for the Apple TV and its simulator (arm64), from the tag,
 the decoders and the patches `audio.wasm` is built from (`packages/engine/wasm/audio/`), and the app links them with the
 engine's shim over them. It needs git and Xcode's command line tools, and the network the first time and after the tag
-or a patch changes; with nothing changed it does nothing. A build without the libraries works and plays from
-`audio.wasm`.
+or a patch changes; with nothing changed it does nothing. With them TrueHD and DTS-HD are decoded whole, the core
+taking over where that fails. A build without the libraries works and plays from `audio.wasm`, those two from their
+cores. The app logs which it has (`sound decoders: …`).
+
+`npm run tvos:audio-fixture` writes what `audio.wasm` decodes from the synthetic streams, which
+`AudioFixtureTests.swift` holds the app's decoders to; run it after `audio.wasm` changes.
 
 The build runs the script too, and only warns when it fails. Xcode has read its settings before the script runs, so
 libraries that were built or changed during a build are taken in by the next one, and the build warns of that. Run the

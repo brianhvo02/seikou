@@ -156,6 +156,25 @@ targets:
         buildPhase: resources
       - path: Tests/deinterlace-fixture.bin
         buildPhase: resources
+      # what audio.wasm decodes from the synthetic streams, written by ../tools/make-audio-fixture.ts, and the streams
+      - path: Tests/audio-fixture.json
+        buildPhase: resources
+      - path: Tests/audio-fixture.bin
+        buildPhase: resources
+      - path: ../../fixtures/synthetic/audio/tone-ac3-51.ac3
+        buildPhase: resources
+      - path: ../../fixtures/synthetic/audio/tone-eac3-51.eac3
+        buildPhase: resources
+      - path: ../../fixtures/synthetic/audio/tone-dts-51.dts
+        buildPhase: resources
+      - path: ../../fixtures/synthetic/audio/truehd-51.thd
+        buildPhase: resources
+      - path: ../../fixtures/synthetic/audio/truehd-51-96k.thd
+        buildPhase: resources
+      - path: ../../fixtures/synthetic/audio/truehd-stereo.thd
+        buildPhase: resources
+      - path: ../../fixtures/synthetic/audio/tone-mp2-48.mp2
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv.tests

@@ -14,7 +14,7 @@ import {
   type DeinterlaceNatives, type NetNatives, type OverlayNatives, type StillNatives, type VideoNatives,
 } from './engine-parts';
 import type { MailNatives } from './mail';
-import type { AudioNatives as DecoderNatives } from './native-audio';
+import { nativeAudio, type AudioNatives as DecoderNatives } from './native-audio';
 import { StillScreen, tellingUnits } from './stills';
 
 /** The app's sound output: 48 kHz stereo. Frames are counted from the app's start. */
@@ -48,7 +48,7 @@ export interface PlayerNatives extends NetNatives, VideoNatives, DeinterlaceNati
   /** A monotonic clock in milliseconds. */
   now(): number;
   log(line: string): void;
-  /** One of the app's own files: `audio.wasm`, the engine's sound decoders. */
+  /** One of the app's own files: `audio.wasm`, the engine's sound decoders, for an app built without its own. */
   readBin(name: string): Uint8Array<ArrayBuffer>;
   /** The playlist's time in microseconds that is heard now, each frame, and whether it is moving. */
   vtClock(us: number, playing: boolean): void;
@@ -67,6 +67,8 @@ export interface NativeEngine {
   readonly deps: PlayerDeps;
   /** The app's sound output. */
   readonly audio: AudioOutputLike;
+  /** Whether the app decodes sound itself, fast enough for the lossless tracks; else it is audio.wasm that does. */
+  readonly nativeSound: boolean;
   /** `fetch` over the app's HTTP. */
   readonly fetch: typeof globalThis.fetch;
   /** The engine's timers, which stand still while it is held: what the script's `setTimeout` is to be. */
@@ -154,6 +156,10 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   let lastUs = -1;
   let movedAt = 0;
 
+  // asked once a script (`nativeAudio`); audio.wasm is only read and compiled when a disc first needs it
+  const decoders = nativeAudio(native);
+  native.log(`sound decoders: ${decoders ? 'native' : 'audio.wasm (cores)'}`);
+
   const stills = new StillScreen(native, (line) => native.log(line));
   // interlaced units go to the app through the deinterlacer's natives, the others through the picture's
   const told = tellingUnits(native, () => stills.unitGiven());
@@ -169,7 +175,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     requestFrame: (run) => {
       tick = run;
     },
-    createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(native.readBin('audio.wasm'))),
+    createAudioDecoder: createAudioDecoderFactory(() => (decoders ? Promise.resolve(decoders) : loadAudioWasm(native.readBin('audio.wasm')))),
     createCompositor: () => ({
       resize: () => undefined,
       drawVideo: (frame) => colours.video(frame as { colorSpace?: { transfer?: string | null } | null } | null),
@@ -218,6 +224,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   return {
     deps,
     audio: audioOutput(ring),
+    nativeSound: decoders !== null,
     fetch: http.fetch,
     timers,
     frame() {

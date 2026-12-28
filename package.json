@@ -20,6 +20,7 @@
     "encoder:web:dev": "vite --config encoder/web/vite.config.ts",
     "tvos:states": "tsx tvos/tools/gen-swift-states.ts",
     "tvos:deinterlace-fixture": "tsx tvos/tools/make-deinterlace-fixture.ts",
+    "tvos:audio-fixture": "tsx tvos/tools/make-audio-fixture.ts",
     "licence-check": "bash scripts/licence-check.sh",
     "release": "tsx scripts/release.ts",
     "package-smoke": "bash scripts/package-smoke.sh",
