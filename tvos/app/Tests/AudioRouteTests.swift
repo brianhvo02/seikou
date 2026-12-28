@@ -100,6 +100,14 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertEqual(described(6, [L, R, C, LFE, Ls, Rs], labels: [L, R, unknown, unknown, unknown, unknown]), [0, 1, 2, 3, 4, 5])
     }
 
+    /** What a receiver on HDMI was reported as: ports that list two or six channels and name none, and no tag. */
+    func testAReceiversReportIsPlacedByItsDescriptions() {
+        XCTAssertEqual([L, R, LFE, C, Ls, Rs, Rls, Rrs], [1, 2, 4, 3, 5, 6, 33, 34])
+        for listed in [2, 6] {
+            XCTAssertEqual(described(8, [1, 2, 4, 3, 5, 6, 33, 34], labels: Array(repeating: unknown, count: listed), engineTag: 0), [0, 1, 3, 2, 6, 7, 4, 5], "\(listed)")
+        }
+    }
+
     func testDescriptionsThatAreNotCertainAreNotPlaced() {
         let order = [L, R, C, LFE, Ls, Rs]
         XCTAssertNil(described(6, []))
