@@ -10,7 +10,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-import { AudioWriter, type AudioTap } from './audio/audio-writer';
+import { AudioWriter, unmetered, type AudioMeter, type AudioTap } from './audio/audio-writer';
 import { OUTPUT_SAMPLE_RATE, RingWriter, ringViews } from './audio/ring';
 import type { Mpls, PlayItem, StreamEntry, SubPath } from '@seikou/bdmv/mpls-parser';
 import { BDJ_RUNTIME, bdjUnsupportedMessage, type BdjProvider } from './bdj-provider';
@@ -202,6 +202,8 @@ export interface PlayerDeps {
   readonly createAudioDecoder: AudioDecoderFactory;
   /** The sound's loops over every sample, for the mix, the rate converters and the decoders; in script by default. */
   readonly audioKernels?: AudioKernels;
+  /** Told around the mix, the rate conversion and the ring's write, for a host that measures them; nothing by default. */
+  readonly audioMeter?: AudioMeter;
   /** WebCodecs audio decoding, for an encoded episode's Opus; the browser's (if it has one) by default, null for none. */
   readonly audioDecoderApi?: AudioDecoderApi | null;
   /** What ASS subtitles need from the browser (fonts, measuring, canvases); created once, when the first ASS file loads. */
@@ -1280,7 +1282,7 @@ export class Player {
           // a ring is not replaced under a playlist, whose writer and decoders are made for it
           if (this.ring && this.session) break;
           this.ring = new RingWriter(ringViews(cmd.ring));
-          this.audioWriter = new AudioWriter(this.ring, this.deps.audioKernels);
+          this.audioWriter = new AudioWriter(this.ring, this.deps.audioKernels, this.deps.audioMeter);
           if (this.visualizer) this.audioWriter.setTap(this.visualizerTap);
           this.audioWriter.setNightMode(this.nightMode);
           this.syncCapabilities();
@@ -6436,6 +6438,7 @@ export class Player {
       this.noteAudioDecoding(s, codingType);
     }
     if (!inRange) return;
+    const meter = this.deps.audioMeter ?? unmetered;
     for (let chunk of result.chunks) {
       let mixed = false;
       if (chunk.sampleRate !== OUTPUT_SAMPLE_RATE) {
@@ -6447,11 +6450,15 @@ export class Player {
         const factor = chunk.sampleRate / OUTPUT_SAMPLE_RATE;
         if (Number.isInteger(factor)) {
           if (!s.decimator || s.decimator.factor !== factor) s.decimator = new Decimator(factor, undefined, this.deps.audioKernels);
-          chunk = s.decimator.process(chunk);
+          const decimator = s.decimator;
+          const input = chunk;
+          chunk = meter('mix', () => decimator.process(input));
         } else {
           // 44.1 kHz (a Video CD) and 32 kHz are no whole multiple of the output's rate
           if (!s.resampler || s.resampler.inputRate !== chunk.sampleRate) s.resampler = new Resampler(chunk.sampleRate, this.deps.audioKernels);
-          chunk = s.resampler.process(chunk);
+          const resampler = s.resampler;
+          const input = chunk;
+          chunk = meter('mix', () => resampler.process(input));
         }
       }
       writer.enqueue(chunk, mixed);

@@ -21,6 +21,16 @@ export type AudioTap = (interleaved: Float32Array, channels: number, ringFrame: 
 
 
 /**
+ * Runs `run`, counting its time to the mix (and what else is done to the sound before the ring: night mode, secondary
+ * audio, rate conversion) or to the ring's write: a host's measure of what sound costs it (`PlayerDeps.audioMeter`).
+ * @internal
+ */
+export type AudioMeter = <T>(part: 'mix' | 'write', run: () => T) => T;
+
+/** No measure: the loop is run, and nothing else. @internal */
+export const unmetered: AudioMeter = (_part, run) => run();
+
+/**
  * Places decoded PCM into the ring at the frame position implied by its PTS, mixed to the ring's channels
  * (`outputLayout` of its count; `channel-map.ts` has the rules). It runs on the engine worker; the audio thread plays
  * what it writes. Chunks that cannot fit yet wait in a queue and are written by `drain`.
@@ -68,6 +78,7 @@ export class AudioWriter {
   constructor(
     private readonly ring: RingWriter,
     private readonly kernels: AudioKernels = scriptKernels,
+    private readonly meter: AudioMeter = unmetered,
   ) {
     this.layout = outputLayout(ring.channels as OutputChannels);
   }
@@ -148,7 +159,8 @@ export class AudioWriter {
     let samples = chunk.samples;
     if (!sameLayout(chunk.channels, this.layout)) {
       if (!this.secondaryMix || !sameLayout(this.secondaryMix.source, chunk.channels)) this.secondaryMix = { source: chunk.channels, matrix: mixMatrix(chunk.channels, this.layout) };
-      samples = applyMix(chunk.samples, chunk.frames, chunk.channels.length, this.secondaryMix.matrix, this.layout.length, this.kernels);
+      const { matrix } = this.secondaryMix;
+      samples = this.meter('mix', () => applyMix(chunk.samples, chunk.frames, chunk.channels.length, matrix, this.layout.length, this.kernels));
     }
     let at = this.frameAt(chunk.ptsUs);
     if (this.secondaryEnd !== null && Math.abs(at - this.secondaryEnd) <= 1) at = this.secondaryEnd;
@@ -180,7 +192,7 @@ export class AudioWriter {
       const covered = this.secondaryEnd !== null && this.secondaryEnd >= end;
       if (!all && !covered && readTo < end + SECONDARY_WAIT_FRAMES) return;
       this.held.shift();
-      this.queue.push(this.withSecondary(chunk, start, end));
+      this.queue.push(this.meter('mix', () => this.withSecondary(chunk, start, end)));
     }
   }
 
@@ -235,6 +247,11 @@ export class AudioWriter {
    * it). Night mode raises a centre channel that has others beside it and lowers the low-frequency channels here.
    */
   mixToOutput(chunk: PcmChunk): PcmChunk {
+    return this.meter('mix', () => this.mixed(chunk));
+  }
+
+  /** `mixToOutput`'s work. */
+  private mixed(chunk: PcmChunk): PcmChunk {
     const same = sameLayout(chunk.channels, this.layout);
     const speakers = chunk.channels.filter((s) => s !== 'LFE' && s !== 'LFE2').length;
     const liftable = speakers > 1 && chunk.channels.some((s) => s === 'FC' || s === 'LFE' || s === 'LFE2');
@@ -282,21 +299,22 @@ export class AudioWriter {
     while (this.queue.length > 0) {
       let chunk = this.queue[0]!;
       if (this.nightMode.active && !this.processed.has(chunk)) {
-        chunk = { ...chunk, samples: this.nightMode.process(chunk.samples, chunk.frames, this.layout, chunk.sampleRate) };
+        const { samples: before, frames, sampleRate } = chunk;
+        chunk = { ...chunk, samples: this.meter('mix', () => this.nightMode.process(before, frames, this.layout, sampleRate)) };
         this.processed.add(chunk);
         this.queue[0] = chunk;
       }
       let at = this.frameAt(chunk.ptsUs);
       if (this.nextFrame !== null && Math.abs(at - this.nextFrame) <= 1) at = this.nextFrame; // rounding, not a real gap
       const samples = chunk.samples.subarray(0, chunk.frames * this.layout.length);
-      if (!this.ring.writeAt(at, samples)) return;
+      if (!this.meter('write', () => this.ring.writeAt(at, samples))) return;
       this.tap?.(samples, this.layout.length, at);
       this.nextFrame = at + chunk.frames;
       this.queue.shift();
     }
     if (this.held.length === 0 && this.silenceUntilUs > -Infinity) {
       const from = this.tap ? Math.max(this.ring.writtenFrames(), this.ring.readFrames()) : 0;
-      const end = this.ring.padTo(this.frameAt(this.silenceUntilUs));
+      const end = this.meter('write', () => this.ring.padTo(this.frameAt(this.silenceUntilUs)));
       if (this.tap) this.tapSilence(from, end);
     }
   }

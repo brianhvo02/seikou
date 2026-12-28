@@ -17,6 +17,7 @@ import {
 import type { MailNatives } from './mail';
 import { nativeAudio, type AudioNatives as DecoderNatives } from './native-audio';
 import { nativeKernels, type KernelNatives } from './native-kernels';
+import { SoundTime, timedDecoders } from './sound-time';
 import { StillScreen, tellingUnits } from './stills';
 
 /** What the app reads of the route its sound takes. */
@@ -271,6 +272,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   const decoders = nativeAudio(native);
   native.log(`sound decoders: ${decoders ? 'native' : 'audio.wasm (cores)'}`);
   const rings = new Rings(native);
+  const soundTime = new SoundTime(native.now, (line) => native.log(line), () => rings.views.channels);
 
   const stills = new StillScreen(native, (line) => native.log(line));
   // interlaced units go to the app through the deinterlacer's natives, the others through the picture's
@@ -287,7 +289,8 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     requestFrame: (run) => {
       tick = run;
     },
-    createAudioDecoder: createAudioDecoderFactory(() => (decoders ? Promise.resolve(decoders) : loadAudioWasm(native.readBin('audio.wasm')))),
+    createAudioDecoder: timedDecoders(createAudioDecoderFactory(() => (decoders ? Promise.resolve(decoders) : loadAudioWasm(native.readBin('audio.wasm')))), soundTime.time),
+    audioMeter: soundTime.time,
     audioKernels: nativeKernels(native, (line) => native.log(line)),
     createCompositor: () => ({
       resize: () => undefined,
@@ -328,8 +331,16 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     const played = native.audioPlayed();
     const need = Math.min(MAX_PUSH_FRAMES, Math.floor(played + AHEAD_FRAMES - pushed));
     if (need >= MIN_PUSH_FRAMES) {
-      pushFromRing(rings.views, native.audioPushRing.bind(native), need);
+      // of what is handed over, the frames of sound: the rest is the silence of a pause or a wait
+      let sound = 0;
+      soundTime.time('push', () =>
+        pushFromRing(rings.views, (ring, at, available, capacity, frames) => {
+          sound = available;
+          return native.audioPushRing(ring, at, available, capacity, frames);
+        }, need),
+      );
       pushed += need;
+      soundTime.played(sound);
     }
     lead = (pushed - played) / OUTPUT_SAMPLE_RATE + native.audioLatency();
   };
@@ -420,6 +431,8 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     displayHdr: () => native.displayHdr(),
     log: (line) => native.log(line),
     setOpen(next) {
+      // the disc before has stopped, and the sound's times start over for this one
+      soundTime.stop();
       open = next;
       if (next) {
         // what the output played meanwhile was silence of its own

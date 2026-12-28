@@ -32,4 +32,16 @@ describe('the sound kernels a host brings', () => {
     expect(new Resampler(44_100, kernels).process(chunk(44_100, 147)).frames).toBe(160);
     expect(kernels.filter).toHaveBeenCalledTimes(2);
   });
+
+  it('leave the writer\'s measure told of its mix and its writes', () => {
+    const parts: string[] = [];
+    const writer = new AudioWriter(new RingWriter(ringViews(createRing(48_000, 1))), undefined, (part, run) => {
+      parts.push(part);
+      return run();
+    });
+    writer.start(0);
+    writer.enqueue(chunk(48_000, 100));
+    writer.fillSilenceTo(10_000);
+    expect(parts).toEqual(['mix', 'write', 'write']);
+  });
 });
