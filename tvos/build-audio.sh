@@ -44,14 +44,42 @@ up_to_date() {
     [ -f "$out/$sdk/libavcodec.a" ] && [ -f "$out/$sdk/libavutil.a" ] || return 1
   done
 }
-if up_to_date; then
+done_already() {
   echo "build-audio: FFmpeg $tag's sound decoders are up to date"
   exit 0
-fi
+}
+if up_to_date; then done_already; fi
+
+# One build at a time: a terminal's and Xcode's step share the folders. The lock names its process, so that one left by
+# a build that was killed is taken over.
+mkdir -p "$out"
+lock="$out/lock"
+waited=0
+until mkdir "$lock" 2>/dev/null; do
+  holder="$(cat "$lock/pid" 2>/dev/null || true)"
+  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+    rm -rf "$lock"
+    continue
+  fi
+  [ "$waited" -gt 0 ] || echo "build-audio: waiting for another build of the decoders (process ${holder:-unknown}; $lock)"
+  waited=$((waited + 2))
+  [ "$waited" -lt 1800 ] || fail "another build has held $lock for half an hour: remove it if none is running"
+  sleep 2
+done
+trap 'rm -rf "$lock"' EXIT
+trap 'exit 130' INT TERM HUP
+echo "$$" > "$lock/pid"
+# the other build may have made what this one came for
+if up_to_date; then done_already; fi
 
 # Xcode's build step hands down the app's own SDK and deployment target, which the tools FFmpeg builds for this Mac
-# must not get.
-clean() { env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" ${DEVELOPER_DIR:+DEVELOPER_DIR="$DEVELOPER_DIR"} "$@"; }
+# must not get. The proxy settings go through, for the clone.
+clean() {
+  env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" ${DEVELOPER_DIR:+DEVELOPER_DIR="$DEVELOPER_DIR"} \
+    ${http_proxy:+http_proxy="$http_proxy"} ${https_proxy:+https_proxy="$https_proxy"} \
+    ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} \
+    ${no_proxy:+no_proxy="$no_proxy"} ${NO_PROXY:+NO_PROXY="$NO_PROXY"} "$@"
+}
 
 rm -rf "$out/src" "$out/new"
 mkdir -p "$out/new"

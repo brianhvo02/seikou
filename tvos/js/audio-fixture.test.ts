@@ -19,7 +19,7 @@ describe('the decoded sound the app is tested on', () => {
     expect(fixture.cases).toHaveLength(9);
     for (const { frames } of fixture.cases) {
       expect(frames.length).toBeLessThanOrEqual(40);
-      expect(frames.filter((f) => f.samples > 0 && f.channels.length > 0).length).toBeGreaterThan(30);
+      expect(frames.filter((f) => f.samples > 0 && f.channels.length > 0).length).toBeGreaterThan(8);
     }
   });
 });

@@ -110,7 +110,8 @@ final class AudioOut {
     /**
      * The most times an output the system stopped is made again as it was: one of more channels then goes to stereo, and a
      * stereo one is left stopped. The count, a failure and a refused route are forgotten when the route changes, a disc
-     * opens or the app comes back, so that nothing here goes on without end.
+     * opens or the app comes back to an output that is not running, so that nothing here goes on without end. An app that
+     * comes back to a running output keeps the count and the refused route (`resume`).
      */
     private static let mostStops = 3
 
@@ -355,8 +356,9 @@ final class AudioOut {
     }
 
     /**
-     * The app is back on screen. An output that runs is left as it is; one the system stopped meanwhile, or that failed
-     * or was refused, is made again with all of that forgotten.
+     * The app is back on screen. An output that runs is left as it is, its count of stops and a refused route with it;
+     * one the system stopped meanwhile, or one that is not started and failed or has a refused route, is made again with
+     * all of that forgotten.
      */
     func resume() {
         guard started || !failure.isEmpty || refused != nil else { return }

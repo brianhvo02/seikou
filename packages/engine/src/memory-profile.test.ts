@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MEMORY_PROFILES } from './memory-profile';
+import { isConstrained, MEMORY_PROFILES } from './memory-profile';
 
 describe('MEMORY_PROFILES', () => {
   it('constrained halves the frame queue for 4K streams only', () => {
@@ -25,5 +25,15 @@ describe('MEMORY_PROFILES', () => {
     expect(tv).toEqual(phone);
     expect([tvFrames(1920), tvFrames(3840)]).toEqual([phoneFrames(1920), phoneFrames(3840)]);
     expect([tvLossless, phoneLossless, MEMORY_PROFILES.desktop.losslessAudio]).toEqual([true, false, true]);
+  });
+});
+
+describe('isConstrained', () => {
+  it("is true of the phone's profile and of the television's", () => {
+    expect([isConstrained('constrained'), isConstrained('constrained-lossless')]).toEqual([true, true]);
+  });
+
+  it('is false of the desktop', () => {
+    expect(isConstrained('desktop')).toBe(false);
   });
 });

@@ -10,7 +10,7 @@ import XCTest
 final class AudioFixtureTests: XCTestCase {
     private struct Fixture: Decodable {
         struct Frame: Decodable {
-            let at, length, samples, rate, offset: Int
+            let at, length, samples, rate, profile, offset: Int
             let channels: [Int]
         }
         struct Case: Decodable {
@@ -27,13 +27,32 @@ final class AudioFixtureTests: XCTestCase {
     private static let input = 8, output = 1 << 20, maxFrames = 16384
 
     func testNativeDecodersMatchTheModule() throws {
+        let bundle = Bundle(for: Self.self)
+        let read = { (name: String) in try Data(contentsOf: XCTUnwrap(bundle.url(forResource: name, withExtension: nil), name)) }
+        try compare("audio-fixture", read: read)
+    }
+
+    /**
+     * The same of real DTS-HD Master Audio, which no free encoder makes: the streams and what the module made of them
+     * are read from their cache on the Mac (scripts/fetch-dts-samples.sh, then npm run tvos:audio-fixture), which only
+     * a simulator reaches.
+     */
+    func testNativeDecodersMatchTheModuleOnTheFetchedStreams() throws {
+        let environment = ProcessInfo.processInfo.environment
+        let folder = environment["SEIKOU_AUDIO_SAMPLES"] ?? environment["SIMULATOR_HOST_HOME"].map { $0 + "/.cache/bluray-web/audio-samples" }
+        guard let folder, FileManager.default.fileExists(atPath: folder + "/samples-fixture.json") else {
+            throw XCTSkip("no samples-fixture.json: bash scripts/fetch-dts-samples.sh, then npm run tvos:audio-fixture")
+        }
+        try compare("samples-fixture") { try Data(contentsOf: URL(fileURLWithPath: folder).appendingPathComponent($0)) }
+    }
+
+    /** Every frame of `<name>.json` decoded by the app's decoders against `<name>.bin`; `read` gives a file of either. */
+    private func compare(_ name: String, read: (String) throws -> Data) throws {
         #if !SEIKOU_NATIVE_AUDIO
         throw XCTSkip("built without the sound decoders: sh tvos/build-audio.sh")
         #else
-        let bundle = Bundle(for: Self.self)
-        let read = { (name: String) in try Data(contentsOf: XCTUnwrap(bundle.url(forResource: name, withExtension: nil), name)) }
-        let fixture = try JSONDecoder().decode(Fixture.self, from: read("audio-fixture.json"))
-        let expected = try read("audio-fixture.bin")
+        let fixture = try JSONDecoder().decode(Fixture.self, from: read(name + ".json"))
+        let expected = try read(name + ".bin")
         XCTAssertFalse(fixture.cases.isEmpty)
 
         let ctx = try XCTUnwrap(JSContext())
@@ -56,6 +75,7 @@ final class AudioFixtureTests: XCTestCase {
                 let samples = try call("audioDecode", handle, Self.input, frame.length, Self.output, Self.maxFrames)
                 let at = "\(label), frame \(number)"
                 guard samples == frame.samples else { return XCTFail("\(at): \(samples) sample frames, not \(frame.samples)") }
+                XCTAssertEqual(try call("audioProfile", handle), frame.profile, at)
                 if samples == 0 { continue }
                 XCTAssertEqual(try call("audioSampleRate", handle), frame.rate, at)
                 XCTAssertEqual(try call("audioChannels", handle), frame.channels.count, at)

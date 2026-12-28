@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PlayerController } from '@seikou/engine/controller/player-controller';
 import type { ContinueItem } from '@seikou/nas/nas-api';
 import { makeApp } from './app';
@@ -55,11 +55,11 @@ describe('makeApp', () => {
     ['asks for the cores without them', false, 'constrained'],
   ])('%s', async (_, own, profile) => {
     const given = vi.spyOn(PlayerController.prototype, 'setMemoryProfile');
+    onTestFinished(() => given.mockRestore());
     const h = playHarness('disc-textst');
     restore = h.installTimers();
     makeApp(h.fh.host, { ...h.engine, nativeSound: own }, { videoCaps: async () => ({ hevc: true, hevc10: true, phone: false }) });
     expect(given).toHaveBeenCalledExactlyOnceWith(profile);
-    given.mockRestore();
   });
 
   it('goes from the library to a title, its episode, the player, and back', async () => {

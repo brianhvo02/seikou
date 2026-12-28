@@ -80,6 +80,13 @@ describe("the player's panel", () => {
       expect(rowsOf(p, 'sound')).toEqual([{ key: 'sound:1', label: trackLabel(SOUND[0]!), detail: 'core', shown: true, available: true, action: { do: 'sound', track: 1 } }]);
     });
 
+    it('marks the playing track lossless or core as the engine reports it', () => {
+      const detail = (part: 'full' | 'core', description: string) =>
+        rowsOf(panel({ audioTracks: SOUND, selectedAudio: 1, audioDecoding: { part, description } }), 'sound')[0]!.detail;
+      expect(detail('full', 'TrueHD, lossless, 5.1')).toBe('lossless');
+      expect(detail('core', 'TrueHD, Dolby Digital core, 5.1')).toBe('core');
+    });
+
     it('says why a track cannot be played', () => {
       expect(rowsOf(panel({ audioTracks: SOUND, selectedAudio: 1 }), 'sound').map((r) => [r.available, r.detail])).toEqual([[true, null], [false, "Lumen isn't supported"]]);
     });
