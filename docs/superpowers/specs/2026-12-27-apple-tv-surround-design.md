@@ -1,0 +1,176 @@
+# Apple TV surround and lossless sound
+
+Date: 2026-12-27. Status: approved in conversation, not built.
+
+## 1. Intent
+
+The Apple TV app plays every sound stream in stereo, and plays TrueHD and DTS-HD from their lossy cores. The owner
+listens through a receiver with 5.1 or 7.1 speakers, and sometimes through AirPods. A disc's surround track should
+come out of the receiver as surround, and a lossless track should be decoded whole, as the site already does on a
+computer with a surround output. The core stays as what plays when the lossless decoder can't.
+
+tvOS gives an app no way to pass a DTS or TrueHD bitstream to a receiver, and has no decoder of its own for either
+(it has them for Dolby Digital and Dolby Digital Plus). The app therefore decodes, and sends multichannel PCM. The
+Apple TV then sends that PCM on, or re-encodes it to Dolby Digital 5.1 when its "Change Format" setting is on; that
+setting is the owner's and the app does not read or change it.
+
+## 2. Goals
+
+1. With a route that takes six or eight channels, the app plays 5.1 and 7.1 streams discretely, each channel from
+   its own loudspeaker.
+2. TrueHD and DTS-HD (Master Audio and High Resolution) are decoded whole on every route, as the site's desktop
+   profile decodes them whatever the output (`2026-11-24-lossless-audio-design.md` chose that over a rule tied to
+   the output's channels). On AirPods or the television's own loudspeakers the engine folds the whole decode to
+   stereo. *(My call: one rule for the television and the desktop, and with native decoders the cost is nothing.)*
+3. A lossless stream the decoder refuses, or stumbles on, plays from its core: the engine's `LosslessDecoder`
+   fallback, unchanged.
+4. Whole decoding costs the engine's thread little: the hardest stream the formats allow at the app's rate (TrueHD
+   or DTS-HD Master Audio, 7.1, 96 kHz) decodes at 20 times real time or better on the owner's Apple TV 4K.
+5. The disc is told the truth: the capability registers and the stream choice follow the output's channels and the
+   lossless decoders, through the engine's existing paths (`outputChannels`, `losslessAudio`).
+6. The panel's Audio tab says of the playing track whether it plays lossless or from its core, in the site's words.
+7. The site is unchanged in behaviour: desktop and phone profiles decide as they do today.
+
+## 3. Non-goals
+
+- Passing any bitstream through, and Dolby Atmos or DTS:X height channels (the decoders give the 5.1 or 7.1 bed).
+- Handing Dolby Digital or Dolby Digital Plus to tvOS's own decoders, and spatial audio on AirPods. Both need
+  Apple's sample buffer renderer in place of the app's output and its clock; a later item.
+- Output above 48 kHz. The app's ring and output stay at 48 kHz; a 96 or 192 kHz stream is decoded whole and
+  resampled by the engine, as on the site.
+- A Sound setting in the app (the site's "Surround where the device has it / Always stereo"). The app follows the
+  route.
+- Night mode in the app.
+- Lossless sound at a re-encoded quality level: a level carries cores (`server/src/levels/audio-core.ts`). Lossless
+  is at Original only.
+- The other formats' decoders in native code beyond what comes for free: the native module holds the same decoders
+  as `audio.wasm`, so Dolby Digital, DTS cores and the rest are decoded natively too, but nothing is tuned for them.
+
+## 4. Anti-goals
+
+- No rule of the player in Swift. Which stream, which decoder, when to fall back, how to mix: the engine decides.
+  Swift decodes what it is handed, reports the route's channels and plays the ring.
+- No second copy of the decoder shim. The app compiles `packages/engine/wasm/audio/shim.c` itself.
+- Never a wrong loudspeaker. A layout the app cannot name with certainty plays in stereo.
+
+## 5. Approaches
+
+**Output.** (A) The app's present output (`AVAudioEngine` with a player node), opened with the route's channels:
+chosen. The clock, which counts frames played by this output, and everything timed by it stay as they are. (B)
+Apple's sample buffer renderer: it would bring AirPods spatial audio and system decoding of Dolby Digital Plus, but
+the output and the clock would both be rebuilt; left for later. (C) Passthrough: not possible on tvOS.
+
+**Decoding.** (1) The present decoders, `audio.wasm` interpreted by JavaScriptCore, with lossless where it keeps
+up. Measured on the owner's Apple TV: TrueHD 5.1 at 48 kHz decodes at 3.3 times real time and at 96 kHz at 1.9, a
+DTS core at 3.8; DTS-HD Master Audio and 7.1 were not measured and are slower. Most DTS-HD discs would fall back to
+cores. (2) The same FFmpeg decoders compiled into the app as native code, as the app already compiles the BD-J C
+module: chosen. On the Mac the same decoders ran 30 to 200 times faster compiled than interpreted. This is also how
+other players on tvOS decode these formats.
+
+## 6. Design
+
+### 6.1 The native decoders
+
+- A script, `tvos/build-audio.sh`, builds FFmpeg's `libavcodec` and `libavutil` as static libraries for tvOS
+  (arm64) and for the tvOS simulator, from the same FFmpeg tag, the same patches and the same decoder list as
+  `packages/engine/wasm/audio/build.sh`. It reads the tag and the list from that script, or both read them from one
+  file, so the two cannot drift. The libraries go under `tvos/app/build/` (not committed), and the script does
+  nothing when they are there and were built from the present tag, patches and list.
+- Built with `--disable-asm` and without threads, as the WASM module is. *(My call: plain C is far past goal 4, and
+  the same C gives output the tests can hold against the WASM module's. Costs a little speed if wrong; assembly can
+  be turned on later.)*
+- The Xcode project compiles `shim.c` with the app (`EMSCRIPTEN_KEEPALIVE` defined empty) and links the two
+  libraries. Every Xcode build runs the script before compiling, as it runs `build-js.sh`.
+- Swift installs the shim's functions for the script, one for one with what `WasmFrameDecoder` uses: open (by codec
+  and output channels), open raw, decode a frame into planar float samples, the decoded channel count, each
+  channel's position, the sample rate, the profile, reset, close. A decoder is a handle the script holds; Swift
+  keeps the pointer.
+- In the script, a decoder class with `WasmFrameDecoder`'s surface stands on those natives, and the app's
+  `createAudioDecoder` gives it out. `LosslessDecoder`, `AudioFramer`, the mixing and the resampling are the
+  engine's, untouched.
+- `audio.wasm` stays in the app as what decodes when the native functions are missing (a build made without the
+  libraries); the app logs which one is in use, once. *(My call: keeps the simulator and a broken build playing.)*
+- Decoding stays on the engine's thread, called synchronously.
+
+### 6.2 Lossless on the television
+
+The app runs the engine's `constrained` memory profile, which turns lossless decoding off for phones. The engine
+gains a way to have constrained's limits with lossless decoding on, and the app asks for it when the native
+decoders are in use, whatever the route. How (a third profile name, or an option beside the profile) is the builder's; the site's two
+profiles must read exactly as today, and the capability registers and `StreamRules` must see the new value through
+the paths they already read. With `audio.wasm` in use the app stays on cores.
+
+### 6.3 The output
+
+- At start, and at each route change, Swift asks the audio session for the route's largest channel count, asks for
+  as many as it offers up to eight, and reads what it was given.
+- Before any of this is built, a probe on the owner's Apple TV logs what the session reports for the receiver's
+  route and for AirPods and the television's loudspeakers: the largest count, the count given, and the layout with
+  each channel's label. Nothing in the repo records it, and the output is planned from that log. A layout tvOS
+  names by a standard tag is placed by that tag's documented order; channels reported with no position play in
+  stereo (the anti-goal). The probe is the plan's first task and needs the owner's yes to install.
+- The count the script is told is 8, 6 or 2 (`outputChannelsFor`). It is 6 or 8 only when the session also gives a
+  layout whose channels the app can place: the engine's 5.1 order is FL FR FC LFE SL SR and its 7.1 order is FL FR
+  FC LFE BL BR SL SR (`SURROUND_51`, `SURROUND_71` in `audio/channel-map.ts`). Swift maps the ring's channels to the
+  route's by position label, not by index. Anything else is 2.
+- The ring is made with that count when the engine's output starts, and `AudioOutputLike.outputChannels` reports
+  it. `pushRing` reads frames of that many channels.
+- A route change while a disc is open: Swift rebuilds its output for the new route and keeps playing the ring it
+  has. From more channels to fewer (8 to 6, 8 to 2, 6 to 2), it folds the ring down to the route itself, with the
+  matrix for that pair of layouts worked out by the engine's `channel-map.ts` and handed to it by the script (no
+  mixing rule in Swift). From fewer to more, the stereo ring plays on
+  the front pair. The new count takes effect at the next disc opened. *(My call: a new ring mid-play means
+  re-reading the stream and a new clock base; not worth it for a receiver switched off mid-film. Costs: surround
+  only after reopening the disc when a receiver is switched on mid-film.)* `PlayerController` attaches its ring
+  once and the app makes the ring when the engine is made; both change so that the next disc opened gets a ring of
+  the route's count. The script logs each route change with
+  the counts.
+- The frames-played count the clock reads must stay continuous across a rebuild of the output.
+
+### 6.4 What the viewer sees
+
+- The panel's Audio tab already marks the playing track "lossless" or "core" from the engine's report
+  (`player-panel.ts`); a test holds it. Nothing else on screen changes.
+- `tvos/README.md`, `docs/known-issues.md`, `docs/roadmap.md`, `CHANGELOG.md` and CLAUDE.md's feature table and
+  Apple TV commands say what is now true.
+
+### 6.5 Licence
+
+FFmpeg's decoders are LGPL-2.1-or-later and are now linked into the app itself. `tvos/NOTICE` records it, with the
+tag and the patches. The roadmap's item on giving the app to anyone else already lists the LGPL 2.1's text, the
+source and a way to relink; it gains these libraries by name. Nothing changes for the owner's own device.
+
+## 7. Tests
+
+- Script (Vitest, `--project tvos`): the native decoder class against fake natives; the route's count to ring
+  channels; the app asking for lossless only with native decoders; the panel's mark; a route change logged and
+  applied at the next open.
+- Swift (simulator): each of the bench's sample streams and `disc-remux-hd`'s TrueHD and DTS-HD Master Audio
+  decoded natively equals the same frames decoded by `audio.wasm` (recorded by a tool, as the deinterlacer's fixture
+  is), sample for sample within a small tolerance, with the same channel positions; the channel map for 5.1 and
+  7.1 layouts and for a layout it must refuse; the fold-down on a route change.
+- Engine: the new lossless switch, and that the two site profiles' values are unchanged.
+- `sim-e2e`: a disc with a lossless track still plays, decoded whole and folded to the simulator's stereo route.
+- Real DTS-HD Master Audio (the fixture disc's extension is made up, so no committed stream runs the lossless DTS
+  decoder), and 7.1 or 96 kHz of either format, exist only on the owner's discs: a test under `tests/local` and the
+  bench read samples from `fixtures/local/`, and skip without them. The committed comparison covers TrueHD 5.1 at 48
+  and 96 kHz and the lossy formats. *(My call: no encoder in the repo makes these, and a real disc's sound cannot be
+  committed.)*
+- The speed of goal 4 is measured on the Apple TV with the bench (`tvos-spike/js/audio-bench.ts`, given the native
+  functions and 7.1 and DTS-HD samples) and written into `tvos/README.md`.
+
+## 8. The owner's check (needs the receiver)
+
+- Each loudspeaker plays its own channel on a 5.1 and a 7.1 disc, the subwoofer included.
+- A TrueHD and a DTS-HD Master Audio disc show "lossless" in the panel and sound clean, in step with the picture.
+- Receiver switched off mid-film: sound carries on from the television. Switched on: surround after reopening.
+- AirPods: stereo, in step, the panel still saying "lossless".
+- With "Change Format" on in the Apple TV's settings: still plays.
+
+## 9. Left to the builder
+
+- The shape of the natives and of the script's decoder class; whether the tag and decoder list move to a shared
+  file.
+- How the engine expresses "constrained, with lossless".
+- How Swift names the route's layout and rebuilds the output, within 6.3.
+- How the comparison fixture is recorded and how tight its tolerance is.
