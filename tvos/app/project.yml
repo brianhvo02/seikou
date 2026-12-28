@@ -3,8 +3,8 @@ options:
   deploymentTarget:
     tvOS: "17.0"
 configFiles:
-  Debug: Signing.xcconfig
-  Release: Signing.xcconfig
+  Debug: Build.xcconfig
+  Release: Build.xcconfig
 settings:
   base:
     # the C module's headers, which whatever imports the app's Swift module (the tests) needs as well
@@ -19,6 +19,19 @@ targets:
     # its own where npm ran its install script, else a Node one, and Xcode's PATH has no Homebrew. The environment is
     # kept out of the build log: a test's may hold a pairing code.
     preBuildScripts:
+      # FFmpeg's sound decoders, which the app can do without: a failure warns and the build goes on. Xcode has read its
+      # settings before any script runs, so libraries built now are taken in by the next build.
+      - name: Build the sound decoders
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+        script: |
+          if ! sh "$SRCROOT/../build-audio.sh"; then
+            echo "warning: tvos/build-audio.sh failed, so the sound decoders are not up to date: run sh tvos/build-audio.sh in a terminal"
+          fi
+          stamp="$SRCROOT/build/ffmpeg/stamp"
+          if [ -f "$stamp" ] && [ "$(sed -n 's/^SEIKOU_AUDIO_STAMP = //p' "$stamp")" != "${SEIKOU_AUDIO_STAMP:-}" ]; then
+            echo "warning: tvos/build-audio.sh changed the sound decoders during this build: build again to take them in"
+          fi
       - name: Bundle the scripts
         basedOnDependencyAnalysis: false
         showEnvVars: false
@@ -79,6 +92,10 @@ targets:
       # the Mac native host's counters around the loop (exits by kind, time in C and in each exit's JavaScript)
       - path: ../../tools/bdj-bench/native-host/host.c
         compilerFlags: [-std=c11, -O2, -Wall, -Wextra, -Werror, -fno-strict-aliasing, -Wno-enum-float-conversion]
+      # the engine's shim over FFmpeg, as audio.wasm is built from it, with a stand-in for Emscripten's header; left out
+      # while ../build-audio.sh has built nothing (Build.xcconfig)
+      - path: ../../packages/engine/wasm/audio/shim.c
+        compilerFlags: [-std=c11, -O2, -I$(SRCROOT)/Sources/Player/shim-include, -isystem$(SRCROOT)/build/ffmpeg/include]
       # the scripts, built by ../build-js.sh
       - path: build/main.js
         buildPhase: resources
@@ -110,6 +127,10 @@ targets:
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Player/Bridge.h
+        # set by Build.xcconfig, by whether the sound decoders are built
+        EXCLUDED_SOURCE_FILE_NAMES: $(SEIKOU_AUDIO_EXCLUDED)
+        OTHER_LDFLAGS: $(inherited) $(SEIKOU_AUDIO_LDFLAGS)
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) $(SEIKOU_AUDIO_CONDITION)
       configs:
         Debug:
           INFOPLIST_FILE: Debug.plist
@@ -139,6 +160,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.tv.tests
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) $(SEIKOU_AUDIO_CONDITION)
         SWIFT_VERSION: "5.0"
   # presses the remote's keys in the running app; a scheme of its own, as it needs a state file and takes a while
   SeikouRemoteTests:

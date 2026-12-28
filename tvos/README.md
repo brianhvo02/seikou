@@ -91,6 +91,7 @@ one they are the player's:
   (`playback.ts`) on the app's natives (`engine-host.ts`), joined by `makeApp` (`app.ts`). `main.ts` is the script the
   app runs, `java.ts` the one it runs for a disc's Java menus, on a thread of its own. `shims.js` goes before each: the
   browser APIs a bare JavaScriptCore context lacks.
+- `build-audio.sh`: builds FFmpeg's sound decoders for the app ([below](#the-sound-decoders)).
 - `NOTICE`: the files derived from others' code, which `npm run licence-check` reads.
 - `app/`: the Swift app. `Sources/ScriptHost.swift` runs the script, `Sources/Player/` is the native side of the player,
   and `Sources/Generated/` is written by a tool and committed. What `js/deinterlace.ts` and the engine decide for
@@ -116,6 +117,7 @@ xcodebuild -downloadComponent MetalToolchain
 From the repository's root:
 
 ```sh
+sh tvos/build-audio.sh
 sh tvos/build-js.sh
 (cd tvos/app && xcodegen generate)
 xcodebuild -project tvos/app/Seikou.xcodeproj -scheme Seikou -sdk appletvsimulator -configuration Debug -derivedDataPath tvos/app/build/dd build
@@ -136,6 +138,18 @@ another address beforehand are replaced.
 The console names each screen as it comes up (`screen library`). It never shows an address, a token or a pairing code.
 End a running copy (`xcrun simctl terminate booted dev.seikou.tv`) before launching again.
 
+### The sound decoders
+
+`build-audio.sh` builds FFmpeg's decoders as static libraries for the Apple TV and its simulator (arm64), from the tag,
+the decoders and the patches `audio.wasm` is built from (`packages/engine/wasm/audio/`), and the app links them with the
+engine's shim over them. It needs git and Xcode's command line tools, and the network the first time and after the tag
+or a patch changes; with nothing changed it does nothing. A build without the libraries works and plays from
+`audio.wasm`.
+
+The build runs the script too, and only warns when it fails. Xcode has read its settings before the script runs, so
+libraries that were built or changed during a build are taken in by the next one, and the build warns of that. Run the
+script first in a new checkout, as above.
+
 ### On an Apple TV
 
 The Apple TV must be paired with Xcode (Window, Devices and Simulators), and your team named in
@@ -144,6 +158,7 @@ installs stops opening after 7 days, and a paid one's after a year; then it has 
 should be kept; that has not been checked yet.
 
 ```sh
+sh tvos/build-audio.sh
 sh tvos/build-js.sh
 (cd tvos/app && xcodegen generate)
 xcodebuild -project tvos/app/Seikou.xcodeproj -scheme Seikou -destination 'generic/platform=tvOS' -configuration Release -derivedDataPath tvos/app/build/ddr -allowProvisioningUpdates build

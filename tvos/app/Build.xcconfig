@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// What the project's build settings read from files that are not committed.
+#include "Signing.xcconfig"
+
+// FFmpeg's sound decoders and the engine's shim over them. ../build-audio.sh writes the stamp, which turns these
+// round; until it has, the app is built without them and plays from audio.wasm.
+SEIKOU_AUDIO_EXCLUDED = shim.c
+SEIKOU_AUDIO_CONDITION =
+SEIKOU_AUDIO_LDFLAGS =
+#include? "build/ffmpeg/stamp"
