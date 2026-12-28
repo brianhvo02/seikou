@@ -19,6 +19,7 @@ import { avcAu } from '../../../tests/helpers/h264-units';
 import { CLIP_START_PTS, buildSyntheticDisc, discEntries, dummyAudioStream, lpcmStream, syntheticClip, type SyntheticAudioStream, type SyntheticClipSpec, type SyntheticDiscSpec, type SyntheticPgStream, type SyntheticPlaylistSpec, type SyntheticSubPathIg } from '../../../tests/helpers/synthetic-disc';
 import { readFontFile } from '@seikou/ass/font-tables';
 import { createFixedMeasurer } from '@seikou/ass/measure';
+import { scriptKernels } from './audio/kernels';
 import { Control, createRing, renderQuantum, ringViews, type RingViews } from './audio/ring';
 import { findEpBefore, parseClpi, stcSpnRange } from '@seikou/bdmv/clpi-parser';
 import { parseMpls, type PlayItem } from '@seikou/bdmv/mpls-parser';
@@ -179,7 +180,7 @@ function fakeAudioFactory(log: FakeAudioLog = { decoded: [], resets: 0, failNext
   };
 }
 
-async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; secondClipExtra?: Partial<SyntheticClipSpec>; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; navigation?: PlayerDeps['navigation']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType']; ringChannels?: 2 | 6 } = {},
+async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; secondClipExtra?: Partial<SyntheticClipSpec>; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; audioKernels?: PlayerDeps['audioKernels']; audioMeter?: PlayerDeps['audioMeter']; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; navigation?: PlayerDeps['navigation']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType']; ringChannels?: 2 | 6 } = {},
   memory?: Exclude<MemoryProfileName, 'desktop'>,
 ): Promise<Harness> {
   decoders.length = 0;
@@ -221,6 +222,8 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
     nowMs: () => clock.ms,
     requestFrame: (cb) => frames.push(cb),
     createAudioDecoder: opts.createAudioDecoder ?? noWasmFactory,
+    ...(opts.audioKernels ? { audioKernels: opts.audioKernels } : {}),
+    ...(opts.audioMeter ? { audioMeter: opts.audioMeter } : {}),
     createAssDeps: opts.createAssDeps ?? fakeAssDeps(),
     createShaderBackend: opts.createShaderBackend,
     // no WebGL2 in Node: unless a test passes a fake, interlaced video is drawn woven
@@ -421,6 +424,33 @@ describe('Player', () => {
     expect(asked).toEqual([{ outputChannels: 2, lossless: true }]);
     expect(lastTelemetry(h)).toMatchObject({ audioCodec: 'Dolby Digital (AC-3)', audioDecoding: 'Dolby Digital (AC-3), lossless, 7.1', audioOutputChannels: 2 });
     expect(h.events.filter((e) => e.type === 'audioDecoding')).toEqual([{ type: 'audioDecoding', description: 'Dolby Digital (AC-3), lossless, 7.1', part: 'full' }]);
+  });
+
+  it.each([['halved', 96_000], ['resampled', 44_100]])('does a 5.1 stream\'s mix to stereo and its %s rate with the host\'s kernels, and tells its meter', async (_how, sampleRate) => {
+    const kernels = { mix: vi.fn(scriptKernels.mix), filter: vi.fn(scriptKernels.filter), interleave: vi.fn(scriptKernels.interleave), deinterleave: vi.fn(scriptKernels.deinterleave), add: vi.fn(scriptKernels.add) };
+    const metered = { mix: 0, write: 0 };
+    const handed: unknown[] = [];
+    const frames = Math.floor(sampleRate / 200);
+    const createAudioDecoder: AudioDecoderFactory = async (_codingType, options) => {
+      handed.push(options?.kernels);
+      return {
+        decode: (u) => ({ chunks: [{ ptsUs: u.ptsUs, sampleRate, frames, channels: ['FL', 'FR', 'FC', 'LFE', 'SL', 'SR'], samples: new Float32Array(frames * 6) }], failedFrames: 0 }),
+        reset: () => undefined,
+        close: () => undefined,
+      };
+    };
+    const h = await harness(CodingType.AC3, { createAudioDecoder, audioKernels: kernels, audioMeter: (part, run) => (metered[part]++, run()) });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(handed).toEqual([kernels]);
+    expect(handed[0]).toBe(kernels);
+    // six channels in, the ring's two out; the filter then runs on two
+    expect(kernels.mix.mock.calls[0]).toMatchObject({ 1: frames, 2: 6, 5: 2 });
+    expect(kernels.filter.mock.calls[0]![1]).toBe(2);
+    // the mix's part has the mixes and the filter's runs
+    expect(metered.mix).toBe(kernels.mix.mock.calls.length + kernels.filter.mock.calls.length);
+    expect(metered.write).toBeGreaterThan(0);
   });
 
   it('plays the cores on the constrained profile', async () => {
