@@ -286,6 +286,17 @@ export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | 
     },
     audioPlayed: () => played,
     audioLatency: () => 0,
+    // an app built without the sound decoders: the engine plays from audio.wasm
+    audioArena: () => null,
+    audioOpen: () => 0,
+    audioOpenRaw: () => 0,
+    audioDecode: () => 0,
+    audioChannels: () => 0,
+    audioChannel: () => 0,
+    audioSampleRate: () => 0,
+    audioProfile: () => 0,
+    audioReset: () => {},
+    audioClose: () => {},
     java,
   };
   return {

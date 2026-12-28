@@ -14,6 +14,7 @@ import {
   type DeinterlaceNatives, type NetNatives, type OverlayNatives, type StillNatives, type VideoNatives,
 } from './engine-parts';
 import type { MailNatives } from './mail';
+import type { AudioNatives as DecoderNatives } from './native-audio';
 import { StillScreen, tellingUnits } from './stills';
 
 /** The app's sound output: 48 kHz stereo. Frames are counted from the app's start. */
@@ -43,7 +44,7 @@ export interface JavaNatives extends MailNatives {
  * Everything the app installs for the player, called from the script's own thread. Names and arguments are the native
  * side's contract. A function called every frame must not wait.
  */
-export interface PlayerNatives extends NetNatives, VideoNatives, DeinterlaceNatives, OverlayNatives, StillNatives, AudioNatives {
+export interface PlayerNatives extends NetNatives, VideoNatives, DeinterlaceNatives, OverlayNatives, StillNatives, AudioNatives, DecoderNatives {
   /** A monotonic clock in milliseconds. */
   now(): number;
   log(line: string): void;

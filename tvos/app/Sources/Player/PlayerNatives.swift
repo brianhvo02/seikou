@@ -22,6 +22,7 @@ func installPlayerNatives(_ ctx: JSContext) {
     // a script that starts again finds nothing of the last one's. The video's layer is made where layers are changed,
     // should this be the first to ask for it
     StillOut.shared.reset()
+    AudioDecoders.shared.reset()
     onMain { VideoOut.shared.setArea(nil) }
 
     let set = { (name: String, f: Any) in ctx.setObject(f, forKeyedSubscript: name as NSString) }
@@ -134,4 +135,7 @@ func installPlayerNatives(_ ctx: JSContext) {
     set("audioPushRing", push)
     set("audioPlayed", played)
     set("audioLatency", latency)
+
+    // `AudioNatives` in js/native-audio.ts
+    AudioDecoders.shared.install(ctx)
 }
