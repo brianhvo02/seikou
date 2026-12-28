@@ -82,7 +82,8 @@ The app decodes every sound track itself and hands the Apple TV PCM at 48 kHz.
   logs `sound time:` 10 s into a disc's sound and again when the disc stops: the script thread's milliseconds in the
   decoders, the mix, the ring's write and the push, per second of sound. On a television, in 7.1 over HDMI
   (2026-12-27), the first line said 137.9 ms (decode 21.6, mix 4.4, write 1.8, push 110.1) and the second 23.5 (decode
-  16.8, mix 3.5, write 1.1, push 2.1): the first line's push has the output's start in it, about a second once a disc.
+  16.8, mix 3.5, write 1.1, push 2.1): the first line's push has the output's start in it, about a second once a disc
+  (worked out from the two lines, not timed by itself).
 - **A change of route** (a receiver switched off, AirPods put in) makes the output again and drops about a third of a
   second of sound. From more channels to fewer, the disc's sound is folded down to the new route. From fewer to more, it
   stays as it was: the new channels are used from the next disc opened.

@@ -170,7 +170,7 @@ So that the television can say what is left, the app logs `sound time:` (decode,
 sound) 10 s into a disc's sound and when the disc stops. In 7.1 over HDMI (2026-12-27) the first line said 137.9 ms
 (decode 21.6, mix 4.4, write 1.8, push 110.1) and the second, for the rest of the disc, 23.5 (decode 16.8, mix 3.5,
 write 1.1, push 2.1). The output is started inside the first push, so the first line has that start in it: about 1.1 s
-of its 10. In the simulator (stereo) the first push takes 20 to 30 ms and the rest 3 to 4 ms per second of sound.
+of its 10, worked out from the two lines, not timed by itself. In the simulator (stereo) the first push takes 20 to 30 ms and the rest 3 to 4 ms per second of sound.
 
 ## 7. Tests
 
