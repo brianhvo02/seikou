@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { encodedImageSize } from '@seikou/bdj/background';
 import type { ScreenRect } from '@seikou/engine/bdj-types';
 import type { FrameMetrics } from '@seikou/engine/deinterlace/cadence';
+import { scriptKernels } from '@seikou/engine/audio/kernels';
 import { COMB_CELL } from '@seikou/engine/deinterlace/metrics-cpu';
 import type { JavaNatives, PlayerNatives } from './engine-host';
 import type { DeinterlaceNatives, MeasureAnswer, NetAnswer, StillNatives } from './engine-parts';
@@ -303,6 +304,12 @@ export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | 
     audioProfile: () => 0,
     audioReset: () => {},
     audioClose: () => {},
+    // the app's sound loops, done here by the engine's own
+    kernelMix: (...a) => (scriptKernels.mix(...a), true),
+    kernelFilter: (...a) => scriptKernels.filter(...a),
+    kernelInterleave: (...a) => (scriptKernels.interleave(...a), true),
+    kernelDeinterleave: (...a) => (scriptKernels.deinterleave(...a), true),
+    kernelAdd: (...a) => (scriptKernels.add(...a), true),
     java,
   };
   return {

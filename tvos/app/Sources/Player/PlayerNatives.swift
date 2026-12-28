@@ -148,4 +148,6 @@ func installPlayerNatives(_ ctx: JSContext) {
 
     // `AudioNatives` in js/native-audio.ts
     AudioDecoders.shared.install(ctx)
+    // `KernelNatives` in js/native-kernels.ts
+    AudioKernelNatives.install(ctx)
 }

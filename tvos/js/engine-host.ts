@@ -16,6 +16,7 @@ import {
 } from './engine-parts';
 import type { MailNatives } from './mail';
 import { nativeAudio, type AudioNatives as DecoderNatives } from './native-audio';
+import { nativeKernels, type KernelNatives } from './native-kernels';
 import { StillScreen, tellingUnits } from './stills';
 
 /** What the app reads of the route its sound takes. */
@@ -79,7 +80,7 @@ export interface JavaNatives extends MailNatives {
  * Everything the app installs for the player, called from the script's own thread. Names and arguments are the native
  * side's contract. A function called every frame must not wait.
  */
-export interface PlayerNatives extends NetNatives, VideoNatives, DeinterlaceNatives, OverlayNatives, StillNatives, AudioNatives, DecoderNatives {
+export interface PlayerNatives extends NetNatives, VideoNatives, DeinterlaceNatives, OverlayNatives, StillNatives, AudioNatives, DecoderNatives, KernelNatives {
   /** A monotonic clock in milliseconds. */
   now(): number;
   log(line: string): void;
@@ -287,6 +288,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       tick = run;
     },
     createAudioDecoder: createAudioDecoderFactory(() => (decoders ? Promise.resolve(decoders) : loadAudioWasm(native.readBin('audio.wasm')))),
+    audioKernels: nativeKernels(native, (line) => native.log(line)),
     createCompositor: () => ({
       resize: () => undefined,
       drawVideo: (frame) => colours.video(frame as { colorSpace?: { transfer?: string | null } | null } | null),

@@ -47,6 +47,10 @@ targets:
       # the deinterlacer's shaders (Sources/Player/*.metal) among them, which Xcode's Metal toolchain builds into the
       # app's default library
       - path: Sources
+        excludes: [Player/audio-kernels.c]
+      # the sound's per-sample loops, optimised whatever the configuration
+      - path: Sources/Player/audio-kernels.c
+        compilerFlags: [-std=c11, -O2, -Wall, -Wextra, -Werror, -Wno-unknown-pragmas]
       # the site's face and its licence, copied into the app; Info.plist registers it
       - path: Resources/Fonts
         buildPhase: resources
@@ -157,6 +161,11 @@ targets:
       - path: Tests/deinterlace-fixture.bin
         buildPhase: resources
       # what audio.wasm decodes from the synthetic streams, written by ../tools/make-audio-fixture.ts, and the streams
+      # calls of the engine's script kernels and what they made, written by ../tools/make-kernel-fixture.ts
+      - path: Tests/kernel-fixture.json
+        buildPhase: resources
+      - path: Tests/kernel-fixture.bin
+        buildPhase: resources
       - path: Tests/audio-fixture.json
         buildPhase: resources
       - path: Tests/audio-fixture.bin

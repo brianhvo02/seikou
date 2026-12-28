@@ -57,6 +57,7 @@ function launch(routes: Record<string, unknown> = {}, globals: Record<string, un
     }),
     // an app built without the sound decoders
     audioArena: () => null,
+    kernelMix: () => false, kernelFilter: () => -1, kernelInterleave: () => false, kernelDeinterleave: () => false, kernelAdd: () => false,
     displayHdr: () => false,
     hostShow: (json: string) => void shown.push(JSON.parse(json) as ViewState),
     hostKeepGet: (key: string) => kept.get(key) ?? null,
