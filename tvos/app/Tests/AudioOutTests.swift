@@ -108,6 +108,7 @@ final class AudioOutTests: XCTestCase {
         /** How many of the next starts of an engine fail. */
         var failing = 0
         var askedStereo = 0, remade = 0, starts = 0
+        var lines: [String] = []
         lazy var system = AudioOut.System(
             ports: { [unowned self] in ports }, maximum: { [unowned self] in maximum }, channels: { [unowned self] in channels },
             start: { [unowned self] engine in
@@ -115,7 +116,12 @@ final class AudioOutTests: XCTestCase {
                 if failing > 0 { failing -= 1; throw NSError(domain: "test", code: 1) }
                 try engine.start()
             },
-            askStereo: { [unowned self] in askedStereo += 1; channels = 2; return nil })
+            askStereo: { [unowned self] in askedStereo += 1; channels = 2; return nil },
+            connect: { engine, node, format in
+                engine.attach(node)
+                engine.connect(node, to: engine.mainMixerNode, format: format)
+            },
+            log: { [unowned self] in lines.append($0) })
     }
 
     private let five = AudioOut.Plan(channels: 6, place: [0, 1, 2, 3, 4, 5], positions: [
@@ -201,12 +207,17 @@ final class AudioOutTests: XCTestCase {
         fake.maximum = 2
         XCTAssertTrue(out.routeChanged())
         out.take(five)
-        // the channels the output holds were taken away: they are not asked for again on this route
+        // the channels a running output holds were taken away: it is made again, and may ask for them
+        fake.maximum = 8
+        XCTAssertTrue(out.routeChanged())
+        fake.channels = 6
+        out.take(five)
+        push(out)
+        XCTAssertTrue(out.started, out.failure)
         fake.channels = 2
         XCTAssertTrue(out.routeChanged())
-        XCTAssertEqual(out.channelsToAsk, 2)
-        out.take(five)
-        XCTAssertEqual(out.plan, .stereo)
+        XCTAssertEqual(out.channelsToAsk, 8)
+        // before the script has read the route there is no output to take them from: the same change is not counted again
         XCTAssertFalse(out.routeChanged())
     }
 
@@ -248,7 +259,7 @@ final class AudioOutTests: XCTestCase {
         XCTAssertEqual(fake.starts, 4)
         XCTAssertEqual(fake.remade, 3)
         XCTAssertNotEqual(out.failure, "")
-        XCTAssertEqual(out.channelsToAsk, 2, "a route whose output was stopped is not asked for more")
+        XCTAssertEqual(out.channelsToAsk, 8, "a stereo output's stops say nothing against more channels")
         // another route is another count
         fake.ports = ["HDMI two"]
         XCTAssertTrue(out.routeChanged())
@@ -256,6 +267,72 @@ final class AudioOutTests: XCTestCase {
         out.take(.stereo)
         push(out)
         XCTAssertTrue(out.started, out.failure)
+    }
+
+    func testAMultichannelOutputTheSystemStopsIsMadeAgainInMultichannel() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.take(five)
+        out.configure(ringChannels: 6, fold: nil)
+        push(out)
+        XCTAssertTrue(out.started, out.failure)
+        out.engine.stop()
+        _ = out.played()
+        XCTAssertEqual(fake.remade, 1)
+        XCTAssertEqual(out.channelsToAsk, 8)
+        out.take(five)
+        XCTAssertEqual(out.plan, five)
+        push(out)
+        XCTAssertTrue(out.started, out.failure)
+        XCTAssertEqual(out.plan.channels, 6)
+        XCTAssertEqual(fake.askedStereo, 0)
+    }
+
+    func testAMultichannelOutputStoppedFourTimesIsPlayedInStereo() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.configure(ringChannels: 6, fold: nil)
+        for stop in 1...4 {
+            out.take(five)
+            XCTAssertEqual(out.plan, five, "\(stop)")
+            push(out)
+            out.engine.stop()
+            _ = out.played()
+        }
+        XCTAssertEqual(fake.remade, 4)
+        XCTAssertEqual(out.channelsToAsk, 2)
+        XCTAssertEqual(out.failure, "")
+        XCTAssertEqual(fake.lines.filter { $0.contains("stereo") }.count, 1, "\(fake.lines)")
+        // the stereo output has its own three remakes before it is left stopped
+        for _ in 0..<6 {
+            out.take(five)
+            XCTAssertEqual(out.plan, .stereo)
+            push(out)
+            if out.started { out.engine.stop() }
+            _ = out.played()
+        }
+        XCTAssertEqual(fake.starts, 8)
+        XCTAssertEqual(fake.remade, 7)
+        XCTAssertNotEqual(out.failure, "")
+        // another disc asks for the loudspeakers again
+        out.release()
+        XCTAssertEqual(out.channelsToAsk, 8)
+    }
+
+    func testChannelsTakenFromARunningOutputAgainAndAgainLeaveItInStereo() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.configure(ringChannels: 6, fold: nil)
+        for _ in 1...4 {
+            fake.channels = 6
+            out.take(five)
+            push(out)
+            fake.channels = 2
+            XCTAssertTrue(out.routeChanged())
+        }
+        XCTAssertEqual(out.channelsToAsk, 2)
+        out.take(five)
+        XCTAssertEqual(out.plan, .stereo)
     }
 
     func testComingBackTriesAgainAfterARestartThatFailed() {

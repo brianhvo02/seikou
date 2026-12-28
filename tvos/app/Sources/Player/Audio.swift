@@ -72,13 +72,18 @@ final class AudioOut {
         var start: (AVAudioEngine) throws -> Void
         /** Asks the session for two channels, and waits for it to have them: nil, or why it has not. */
         var askStereo: () -> String?
+        var connect: (AVAudioEngine, AVAudioPlayerNode, AVAudioFormat) -> Void
+        /** Where the output says what it decided. */
+        var log: (String) -> Void
 
         static let session = System(
             ports: { AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portType.rawValue) \($0.uid)" } },
             maximum: { AVAudioSession.sharedInstance().maximumOutputNumberOfChannels },
             channels: { AVAudioSession.sharedInstance().outputNumberOfChannels },
             start: { try $0.start() },
-            askStereo: { AudioRoute.askStereo() })
+            askStereo: { AudioRoute.askStereo() },
+            connect: AudioOut.connect,
+            log: say)
     }
 
     private let system: System
@@ -95,13 +100,17 @@ final class AudioOut {
     var onRemake: (() -> Void)?
     /** The script has been told and has not read the route since: what is queued meanwhile it would not know of. */
     private var awaitingScript = false
-    /** The route on which an output failed or was stopped: it is not asked for more than two channels. */
+    /**
+     * The route on which an output of more than two channels did not start, or was stopped too often: it is not asked for
+     * more than two.
+     */
     private var refused: Route?
-    /** How often the system has stopped the engine since the failures were last forgotten. */
+    /** How often the system has stopped the output, or taken its channels, since that was last forgotten or it went to stereo. */
     private var stops = 0
     /**
-     * The most times an engine the system stopped is made again. That, a failure and a refused route are forgotten when
-     * the route changes, a disc opens or the app comes back, so that nothing here goes on without end.
+     * The most times an output the system stopped is made again as it was: one of more channels then goes to stereo, and a
+     * stereo one is left stopped. The count, a failure and a refused route are forgotten when the route changes, a disc
+     * opens or the app comes back, so that nothing here goes on without end.
      */
     private static let mostStops = 3
 
@@ -152,23 +161,32 @@ final class AudioOut {
     private func currentRoute() -> Route { Route(ports: system.ports(), maximum: system.maximum()) }
 
     /**
-     * The system says the route changed. True when it is another than the output was made for, which puts the output
-     * away: the next sound makes one. The channels this app asks for itself do not count.
+     * The system says the route changed. True when it is another than the output was made for, or a running output of
+     * more than two channels no longer has them: it is put away, and the next sound makes one. The channels this app asks
+     * for itself do not count.
      */
     func routeChanged() -> Bool {
         let route = currentRoute()
         if route != plannedOn {
-            say("sound output: the route changed, so the output is made again")
+            system.log("sound output: the route changed, so the output is made again")
             forget()
-        } else if plan.channels > 2 && system.channels() != plan.channels {
-            say("sound output: the route took its channels back, so the output is made again in stereo")
-            refused = route
+        } else if started && plan.channels > 2 && system.channels() != plan.channels {
+            stops += 1
+            if stops > Self.mostStops { goStereo() }
+            else { system.log("sound output: the route took the output's channels, so the output is made again") }
         } else {
-            say("sound output: a route change with the same route, the output is kept")
+            system.log("sound output: a route change with the same route, the output is kept")
             return false
         }
         stop()
         return true
+    }
+
+    /** The route is not asked for more than two channels again, and the stereo output has its own count of stops. */
+    private func goStereo() {
+        refused = currentRoute()
+        stops = 0
+        system.log("sound output: stopped too often in \(plan.channels) channels, so this route is played in stereo")
     }
 
     /** Puts the output away, with what it had queued. The next sound makes another, of a new engine and node. */
@@ -187,18 +205,23 @@ final class AudioOut {
         onRemake()
     }
 
-    /** An engine the system stopped, as it does when the hardware's channels or rate change, is put away. */
+    /**
+     * An engine the system stopped, as it does when the hardware's channels or rate change, is put away, and made again as
+     * the route then says.
+     */
     private func checkEngine() {
         guard started, !engine.isRunning else { return }
-        refused = currentRoute()
         stops += 1
         stop()
-        guard stops <= Self.mostStops else {
+        if stops <= Self.mostStops {
+            system.log("sound output: the system stopped the engine, so the output is made again")
+        } else if plan.channels > 2 {
+            goStereo()
+        } else {
             failure = "the system keeps stopping the engine"
-            say("sound output: \(failure), so it is left until the route changes, a disc opens or the app comes back")
+            system.log("sound output: \(failure), so it is left until the route changes, a disc opens or the app comes back")
             return
         }
-        say("sound output: the system stopped the engine, so the output is made again")
         tellScript()
     }
 
@@ -231,7 +254,7 @@ final class AudioOut {
             do {
                 try AVAudioSession.sharedInstance().setCategory(.playback)
                 try AVAudioSession.sharedInstance().setActive(true)
-                Self.connect(engine, node, format)
+                system.connect(engine, node, format)
                 try system.start(engine)
                 node.play()
                 started = true
@@ -246,10 +269,10 @@ final class AudioOut {
      */
     private func start() -> Bool {
         guard let why = attempt() else {
-            say("sound output: started in \(plan.channels) channels")
+            system.log("sound output: started in \(plan.channels) channels")
             return false
         }
-        say("sound output: \(plan.channels) channels did not start: \(why)")
+        system.log("sound output: \(plan.channels) channels did not start: \(why)")
         // an engine that was connected is not connected again
         stop()
         guard plan.channels > 2 else {
@@ -257,14 +280,15 @@ final class AudioOut {
             return false
         }
         refused = currentRoute()
-        if let why = system.askStereo() { say("sound output: asked for stereo: \(why)") }
+        stops = 0
+        if let why = system.askStereo() { system.log("sound output: asked for stereo: \(why)") }
         take(.stereo)
         if let why = attempt() {
-            say("sound output: stereo did not start: \(why)")
+            system.log("sound output: stereo did not start: \(why)")
             stop()
             failure = why
         } else {
-            say("sound output: playing in stereo instead")
+            system.log("sound output: playing in stereo instead")
             tellScript()
         }
         return true
@@ -341,7 +365,7 @@ final class AudioOut {
             if !node.isPlaying { node.play() }
             return
         }
-        say("sound output: back in the app, the output is made again")
+        system.log("sound output: back in the app, the output is made again")
         stop()
         forget()
         tellScript()
