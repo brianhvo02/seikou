@@ -82,6 +82,21 @@ describe('applyMix', () => {
     expect(out[0]).toBeCloseTo((0.5 + K) * norm, 6);
     expect(out[1]).toBeCloseTo((0.25 + K) * norm, 6);
   });
+
+  it('places channels, where a mix only places them, bit for bit as the gains would', () => {
+    // the samples a copy and a sum could tell apart: a negative zero, an infinity and a NaN among ordinary ones
+    const samples = new Float32Array([-0, 0.25, Infinity, -0.5, NaN, 0.125, 1, -1, 0, -0, 0.75, -Infinity]);
+    const summed = (m: Float64Array, outCount: number): Float32Array => Float32Array.from({ length: 2 * outCount }, (_, at) => {
+      let v = 0;
+      for (let j = 0; j < 6; j++) if (m[(at % outCount) * 6 + j] !== 0) v += samples[Math.floor(at / outCount) * 6 + j]! * m[(at % outCount) * 6 + j]!;
+      return v;
+    });
+    const back: ChannelLayout = ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR'];
+    const swapped = mixMatrix(['FR', 'FL', 'LFE', 'FC', 'SR', 'SL'], SURROUND_51);
+    for (const [matrix, outCount] of [[mixMatrix(back, SURROUND_51), 6], [mixMatrix(back, SURROUND_71), 8], [swapped, 6]] as const) {
+      expect(new Uint32Array(applyMix(samples, 2, 6, matrix, outCount).buffer)).toEqual(new Uint32Array(summed(matrix, outCount).buffer));
+    }
+  });
 });
 
 describe('helpers', () => {

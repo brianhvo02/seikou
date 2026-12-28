@@ -171,6 +171,24 @@ describe('audio ring', () => {
     }
   });
 
+  it('writes and pads in two runs across the ring\'s end, frame for frame', () => {
+    const views = ringViews(createRing(1000, 0.008, 8)); // 8 frames
+    const writer = new RingWriter(views);
+    const frames = (from: number, n: number): Float32Array => Float32Array.from({ length: n * 8 }, (_, i) => (from + Math.floor(i / 8)) * 10 + (i % 8));
+    writer.writeAt(0, frames(0, 6));
+    writer.setPlaying(true);
+    renderQuantum(views, ...Array.from({ length: 8 }, () => new Float32Array(6))); // read head at 6
+    expect(writer.writeAt(7, frames(7, 4))).toBe(true); // a gap at 6, then slots 7, 0, 1, 2
+    expect([...views.data.subarray(0, 24)]).toEqual([...frames(8, 3)]);
+    expect([...views.data.subarray(48, 64)]).toEqual([...new Float32Array(8), ...frames(7, 1)]);
+    renderQuantum(views, ...Array.from({ length: 8 }, () => new Float32Array(5))); // read head at 11
+    views.data.fill(1);
+    expect(writer.padTo(18)).toBe(18); // frames 11..17: slots 3..7, then 0 and 1
+    expect([...views.data.subarray(0, 16)]).toEqual([...new Float32Array(16)]);
+    expect([...views.data.subarray(16, 24)]).toEqual([...new Float32Array(8).fill(1)]);
+    expect([...views.data.subarray(24, 64)]).toEqual([...new Float32Array(40)]);
+  });
+
   it('defaults to two channels', () => {
     expect(ringViews(createRing(48_000, 0.1)).channels).toBe(2);
   });

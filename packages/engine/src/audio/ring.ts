@@ -210,12 +210,12 @@ export class RingWriter {
     }
     const end = start + frames;
     if (end - read > capacity) return false;
-    for (let f = written; f < start; f++) data.fill(0, (f % capacity) * channels, (f % capacity) * channels + channels);
-    for (let i = 0; i < frames; i++) {
-      const p = ((start + i) % capacity) * channels;
-      const q = (src + i) * channels;
-      for (let c = 0; c < channels; c++) data[p + c] = samples[q + c];
-    }
+    this.silence(written, start);
+    // the frames as one run, or two where they pass the ring's end
+    const first = start % capacity;
+    const head = Math.min(frames, capacity - first);
+    data.set(samples.subarray(src * channels, (src + head) * channels), first * channels);
+    if (head < frames) data.set(samples.subarray((src + head) * channels, (src + frames) * channels), 0);
     Atomics.store(this.views.counters, COUNTER_WRITTEN, BigInt(end));
     return true;
   }
@@ -230,9 +230,20 @@ export class RingWriter {
     const written = Math.max(this.writtenFrames(), read);
     const end = Math.min(to, read + capacity);
     if (end <= written) return written;
-    for (let f = written; f < end; f++) data.fill(0, (f % capacity) * channels, (f % capacity) * channels + channels);
+    this.silence(written, end);
     Atomics.store(this.views.counters, COUNTER_WRITTEN, BigInt(end));
     return end;
+  }
+
+  /** Fills the frames from `from` up to `to` (at most a ring's length) with silence. */
+  private silence(from: number, to: number): void {
+    const { data, capacity, channels } = this.views;
+    const frames = Math.min(to - from, capacity);
+    if (frames <= 0) return;
+    const first = from % capacity;
+    const head = Math.min(frames, capacity - first);
+    data.fill(0, first * channels, (first + head) * channels);
+    if (head < frames) data.fill(0, 0, (frames - head) * channels);
   }
 
   /** Drops everything buffered. The worklet does it at a quantum boundary; if it is not running, we do it. */
