@@ -73,8 +73,15 @@ stays held, with a pause symbol, until play is pressed.
 
 ## Other codecs
 
-The engine's WASM audio decoder (FFmpeg) in the app's context, where WebAssembly is interpreted (`--script audio`,
-`js/audio-bench.ts`), seconds of sound decoded per second on the Apple TV: Dolby Digital 5.1 7.3 (11.2 to stereo),
+`--script audio` (`js/audio-bench.ts`) times FFmpeg's sound decoders, each case twice: the app's own, compiled for
+the Apple TV (`tvos/build-audio.sh`, which `build-js.sh` runs), and the engine's `audio.wasm` in the app's context,
+where WebAssembly is interpreted. It prints both speeds in seconds of sound decoded per second, for the committed
+tones and for every `*.thd`, `*.dts` and `*.dtshd` in `local/` (not committed; `build-js.sh` makes it, and copies
+FFmpeg's DTS-HD Master Audio test streams into it when `bash scripts/fetch-dts-samples.sh` has fetched them), at six
+and at eight channels out. Put your own samples of a disc's tracks there, then run `build-js.sh`, `xcodegen generate`
+and the build again. The log names the fetched streams and numbers the others.
+
+Before the app had decoders of its own, `audio.wasm` alone on the Apple TV: Dolby Digital 5.1 7.3 (11.2 to stereo),
 Dolby Digital Plus 5.1 7.5, DTS 5.1 core 3.8, TrueHD 5.1 at 48 kHz 3.3 and at 96 kHz 1.9. On the Mac without JIT
 6 to 36, with JIT 190 to 1270. A promise for a compiling module settles on the thread's run loop, so the frame loop
 waits by running it.

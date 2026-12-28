@@ -1780,7 +1780,33 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
 `docs/superpowers/specs/2026-12-25-apple-tv-app-design.md` and beside it, for the controls while something plays,
 `2026-12-26-apple-tv-playback-controls-design.md`, for interlaced video
 `2026-12-26-apple-tv-deinterlacing-design.md`, and for the still behind a Java menu
-`2026-12-26-apple-tv-background-stills-design.md`.
+`2026-12-26-apple-tv-background-stills-design.md`, and for surround and lossless sound
+`2026-12-27-apple-tv-surround-design.md`.
+
+- **Surround sound has not been confirmed on a real receiver.** Which loudspeaker each channel is for is read from what
+  tvOS says of the route and of the app's output. On the one receiver read so far the route listed no loudspeaker
+  positions, so placing rests on what the app's own output describes, which has not been seen from a television. The
+  code has played only the simulator's stereo route and made-up reports. A route that says something unforeseen plays in
+  stereo; the console's `sound route:` line says what
+  it said. Atmos and DTS:X heights are not carried. *Revisit with* the owner's check.
+- **The decoders are built without assembly** (`tvos/build-audio.sh`), so that they give the samples `audio.wasm` gives
+  and the tests can hold one to the other. *Revisit if* a stream is too slow on a television.
+- **Their speed has not been measured on a television.** The design asks 20 times real time for 7.1 at 96 kHz; the
+  simulator, on the Mac's processor, is far past that. *Revisit with* `tvos-spike`'s `--script audio` on the Apple TV.
+- **A route change keeps the disc's ring.** A receiver switched on mid-film gives surround only from the next disc
+  opened, as a new ring mid-play would mean reading the stream again from a new clock base. *Revisit if* it happens often.
+- **A route change drops about a third of a second of sound**, what was queued in the output put away. *Revisit if* a
+  route that changes by itself makes it heard.
+- **Some routes that could play surround play stereo.** A route whose output fails to start in six or eight channels
+  (as one still renegotiating HDMI might), or that the system stops four times, is played in stereo until it changes or
+  another disc opens. A route that has not taken the channels yet when it is read plays in stereo until it is read again.
+  A 5.1 route whose ports name side surrounds while the app's output names rear ones is not placed. *Revisit with* the
+  console's `sound output:` and `sound route:` lines of a case that is seen.
+- **A route that changes while a disc's manifest is being fetched** leaves that disc on the ring the old route had,
+  folded down or on the front pair. *Revisit if* it is seen.
+- **Real DTS-HD Master Audio and 7.1 are tested only where FFmpeg's test streams have been fetched**
+  (`scripts/fetch-dts-samples.sh`): no free encoder makes them, and they are not committed. CI does not fetch them, and
+  TrueHD 7.1 is in none of them. *Revisit if* an encoder turns up, or a lossless stream is found that decodes wrongly.
 
 - **Little has been measured on a real Apple TV since the screens were built.** The owner has used the app on one
   (2026-12-26): resume, HDR and Java menus work. The rest was checked in the simulator, which has a JIT, no HDR display

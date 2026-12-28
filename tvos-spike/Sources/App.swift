@@ -100,6 +100,10 @@ final class Bench: ObservableObject {
         ctx.setObject(args.contains("--nas-first"), forKeyedSubscript: "NAS_FIRST" as NSString)
         ctx.setObject(args.contains("--renew-test"), forKeyedSubscript: "RENEW_TEST" as NSString)
         Net().install(ctx)
+        // --script audio: the app's sound decoders, and the names of the samples in the bundle's local/ folder
+        AudioDecoders.shared.install(ctx)
+        let samples = Bundle.main.url(forResource: "local", withExtension: nil).flatMap { try? FileManager.default.contentsOfDirectory(atPath: $0.path) } ?? []
+        ctx.setObject(samples, forKeyedSubscript: "LOCAL_SAMPLES" as NSString)
         let arg = { (k: String) -> String in args.firstIndex(of: k).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "" }
         ctx.setObject(arg("--nas-base"), forKeyedSubscript: "NAS_BASE" as NSString)
         ctx.setObject(arg("--nas-token"), forKeyedSubscript: "NAS_TOKEN" as NSString)

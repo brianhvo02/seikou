@@ -90,6 +90,13 @@ targets:
         buildPhase: resources
       - path: build/audio.js
         buildPhase: resources
+      # the bench's samples beside the committed tones (not committed; README.md), made by build-js.sh
+      - path: local
+        type: folder
+        buildPhase: resources
+      # the engine's shim over FFmpeg, as the app compiles it (build-js.sh builds the libraries)
+      - path: ../packages/engine/wasm/audio/shim.c
+        compilerFlags: [-std=c11, -O2, -I$(SRCROOT)/../tvos/app/Sources/Player/shim-include, -isystem$(SRCROOT)/../tvos/app/build/ffmpeg/include]
       - path: ../packages/engine/wasm/audio/audio.wasm
         buildPhase: resources
       - path: ../fixtures/synthetic/audio/tone-ac3-51.ac3
@@ -134,4 +141,7 @@ targets:
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         SWIFT_OBJC_BRIDGING_HEADER: ../tvos/app/Sources/Player/Bridge.h
+        OTHER_LDFLAGS: [$(inherited), $(SRCROOT)/../tvos/app/build/ffmpeg/$(PLATFORM_NAME)/libavcodec.a, $(SRCROOT)/../tvos/app/build/ffmpeg/$(PLATFORM_NAME)/libavutil.a]
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: [$(inherited), SEIKOU_NATIVE_AUDIO]
+        "EXCLUDED_ARCHS[sdk=appletvsimulator*]": x86_64
         HEADER_SEARCH_PATHS: [$(SRCROOT)/../packages/bdj/native, $(SRCROOT)/../tools/bdj-bench/native-host]

@@ -1,6 +1,6 @@
 # Apple TV surround and lossless sound
 
-Date: 2026-12-27. Status: approved in conversation, not built.
+Date: 2026-12-27. Status: built; surround not yet confirmed on a receiver, and the speed of goal 4 not yet measured.
 
 ## 1. Intent
 
@@ -28,7 +28,7 @@ setting is the owner's and the app does not read or change it.
    or DTS-HD Master Audio, 7.1, 96 kHz) decodes at 20 times real time or better on the owner's Apple TV 4K.
 5. The disc is told the truth: the capability registers and the stream choice follow the output's channels and the
    lossless decoders, through the engine's existing paths (`outputChannels`, `losslessAudio`).
-6. The panel's Audio tab says of the playing track whether it plays lossless or from its core, in the site's words.
+6. The panel's Sound tab says of the playing track whether it plays lossless or from its core, in the site's words.
 7. The site is unchanged in behaviour: desktop and phone profiles decide as they do today.
 
 ## 3. Non-goals
@@ -82,54 +82,53 @@ other players on tvOS decode these formats.
 - The Xcode project compiles `shim.c` with the app (`EMSCRIPTEN_KEEPALIVE` defined empty) and links the two
   libraries. Every Xcode build runs the script before compiling, as it runs `build-js.sh`.
 - Swift installs the shim's functions for the script, one for one with what `WasmFrameDecoder` uses: open (by codec
-  and output channels), open raw, decode a frame into planar float samples, the decoded channel count, each
-  channel's position, the sample rate, the profile, reset, close. A decoder is a handle the script holds; Swift
-  keeps the pointer.
-- In the script, a decoder class with `WasmFrameDecoder`'s surface stands on those natives, and the app's
-  `createAudioDecoder` gives it out. `LosslessDecoder`, `AudioFramer`, the mixing and the resampling are the
-  engine's, untouched.
+  and output channels), open raw, decode a packet into interleaved float samples, the decoded channel count, each
+  channel's position, the sample rate, the profile, reset, close. A decoder is a number the script holds; Swift keeps
+  the pointer. Both sides see one block of 16 MB, the arena, and the script names memory by its offset into it.
+- In the script, `tvos/js/native-audio.ts` puts those natives in the shape of `audio.wasm`'s module, and the app gives
+  that module to the engine's decoder factory. `WasmFrameDecoder`, `LosslessDecoder`, `AudioFramer`, the mixing and
+  the resampling are the engine's, untouched.
 - `audio.wasm` stays in the app as what decodes when the native functions are missing (a build made without the
   libraries); the app logs which one is in use, once. *(My call: keeps the simulator and a broken build playing.)*
 - Decoding stays on the engine's thread, called synchronously.
 
 ### 6.2 Lossless on the television
 
-The app runs the engine's `constrained` memory profile, which turns lossless decoding off for phones. The engine
-gains a way to have constrained's limits with lossless decoding on, and the app asks for it when the native
-decoders are in use, whatever the route. How (a third profile name, or an option beside the profile) is the builder's; the site's two
-profiles must read exactly as today, and the capability registers and `StreamRules` must see the new value through
-the paths they already read. With `audio.wasm` in use the app stays on cores.
+The engine has a third memory profile, `constrained-lossless`: the `constrained` limits with lossless decoding on.
+The app asks for it when the native decoders are in use, whatever the route, and for `constrained` when `audio.wasm` is,
+which leaves it on cores. The site's two profiles are unchanged, and the capability registers and `StreamRules` see the
+value through the paths they already read.
 
 ### 6.3 The output
 
-- At start, and at each route change, Swift asks the audio session for the route's largest channel count, asks for
-  as many as it offers up to eight, and reads what it was given.
-- Before any of this is built, a probe on the owner's Apple TV logs what the session reports for the receiver's
-  route and for AirPods and the television's loudspeakers: the largest count, the count given, and the layout with
-  each channel's label. Nothing in the repo records it, and the output is planned from that log. A layout tvOS
-  names by a standard tag is placed by that tag's documented order; channels reported with no position play in
-  stereo (the anti-goal). The probe is the plan's first task and needs the owner's yes to install.
-- The count the script is told is 8, 6 or 2 (`outputChannelsFor`). It is 6 or 8 only when the session also gives a
-  layout whose channels the app can place: the engine's 5.1 order is FL FR FC LFE SL SR and its 7.1 order is FL FR
-  FC LFE BL BR SL SR (`SURROUND_51`, `SURROUND_71` in `audio/channel-map.ts`). Swift maps the ring's channels to the
-  route's by position label, not by index. Anything else is 2.
-- The ring is made with that count when the engine's output starts, and `AudioOutputLike.outputChannels` reports
-  it. `pushRing` reads frames of that many channels.
-- A route change while a disc is open: Swift rebuilds its output for the new route and keeps playing the ring it
-  has. From more channels to fewer (8 to 6, 8 to 2, 6 to 2), it folds the ring down to the route itself, with the
-  matrix for that pair of layouts worked out by the engine's `channel-map.ts` and handed to it by the script (no
-  mixing rule in Swift). From fewer to more, the stereo ring plays on
-  the front pair. The new count takes effect at the next disc opened. *(My call: a new ring mid-play means
-  re-reading the stream and a new clock base; not worth it for a receiver switched off mid-film. Costs: surround
-  only after reopening the disc when a receiver is switched on mid-film.)* `PlayerController` attaches its ring
-  once and the app makes the ring when the engine is made; both change so that the next disc opened gets a ring of
-  the route's count. The script logs each route change with
-  the counts.
-- The frames-played count the clock reads must stay continuous across a rebuild of the output.
+- At start, as each disc opens and at each route change, Swift asks the audio session for as many channels as the route
+  offers, up to eight, waits up to half a second for the route to show them, and reads what it was given. It does not ask
+  while the app's sound or another app's is playing. A route it cannot place is asked for stereo again.
+- A channel is placed by the label the route's ports give it, when every channel has one; else by the documented order of
+  a standard layout tag that no label contradicts; else by the labels the channel descriptions of the app's own engine
+  output carry, where no label or tag says otherwise. Channels with no position play in stereo (the anti-goal). A
+  console line, `sound route:`, says all that the system reported.
+- The count the script is told is 8, 6 or 2. It is 6 or 8 only when the channels are all placed: the engine's 5.1 order
+  is FL FR FC LFE SL SR and its 7.1 order is FL FR FC LFE BL BR SL SR (`SURROUND_51`, `SURROUND_71` in
+  `audio/channel-map.ts`). Swift maps the ring's channels to the route's by position label, not by index, and plays
+  them in a format that describes them in the route's order. Anything else is 2.
+- The ring is made with that count, and `AudioOutputLike.outputChannels` reports it.
+- A route change while a disc is open: Swift puts its output away, with what it had queued (about 0.35 s), and makes
+  another that plays the ring it has. From more channels to fewer (8 to 6, 8 to 2, 6 to 2), and for a 5.1 ring on a 7.1
+  route (whose surrounds belong on the sides), the ring is folded to the route with a matrix worked out by the engine's
+  `channel-map.ts` and handed over by the script (no mixing rule in Swift). A stereo ring on a wider route plays on the
+  front pair. The new count takes effect at the next disc opened. *(My call: a new ring mid-play means re-reading the
+  stream and a new clock base; not worth it for a receiver switched off mid-film. Costs: surround only after reopening
+  the disc when a receiver is switched on mid-film.)* For that, `PlayerController` attaches a ring whenever the output
+  hands out another, and the player keeps the one it has while a disc is open.
+- An output that fails to start in more than two channels gives way to stereo; one the system stops is made again, three
+  times at most before it goes to stereo (a stereo one is then left stopped). That is forgotten when the route changes, a
+  disc opens or the app comes back to an output that is not running.
+- The frames-played count the clock reads stays continuous across a rebuild of the output.
 
 ### 6.4 What the viewer sees
 
-- The panel's Audio tab already marks the playing track "lossless" or "core" from the engine's report
+- The panel's Sound tab already marks the playing track "lossless" or "core" from the engine's report
   (`player-panel.ts`); a test holds it. Nothing else on screen changes.
 - `tvos/README.md`, `docs/known-issues.md`, `docs/roadmap.md`, `CHANGELOG.md` and CLAUDE.md's feature table and
   Apple TV commands say what is now true.
@@ -145,19 +144,21 @@ source and a way to relink; it gains these libraries by name. Nothing changes fo
 - Script (Vitest, `--project tvos`): the native decoder class against fake natives; the route's count to ring
   channels; the app asking for lossless only with native decoders; the panel's mark; a route change logged and
   applied at the next open.
-- Swift (simulator): each of the bench's sample streams and `disc-remux-hd`'s TrueHD and DTS-HD Master Audio
-  decoded natively equals the same frames decoded by `audio.wasm` (recorded by a tool, as the deinterlacer's fixture
-  is), sample for sample within a small tolerance, with the same channel positions; the channel map for 5.1 and
-  7.1 layouts and for a layout it must refuse; the fold-down on a route change.
-- Engine: the new lossless switch, and that the two site profiles' values are unchanged.
-- `sim-e2e`: a disc with a lossless track still plays, decoded whole and folded to the simulator's stereo route.
-- Real DTS-HD Master Audio (the fixture disc's extension is made up, so no committed stream runs the lossless DTS
-  decoder), and 7.1 or 96 kHz of either format, exist only on the owner's discs: a test under `tests/local` and the
-  bench read samples from `fixtures/local/`, and skip without them. The committed comparison covers TrueHD 5.1 at 48
-  and 96 kHz and the lossy formats. *(My call: no encoder in the repo makes these, and a real disc's sound cannot be
-  committed.)*
-- The speed of goal 4 is measured on the Apple TV with the bench (`tvos-spike/js/audio-bench.ts`, given the native
-  functions and 7.1 and DTS-HD samples) and written into `tvos/README.md`.
+- Swift (simulator): the sample streams of `fixtures/synthetic/audio` decoded natively equal the same frames decoded by
+  `audio.wasm` (recorded by `tvos/tools/make-audio-fixture.ts`), sample for sample within a small tolerance, with the
+  same channel positions and profile; the channel map for 5.1 and 7.1 layouts and for a layout it must refuse; the
+  fold-down on a route change.
+- Engine: the new profile, and that the two site profiles' values are unchanged.
+- Real DTS-HD Master Audio: no free encoder exists, so three of FFmpeg's own test streams (FATE's `dts/dcadec-suite`:
+  5.1 and 7.1 at 48 kHz, 7.1 at 96 kHz) are fetched by `scripts/fetch-dts-samples.sh` to a cache outside the repository
+  and checked against pinned SHA-256s. A test decodes their lossless part through `audio.wasm`, the Swift comparison
+  covers them too, and the bench times them; all skip without them. The committed comparison covers TrueHD 5.1 at 48 and
+  96 kHz, DTS through the whole decoder (core only) and the lossy formats.
+- Not built: an end-to-end run that plays a lossless disc with the native decoders (`sim-e2e` plays none), and any
+  stream of TrueHD 7.1.
+- The speed of goal 4 is measured on the Apple TV with the bench (`tvos-spike/js/audio-bench.ts`, `--script audio`,
+  which times the native decoders beside `audio.wasm`, with any samples of the owner's in `tvos-spike/local/`) and
+  written into `tvos/README.md`. Not yet done.
 
 ## 8. The owner's check (needs the receiver)
 

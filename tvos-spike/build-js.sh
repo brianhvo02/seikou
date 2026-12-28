@@ -15,7 +15,15 @@ cat ../tvos/js/shims.js build/play.bundle.js > build/play.js
 # Java's own script engine, for a thread of its own (the app's own, tvos/js/java.ts)
 ../node_modules/.bin/esbuild ../tvos/js/java.ts --bundle --format=iife --platform=neutral --main-fields=module,main --outfile=build/java.bundle.js --log-level=warning
 cat ../tvos/js/shims.js build/java.bundle.js > build/java.js
-# the WASM audio decoder's speed (js/audio-bench.ts)
+# the sound decoders' speed (js/audio-bench.ts): FFmpeg compiled for the app, which this project links as the app does,
+# and the folder of samples beside the committed tones, with FFmpeg's DTS-HD test streams where they have been fetched
+# (scripts/fetch-dts-samples.sh)
+sh ../tvos/build-audio.sh
+mkdir -p local
+cache="${SEIKOU_AUDIO_SAMPLES:-$HOME/.cache/bluray-web/audio-samples}"
+for sample in "$cache"/xll_*.dts; do
+  [ -f "$sample" ] && cp "$sample" local/
+done
 ../node_modules/.bin/esbuild js/audio-bench.ts --bundle --format=iife --platform=neutral --main-fields=module,main --outfile=build/audio.bundle.js --log-level=warning
 cat ../tvos/js/shims.js build/audio.bundle.js > build/audio.js
 # the BD-J C module compiled into the app, its smoke (js/native-smoke.ts; launch argument --native-smoke)

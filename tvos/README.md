@@ -19,6 +19,8 @@ system. It is a first stage, installed from Xcode on a developer's own Apple TV;
   pauses, and it stays paused. Places are saved on the NAS and are the same as the site's. Interlaced H.264 (1080i, 480i,
   576i) is deinterlaced as on the site: live footage to a picture a field, film back to its own 24 a second, with the
   television asked for that rate. This has run in the simulator only, not yet on a television.
+- **Sound.** 5.1 and 7.1 on a receiver or soundbar that takes them, TrueHD and DTS-HD decoded whole
+  ([below](#sound)). This has not yet been heard on a receiver.
 - **Behind a disc's Java menu** the app shows the still picture the menu asks for, and plays the film in the part of the
   screen the menu gives it. This too waits for a look on a television.
 - **A Blu-ray in MPEG-2 or VC-1** plays only at a level the NAS re-encodes, as the app has no decoder for those. DVDs,
@@ -59,6 +61,27 @@ one they are the player's:
   those it asks "Stop playing?", with Stop in focus; Back again keeps playing. Before anything has played it leaves at once.
 - **A disc can forbid** most of this. A key then says "The disc doesn't allow this here", and a button is dimmed. A pause
   it refuses still pauses, as the app then holds the film itself.
+
+### Sound
+
+The app decodes every sound track itself and hands the Apple TV PCM at 48 kHz.
+
+- **Surround.** Where the route takes six or eight channels, and says for certain which loudspeaker each is for, a 5.1
+  or 7.1 track plays with each channel from its own. A route it cannot place with certainty, AirPods and a television's
+  own loudspeakers play stereo, folded down by the engine.
+- **Lossless.** TrueHD and DTS-HD (Master Audio and High Resolution) are decoded whole on every route, a 96 or 192 kHz
+  track too, resampled to 48 kHz. Where that fails, the core plays. The panel's Sound tab marks the playing track
+  "lossless" or "core".
+- **Not carried.** Dolby Atmos and DTS:X heights (the 5.1 or 7.1 channels under them play), and no bitstream is passed
+  to the receiver: tvOS gives an app no way to. The Apple TV's "Change Format" setting is the system's, and the app does
+  not read it.
+- **A change of route** (a receiver switched off, AirPods put in) makes the output again and drops about a third of a
+  second of sound. From more channels to fewer, the disc's sound is folded down to the new route. From fewer to more, it
+  stays as it was: the new channels are used from the next disc opened.
+- **Each disc opened reads the route again**, which takes up to about a second on a route that cannot be placed.
+
+How fast the decoders are on a television has not been measured with these built in; `tvos-spike`'s `--script audio`
+measures it.
 
 ## What is not built
 
@@ -142,13 +165,22 @@ End a running copy (`xcrun simctl terminate booted dev.seikou.tv`) before launch
 
 `build-audio.sh` builds FFmpeg's decoders as static libraries for the Apple TV and its simulator (arm64), from the tag,
 the decoders and the patches `audio.wasm` is built from (`packages/engine/wasm/audio/`), and the app links them with the
-engine's shim over them. It needs git and Xcode's command line tools, and the network the first time and after the tag
-or a patch changes; with nothing changed it does nothing. With them TrueHD and DTS-HD are decoded whole, the core
+engine's shim over them. It needs git and Xcode's command line tools. With nothing changed it does nothing and needs no
+network; anything else it builds afresh from a new clone, so it needs the network the first time, after the tag, the
+decoders, a patch, the tvOS target or the script itself changes, and when a library is missing. The proxy variables are
+passed on. One build runs at a time: a second, such as Xcode's beside a terminal's, waits for it. With them TrueHD and DTS-HD are decoded whole, the core
 taking over where that fails. A build without the libraries works and plays from `audio.wasm`, those two from their
 cores. The app logs which it has (`sound decoders: …`).
 
 `npm run tvos:audio-fixture` writes what `audio.wasm` decodes from the synthetic streams, which
 `AudioFixtureTests.swift` holds the app's decoders to; run it after `audio.wasm` changes.
+
+No free encoder makes DTS-HD Master Audio, so none of the repository's streams runs the lossless DTS decoder.
+`bash scripts/fetch-dts-samples.sh` fetches three of FFmpeg's test streams (5.1 and 7.1 at 48 kHz, 7.1 at 96 kHz) into
+`~/.cache/bluray-web/audio-samples` (`SEIKOU_AUDIO_SAMPLES` moves it), outside the repository. With them there,
+`audio-samples.test.ts` checks that `audio.wasm` decodes their lossless part, `npm run tvos:audio-fixture` also writes
+what it decodes beside them, and `AudioFixtureTests.swift` holds the app's decoders to that (in a simulator; a moved
+cache is passed to the tests as `TEST_RUNNER_SEIKOU_AUDIO_SAMPLES`). All of these skip without the streams.
 
 The build runs the script too, and only warns when it fails. Xcode has read its settings before the script runs, so
 libraries that were built or changed during a build are taken in by the next one, and the build warns of that. Run the
@@ -306,6 +338,13 @@ The simulator has a JIT, no touch surface and no HDR, so these wait for someone 
   is in [the known issues](../docs/known-issues.md#apple-tv-app-first-stage).
 - **The still behind a Java menu**, and the film in the menu's window: that list is there too.
 - **VoiceOver**, by ear, the question before stopping included, and Reduce Motion, both switched on.
+- **Surround and lossless sound**, which need the receiver:
+  - each loudspeaker plays its own channel on a 5.1 and a 7.1 disc, the subwoofer included;
+  - a TrueHD and a DTS-HD Master Audio disc show "lossless" in the panel and sound clean, in step with the picture;
+  - with the receiver switched off mid-film the sound carries on from the television; switched on, surround comes after
+    opening the disc again;
+  - AirPods play stereo, in step, the panel still saying "lossless";
+  - with "Change Format" on in the Apple TV's settings it still plays.
 
 ## Fonts
 
