@@ -71,13 +71,19 @@ enum AudioRoute {
         }
         // the tag speaks for channels without a label, never against one that has
         let tagged = orders[report.tag].flatMap { report.labels.isEmpty || agrees($0) ? $0 : nil }
-        if let positions = labelled ? report.labels : tagged, let at = place(positions, report.given) { return (at, positions) }
+        /** The loudspeakers the engine's output describes, one for each channel the route gave, or nil. */
+        let described = report.engineTag == kAudioChannelLayoutTag_UseChannelDescriptions && report.engineChannels == report.given
+            && report.described.count == report.given ? report.described : nil
+        if let positions = labelled ? report.labels : tagged, let at = place(positions, report.given) {
+            // two full lists that put the channels in different orders leave the order in doubt
+            if let described, described.allSatisfy(known), described != positions { return nil }
+            return (at, positions)
+        }
         // ports that name no loudspeaker at all say nothing against the engine's output, however many they list
-        guard report.engineTag == kAudioChannelLayoutTag_UseChannelDescriptions, report.engineChannels == report.given,
-              !report.labels.contains(where: known) || agrees(report.described),
-              orders[report.tag].map({ $0 == report.described }) ?? true,
-              let at = place(report.described, report.given) else { return nil }
-        return (at, report.described)
+        guard let described, !report.labels.contains(where: known) || agrees(described),
+              orders[report.tag].map({ $0 == described }) ?? true,
+              let at = place(described, report.given) else { return nil }
+        return (at, described)
     }
 
     private static func place(_ positions: [AudioChannelLabel], _ given: Int) -> [Int]? {
@@ -111,20 +117,40 @@ enum AudioRoute {
         return withExtendedLifetime(engine) { engine.outputNode.outputFormat(forBus: 0) }
     }
 
-    /**
-     * After the request, the route takes a moment to show what it gave: asks every 50 ms, for half a second at most,
-     * until the ports or the engine's output have as many channels as the session says. The milliseconds it took.
-     */
-    private static func settle(_ session: AVAudioSession) -> (waited: Int, settled: Bool) {
+    /** Asks `done` every 50 ms, for half a second at most. The milliseconds it took, and whether it was. */
+    static func wait(until done: () -> Bool) -> (waited: Int, settled: Bool) {
         let start = DispatchTime.now().uptimeNanoseconds
         while true {
-            let given = session.outputNumberOfChannels
-            let settled = session.currentRoute.outputs.reduce(0) { $0 + ($1.channels?.count ?? 0) } == given
-                || Int(outputFormat().channelCount) == given
+            let settled = done()
             let waited = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
             if settled || waited >= 500 { return (waited, settled) }
             Thread.sleep(forTimeInterval: Double(min(50, 500 - waited)) / 1000)
         }
+    }
+
+    /**
+     * After the request, the route takes a moment to show what it gave: waits until the ports or the engine's output have
+     * as many channels as the session says.
+     */
+    private static func settle(_ session: AVAudioSession) -> (waited: Int, settled: Bool) {
+        wait {
+            let given = session.outputNumberOfChannels
+            return session.currentRoute.outputs.reduce(0) { $0 + ($1.channels?.count ?? 0) } == given
+                || Int(outputFormat().channelCount) == given
+        }
+    }
+
+    /**
+     * Asks the session for stereo and waits for it to have it: an engine started while the hardware still changes is
+     * stopped by the change. Why it did not, or nil.
+     */
+    @discardableResult
+    static func askStereo() -> String? {
+        let session = AVAudioSession.sharedInstance()
+        let wanted = min(2, session.maximumOutputNumberOfChannels)
+        do { try session.setPreferredOutputNumberOfChannels(wanted) } catch { return "left as asked: \(error.localizedDescription)" }
+        let there = wait { session.outputNumberOfChannels == wanted && Int(outputFormat().channelCount) == wanted }
+        return there.settled ? nil : "stereo did not settle"
     }
 
     /**
@@ -170,8 +196,7 @@ enum AudioRoute {
             settled: settled)
         if asked && place(report) == nil {
             // a route left in more channels is heard differently, so the log has to say
-            do { try session.setPreferredOutputNumberOfChannels(min(2, session.maximumOutputNumberOfChannels)) }
-            catch { report.note = [report.note, "left as asked: \(error.localizedDescription)"].filter { !$0.isEmpty }.joined(separator: "; ") }
+            if let why = askStereo() { report.note = [report.note, why].filter { !$0.isEmpty }.joined(separator: "; ") }
         }
         return report
     }

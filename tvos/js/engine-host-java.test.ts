@@ -84,7 +84,7 @@ describe('a disc with Java menus', () => {
     controller.menuKey('ok');
     await until(() => controller.getSnapshot().currentPlaylistId === '00000' && !controller.getSnapshot().bdjMenuVisible, 'what Play plays');
     // libbluray's Java logs errors of its own on every disc; the app's side has none
-    expect(fake.logged.filter((line) => !line.startsWith('BD-J: '))).toEqual(['sound decoders: audio.wasm (cores)', 'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2, engine 2 tag none bitmap 0 [], waited 0 ms']);
+    expect(fake.logged.filter((line) => !line.startsWith('BD-J: '))).toEqual(['sound decoders: audio.wasm (cores)', 'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2, engine 2 tag none bitmap 0 [], waited 0 ms', 'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2, engine 2 tag none bitmap 0 [], waited 0 ms']);
   }, 180_000);
 
   it('asks nothing for stills or the video’s place where Java plays a film and sets neither', async () => {
@@ -119,7 +119,7 @@ describe('a disc with Java menus', () => {
     expect(fake.calls.filter((c) => /^(still|video)/.test(c))).toEqual(['stillHide', 'stillFree 1']);
     expect(fake.stills.shown).toBeNull();
     expect(fake.stills.kept.size).toBe(0);
-    expect(fake.logged.filter((line) => !line.startsWith('BD-J: '))).toEqual(['sound decoders: audio.wasm (cores)', 'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2, engine 2 tag none bitmap 0 [], waited 0 ms']);
+    expect(fake.logged.filter((line) => !line.startsWith('BD-J: '))).toEqual(['sound decoders: audio.wasm (cores)', 'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2, engine 2 tag none bitmap 0 [], waited 0 ms', 'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2, engine 2 tag none bitmap 0 [], waited 0 ms']);
   }, 180_000);
 
   it('says in the log that the app refused a still', async () => {
@@ -134,6 +134,6 @@ describe('a disc with Java menus', () => {
     expect(fake.stills.files).toEqual([STILL]);
     expect(fake.stills.shown).toBeNull();
     expect(fake.logged).toContain('BD-J: a background image could not be decoded: the app could not decode it');
-    expect(fake.logged.filter((line) => !line.startsWith('BD-J: '))).toEqual(['sound decoders: audio.wasm (cores)', 'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2, engine 2 tag none bitmap 0 [], waited 0 ms']);
+    expect(fake.logged.filter((line) => !line.startsWith('BD-J: '))).toEqual(['sound decoders: audio.wasm (cores)', 'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2, engine 2 tag none bitmap 0 [], waited 0 ms', 'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2, engine 2 tag none bitmap 0 [], waited 0 ms']);
   }, 180_000);
 });

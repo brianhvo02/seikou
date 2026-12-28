@@ -17,3 +17,5 @@ int audio_sample_rate(struct Decoder *d);
 int audio_profile(struct Decoder *d);
 void audio_reset(struct Decoder *d);
 void audio_close(struct Decoder *d);
+// Objective-C exceptions, caught for Swift (Sources/Player/Catch.m).
+#import "Catch.h"

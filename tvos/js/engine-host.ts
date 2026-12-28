@@ -61,6 +61,8 @@ export interface AudioNatives {
    * row for each of the route's); null puts each of the ring's channels on the route's loudspeaker of the same place.
    */
   audioOutputConfigure(ringChannels: number, fold: Float64Array | null): void;
+  /** Puts the output away, with what it had queued, so that the route can be asked for its channels again. */
+  audioOutputRelease(): void;
 }
 
 /** What Java needs of the app when it runs in a script engine of its own, on its own thread. */
@@ -121,8 +123,13 @@ export interface NativeEngine {
   drawHeld(): void;
   /** The app is back on the screen. */
   shown(): void;
-  /** The sound's route changed: the ring is folded to what it has now; a ring of its own comes with the next disc. */
+  /**
+   * The sound's route changed, or the app made its output again: the route is read, and the ring folded to what it has
+   * now; a ring of its own comes with the next disc.
+   */
   routeChanged(): void;
+  /** A disc is about to open: the route is read again, unless one is open still. */
+  discOpening(): void;
   /**
    * The player is being given `ring`: from here on it is the one drained. False while a disc is open, whose player keeps
    * the ring it has.
@@ -325,6 +332,12 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     lead = (pushed - played) / OUTPUT_SAMPLE_RATE + native.audioLatency();
   };
 
+  const routeChanged = (): void => {
+    rings.routeChanged();
+    // the app drops what it had queued when it makes its output again
+    pushed = native.audioPlayed();
+  };
+
   return {
     deps,
     audio: audioOutput(rings),
@@ -383,10 +396,11 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       return heldAt !== null;
     },
     shown: () => native.vtResume(),
-    routeChanged() {
-      rings.routeChanged();
-      // the app drops what it had queued when it makes its output again
-      pushed = native.audioPlayed();
+    routeChanged,
+    discOpening() {
+      if (open) return;
+      native.audioOutputRelease();
+      routeChanged();
     },
     attachRing(ring) {
       if (open) return false;
@@ -460,6 +474,8 @@ export function makeController(native: NativeEngine, audio: AudioOutputLike, pro
     await soon(() => undefined);
     if (command.type === 'attachAudio' && !native.attachRing(command.ring)) return;
     if (command.type === 'open') {
+      // a route can change without a word, as when another app's sound ends: each disc is given what it has then
+      native.discOpening();
       // opened without the sound having been asked first: the ring its route needs goes to the player ahead of it
       const ring = native.ringForOpen();
       if (ring && native.attachRing(ring)) void player.handle({ type: 'attachAudio', ring });

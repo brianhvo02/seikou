@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // The app's script: the site's client and the player on what the app installs (app/Sources/ScriptHost.swift). The app
-// calls act, setActive, soundRouteChanged, art and groupCode when something happens, frame sixty times a second, and idle between frames while it
-// answers true or nextTimerMs has passed. Screens go out through hostShow as they change.
+// calls act, setActive, soundRouteChanged, art and groupCode when something happens, frame sixty times a second, and
+// idle between frames while it answers true or nextTimerMs has passed. Screens go out through hostShow as they change.
 import { groupCodeInput } from '../../src/ui/nas/nas-client';
 import { makeApp } from './app';
 import { createNativeEngine, type PlayerNatives } from './engine-host';

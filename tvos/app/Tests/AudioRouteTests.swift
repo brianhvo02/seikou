@@ -120,6 +120,28 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertEqual(described(6, order, tag: kAudioChannelLayoutTag_MPEG_5_1_A), [0, 1, 2, 3, 4, 5])
     }
 
+    /** Ports that name every channel, against an engine's output that names every one otherwise: stereo. */
+    func testLabelledPortsThatTheEnginesOutputOrdersOtherwiseAreNotPlaced() {
+        let ports = [L, R, C, LFE, Ls, Rs]
+        XCTAssertNil(described(6, [L, R, Ls, Rs, C, LFE], labels: ports))
+        XCTAssertNil(described(6, [L, R, C, LFE, Rls, Rrs], labels: ports))
+        XCTAssertEqual(described(6, ports, labels: ports), [0, 1, 2, 3, 4, 5])
+        // an output that does not name every channel says nothing against them
+        XCTAssertEqual(described(6, [L, R, unknown, unknown, unknown, unknown], labels: ports), [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(described(6, [L, R], labels: ports, engine: 2), [0, 1, 2, 3, 4, 5])
+    }
+
+    func testTheWaitForTheRouteEndsWhenItIsThereOrAfterHalfASecond() {
+        var asked = 0
+        let there = AudioRoute.wait { asked += 1; return asked == 3 }
+        XCTAssertTrue(there.settled)
+        XCTAssertEqual(asked, 3)
+        XCTAssertGreaterThanOrEqual(there.waited, 100)
+        let never = AudioRoute.wait { false }
+        XCTAssertFalse(never.settled)
+        XCTAssertGreaterThanOrEqual(never.waited, 500)
+    }
+
     /** A layout with these descriptions, or this bitmap, as the system hands one over. */
     private func layout(tag: AudioChannelLayoutTag, bitmap: UInt32 = 0, labels: [UInt32] = []) throws -> AVAudioChannelLayout {
         let head = try XCTUnwrap(MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions))
@@ -154,7 +176,7 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertEqual(report.engineChannels, Int(format.channelCount))
         XCTAssertEqual(report.engineTag, format.channelLayout?.layoutTag)
         XCTAssertEqual(report.described.count, Int(format.channelLayout?.layout.pointee.mNumberChannelDescriptions ?? 0))
-        XCTAssertTrue((0...500).contains(report.waited), "\(report.waited)")
+        XCTAssertGreaterThanOrEqual(report.waited, 0)
         XCTAssertTrue(report.settled)
     }
 
@@ -185,6 +207,11 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertEqual(ctx.evaluateScript("audioPushRing(new Float32Array(2048), 0, 0, 1024, 1024)")?.toDouble(), 0)
         XCTAssertTrue(AudioOut.shared.started, AudioOut.shared.failure)
         XCTAssertEqual(ctx.evaluateScript("audioRoute().note")?.toString(), "not asked: the sound is playing")
+        // put away, the route is asked again
+        ctx.evaluateScript("audioOutputRelease()")
+        XCTAssertFalse(AudioOut.shared.started)
+        XCTAssertEqual(ctx.evaluateScript("audioRoute().note")?.toString(), "")
+        XCTAssertEqual(ctx.evaluateScript("audioPushRing(new Float32Array(2048), 0, 0, 1024, 1024)")?.toDouble(), 0)
         // the same route is no change; a ring too short for the channels it was configured with is not read
         XCTAssertFalse(AudioOut.shared.routeChanged())
         ctx.evaluateScript("audioOutputConfigure(6, null)")

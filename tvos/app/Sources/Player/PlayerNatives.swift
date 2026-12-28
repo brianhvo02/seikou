@@ -143,6 +143,8 @@ func installPlayerNatives(_ ctx: JSContext) {
         AudioOut.shared.configure(ringChannels: channels, fold: gains)
     }
     set("audioOutputConfigure", configure)
+    let release: @convention(block) () -> Void = { AudioOut.shared.stop() }
+    set("audioOutputRelease", release)
 
     // `AudioNatives` in js/native-audio.ts
     AudioDecoders.shared.install(ctx)

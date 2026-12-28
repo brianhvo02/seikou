@@ -291,6 +291,7 @@ export function fakeNatives(fetch: typeof globalThis.fetch, java: JavaNatives | 
       engineChannels: 2, engineTag: null, described: [], bitmap: 0, waited: 0,
     }),
     audioOutputConfigure: () => {},
+    audioOutputRelease: () => {},
     // an app built without the sound decoders: the engine plays from audio.wasm
     audioArena: () => null,
     audioOpen: () => 0,

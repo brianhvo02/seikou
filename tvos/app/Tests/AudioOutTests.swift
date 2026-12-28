@@ -88,6 +88,128 @@ final class AudioOutTests: XCTestCase {
         XCTAssertEqual(count.played(at: 0), 200)
     }
 
+    func testANodeWithNoTimeKeepsTheLastItHad() {
+        var count = PlayedCount()
+        count.queue(20_000, at: 0)
+        XCTAssertEqual(count.played(at: 10_000), 10_000)
+        // the system stopped the engine: the node has no time, and then another is made
+        XCTAssertEqual(count.played(at: nil), 10_000)
+        count.queue(500, at: nil)
+        count.rebuild(at: nil)
+        XCTAssertEqual(count.played(at: nil), 10_000)
+        XCTAssertEqual(count.played(at: 200), 10_000)
+        count.queue(500, at: 0)
+        XCTAssertEqual(count.played(at: 200), 10_200)
+    }
+
+    /** What the system says, as a test sets it. */
+    private final class FakeSystem {
+        var ports = ["HDMI one"], maximum = 8, channels = 8
+        /** How many of the next starts of an engine fail. */
+        var failing = 0
+        var askedStereo = 0, remade = 0
+        lazy var system = AudioOut.System(
+            ports: { [unowned self] in ports }, maximum: { [unowned self] in maximum }, channels: { [unowned self] in channels },
+            start: { [unowned self] engine in
+                if failing > 0 { failing -= 1; throw NSError(domain: "test", code: 1) }
+                try engine.start()
+            },
+            askStereo: { [unowned self] in askedStereo += 1; channels = 2 })
+    }
+
+    private let five = AudioOut.Plan(channels: 6, place: [0, 1, 2, 3, 4, 5], positions: [
+        kAudioChannelLabel_Left, kAudioChannelLabel_Right, kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen,
+        kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround,
+    ])
+
+    private func output(_ fake: FakeSystem) -> AudioOut {
+        let out = AudioOut(system: fake.system)
+        out.onRemake = { fake.remade += 1 }
+        addTeardownBlock { out.stop() }
+        return out
+    }
+
+    private func push(_ out: AudioOut, _ frames: Int = 24_000) {
+        let ring = [Float](repeating: 0, count: frames * out.channelsOfRing)
+        _ = ring.withUnsafeBufferPointer { out.pushRing($0.baseAddress!, at: 0, available: frames, capacity: frames, frames: frames) }
+    }
+
+    func testPlayedNeverGoesBackWhenTheEngineStopsUnderTheOutput() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        push(out)
+        Thread.sleep(forTimeInterval: 0.3)
+        let before = out.played()
+        XCTAssertGreaterThan(before, 0)
+        out.engine.stop()
+        let stopped = out.played()
+        XCTAssertGreaterThanOrEqual(stopped, before)
+        XCTAssertFalse(out.started, "an engine the system stopped is put away")
+        XCTAssertEqual(fake.remade, 1)
+        // nothing is queued until the script has read the route again
+        push(out)
+        XCTAssertFalse(out.started)
+        out.take(.stereo)
+        push(out)
+        XCTAssertTrue(out.started, out.failure)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertGreaterThan(out.played(), stopped)
+    }
+
+    func testAMultichannelOutputThatDoesNotStartFallsBackToStereo() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.take(five)
+        out.configure(ringChannels: 6, fold: nil)
+        fake.failing = 1
+        let first = out.engine
+        push(out)
+        XCTAssertTrue(out.started, out.failure)
+        XCTAssertEqual(out.failure, "")
+        XCTAssertFalse(out.engine === first, "the engine that failed is not used again")
+        XCTAssertEqual(out.plan, .stereo)
+        XCTAssertEqual(fake.askedStereo, 1)
+        XCTAssertEqual(fake.remade, 1, "the script is told, to fold its ring")
+        // the fallback is no change of route
+        XCTAssertFalse(out.routeChanged())
+    }
+
+    func testAnOutputThatFailedGetsANewEngine() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        fake.failing = 1
+        let first = out.engine
+        push(out)
+        XCTAssertFalse(out.started)
+        XCTAssertNotEqual(out.failure, "")
+        XCTAssertFalse(out.engine === first)
+        XCTAssertEqual(fake.askedStereo, 0)
+    }
+
+    func testARouteChangeCountsOnlyWhereTheOutputWouldBeAnother() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.take(five)
+        out.configure(ringChannels: 6, fold: nil)
+        fake.channels = 6
+        XCTAssertFalse(out.routeChanged())
+        fake.ports = ["HDMI two"]
+        XCTAssertTrue(out.routeChanged())
+        out.take(five)
+        fake.maximum = 2
+        XCTAssertTrue(out.routeChanged())
+        out.take(five)
+        // the channels the output holds were taken away
+        fake.channels = 2
+        XCTAssertTrue(out.routeChanged())
+    }
+
+    func testAnExceptionOfTheSystemsIsCaught() {
+        XCTAssertNil(SeikouCatch {})
+        let caught = SeikouCatch { NSException(name: .invalidArgumentException, reason: "a format it does not take").raise() }
+        XCTAssertEqual(caught, "NSInvalidArgumentException: a format it does not take")
+    }
+
     /** The mixer between the player and the output passes each channel of a described layout through to the same one. */
     func testTheGraphPassesEachChannelOfADescribedLayoutThrough() throws {
         for positions in [

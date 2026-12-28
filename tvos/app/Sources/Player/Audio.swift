@@ -7,6 +7,8 @@ import AVFoundation
 struct PlayedCount {
     /** Played by the outputs before this one. */
     private var before = 0.0
+    /** The last time the node had, which it keeps where it has none: an engine the system stopped has none. */
+    private var last = 0.0
     /** The node's time at which what is queued ends, and the silence in it with nothing queued. */
     private var scheduledEnd = 0.0
     private var gaps = 0.0
@@ -16,24 +18,32 @@ struct PlayedCount {
     /** The silence those made. */
     var gapFrames: Double { gapsBefore + gaps }
 
+    private mutating func seen(_ time: Double?) -> Double {
+        if let time { last = time }
+        return last
+    }
+
     /**
-     * `frames` are queued at the node's time `time`. That time runs on through a gap with nothing queued (the script busy
-     * for longer than the queue lasts): the gap is silence, and what is queued after it plays that much later.
+     * `frames` are queued at the node's time `time`, nil when it has none. That time runs on through a gap with nothing
+     * queued (the script busy for longer than the queue lasts): the gap is silence, and what is queued after it plays
+     * that much later.
      */
-    mutating func queue(_ frames: Int, at time: Double) {
+    mutating func queue(_ frames: Int, at time: Double?) {
+        let time = seen(time)
         if time > scheduledEnd { if scheduledEnd > 0 { gaps += time - scheduledEnd; runOuts += 1 }; scheduledEnd = time }
         scheduledEnd += Double(frames)
     }
 
     /** The frames played by the node's time `time`. */
-    func played(at time: Double) -> Double { before + max(0, min(time, scheduledEnd) - gaps) }
+    mutating func played(at time: Double?) -> Double { before + max(0, min(seen(time), scheduledEnd) - gaps) }
 
     /** The output is put away at `time` for another, whose node's time starts at nothing. */
-    mutating func rebuild(at time: Double) {
+    mutating func rebuild(at time: Double?) {
         before = played(at: time)
         gapsBefore += gaps
         gaps = 0
         scheduledEnd = 0
+        last = 0
     }
 }
 
@@ -53,8 +63,26 @@ final class AudioOut {
         let ports: [String]
         let maximum: Int
     }
+    /** What the output asks of the system, which a test answers in its place. */
+    struct System {
+        /** The route's ports, the most channels it takes, and the channels the session has now. */
+        var ports: () -> [String]
+        var maximum: () -> Int
+        var channels: () -> Int
+        var start: (AVAudioEngine) throws -> Void
+        /** Asks the session for two channels, and waits for it to have them. */
+        var askStereo: () -> Void
 
-    private var engine = AVAudioEngine()
+        static let session = System(
+            ports: { AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portType.rawValue) \($0.uid)" } },
+            maximum: { AVAudioSession.sharedInstance().maximumOutputNumberOfChannels },
+            channels: { AVAudioSession.sharedInstance().outputNumberOfChannels },
+            start: { try $0.start() },
+            askStereo: { AudioRoute.askStereo() })
+    }
+
+    private let system: System
+    private(set) var engine = AVAudioEngine()
     private var node = AVAudioPlayerNode()
     private(set) var plan = Plan.stereo
     private var format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
@@ -63,6 +91,12 @@ final class AudioOut {
     private var fold: [Double]?
     private(set) var started = false
     private(set) var failure = ""
+    /** Told when the output put itself away, or changed its channels: the script then reads the route again. */
+    var onRemake: (() -> Void)?
+    /** The script has been told and has not read the route since: what is queued meanwhile it would not know of. */
+    private var awaitingScript = false
+
+    init(system: System = .session) { self.system = system }
 
     /** The frames of the ring this gets, in the engine's order, and the gains that mix them for the route. */
     func configure(ringChannels: Int, fold: [Double]?) {
@@ -76,6 +110,7 @@ final class AudioOut {
 
     /** Plays as `plan` says from the next time the output is started; an output that is running keeps its own. */
     func take(_ plan: Plan) {
+        awaitingScript = false
         guard !started else { return }
         plannedOn = currentRoute()
         self.plan = plan
@@ -83,33 +118,46 @@ final class AudioOut {
         failure = ""
     }
 
-    private func currentRoute() -> Route {
-        let s = AVAudioSession.sharedInstance()
-        return Route(ports: s.currentRoute.outputs.map { "\($0.portType.rawValue) \($0.uid)" }, maximum: s.maximumOutputNumberOfChannels)
-    }
+    private func currentRoute() -> Route { Route(ports: system.ports(), maximum: system.maximum()) }
 
     /**
      * The system says the route changed. True when it is another than the output was made for, which puts the output
      * away: the next sound makes one. The channels this app asks for itself do not count.
      */
     func routeChanged() -> Bool {
-        let taken = plan.channels > 2 && AVAudioSession.sharedInstance().outputNumberOfChannels != plan.channels
-        guard currentRoute() != plannedOn || taken else { return false }
+        let taken = plan.channels > 2 && system.channels() != plan.channels
+        guard currentRoute() != plannedOn || taken else {
+            say("sound output: a route change with the same route, the output is kept")
+            return false
+        }
+        say("sound output: the route changed, so the output is made again")
         stop()
         return true
     }
 
-    /** Puts the output away, with what it had queued. */
+    /** Puts the output away, with what it had queued. The next sound makes another, of a new engine and node. */
     func stop() {
         count.rebuild(at: nodeTime())
-        if started {
-            node.stop()
-            engine.stop()
-            engine = AVAudioEngine()
-            node = AVAudioPlayerNode()
-        }
+        if started { node.stop() }
+        engine.stop()
+        engine = AVAudioEngine()
+        node = AVAudioPlayerNode()
         started = false
         failure = ""
+    }
+
+    private func tellScript() {
+        guard let onRemake else { return }
+        awaitingScript = true
+        onRemake()
+    }
+
+    /** An engine the system stopped, as it does when the hardware's channels or rate change, is put away. */
+    private func checkEngine() {
+        guard started, !engine.isRunning else { return }
+        say("sound output: the system stopped the engine, so the output is made again")
+        stop()
+        tellScript()
     }
 
     /** A described layout of these loudspeakers, one for each channel, as a format of the engine's sound. */
@@ -134,15 +182,48 @@ final class AudioOut {
         if format.channelCount > 2 { engine.connect(engine.mainMixerNode, to: engine.outputNode, format: format) }
     }
 
-    private func start() {
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback)
-            try AVAudioSession.sharedInstance().setActive(true)
-            Self.connect(engine, node, format)
-            try engine.start()
-            node.play()
-            started = true
-        } catch { failure = "\(error.localizedDescription)" }
+    /** Connects and starts the engine: nil, or why it did not. */
+    private func attempt() -> String? {
+        var thrown: String?
+        let raised = SeikouCatch {
+            do {
+                try AVAudioSession.sharedInstance().setCategory(.playback)
+                try AVAudioSession.sharedInstance().setActive(true)
+                Self.connect(engine, node, format)
+                try system.start(engine)
+                node.play()
+                started = true
+            } catch { thrown = error.localizedDescription }
+        }
+        return raised ?? thrown
+    }
+
+    /**
+     * Starts the output. One of more than two channels that does not start gives way to a stereo one, which the script
+     * is told of: true then.
+     */
+    private func start() -> Bool {
+        guard let why = attempt() else {
+            say("sound output: started in \(plan.channels) channels")
+            return false
+        }
+        say("sound output: \(plan.channels) channels did not start: \(why)")
+        // an engine that was connected is not connected again
+        stop()
+        guard plan.channels > 2 else {
+            failure = why
+            return false
+        }
+        system.askStereo()
+        take(.stereo)
+        say("sound output: playing in stereo instead")
+        if let why = attempt() {
+            say("sound output: stereo did not start: \(why)")
+            stop()
+            failure = why
+        }
+        tellScript()
+        return true
     }
 
     /**
@@ -192,8 +273,11 @@ final class AudioOut {
 
     /** Starts the output if it is not running, and queues `frames` frames that `write` puts into its silent channels. */
     private func queue(_ frames: Int, _ write: ([UnsafeMutablePointer<Float>]) -> Void) {
-        if !started && failure.isEmpty { start() }
-        guard started, frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)), let data = buffer.floatChannelData else { return }
+        if awaitingScript { return }
+        checkEngine()
+        // what was to go to an output that gave way to another is dropped: the script counts on from what has played
+        if !started && failure.isEmpty && start() { return }
+        guard !awaitingScript, started, frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)), let data = buffer.floatChannelData else { return }
         let out = (0..<plan.channels).map { data[$0] }
         for channel in out { channel.initialize(repeating: 0, count: frames) }
         write(out)
@@ -202,25 +286,30 @@ final class AudioOut {
         node.scheduleBuffer(buffer, completionHandler: nil)
     }
 
-    /** After the app was off screen: the output starts again if the system stopped it. */
+    /** After the app was off screen: an output the system stopped meanwhile is made again. */
     func resume() {
         guard started else { return }
         try? AVAudioSession.sharedInstance().setActive(true)
-        if !engine.isRunning { try? engine.start() }
-        if !node.isPlaying { node.play() }
+        checkEngine()
+        if started && !node.isPlaying { node.play() }
     }
 
     private var count = PlayedCount()
     /** Times the queue ran out, and the silence that made, for the log. */
     var runOuts: Int { count.runOuts }
     var gapMs: Int { Int(count.gapFrames / 48) }
-    private func nodeTime() -> Double {
-        guard started, let t = node.lastRenderTime, t.isSampleTimeValid, let p = node.playerTime(forNodeTime: t) else { return 0 }
+    private func nodeTime() -> Double? {
+        guard started, let t = node.lastRenderTime, t.isSampleTimeValid, let p = node.playerTime(forNodeTime: t) else { return nil }
         return max(0, Double(p.sampleTime) * 48_000 / p.sampleRate)
     }
 
     /** Frames of the engine's sound the output has played so far: the nodes' time, less the silences in it. */
-    func played() -> Double { count.played(at: nodeTime()) }
+    func played() -> Double {
+        // the count is taken while the node still has its time, if it has
+        let played = count.played(at: nodeTime())
+        checkEngine()
+        return played
+    }
 
     /**
      * From a frame the player node renders to the frame being heard: the output's buffer, the latency the system

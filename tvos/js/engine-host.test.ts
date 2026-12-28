@@ -507,7 +507,9 @@ describe('the ring and the sound route', () => {
       controller.closeDisc();
       await settled(controller);
     };
-    return { fake, engine, controller, configure, given, change, open, close, nas };
+    /** The route has `to` channels from now on, and nothing says so. */
+    const route = Object.assign((to: 2 | 6 | 8): void => void audioRoute.mockReturnValue({ ...stereo, channels: to }), { spy: audioRoute });
+    return { fake, engine, controller, configure, given, change, open, close, nas, route };
   }
 
   it('makes the ring with the route’s channels when a disc opens', async () => {
@@ -515,7 +517,8 @@ describe('the ring and the sound route', () => {
     await open();
     expect(given).toEqual([6]);
     expect(controller.audioOutputChannels).toBe(6);
-    expect(configure.mock.calls).toEqual([[6, null]]);
+    // at the start, and as the disc opens
+    expect(configure.mock.calls).toEqual([[6, null], [6, null]]);
   });
 
   it('keeps the ring while the route keeps its count', async () => {
@@ -527,7 +530,8 @@ describe('the ring and the sound route', () => {
     await open();
     expect(await engine.audio.ensureStarted()).toBe(ring);
     expect(given).toEqual([6]);
-    expect(configure.mock.calls).toEqual([[6, null], [6, null]]);
+    // at the start, at each disc's opening and at the change said
+    expect(configure.mock.calls).toEqual([[6, null], [6, null], [6, null], [6, null]]);
   });
 
   it('folds the ring down on a route with fewer channels mid-disc, and gives the next disc a ring of the new count', async () => {
@@ -565,6 +569,23 @@ describe('the ring and the sound route', () => {
     await open();
     change(8);
     expect(configure.mock.calls.at(-1)).toEqual([6, mixMatrix(outputLayout(6), outputLayout(8))]);
+  });
+
+  it('reads the route again as each disc opens, with the output put away first', async () => {
+    // another app's sound was playing when the route was first read, and nothing says when it stops
+    const { fake, given, open, close, route } = await onRoute(2);
+    const release = vi.spyOn(fake.natives, 'audioOutputRelease');
+    route(6);
+    await open();
+    expect(release).toHaveBeenCalledOnce();
+    expect(release.mock.invocationCallOrder[0]!).toBeLessThan(route.spy.mock.invocationCallOrder.at(-1)!);
+    expect(given.at(-1)).toBe(6);
+    await close();
+    route(2);
+    await open();
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(given.at(-1)).toBe(2);
+    expect(fake.logged.filter((l) => l.startsWith('sound route:'))).toHaveLength(3);
   });
 
   it('gives a disc opened without the sound asked first the route’s ring', async () => {
