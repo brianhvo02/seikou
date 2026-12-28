@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import AVFoundation
 import Foundation
 import JavaScriptCore
 import QuartzCore
@@ -70,6 +71,12 @@ final class ScriptHost: ObservableObject {
     func start(invite: Invite? = nil) {
         guard !started else { return }
         started = true
+        // the output is the script thread's: a change of the sound's route is taken there, and the script then told
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.call {
+                if AudioOut.shared.routeChanged() { $0.objectForKeyedSubscript("soundRouteChanged").call(withArguments: []) }
+            }
+        }
         let name = UIDevice.current.name
         let thread = Thread { [self] in run(deviceName: name, invite: invite) }
         // the player's parsers recurse deeply, and there is no JIT to make their frames small

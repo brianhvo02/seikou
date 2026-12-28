@@ -693,6 +693,21 @@ describe('PlayerController', () => {
     expect(worker.posted.some((m) => (m as { type: string }).type === 'attachAudio')).toBe(true);
   });
 
+  it('attaches a ring that replaces the first', async () => {
+    const worker = new FakeWorker();
+    const second = new SharedArrayBuffer(16);
+    const rings: SharedArrayBuffer[] = [];
+    const audio = new FakeAudio();
+    vi.spyOn(audio, 'ensureStarted').mockImplementation(async () => rings.shift() ?? second);
+    rings.push(audio.ring);
+    const c = new PlayerController(worker, audio);
+    for (let i = 0; i < 3; i++) await c.startAudio();
+    expect(worker.posted.filter((m) => (m as { type: string }).type === 'attachAudio')).toEqual([
+      { type: 'attachAudio', ring: audio.ring },
+      { type: 'attachAudio', ring: second },
+    ]);
+  });
+
   it('startAudio resolves (not rejects) when audio cannot start', async () => {
     const audio = new FakeAudio();
     audio.fail = true;

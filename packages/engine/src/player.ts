@@ -1274,6 +1274,8 @@ export class Player {
           this.startRenderLoop();
           break;
         case 'attachAudio':
+          // a ring is not replaced under a playlist, whose writer and decoders are made for it
+          if (this.ring && this.session) break;
           this.ring = new RingWriter(ringViews(cmd.ring));
           this.audioWriter = new AudioWriter(this.ring);
           if (this.visualizer) this.audioWriter.setTap(this.visualizerTap);

@@ -126,7 +126,7 @@ func installPlayerNatives(_ ctx: JSContext) {
     set("videoWhole", videoWhole)
 
     let push: @convention(block) (JSValue, Int, Int, Int, Int) -> Double = { ring, at, available, capacity, frames in
-        guard let b = typedArrayBytes(ring), capacity > 0, b.count >= capacity * 8, at >= 0, at < capacity, available >= 0, available <= frames,
+        guard let b = typedArrayBytes(ring), capacity > 0, b.count >= capacity * AudioOut.shared.channelsOfRing * 4, at >= 0, at < capacity, available >= 0, available <= frames,
               frames > 0, frames <= 96_000, let samples = b.bindMemory(to: Float.self).baseAddress else { return 0 }
         return Double(AudioOut.shared.pushRing(samples, at: at, available: min(available, capacity), capacity: capacity, frames: frames))
     }
@@ -137,6 +137,12 @@ func installPlayerNatives(_ ctx: JSContext) {
     set("audioLatency", latency)
     let route: @convention(block) () -> [String: Any] = { AudioRoute.forScript() }
     set("audioRoute", route)
+    let configure: @convention(block) (Int, JSValue) -> Void = { channels, fold in
+        // a fold that is not there is `null`, which has no bytes to ask for
+        let gains = fold.isObject ? typedArrayBytes(fold).map { Array($0.bindMemory(to: Double.self)) } : nil
+        AudioOut.shared.configure(ringChannels: channels, fold: gains)
+    }
+    set("audioOutputConfigure", configure)
 
     // `AudioNatives` in js/native-audio.ts
     AudioDecoders.shared.install(ctx)

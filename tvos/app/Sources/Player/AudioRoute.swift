@@ -51,28 +51,44 @@ enum AudioRoute {
         ]
     }()
 
+    private static func known(_ label: AudioChannelLabel) -> Bool { label != kAudioChannelLabel_Unknown && label != kAudioChannelLabel_Unused }
+
     /**
      * For each channel of the engine's ring (5.1: FL FR FC LFE SL SR; 7.1: FL FR FC LFE BL BR SL SR), the route's
-     * channel for that loudspeaker: by the labels when every channel has one, else by a tag of `orders` that no label
-     * contradicts. Nil when the route is not six or eight channels, or does not say where each loudspeaker is.
+     * channel for that loudspeaker: by the ports' labels when every channel has one, else by a tag of `orders` that no
+     * label contradicts, else by the labels the engine's output describes its channels with, where no label or tag says
+     * otherwise. Nil when the route is not six or eight channels, or does not say for certain where each loudspeaker is.
      */
-    static func place(_ report: RouteReport) -> [Int]? {
+    static func place(_ report: RouteReport) -> [Int]? { placing(report)?.place }
+
+    /** `place`, with the loudspeaker of each of the route's channels in their order, as it was told. */
+    static func placing(_ report: RouteReport) -> (place: [Int], positions: [AudioChannelLabel])? {
         guard report.given == 6 || report.given == 8 else { return nil }
-        func known(_ label: AudioChannelLabel) -> Bool { label != kAudioChannelLabel_Unknown && label != kAudioChannelLabel_Unused }
         let labelled = !report.labels.isEmpty && report.labels.allSatisfy(known)
-        // the tag speaks for channels without a label, never against one that has
-        let tagged = orders[report.tag].flatMap { order in
-            report.labels.isEmpty || report.labels.count == order.count && zip(report.labels, order).allSatisfy { !known($0) || $0 == $1 } ? order : nil
+        /** Whether no label of the ports says another loudspeaker than `order` does. */
+        func agrees(_ order: [AudioChannelLabel]) -> Bool {
+            report.labels.count == order.count && zip(report.labels, order).allSatisfy { !known($0) || $0 == $1 }
         }
-        guard let positions = labelled ? report.labels : tagged,
-              positions.count == report.given, Set(positions).count == report.given else { return nil }
+        // the tag speaks for channels without a label, never against one that has
+        let tagged = orders[report.tag].flatMap { report.labels.isEmpty || agrees($0) ? $0 : nil }
+        if let positions = labelled ? report.labels : tagged, let at = place(positions, report.given) { return (at, positions) }
+        // ports that name no loudspeaker at all say nothing against the engine's output, however many they list
+        guard report.engineTag == kAudioChannelLayoutTag_UseChannelDescriptions, report.engineChannels == report.given,
+              !report.labels.contains(where: known) || agrees(report.described),
+              orders[report.tag].map({ $0 == report.described }) ?? true,
+              let at = place(report.described, report.given) else { return nil }
+        return (at, report.described)
+    }
+
+    private static func place(_ positions: [AudioChannelLabel], _ given: Int) -> [Int]? {
+        guard positions.count == given, Set(positions).count == given else { return nil }
         let sides = [kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround]
         let back = [kAudioChannelLabel_RearSurroundLeft, kAudioChannelLabel_RearSurroundRight]
         // a 5.1 route may label its only surround pair as the rear one
-        let surrounds = report.given == 8 ? back + sides : positions.contains { sides.contains($0) } ? sides : back
+        let surrounds = given == 8 ? back + sides : positions.contains { sides.contains($0) } ? sides : back
         let wanted = [kAudioChannelLabel_Left, kAudioChannelLabel_Right, kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen] + surrounds
         let at = wanted.compactMap { positions.firstIndex(of: $0) }
-        return at.count == report.given ? at : nil
+        return at.count == given ? at : nil
     }
 
     /** What a layout says of its channels' order besides its tag. */
@@ -106,15 +122,15 @@ enum AudioRoute {
             let settled = session.currentRoute.outputs.reduce(0) { $0 + ($1.channels?.count ?? 0) } == given
                 || Int(outputFormat().channelCount) == given
             let waited = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
-            if settled || waited >= 500 { return (min(waited, 500), settled) }
+            if settled || waited >= 500 { return (waited, settled) }
             Thread.sleep(forTimeInterval: Double(min(50, 500 - waited)) / 1000)
         }
     }
 
     /**
-     * Asks the route for as many channels as it takes, up to eight, reads what it gives, and asks for stereo again: the
-     * sound that is played is stereo. It is not asked while the app's sound is playing, which a change of channels would
-     * stop, nor while another app's is, which activating the session would.
+     * Asks the route for as many channels as it takes, up to eight, and reads what it gives. A route whose channels are
+     * placed keeps them, and any other is asked for stereo again. It is not asked while the app's sound is playing, which
+     * a change of channels would stop, nor while another app's is, which activating the session would.
      */
     static func report() -> RouteReport {
         let session = AVAudioSession.sharedInstance()
@@ -152,7 +168,7 @@ enum AudioRoute {
             bitmap: bitmap,
             waited: waited,
             settled: settled)
-        if asked {
+        if asked && place(report) == nil {
             // a route left in more channels is heard differently, so the log has to say
             do { try session.setPreferredOutputNumberOfChannels(min(2, session.maximumOutputNumberOfChannels)) }
             catch { report.note = [report.note, "left as asked: \(error.localizedDescription)"].filter { !$0.isEmpty }.joined(separator: "; ") }
@@ -160,11 +176,15 @@ enum AudioRoute {
         return report
     }
 
-    /** `audioRoute` of `AudioNatives` in js/engine-host.ts: the report, and the channels the route can be played in. */
+    /**
+     * `audioRoute` of `AudioNatives` in js/engine-host.ts: the report, and the channels the route is played in, which the
+     * output is made for.
+     */
     static func forScript() -> [String: Any] {
         let route = report()
+        AudioOut.shared.take(placing(route).map { AudioOut.Plan(channels: route.given, place: $0.place, positions: $0.positions) } ?? .stereo)
         return [
-            "channels": place(route) == nil ? 2 : route.given,
+            "channels": AudioOut.shared.plan.channels,
             "maximum": route.maximum, "given": route.given, "tag": route.tag, "labels": route.labels, "port": route.port,
             "note": route.note,
             "engineChannels": route.engineChannels, "engineTag": route.engineTag.map { $0 as Any } ?? NSNull(),

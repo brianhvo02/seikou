@@ -7178,6 +7178,21 @@ describe('Player capability registers', () => {
   });
 });
 
+describe('Player audio ring', () => {
+  const ringOf = (h: Harness): number | undefined => (h.player as unknown as { ring: { readonly channels: number } | null }).ring?.channels;
+
+  it('takes a ring that replaces the first while nothing plays, and keeps its own while a playlist does', async () => {
+    const h = await harness(undefined, { noOpen: true });
+    await h.player.handle({ type: 'attachAudio', ring: createRing(48_000, 1) });
+    await h.player.handle({ type: 'attachAudio', ring: createRing(48_000, 1, 6) });
+    expect(ringOf(h)).toBe(6);
+    const playing = await harness(CodingType.LPCM);
+    await playing.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await playing.player.handle({ type: 'attachAudio', ring: createRing(48_000, 1, 8) });
+    expect(ringOf(playing)).toBe(2);
+  });
+});
+
 describe('Player night mode', () => {
   it('applies night mode to the writer it has and to one made later', async () => {
     const quiet = (): PcmChunk => ({ ptsUs: 0, sampleRate: 48_000, frames: 4, channels: ['FL', 'FR'], samples: new Float32Array(8).fill(0.01) });

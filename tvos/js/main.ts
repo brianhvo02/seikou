@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // The app's script: the site's client and the player on what the app installs (app/Sources/ScriptHost.swift). The app
-// calls act, setActive, art and groupCode when something happens, frame sixty times a second, and idle between frames while it
+// calls act, setActive, soundRouteChanged, art and groupCode when something happens, frame sixty times a second, and idle between frames while it
 // answers true or nextTimerMs has passed. Screens go out through hostShow as they change.
 import { groupCodeInput } from '../../src/ui/nas/nas-client';
 import { makeApp } from './app';
@@ -118,6 +118,7 @@ Object.assign(globalThis, {
   // what the code field shows for what was typed, by the site's rule
   groupCode: (typed: string) => groupCodeInput(typed),
   setActive: (on: boolean) => tv.setActive(on),
+  soundRouteChanged: () => engine.routeChanged(),
   art: (ask: number, id: string, size: 'small' | 'large') =>
     void Promise.resolve().then(() => tv.art(id, size)).then(
       (address) => app.hostArt(ask, address),

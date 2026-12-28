@@ -511,7 +511,8 @@ export interface MediaQueryLike {
 export class PlayerController {
   private snapshot: PlayerSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
-  private audioAttached = false;
+  /** The ring the engine has been sent; an output may hand out another. */
+  private attachedRing: SharedArrayBuffer | null = null;
   private readonly transferredCanvases = new WeakSet<HTMLCanvasElement>();
   /** Stops following `(dynamic-range: high)` for the attached HDR overlay canvas. */
   private displayHdrOff: (() => void) | null = null;
@@ -948,7 +949,7 @@ export class PlayerController {
 
   /**
    * Call from user-gesture handlers so the AudioContext is allowed to start. Resolves once the audio ring has been
-   * posted to the engine (or at once when it already was), and also when audio could not start (a notice says why);
+   * posted to the engine (or at once when that ring already was), and also when audio could not start (a notice says why);
    * it never rejects. A host that opens a disc right after should wait for it: a playlist that starts before the ring
    * arrives plays without sound until the next playlist.
    * @example ../../examples/player-controller.browser.ts#startAudio
@@ -956,8 +957,8 @@ export class PlayerController {
   startAudio(): Promise<void> {
     return this.audio.ensureStarted().then(
       (ring) => {
-        if (this.audioAttached) return;
-        this.audioAttached = true;
+        if (ring === this.attachedRing) return;
+        this.attachedRing = ring;
         this.post({ type: 'attachAudio', ring });
       },
       (err: unknown) => {

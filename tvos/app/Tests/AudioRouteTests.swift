@@ -82,6 +82,44 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertNil(place(8, [L, R, C, LFE, Ls, Rs], tag: kAudioChannelLayoutTag_MPEG_7_1_C))
     }
 
+    /** The report of a route whose ports name no loudspeaker, with the engine's output describing them. */
+    private func described(_ given: Int, _ described: [UInt32], labels: [UInt32]? = nil, tag: UInt32 = 0, engine: Int? = nil,
+                           engineTag: UInt32? = kAudioChannelLayoutTag_UseChannelDescriptions) -> [Int]? {
+        var report = RouteReport(maximum: given, given: given, tag: tag, labels: labels ?? [unknown, unknown], port: "HDMI")
+        report.engineChannels = engine ?? given
+        report.engineTag = engineTag
+        report.described = described
+        return AudioRoute.place(report)
+    }
+
+    func testTheEnginesDescriptionsPlaceWhereThePortsLabelsDoNot() {
+        XCTAssertEqual(described(8, [L, R, C, LFE, Ls, Rs, Rls, Rrs]), [0, 1, 2, 3, 6, 7, 4, 5])
+        XCTAssertEqual(described(6, [L, R, Ls, Rs, C, LFE], labels: []), [0, 1, 4, 5, 2, 3])
+        XCTAssertEqual(described(6, [L, R, C, LFE, Ls, Rs], labels: Array(repeating: unknown, count: 6)), [0, 1, 2, 3, 4, 5])
+        // the ports' labels agree where they say anything
+        XCTAssertEqual(described(6, [L, R, C, LFE, Ls, Rs], labels: [L, R, unknown, unknown, unknown, unknown]), [0, 1, 2, 3, 4, 5])
+    }
+
+    func testDescriptionsThatAreNotCertainAreNotPlaced() {
+        let order = [L, R, C, LFE, Ls, Rs]
+        XCTAssertNil(described(6, []))
+        XCTAssertNil(described(8, order))
+        XCTAssertNil(described(6, [L, R, C, LFE, Ls, unknown]))
+        XCTAssertNil(described(6, [L, L, C, LFE, Ls, Rs]))
+        XCTAssertNil(described(6, order, engine: 2))
+        XCTAssertNil(described(6, order, engineTag: kAudioChannelLayoutTag_DiscreteInOrder | 6))
+        XCTAssertNil(described(6, order, engineTag: nil))
+    }
+
+    func testDescriptionsThatAnotherSourceContradictsAreNotPlaced() {
+        let order = [L, R, C, LFE, Ls, Rs]
+        XCTAssertNil(described(6, order, labels: [R, L, unknown, unknown, unknown, unknown]))
+        // a known label of a list that does not have every channel cannot be matched to one
+        XCTAssertNil(described(6, order, labels: [L, R]))
+        XCTAssertNil(described(6, order, tag: kAudioChannelLayoutTag_MPEG_5_1_B))
+        XCTAssertEqual(described(6, order, tag: kAudioChannelLayoutTag_MPEG_5_1_A), [0, 1, 2, 3, 4, 5])
+    }
+
     /** A layout with these descriptions, or this bitmap, as the system hands one over. */
     private func layout(tag: AudioChannelLayoutTag, bitmap: UInt32 = 0, labels: [UInt32] = []) throws -> AVAudioChannelLayout {
         let head = try XCTUnwrap(MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions))
@@ -124,7 +162,8 @@ final class AudioRouteTests: XCTestCase {
     func testTheScriptReadsTheSimulatorsRoute() throws {
         let ctx = try XCTUnwrap(JSContext())
         installPlayerNatives(ctx)
-        // nothing before this test has started the app's sound, so the route is asked for its channels
+        // an output an earlier test started is put away, so the route is asked for its channels
+        AudioOut.shared.stop()
         XCTAssertFalse(AudioOut.shared.started)
         let told = try XCTUnwrap(ctx.evaluateScript("JSON.stringify(audioRoute())")?.toString())
         let route = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(told.utf8)) as? [String: Any])
@@ -142,8 +181,15 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertNotNil(route["waited"] as? Int, told)
         XCTAssertNil(ctx.exception)
         print("route in the simulator: \(told)")
+        ctx.evaluateScript("audioOutputConfigure(2, null)")
         XCTAssertEqual(ctx.evaluateScript("audioPushRing(new Float32Array(2048), 0, 0, 1024, 1024)")?.toDouble(), 0)
         XCTAssertTrue(AudioOut.shared.started, AudioOut.shared.failure)
         XCTAssertEqual(ctx.evaluateScript("audioRoute().note")?.toString(), "not asked: the sound is playing")
+        // the same route is no change; a ring too short for the channels it was configured with is not read
+        XCTAssertFalse(AudioOut.shared.routeChanged())
+        ctx.evaluateScript("audioOutputConfigure(6, null)")
+        XCTAssertEqual(ctx.evaluateScript("audioPushRing(new Float32Array(2048).fill(1), 0, 8, 1024, 1024)")?.toDouble(), 0)
+        XCTAssertEqual(ctx.evaluateScript("audioPushRing(new Float32Array(6144).fill(0.5), 0, 8, 1024, 1024)")?.toDouble(), 0.5)
+        ctx.evaluateScript("audioOutputConfigure(2, null)")
     }
 }

@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import AVFoundation
+import XCTest
+@testable import Seikou
+
+/** How the ring's frames reach the route's channels (Sources/Player/Audio.swift): no audio session is asked for anything. */
+final class AudioOutTests: XCTestCase {
+    /** Frames of a ring whose channel `c` of frame `f` is `100 f + c + 1`. */
+    private func ring(_ channels: Int, frames: Int = 4) -> [Float] {
+        (0..<frames).flatMap { f in (0..<channels).map { c in Float(100 * f + c + 1) } }
+    }
+
+    /** What `out` route channels get of `ring`, from frame `at`. */
+    private func placed(_ ring: [Float], _ channels: Int, out: Int, place: [Int], fold: [Double]? = nil, at: Int = 0, available: Int? = nil, frames: Int = 4) -> (planes: [[Float]], peak: Float) {
+        let capacity = ring.count / channels
+        var planes = [[Float]](repeating: [Float](repeating: 0, count: frames), count: out)
+        let flat = UnsafeMutablePointer<Float>.allocate(capacity: out * frames)
+        flat.initialize(repeating: 0, count: out * frames)
+        defer { flat.deallocate() }
+        let peak = ring.withUnsafeBufferPointer { r in
+            AudioOut.fill((0..<out).map { flat + $0 * frames }, from: r.baseAddress!, at: at, available: available ?? frames,
+                          capacity: capacity, ringChannels: channels, place: place, fold: fold)
+        }
+        for c in 0..<out { planes[c] = Array(UnsafeBufferPointer(start: flat + c * frames, count: frames)) }
+        return (planes, peak)
+    }
+
+    func testFiveOneOnARouteInTheSameOrderIsUnchanged() {
+        let got = placed(ring(6), 6, out: 6, place: [0, 1, 2, 3, 4, 5])
+        for c in 0..<6 { XCTAssertEqual(got.planes[c], (0..<4).map { Float(100 * $0 + c + 1) }, "\(c)") }
+        XCTAssertEqual(got.peak, 306)
+    }
+
+    func testEachChannelGoesWhereItsPlaceSays() {
+        // FL FR FC LFE SL SR on a route ordered L R Ls Rs C LFE
+        let place = [0, 1, 4, 5, 2, 3]
+        let got = placed(ring(6), 6, out: 6, place: place)
+        for c in 0..<6 { XCTAssertEqual(got.planes[place[c]][1], Float(101 + c), "\(c)") }
+    }
+
+    func testAFoldGivesTheMatrixsSumsOnThePlacedChannels() {
+        // 7.1 to 5.1: the sides take the backs as well, at gains of their own here
+        var fold = [Double](repeating: 0, count: 6 * 8)
+        for (out, ins) in [[(0, 1.0)], [(1, 1.0)], [(2, 1.0)], [(3, 1.0)], [(4, 0.25), (6, 0.75)], [(5, 0.5), (7, 0.5)]].enumerated() {
+            for (i, gain) in ins { fold[out * 8 + i] = gain }
+        }
+        let got = placed(ring(8), 8, out: 6, place: [0, 1, 2, 3, 5, 4], fold: fold)
+        XCTAssertEqual(got.planes[0][0], 1)
+        XCTAssertEqual(got.planes[3][2], 204)
+        XCTAssertEqual(got.planes[5][0], 0.25 * 5 + 0.75 * 7)
+        XCTAssertEqual(got.planes[4][0], 0.5 * 6 + 0.5 * 8)
+    }
+
+    func testAStereoRingOnAWiderRouteIsItsFrontPair() {
+        let got = placed(ring(2), 2, out: 6, place: [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(got.planes[0], [1, 101, 201, 301])
+        XCTAssertEqual(got.planes[1], [2, 102, 202, 302])
+        for c in 2..<6 { XCTAssertEqual(got.planes[c], [0, 0, 0, 0], "\(c)") }
+    }
+
+    func testTheRingWrapsAndWhatItHasNotIsSilence() {
+        let got = placed(ring(2), 2, out: 2, place: [0, 1], at: 3, available: 2)
+        XCTAssertEqual(got.planes, [[301, 1, 0, 0], [302, 2, 0, 0]])
+        XCTAssertEqual(got.peak, 302)
+    }
+
+    func testPlayedGoesOnFromWhereItWasWhenTheOutputIsMadeAgain() {
+        var count = PlayedCount()
+        count.queue(20_000, at: 0)
+        XCTAssertEqual(count.played(at: 10_000), 10_000)
+        count.rebuild(at: 10_000)
+        // the new node's time starts at nothing
+        XCTAssertEqual(count.played(at: 0), 10_000)
+        count.queue(500, at: 0)
+        XCTAssertEqual(count.played(at: 200), 10_200)
+        XCTAssertEqual(count.played(at: 900), 10_500)
+    }
+
+    func testAGapWithNothingQueuedIsNotCountedAsPlayed() {
+        var count = PlayedCount()
+        count.queue(100, at: 0)
+        count.queue(100, at: 150)
+        XCTAssertEqual(count.runOuts, 1)
+        XCTAssertEqual(count.gapFrames, 50)
+        XCTAssertEqual(count.played(at: 250), 200)
+        count.rebuild(at: 250)
+        XCTAssertEqual(count.gapFrames, 50)
+        XCTAssertEqual(count.played(at: 0), 200)
+    }
+
+    /** The mixer between the player and the output passes each channel of a described layout through to the same one. */
+    func testTheGraphPassesEachChannelOfADescribedLayoutThrough() throws {
+        for positions in [
+            [kAudioChannelLabel_Left, kAudioChannelLabel_Right, kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround,
+             kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen],
+            [kAudioChannelLabel_Left, kAudioChannelLabel_Right, kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen,
+             kAudioChannelLabel_RearSurroundLeft, kAudioChannelLabel_RearSurroundRight, kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround],
+        ] {
+            let format = AudioOut.format(of: positions)
+            XCTAssertEqual(Int(format.channelCount), positions.count)
+            let engine = AVAudioEngine(), node = AVAudioPlayerNode()
+            try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+            AudioOut.connect(engine, node, format)
+            try engine.start()
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512))
+            buffer.frameLength = 512
+            for c in 0..<positions.count { for i in 0..<512 { buffer.floatChannelData![c][i] = Float(c + 1) / 16 } }
+            node.scheduleBuffer(buffer, completionHandler: nil)
+            node.play()
+            let out = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 512))
+            XCTAssertEqual(try engine.renderOffline(512, to: out), .success)
+            for c in 0..<positions.count { XCTAssertEqual(out.floatChannelData![c][300], Float(c + 1) / 16, accuracy: 1e-4, "\(positions.count) channels, \(c)") }
+            engine.stop()
+        }
+    }
+}

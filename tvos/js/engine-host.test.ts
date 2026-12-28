@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackgroundStill } from '@seikou/bdj/background';
 import { CodingType } from '@seikou/bdmv/stream-types';
+import { mixMatrix, outputLayout } from '@seikou/engine/audio/channel-map';
+import { ringViews } from '@seikou/engine/audio/ring';
 import { WasmCodec } from '@seikou/engine/decode/wasm-audio';
 import { Player } from '@seikou/engine/player';
 import type { EngineCommand } from '@seikou/engine/protocol';
@@ -462,6 +464,118 @@ describe('the sound route', () => {
     vi.spyOn(app.natives, 'audioRoute').mockReturnValue({ ...route, note: 'not asked: the sound is playing' });
     createNativeEngine(app.natives);
     expect(app.logged).toContain(`${line} (not asked: the sound is playing)`);
+  });
+});
+
+describe('the ring and the sound route', () => {
+  beforeEach(() => void vi.useRealTimers());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  /** A disc's controller on a route of `channels`, and `change`, which moves the route to another count. */
+  async function onRoute(channels: 2 | 6 | 8) {
+    const nas = fakeNas(await fixtureDiscFiles('disc1'));
+    const fake = fakeNatives(nas.fetch);
+    const stereo = fake.natives.audioRoute();
+    const audioRoute = vi.spyOn(fake.natives, 'audioRoute').mockReturnValue({ ...stereo, channels });
+    const configure = vi.spyOn(fake.natives, 'audioOutputConfigure');
+    const engine = createNativeEngine(fake.natives);
+    vi.stubGlobal('setTimeout', (fn: () => void, ms?: number) => engine.timers.set(fn, ms));
+    vi.stubGlobal('clearTimeout', (id: number) => engine.timers.clear(id));
+    /** The channels of each ring the player was given. */
+    const given: number[] = [];
+    const handle = Player.prototype.handle;
+    vi.spyOn(Player.prototype, 'handle').mockImplementation(function (this: Player, command) {
+      if (command.type === 'attachAudio') given.push(ringViews(command.ring).channels);
+      return handle.call(this, command);
+    });
+    const controller = makeController(engine, engine.audio, 'constrained');
+    const change = (to: 2 | 6 | 8): void => {
+      audioRoute.mockReturnValue({ ...stereo, channels: to });
+      engine.routeChanged();
+    };
+    /** Opens the disc as the app does: the sound first. */
+    const open = async (): Promise<void> => {
+      await controller.startAudio();
+      controller.openRemote(nas.spec, undefined, undefined, undefined, start);
+      await run(fake, engine, 500);
+      expect(controller.getSnapshot().engineState).toBe('playing');
+    };
+    const close = async (): Promise<void> => {
+      controller.closeDisc();
+      await settled(controller);
+    };
+    return { fake, engine, controller, configure, given, change, open, close, nas };
+  }
+
+  it('makes the ring with the route’s channels when a disc opens', async () => {
+    const { configure, given, open, controller } = await onRoute(6);
+    await open();
+    expect(given).toEqual([6]);
+    expect(controller.audioOutputChannels).toBe(6);
+    expect(configure.mock.calls).toEqual([[6, null]]);
+  });
+
+  it('keeps the ring while the route keeps its count', async () => {
+    const { configure, given, open, close, change, engine } = await onRoute(6);
+    const ring = await engine.audio.ensureStarted();
+    await open();
+    await close();
+    change(6);
+    await open();
+    expect(await engine.audio.ensureStarted()).toBe(ring);
+    expect(given).toEqual([6]);
+    expect(configure.mock.calls).toEqual([[6, null], [6, null]]);
+  });
+
+  it('folds the ring down on a route with fewer channels mid-disc, and gives the next disc a ring of the new count', async () => {
+    const { fake, engine, configure, given, open, close, change, controller } = await onRoute(8);
+    await open();
+    const heard = fake.heard();
+    change(2);
+    expect(configure.mock.calls.at(-1)).toEqual([8, mixMatrix(outputLayout(8), outputLayout(2))]);
+    expect(fake.logged.filter((l) => l.startsWith('sound route:')).at(-1)).toContain('playing 2,');
+    await run(fake, engine, 500);
+    expect(given).toEqual([8]);
+    expect(fake.heard()).toBeGreaterThan(heard);
+    await close();
+    await open();
+    expect(given).toEqual([8, 2]);
+    expect(controller.audioOutputChannels).toBe(2);
+    expect(configure.mock.calls.at(-1)).toEqual([2, null]);
+  });
+
+  it('plays on when the route gets more channels mid-disc, and gives the next disc the wider ring', async () => {
+    const { fake, engine, configure, given, open, close, change, controller } = await onRoute(2);
+    await open();
+    change(6);
+    controller.play();
+    await run(fake, engine, 500);
+    expect(given).toEqual([2]);
+    expect(configure.mock.calls.at(-1)).toEqual([2, null]);
+    await close();
+    await open();
+    expect(given).toEqual([2, 6]);
+  });
+
+  it('places a 5.1 ring’s surrounds on the sides of a route that became 7.1', async () => {
+    const { configure, open, change } = await onRoute(6);
+    await open();
+    change(8);
+    expect(configure.mock.calls.at(-1)).toEqual([6, mixMatrix(outputLayout(6), outputLayout(8))]);
+  });
+
+  it('gives a disc opened without the sound asked first the route’s ring', async () => {
+    const { fake, engine, controller, given, change, nas } = await onRoute(2);
+    await settled(controller);
+    await run(fake, engine, 50);
+    change(6);
+    controller.openRemote(nas.spec, undefined, undefined, undefined, start);
+    await run(fake, engine, 500);
+    expect(given).toEqual([2, 6]);
+    expect(controller.audioOutputChannels).toBe(6);
   });
 });
 

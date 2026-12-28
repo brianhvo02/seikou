@@ -1,53 +1,204 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// The sound: the stereo PCM the engine's audio ring hands out, played through AVAudioEngine. The script asks how many
-// frames have been played and keeps some queued ahead of that.
+// The sound: the PCM the engine's audio ring hands out, played through AVAudioEngine in the route's channels. The script
+// asks how many frames have been played and keeps some queued ahead of that.
 import AVFoundation
+
+/** The frames of the engine's sound the output has played, over the outputs that were made one after another. */
+struct PlayedCount {
+    /** Played by the outputs before this one. */
+    private var before = 0.0
+    /** The node's time at which what is queued ends, and the silence in it with nothing queued. */
+    private var scheduledEnd = 0.0
+    private var gaps = 0.0
+    private var gapsBefore = 0.0
+    /** Times the queue ran out. */
+    private(set) var runOuts = 0
+    /** The silence those made. */
+    var gapFrames: Double { gapsBefore + gaps }
+
+    /**
+     * `frames` are queued at the node's time `time`. That time runs on through a gap with nothing queued (the script busy
+     * for longer than the queue lasts): the gap is silence, and what is queued after it plays that much later.
+     */
+    mutating func queue(_ frames: Int, at time: Double) {
+        if time > scheduledEnd { if scheduledEnd > 0 { gaps += time - scheduledEnd; runOuts += 1 }; scheduledEnd = time }
+        scheduledEnd += Double(frames)
+    }
+
+    /** The frames played by the node's time `time`. */
+    func played(at time: Double) -> Double { before + max(0, min(time, scheduledEnd) - gaps) }
+
+    /** The output is put away at `time` for another, whose node's time starts at nothing. */
+    mutating func rebuild(at time: Double) {
+        before = played(at: time)
+        gapsBefore += gaps
+        gaps = 0
+        scheduledEnd = 0
+    }
+}
 
 final class AudioOut {
     static let shared = AudioOut()
-    private let engine = AVAudioEngine()
-    private let node = AVAudioPlayerNode()
-    private let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+    /** What the output is made for: the route's channels, and where each of the engine's channels goes among them. */
+    struct Plan: Equatable {
+        let channels: Int
+        /** For each channel in the engine's order, the route's channel. */
+        let place: [Int]
+        /** The loudspeaker of each of the route's channels, in their order; none for stereo. */
+        let positions: [UInt32]
+        static let stereo = Plan(channels: 2, place: [0, 1], positions: [])
+    }
+    /** The route the plan was made on. */
+    private struct Route: Equatable {
+        let ports: [String]
+        let maximum: Int
+    }
+
+    private var engine = AVAudioEngine()
+    private var node = AVAudioPlayerNode()
+    private(set) var plan = Plan.stereo
+    private var format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+    private var plannedOn: Route?
+    private var ringChannels = 2
+    private var fold: [Double]?
     private(set) var started = false
     private(set) var failure = ""
+
+    /** The frames of the ring this gets, in the engine's order, and the gains that mix them for the route. */
+    func configure(ringChannels: Int, fold: [Double]?) {
+        guard [2, 6, 8].contains(ringChannels) else { return }
+        self.ringChannels = ringChannels
+        self.fold = fold
+    }
+
+    /** The channels of the ring `pushRing` reads. */
+    var channelsOfRing: Int { ringChannels }
+
+    /** Plays as `plan` says from the next time the output is started; an output that is running keeps its own. */
+    func take(_ plan: Plan) {
+        guard !started else { return }
+        plannedOn = currentRoute()
+        self.plan = plan
+        format = plan.positions.isEmpty ? AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)! : Self.format(of: plan.positions)
+        failure = ""
+    }
+
+    private func currentRoute() -> Route {
+        let s = AVAudioSession.sharedInstance()
+        return Route(ports: s.currentRoute.outputs.map { "\($0.portType.rawValue) \($0.uid)" }, maximum: s.maximumOutputNumberOfChannels)
+    }
+
+    /**
+     * The system says the route changed. True when it is another than the output was made for, which puts the output
+     * away: the next sound makes one. The channels this app asks for itself do not count.
+     */
+    func routeChanged() -> Bool {
+        let taken = plan.channels > 2 && AVAudioSession.sharedInstance().outputNumberOfChannels != plan.channels
+        guard currentRoute() != plannedOn || taken else { return false }
+        stop()
+        return true
+    }
+
+    /** Puts the output away, with what it had queued. */
+    func stop() {
+        count.rebuild(at: nodeTime())
+        if started {
+            node.stop()
+            engine.stop()
+            engine = AVAudioEngine()
+            node = AVAudioPlayerNode()
+        }
+        started = false
+        failure = ""
+    }
+
+    /** A described layout of these loudspeakers, one for each channel, as a format of the engine's sound. */
+    static func format(of positions: [UInt32]) -> AVAudioFormat {
+        let head = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!
+        let size = head + max(1, positions.count) * MemoryLayout<AudioChannelDescription>.stride
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<AudioChannelLayout>.alignment)
+        defer { raw.deallocate() }
+        raw.initializeMemory(as: UInt8.self, repeating: 0, count: size)
+        let layout = raw.bindMemory(to: AudioChannelLayout.self, capacity: 1)
+        layout.pointee.mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions
+        layout.pointee.mNumberChannelDescriptions = UInt32(positions.count)
+        let each = (raw + head).assumingMemoryBound(to: AudioChannelDescription.self)
+        for (i, label) in positions.enumerated() { each[i].mChannelLabel = label }
+        return AVAudioFormat(standardFormatWithSampleRate: 48_000, channelLayout: AVAudioChannelLayout(layout: layout))
+    }
+
+    /** `node` into the engine's mixer, and that into the output in the same channels where they are more than two. */
+    static func connect(_ engine: AVAudioEngine, _ node: AVAudioPlayerNode, _ format: AVAudioFormat) {
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        if format.channelCount > 2 { engine.connect(engine.mainMixerNode, to: engine.outputNode, format: format) }
+    }
 
     private func start() {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback)
             try AVAudioSession.sharedInstance().setActive(true)
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
+            Self.connect(engine, node, format)
             try engine.start()
             node.play()
             started = true
         } catch { failure = "\(error.localizedDescription)" }
     }
 
-    /** Queues `frames` frames: `available` from the interleaved stereo ring at frame `at` (wrapping at `capacity`), silence after. The peak. */
-    func pushRing(_ ring: UnsafePointer<Float>, at: Int, available: Int, capacity: Int, frames: Int) -> Float {
-        var l = [Float](repeating: 0, count: frames), r = [Float](repeating: 0, count: frames)
+    /**
+     * Puts into the route's channels, `out` (each silent to begin with), `available` frames of the interleaved `ring` from
+     * frame `at`, which wraps at `capacity`. Channel `i` of the engine's order goes to channel `place[i]`; with a `fold`,
+     * a row for each of those and a column for each of the ring's, channel `i` is the ring's mixed by row `i`. The peak of
+     * what was read.
+     */
+    static func fill(_ out: [UnsafeMutablePointer<Float>], from ring: UnsafePointer<Float>, at: Int, available: Int, capacity: Int,
+                     ringChannels: Int, place: [Int], fold: [Double]?) -> Float {
+        let mixed = fold?.count == place.count * ringChannels ? fold : nil
         var peak: Float = 0
         var f = at
         for i in 0..<available {
-            let a = ring[f * 2], b = ring[f * 2 + 1]
-            l[i] = a; r[i] = b
-            peak = max(peak, abs(a), abs(b))
+            let frame = ring + f * ringChannels
+            for c in 0..<ringChannels { peak = max(peak, abs(frame[c])) }
+            if let mixed {
+                for row in 0..<place.count {
+                    var v = 0.0
+                    for c in 0..<ringChannels { v += mixed[row * ringChannels + c] * Double(frame[c]) }
+                    out[place[row]][i] = Float(v)
+                }
+            } else {
+                for c in 0..<min(ringChannels, place.count) { out[place[c]][i] = frame[c] }
+            }
             f += 1; if f == capacity { f = 0 }
         }
-        l.withUnsafeBufferPointer { lp in r.withUnsafeBufferPointer { rp in push(lp.baseAddress!, rp.baseAddress!, frames) } }
         return peak
     }
 
+    /** Queues `frames` frames: `available` from the ring at frame `at` (wrapping at `capacity`), silence after. The peak. */
+    func pushRing(_ ring: UnsafePointer<Float>, at: Int, available: Int, capacity: Int, frames: Int) -> Float {
+        var peak: Float = 0
+        queue(frames) { out in
+            peak = Self.fill(out, from: ring, at: at, available: available, capacity: capacity, ringChannels: ringChannels, place: plan.place, fold: fold)
+        }
+        return peak
+    }
+
+    /** Queues `n` frames given one channel at a time, for the front pair: what the measuring bench plays. */
     func push(_ l: UnsafePointer<Float>, _ r: UnsafePointer<Float>, _ n: Int) {
+        queue(n) { out in
+            out[plan.place[0]].update(from: l, count: n)
+            out[plan.place[1]].update(from: r, count: n)
+        }
+    }
+
+    /** Starts the output if it is not running, and queues `frames` frames that `write` puts into its silent channels. */
+    private func queue(_ frames: Int, _ write: ([UnsafeMutablePointer<Float>]) -> Void) {
         if !started && failure.isEmpty { start() }
-        guard started, n > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)), let ch = buffer.floatChannelData else { return }
-        memcpy(ch[0], l, n * 4); memcpy(ch[1], r, n * 4)
-        buffer.frameLength = AVAudioFrameCount(n)
-        // the node's time runs on through a gap with nothing queued (the script busy for longer than the queue lasts):
-        // the gap is silence, and what is queued after it plays that much later than the node's time says
-        let t = nodeTime()
-        if t > scheduledEnd { if scheduledEnd > 0 { gaps += t - scheduledEnd; runOuts += 1 }; scheduledEnd = t }
-        scheduledEnd += Double(n)
+        guard started, frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)), let data = buffer.floatChannelData else { return }
+        let out = (0..<plan.channels).map { data[$0] }
+        for channel in out { channel.initialize(repeating: 0, count: frames) }
+        write(out)
+        buffer.frameLength = AVAudioFrameCount(frames)
+        count.queue(frames, at: nodeTime())
         node.scheduleBuffer(buffer, completionHandler: nil)
     }
 
@@ -59,21 +210,17 @@ final class AudioOut {
         if !node.isPlaying { node.play() }
     }
 
-    private var scheduledEnd = 0.0
-    private var gaps = 0.0
+    private var count = PlayedCount()
     /** Times the queue ran out, and the silence that made, for the log. */
-    private(set) var runOuts = 0
-    var gapMs: Int { Int(gaps / 48) }
+    var runOuts: Int { count.runOuts }
+    var gapMs: Int { Int(count.gapFrames / 48) }
     private func nodeTime() -> Double {
         guard started, let t = node.lastRenderTime, t.isSampleTimeValid, let p = node.playerTime(forNodeTime: t) else { return 0 }
         return max(0, Double(p.sampleTime) * 48_000 / p.sampleRate)
     }
 
-    /** Frames of the engine's sound the output has played so far: the node's time, less the silences in it. */
-    func played() -> Double {
-        let t = nodeTime()
-        return max(0, min(t, scheduledEnd) - gaps)
-    }
+    /** Frames of the engine's sound the output has played so far: the nodes' time, less the silences in it. */
+    func played() -> Double { count.played(at: nodeTime()) }
 
     /**
      * From a frame the player node renders to the frame being heard: the output's buffer, the latency the system

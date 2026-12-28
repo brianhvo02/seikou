@@ -72,7 +72,7 @@ one they are the player's:
 - The sounds of a disc's menus.
 - A title list for a disc whose menus cannot run: it says so and goes back.
 - What a disc's Java saves (its bookmarks and settings) lasts until the disc stops.
-- Surround sound: it plays in stereo. No night mode.
+- Night mode.
 - A switch to turn deinterlacing off, and anything on screen that says what it is doing.
 - The clip region of a film that a Java menu places, which is the part of the picture it wants seen: the whole picture is
   fitted into the place. And a still behind a Java menu that takes more than 16 MB decoded, as one of 3840×2160 does:

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { seikouBdjProvider } from '@seikou/bdj/provider';
 import { GraphicsPlaneReader } from '@seikou/bdj/graphics-plane';
-import { createRing, OUTPUT_SAMPLE_RATE, ringViews } from '@seikou/engine/audio/ring';
+import { mixMatrix, outputLayout, type OutputChannels } from '@seikou/engine/audio/channel-map';
+import { createRing, OUTPUT_SAMPLE_RATE, ringViews, type RingViews } from '@seikou/engine/audio/ring';
 import type { ClassLibrarySource } from '@seikou/engine/bdj-types';
 import { PlayerController, type AudioOutputLike, type WorkerLike } from '@seikou/engine/controller/player-controller';
 import { createAudioDecoderFactory } from '@seikou/engine/decode/audio-decoder';
@@ -41,11 +42,11 @@ export interface AudioRoute {
   readonly waited: number;
 }
 
-/** The app's sound output: 48 kHz stereo. Frames are counted from the app's start. */
+/** The app's sound output: 48 kHz. Frames are counted from the app's start. */
 export interface AudioNatives {
   /**
-   * Queues `frames` frames: `available` of them from the interleaved stereo `ring`, whose first is frame `at` and which
-   * wraps at `capacity` frames, then silence. Answers the peak.
+   * Queues `frames` frames: `available` of them from the interleaved `ring`, whose frames have the channels last given to
+   * `audioOutputConfigure`, whose first is frame `at` and which wraps at `capacity` frames, then silence. Answers the peak.
    */
   audioPushRing(ring: Float32Array, at: number, available: number, capacity: number, frames: number): number;
   /** Frames of what was queued that the output has played. */
@@ -54,6 +55,12 @@ export interface AudioNatives {
   audioLatency(): number;
   /** The route as it is now. */
   audioRoute(): AudioRoute;
+  /**
+   * What `audioPushRing` is given from now on: frames of `ringChannels` channels in the engine's order (`outputLayout`).
+   * `fold`, where the route has another layout, is the gains from the ring's channels to the route's (`mixMatrix`, one
+   * row for each of the route's); null puts each of the ring's channels on the route's loudspeaker of the same place.
+   */
+  audioOutputConfigure(ringChannels: number, fold: Float64Array | null): void;
 }
 
 /** What Java needs of the app when it runs in a script engine of its own, on its own thread. */
@@ -114,6 +121,15 @@ export interface NativeEngine {
   drawHeld(): void;
   /** The app is back on the screen. */
   shown(): void;
+  /** The sound's route changed: the ring is folded to what it has now; a ring of its own comes with the next disc. */
+  routeChanged(): void;
+  /**
+   * The player is being given `ring`: from here on it is the one drained. False while a disc is open, whose player keeps
+   * the ring it has.
+   */
+  attachRing(ring: SharedArrayBuffer): boolean;
+  /** The ring a disc about to open is to be given first; null when the one drained has the route's channels. */
+  ringForOpen(): SharedArrayBuffer | null;
   /** The viewer seeked or skipped a chapter. */
   userSeek(): void;
   /** `player` is what `frame` drives. */
@@ -136,25 +152,80 @@ const CLOCK_STEP_MS = 400;
 const DRAW_HELD_MS = 1000;
 const RING_SECONDS = 2;
 
+/** Reads the sound's route and logs it: the channels it is played in. */
+function logRoute(native: PlayerNatives): AudioRoute['channels'] {
+  const { port, maximum, given, tag, labels, channels, note, engineChannels, engineTag, described, bitmap, waited } = native.audioRoute();
+  const line = `sound route: ${port}, up to ${maximum}, given ${given}, layout ${tag} [${labels.join(', ')}], playing ${channels}, `
+    + `engine ${engineChannels} tag ${engineTag ?? 'none'} bitmap ${bitmap} [${described.join(', ')}], waited ${waited} ms`;
+  native.log(note ? `${line} (${note})` : line);
+  return channels;
+}
+
+/**
+ * The gains that play a ring of `ring` channels on a route of `route`, where that takes mixing: a stereo ring on a wider
+ * route is its front pair as it is.
+ */
+function foldFor(ring: OutputChannels, route: OutputChannels): Float64Array | null {
+  return ring === route || ring < 6 ? null : mixMatrix(outputLayout(ring), outputLayout(route));
+}
+
+/**
+ * The sound's rings: the one drained, which has the channels the route had when it was made, and the one the next disc
+ * is to have once the route has another count.
+ */
+class Rings {
+  private route: OutputChannels;
+  private drained: SharedArrayBuffer;
+  views: RingViews;
+  /** The ring made for the route's count that the player has yet to take. */
+  private made: SharedArrayBuffer | null = null;
+
+  constructor(private readonly native: PlayerNatives) {
+    this.route = logRoute(native);
+    this.drained = createRing(OUTPUT_SAMPLE_RATE, RING_SECONDS, this.route);
+    this.views = ringViews(this.drained);
+    this.configure();
+  }
+
+  /** A ring of the route's channels: the drained one while that has them. */
+  current(): SharedArrayBuffer {
+    if (this.views.channels === this.route) return this.drained;
+    if (!this.made || ringViews(this.made).channels !== this.route) this.made = createRing(OUTPUT_SAMPLE_RATE, RING_SECONDS, this.route);
+    return this.made;
+  }
+
+  drain(ring: SharedArrayBuffer): void {
+    if (ring === this.drained) return;
+    this.drained = ring;
+    this.views = ringViews(ring);
+    this.made = null;
+    this.configure();
+  }
+
+  routeChanged(): void {
+    this.route = logRoute(this.native);
+    this.configure();
+  }
+
+  private configure(): void {
+    const ring = this.views.channels as OutputChannels;
+    this.native.audioOutputConfigure(ring, foldFor(ring, this.route));
+  }
+}
+
 /** The app's sound output for the controller: the ring that `frame` drains. The television's own volume is the volume. */
-function audioOutput(ring: SharedArrayBuffer): AudioOutputLike {
+function audioOutput(rings: Rings): AudioOutputLike {
   return {
-    ensureStarted: () => Promise.resolve(ring),
+    ensureStarted: () => Promise.resolve(rings.current()),
     setVolume: () => undefined,
     setMuted: () => undefined,
     loadEffects: () => undefined,
     playEffect: () => undefined,
     onStateChange: () => undefined,
-    outputChannels: 2,
+    get outputChannels() {
+      return rings.views.channels;
+    },
   };
-}
-
-/** Reads the sound's route and logs it. */
-function logRoute(native: PlayerNatives): void {
-  const { port, maximum, given, tag, labels, channels, note, engineChannels, engineTag, described, bitmap, waited } = native.audioRoute();
-  const line = `sound route: ${port}, up to ${maximum}, given ${given}, layout ${tag} [${labels.join(', ')}], playing ${channels}, `
-    + `engine ${engineChannels} tag ${engineTag ?? 'none'} bitmap ${bitmap} [${described.join(', ')}], waited ${waited} ms`;
-  native.log(note ? `${line} (${note})` : line);
 }
 
 /** The engine on `native`. It plays once `makeController` has attached its player. */
@@ -171,8 +242,6 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   const workers = java ? new JavaWorkers(java) : null;
   const plane = new BdjPlaneView(native, java ? { now: native.now, napUs: java.napUs } : null);
   const colours = new OverlayColours(native, () => plane.redraw());
-  const ring = createRing(OUTPUT_SAMPLE_RATE, RING_SECONDS);
-  const views = ringViews(ring);
 
   let player: Player | null = null;
   /** The player's next tick, with its own guard around it, which `frame` runs. */
@@ -193,7 +262,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   // asked once a script (`nativeAudio`); audio.wasm is only read and compiled when a disc first needs it
   const decoders = nativeAudio(native);
   native.log(`sound decoders: ${decoders ? 'native' : 'audio.wasm (cores)'}`);
-  logRoute(native);
+  const rings = new Rings(native);
 
   const stills = new StillScreen(native, (line) => native.log(line));
   // interlaced units go to the app through the deinterlacer's natives, the others through the picture's
@@ -250,7 +319,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     const played = native.audioPlayed();
     const need = Math.min(MAX_PUSH_FRAMES, Math.floor(played + AHEAD_FRAMES - pushed));
     if (need >= MIN_PUSH_FRAMES) {
-      pushFromRing(views, native.audioPushRing.bind(native), need);
+      pushFromRing(rings.views, native.audioPushRing.bind(native), need);
       pushed += need;
     }
     lead = (pushed - played) / OUTPUT_SAMPLE_RATE + native.audioLatency();
@@ -258,7 +327,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
 
   return {
     deps,
-    audio: audioOutput(ring),
+    audio: audioOutput(rings),
     nativeSound: decoders !== null,
     fetch: http.fetch,
     timers,
@@ -314,6 +383,20 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       return heldAt !== null;
     },
     shown: () => native.vtResume(),
+    routeChanged() {
+      rings.routeChanged();
+      // the app drops what it had queued when it makes its output again
+      pushed = native.audioPlayed();
+    },
+    attachRing(ring) {
+      if (open) return false;
+      rings.drain(ring);
+      return true;
+    },
+    ringForOpen() {
+      const ring = rings.current();
+      return open || ringViews(ring).channels === rings.views.channels ? null : ring;
+    },
     userSeek: () => video.userSeek(),
     attach(p) {
       player = p;
@@ -375,7 +458,13 @@ export function makeController(native: NativeEngine, audio: AudioOutputLike, pro
   const give = async (command: EngineCommand): Promise<void> => {
     const opened = command.type === 'open' || command.type === 'close' ? ++opens : opens;
     await soon(() => undefined);
-    if (command.type === 'open') native.setOpen(true);
+    if (command.type === 'attachAudio' && !native.attachRing(command.ring)) return;
+    if (command.type === 'open') {
+      // opened without the sound having been asked first: the ring its route needs goes to the player ahead of it
+      const ring = native.ringForOpen();
+      if (ring && native.attachRing(ring)) void player.handle({ type: 'attachAudio', ring });
+      native.setOpen(true);
+    }
     // interlaced video that stepped down to a picture a frame may keep up again: a disc's own jumps do not come this way
     if (command.type === 'seek' || command.type === 'nextChapter' || command.type === 'prevChapter') native.userSeek();
     await player.handle(command);
