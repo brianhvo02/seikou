@@ -17,6 +17,22 @@ import type { MailNatives } from './mail';
 import { nativeAudio, type AudioNatives as DecoderNatives } from './native-audio';
 import { StillScreen, tellingUnits } from './stills';
 
+/** What the app reads of the route its sound takes. */
+export interface AudioRoute {
+  /** The channels the route can be played in: 6 or 8 only when the app knows which loudspeaker each is for. */
+  readonly channels: 2 | 6 | 8;
+  /** The most channels the route says it can take, and the channels it gave when asked for them. */
+  readonly maximum: number;
+  readonly given: number;
+  /** The CoreAudio channel layout tag, and each channel's label. */
+  readonly tag: number;
+  readonly labels: readonly number[];
+  /** The port's type, such as `HDMI`, never the device's name. */
+  readonly port: string;
+  /** Why the route could not be asked for its channels, or empty. */
+  readonly note: string;
+}
+
 /** The app's sound output: 48 kHz stereo. Frames are counted from the app's start. */
 export interface AudioNatives {
   /**
@@ -28,6 +44,8 @@ export interface AudioNatives {
   audioPlayed(): number;
   /** Seconds between a frame being played and being heard. */
   audioLatency(): number;
+  /** The route as it is now. */
+  audioRoute(): AudioRoute;
 }
 
 /** What Java needs of the app when it runs in a script engine of its own, on its own thread. */
@@ -123,6 +141,13 @@ function audioOutput(ring: SharedArrayBuffer): AudioOutputLike {
   };
 }
 
+/** Reads the sound's route and logs it. */
+function logRoute(native: PlayerNatives): void {
+  const { port, maximum, given, tag, labels, channels, note } = native.audioRoute();
+  const line = `sound route: ${port}, up to ${maximum}, given ${given}, layout ${tag} [${labels.join(', ')}], playing ${channels}`;
+  native.log(note ? `${line} (${note})` : line);
+}
+
 /** The engine on `native`. It plays once `makeController` has attached its player. */
 export function createNativeEngine(native: PlayerNatives): NativeEngine {
   const { java } = native;
@@ -159,6 +184,7 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
   // asked once a script (`nativeAudio`); audio.wasm is only read and compiled when a disc first needs it
   const decoders = nativeAudio(native);
   native.log(`sound decoders: ${decoders ? 'native' : 'audio.wasm (cores)'}`);
+  logRoute(native);
 
   const stills = new StillScreen(native, (line) => native.log(line));
   // interlaced units go to the app through the deinterlacer's natives, the others through the picture's

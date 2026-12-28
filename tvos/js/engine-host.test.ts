@@ -208,6 +208,7 @@ describe('makeController', () => {
     bdjLog?.('drawing the background image', false);
     expect(fake.logged).toEqual([
       'sound decoders: audio.wasm (cores)',
+      'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2',
       'BD-J: a background image could not be decoded: the app could not decode it',
       'BD-J: a 3840x2160 background image (31.6 MB decoded) is over the memory budget of 16.0 MB',
       'BD-J: java.io.IOException: gone',
@@ -438,6 +439,28 @@ function withDecoders(fake: FakeNatives) {
   return { audioOpen, readBin };
 }
 
+describe('the sound route', () => {
+  const fake = () => fakeNatives((async () => new Response('')) as typeof fetch);
+  const route = { channels: 6, maximum: 8, given: 6, tag: 7929862, labels: [1, 2, 3, 4, 5, 6], port: 'HDMI', note: '' } as const;
+  const line = 'sound route: HDMI, up to 8, given 6, layout 7929862 [1, 2, 3, 4, 5, 6], playing 6';
+
+  it('logs the route once at start', async () => {
+    const app = fake();
+    const audioRoute = vi.spyOn(app.natives, 'audioRoute').mockReturnValue(route);
+    const engine = createNativeEngine(app.natives);
+    await engine.deps.createAudioDecoder(CodingType.AC3);
+    expect(audioRoute).toHaveBeenCalledOnce();
+    expect(app.logged.filter((l) => l.startsWith('sound route:'))).toEqual([line]);
+  });
+
+  it('says why the route was not asked for its channels', () => {
+    const app = fake();
+    vi.spyOn(app.natives, 'audioRoute').mockReturnValue({ ...route, note: 'not asked: the sound is playing' });
+    createNativeEngine(app.natives);
+    expect(app.logged).toContain(`${line} (not asked: the sound is playing)`);
+  });
+});
+
 describe('the sound decoders', () => {
   const fake = () => fakeNatives((async () => new Response('')) as typeof fetch);
 
@@ -469,6 +492,6 @@ describe('the sound decoders', () => {
     if (own) withDecoders(app);
     const engine = createNativeEngine(app.natives);
     await engine.deps.createAudioDecoder(CodingType.AC3);
-    expect(app.logged).toEqual([line]);
+    expect(app.logged.filter((l) => !l.startsWith('sound route:'))).toEqual([line]);
   });
 });

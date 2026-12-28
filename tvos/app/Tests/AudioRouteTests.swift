@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import AVFoundation
+import JavaScriptCore
+import XCTest
+@testable import Seikou
+
+/** Where the engine's surround channels go on a sound route (Sources/Player/AudioRoute.swift). */
+final class AudioRouteTests: XCTestCase {
+    private let L = kAudioChannelLabel_Left, R = kAudioChannelLabel_Right, C = kAudioChannelLabel_Center, LFE = kAudioChannelLabel_LFEScreen
+    private let Ls = kAudioChannelLabel_LeftSurround, Rs = kAudioChannelLabel_RightSurround
+    private let Rls = kAudioChannelLabel_RearSurroundLeft, Rrs = kAudioChannelLabel_RearSurroundRight
+    private let unknown = kAudioChannelLabel_Unknown
+
+    private func place(_ given: Int, _ labels: [UInt32], tag: UInt32 = 0) -> [Int]? {
+        AudioRoute.place(RouteReport(maximum: given, given: given, tag: tag, labels: labels, port: "HDMI"))
+    }
+
+    func testFiveOneInTheEnginesOrder() {
+        XCTAssertEqual(place(6, [L, R, C, LFE, Ls, Rs]), [0, 1, 2, 3, 4, 5])
+    }
+
+    func testFiveOneInAnotherOrder() {
+        XCTAssertEqual(place(6, [L, R, Ls, Rs, C, LFE]), [0, 1, 4, 5, 2, 3])
+    }
+
+    /** The ring's 7.1 is FL FR FC LFE BL BR SL SR: the back pair before the side pair. */
+    func testSevenOneWithBackAndSidePairs() {
+        XCTAssertEqual(place(8, [L, R, C, LFE, Ls, Rs, Rls, Rrs]), [0, 1, 2, 3, 6, 7, 4, 5])
+        XCTAssertEqual(place(8, [L, R, C, LFE, Rls, Rrs, Ls, Rs]), [0, 1, 2, 3, 4, 5, 6, 7])
+    }
+
+    func testRearLabelledSurroundsTakeTheSides() {
+        XCTAssertEqual(place(6, [L, R, C, LFE, Rls, Rrs]), [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(place(6, [Rls, Rrs, L, R, C, LFE]), [2, 3, 4, 5, 0, 1])
+    }
+
+    func testUnlabelledChannelsAreNotPlaced() {
+        XCTAssertNil(place(6, Array(repeating: unknown, count: 6)))
+        XCTAssertNil(place(6, []))
+        XCTAssertNil(place(6, [L, R, C, LFE, Ls, unknown]))
+    }
+
+    func testADocumentedTagSaysTheOrderWhereNoLabelsDo() {
+        XCTAssertEqual(place(6, [], tag: kAudioChannelLayoutTag_MPEG_5_1_A), [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(place(6, [], tag: kAudioChannelLayoutTag_MPEG_5_1_B), [0, 1, 4, 5, 2, 3])
+        XCTAssertEqual(place(6, [], tag: kAudioChannelLayoutTag_MPEG_5_1_C), [0, 2, 1, 5, 3, 4])
+        XCTAssertEqual(place(6, [], tag: kAudioChannelLayoutTag_MPEG_5_1_D), [1, 2, 0, 5, 3, 4])
+        XCTAssertEqual(place(6, [], tag: kAudioChannelLayoutTag_WAVE_5_1_B), [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(place(8, [], tag: kAudioChannelLayoutTag_MPEG_7_1_C), [0, 1, 2, 3, 6, 7, 4, 5])
+        XCTAssertEqual(place(8, [], tag: kAudioChannelLayoutTag_WAVE_7_1), [0, 1, 2, 3, 4, 5, 6, 7])
+        XCTAssertEqual(place(6, Array(repeating: unknown, count: 6), tag: kAudioChannelLayoutTag_MPEG_5_1_A), [0, 1, 2, 3, 4, 5])
+    }
+
+    func testOtherTagsAreNotPlaced() {
+        XCTAssertNil(place(8, [], tag: kAudioChannelLayoutTag_MPEG_7_1_A))
+        XCTAssertNil(place(8, [], tag: kAudioChannelLayoutTag_DiscreteInOrder | 8))
+        // a tag for another count than the route's
+        XCTAssertNil(place(8, [], tag: kAudioChannelLayoutTag_MPEG_5_1_A))
+    }
+
+    func testOnlySixAndEightChannelsArePlaced() {
+        XCTAssertNil(place(4, [L, R, Ls, Rs]))
+        XCTAssertNil(place(2, [L, R]))
+        XCTAssertNil(place(7, [L, R, C, LFE, Ls, Rs, Rls]))
+    }
+
+    func testADuplicateOrMissingPositionIsNotPlaced() {
+        XCTAssertNil(place(6, [L, L, C, LFE, Ls, Rs]))
+        XCTAssertNil(place(6, [L, R, C, LFE, Ls, Rrs]))
+        XCTAssertNil(place(8, [L, R, C, LFE, Ls, Rs, kAudioChannelLabel_LeftCenter, kAudioChannelLabel_RightCenter]))
+        // fewer labels than channels
+        XCTAssertNil(place(8, [L, R, C, LFE, Ls, Rs], tag: kAudioChannelLayoutTag_MPEG_7_1_C))
+    }
+
+    /** The simulator's route is stereo: it is read, asking breaks nothing, and the sound still starts. */
+    func testTheScriptReadsTheSimulatorsRoute() throws {
+        let ctx = try XCTUnwrap(JSContext())
+        installPlayerNatives(ctx)
+        let told = try XCTUnwrap(ctx.evaluateScript("JSON.stringify(audioRoute())")?.toString())
+        let route = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(told.utf8)) as? [String: Any])
+        XCTAssertEqual(route["channels"] as? Int, 2, told)
+        XCTAssertEqual(route["given"] as? Int, 2, told)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(route["maximum"] as? Int), 2, told)
+        XCTAssertNotNil(route["tag"] as? Int, told)
+        XCTAssertNotNil(route["labels"] as? [Int], told)
+        XCTAssertFalse(try XCTUnwrap(route["port"] as? String).isEmpty, told)
+        XCTAssertNil(ctx.exception)
+        print("route in the simulator: \(told)")
+        XCTAssertEqual(ctx.evaluateScript("audioPushRing(new Float32Array(2048), 0, 0, 1024, 1024)")?.toDouble(), 0)
+        XCTAssertTrue(AudioOut.shared.started, AudioOut.shared.failure)
+    }
+}

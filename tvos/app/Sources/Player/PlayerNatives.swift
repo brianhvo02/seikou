@@ -135,6 +135,8 @@ func installPlayerNatives(_ ctx: JSContext) {
     set("audioPushRing", push)
     set("audioPlayed", played)
     set("audioLatency", latency)
+    let route: @convention(block) () -> [String: Any] = { AudioRoute.forScript() }
+    set("audioRoute", route)
 
     // `AudioNatives` in js/native-audio.ts
     AudioDecoders.shared.install(ctx)
