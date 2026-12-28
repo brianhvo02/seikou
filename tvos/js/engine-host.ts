@@ -161,13 +161,14 @@ const CLOCK_STEP_MS = 400;
 const DRAW_HELD_MS = 1000;
 const RING_SECONDS = 2;
 
-/** Reads the sound's route and logs it: the channels it is played in. */
-function logRoute(native: PlayerNatives): AudioRoute['channels'] {
+/** Reads the sound's route and logs it, unless the line is `said`: the channels it is played in, and the line. */
+function logRoute(native: PlayerNatives, said = ''): { channels: AudioRoute['channels']; line: string } {
   const { port, maximum, given, tag, labels, channels, note, engineChannels, engineTag, described, bitmap, waited } = native.audioRoute();
-  const line = `sound route: ${port}, up to ${maximum}, given ${given}, layout ${tag} [${labels.join(', ')}], playing ${channels}, `
+  const read = `sound route: ${port}, up to ${maximum}, given ${given}, layout ${tag} [${labels.join(', ')}], playing ${channels}, `
     + `engine ${engineChannels} tag ${engineTag ?? 'none'} bitmap ${bitmap} [${described.join(', ')}], waited ${waited} ms`;
-  native.log(note ? `${line} (${note})` : line);
-  return channels;
+  const line = note ? `${read} (${note})` : read;
+  if (line !== said) native.log(line);
+  return { channels, line };
 }
 
 /**
@@ -184,13 +185,15 @@ function foldFor(ring: OutputChannels, route: OutputChannels): Float64Array | nu
  */
 class Rings {
   private route: OutputChannels;
+  /** The route's last line in the log. */
+  private said: string;
   private drained: SharedArrayBuffer;
   views: RingViews;
   /** The ring made for the route's count that the player has yet to take. */
   private made: SharedArrayBuffer | null = null;
 
   constructor(private readonly native: PlayerNatives) {
-    this.route = logRoute(native);
+    ({ channels: this.route, line: this.said } = logRoute(native));
     this.drained = createRing(OUTPUT_SAMPLE_RATE, RING_SECONDS, this.route);
     this.views = ringViews(this.drained);
     this.configure();
@@ -211,8 +214,9 @@ class Rings {
     this.configure();
   }
 
-  routeChanged(): void {
-    this.route = logRoute(this.native);
+  /** Reads the route. A line like the last is left out, but as a disc opens: a failing output has it read again and again. */
+  routeChanged(opening: boolean): void {
+    ({ channels: this.route, line: this.said } = logRoute(this.native, opening ? '' : this.said));
     this.configure();
   }
 
@@ -345,8 +349,8 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
     lead = (pushed - played) / OUTPUT_SAMPLE_RATE + native.audioLatency();
   };
 
-  const routeChanged = (): void => {
-    rings.routeChanged();
+  const routeChanged = (opening = false): void => {
+    rings.routeChanged(opening);
     // the app drops what it had queued when it makes its output again
     pushed = native.audioPlayed();
   };
@@ -409,11 +413,11 @@ export function createNativeEngine(native: PlayerNatives): NativeEngine {
       return heldAt !== null;
     },
     shown: () => native.vtResume(),
-    routeChanged,
+    routeChanged: () => routeChanged(),
     discOpening() {
       if (open) return;
       native.audioOutputRelease();
-      routeChanged();
+      routeChanged(true);
     },
     attachRing(ring) {
       if (open) return false;

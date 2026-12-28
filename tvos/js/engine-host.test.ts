@@ -588,6 +588,18 @@ describe('the ring and the sound route', () => {
     expect(fake.logged.filter((l) => l.startsWith('sound route:'))).toHaveLength(3);
   });
 
+  it('logs a route read again with nothing new once, but at each disc’s opening', async () => {
+    const { fake, open, change } = await onRoute(2);
+    const lines = (): number => fake.logged.filter((l) => l.startsWith('sound route:')).length;
+    await open();
+    expect(lines()).toBe(2);
+    for (let i = 0; i < 5; i++) change(2);
+    expect(lines()).toBe(2);
+    change(6);
+    change(6);
+    expect(lines()).toBe(3);
+  });
+
   it('gives a disc opened without the sound asked first the route’s ring', async () => {
     const { fake, engine, controller, given, change, nas } = await onRoute(2);
     await settled(controller);
