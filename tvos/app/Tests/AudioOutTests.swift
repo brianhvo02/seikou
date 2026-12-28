@@ -88,6 +88,16 @@ final class AudioOutTests: XCTestCase {
         XCTAssertEqual(count.played(at: 0), 200)
     }
 
+    /** An output that starts before the script has anything to queue on it: that time is silence, and no run-out. */
+    func testTheTimeBeforeTheFirstFramesIsNotCountedAsPlayed() {
+        var count = PlayedCount()
+        count.queue(100, at: 40)
+        XCTAssertEqual(count.played(at: 40), 0)
+        XCTAssertEqual(count.played(at: 90), 50)
+        XCTAssertEqual(count.played(at: 200), 100)
+        XCTAssertEqual(count.runOuts, 0)
+    }
+
     func testANodeWithNoTimeKeepsTheLastItHad() {
         var count = PlayedCount()
         count.queue(20_000, at: 0)
@@ -109,6 +119,9 @@ final class AudioOutTests: XCTestCase {
         var failing = 0
         var askedStereo = 0, remade = 0, starts = 0
         var lines: [String] = []
+        /** The seconds the output goes by, and the node's frames where a test sets them. */
+        var now = 100.0
+        var frames: Double?
         lazy var system = AudioOut.System(
             ports: { [unowned self] in ports }, maximum: { [unowned self] in maximum }, channels: { [unowned self] in channels },
             start: { [unowned self] engine in
@@ -121,7 +134,9 @@ final class AudioOutTests: XCTestCase {
                 engine.attach(node)
                 engine.connect(node, to: engine.mainMixerNode, format: format)
             },
-            log: { [unowned self] in lines.append($0) })
+            log: { [unowned self] in lines.append($0) },
+            now: { [unowned self] in now },
+            frames: { [unowned self] in frames ?? AudioOut.System.session.frames($0) })
     }
 
     private let five = AudioOut.Plan(channels: 6, place: [0, 1, 2, 3, 4, 5], positions: [
@@ -267,6 +282,136 @@ final class AudioOutTests: XCTestCase {
         out.take(.stereo)
         push(out)
         XCTAssertTrue(out.started, out.failure)
+    }
+
+    /** Stops the stereo output until it is no longer made again at once. */
+    private func stopTooOften(_ out: AudioOut) {
+        for _ in 0..<4 {
+            out.take(.stereo)
+            push(out)
+            out.engine.stop()
+            _ = out.played()
+        }
+        XCTAssertNotEqual(out.failure, "")
+    }
+
+    func testAStereoOutputStoppedTooOftenIsTriedAgainEverySecondUntilItPlays() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        stopTooOften(out)
+        let starts = fake.starts, remade = fake.remade, lines = fake.lines.count
+        fake.now += 0.9
+        for _ in 0..<5 { _ = out.played(); push(out) }
+        XCTAssertEqual(fake.starts, starts, "not before a second has passed")
+        // the script hands nothing over once its lead is full: asking what has played is enough
+        fake.failing = 100
+        for _ in 0..<100 {
+            fake.now += 1
+            for _ in 0..<5 { _ = out.played() }
+        }
+        XCTAssertEqual(fake.starts, starts + 100)
+        XCTAssertEqual(fake.remade, remade, "the route is not read for a try that fails")
+        XCTAssertEqual(fake.askedStereo, 0, "nor waited for")
+        XCTAssertEqual(fake.lines.count, lines + 3, "one line in 30 s: \(fake.lines)")
+        fake.now += 1
+        let before = out.played()
+        XCTAssertTrue(out.started)
+        XCTAssertEqual(out.failure, "")
+        XCTAssertEqual(fake.remade, remade + 1, "the script is told, as what it handed over was dropped")
+        // which is after it has read the route
+        push(out)
+        out.take(.stereo)
+        push(out)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertGreaterThan(out.played(), before)
+    }
+
+    func testARetriedOutputThatIsStoppedAgainWaitsAndSaysLittle() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        stopTooOften(out)
+        let starts = fake.starts, lines = fake.lines.count
+        for i in 0..<25 {
+            fake.now += 1
+            _ = out.played()
+            XCTAssertTrue(out.started, "\(i)")
+            // told, or stopped before it was told
+            if i % 2 == 0 { out.take(.stereo) }
+            out.engine.stop()
+            for _ in 0..<5 { _ = out.played(); push(out) }
+            XCTAssertFalse(out.started, "\(i)")
+            var told = 0
+            out.ifAwaited { told += 1 }
+            XCTAssertEqual(told, 0, "a script is not told to read a route for an output that is gone")
+        }
+        XCTAssertEqual(fake.starts, starts + 25)
+        XCTAssertEqual(fake.lines.count, lines, "\(fake.lines)")
+    }
+
+    func testAStereoOutputThatDoesNotStartIsTriedAgain() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.take(five)
+        out.configure(ringChannels: 6, fold: nil)
+        fake.failing = 2
+        push(out)
+        XCTAssertNotEqual(out.failure, "")
+        fake.now += 1
+        _ = out.played()
+        XCTAssertTrue(out.started)
+        XCTAssertEqual(out.plan, .stereo)
+        XCTAssertEqual(fake.remade, 1, "the script has yet to fold its ring for stereo")
+        XCTAssertEqual(fake.askedStereo, 1)
+    }
+
+    func testStopsAreForgottenAfterThirtySecondsPlayed() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        fake.frames = 0
+        out.configure(ringChannels: 6, fold: nil)
+        func start() {
+            out.take(five)
+            push(out, 40 * 48_000)
+            XCTAssertTrue(out.started)
+            XCTAssertEqual(out.plan, five)
+        }
+        func stopped(after seconds: Double) {
+            fake.frames = seconds * 48_000
+            _ = out.played()
+            out.engine.stop()
+            _ = out.played()
+            fake.frames = 0
+        }
+        start()
+        for _ in 1...3 { stopped(after: 29); start() }
+        // 29 s after the third stop, the fourth would be one too many: a second later the three are forgotten
+        for _ in 1...3 { stopped(after: 30); start() }
+        XCTAssertEqual(out.channelsToAsk, 8)
+        XCTAssertEqual(fake.lines.filter { $0.contains("forgotten") }.count, 3)
+        for _ in 1...2 { stopped(after: 29); start() }
+        stopped(after: 29)
+        XCTAssertEqual(out.channelsToAsk, 2)
+    }
+
+    /** The engine found stopped as sound is handed over, not as the script asks what has played. */
+    func testAPushThatFindsTheEngineStoppedStartsNothingBeforeTheScriptHasReadTheRoute() {
+        let fake = FakeSystem()
+        let out = output(fake)
+        out.configure(ringChannels: 6, fold: nil)
+        for stop in 1...4 {
+            out.take(five)
+            push(out)
+            XCTAssertEqual(out.plan, five, "\(stop)")
+            out.engine.stop()
+            push(out)
+            XCTAssertFalse(out.started, "\(stop)")
+            XCTAssertEqual(fake.remade, stop)
+        }
+        XCTAssertEqual(fake.starts, 4)
+        out.take(five)
+        push(out)
+        XCTAssertTrue(out.started)
+        XCTAssertEqual(out.plan, .stereo)
     }
 
     func testAMultichannelOutputTheSystemStopsIsMadeAgainInMultichannel() {

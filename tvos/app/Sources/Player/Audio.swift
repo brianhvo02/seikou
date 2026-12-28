@@ -2,6 +2,7 @@
 // The sound: the PCM the engine's audio ring hands out, played through AVAudioEngine in the route's channels. The script
 // asks how many frames have been played and keeps some queued ahead of that.
 import AVFoundation
+import QuartzCore
 
 /** The frames of the engine's sound the output has played, over the outputs that were made one after another. */
 struct PlayedCount {
@@ -25,12 +26,16 @@ struct PlayedCount {
 
     /**
      * `frames` are queued at the node's time `time`, nil when it has none. That time runs on through a gap with nothing
-     * queued (the script busy for longer than the queue lasts): the gap is silence, and what is queued after it plays
-     * that much later.
+     * queued (the script busy for longer than the queue lasts, or yet to be told of an output that already runs): the
+     * gap is silence, and what is queued after it plays that much later. The queue ran out only if it had held something.
      */
     mutating func queue(_ frames: Int, at time: Double?) {
         let time = seen(time)
-        if time > scheduledEnd { if scheduledEnd > 0 { gaps += time - scheduledEnd; runOuts += 1 }; scheduledEnd = time }
+        if time > scheduledEnd {
+            gaps += time - scheduledEnd
+            if scheduledEnd > 0 { runOuts += 1 }
+            scheduledEnd = time
+        }
         scheduledEnd += Double(frames)
     }
 
@@ -75,6 +80,10 @@ final class AudioOut {
         var connect: (AVAudioEngine, AVAudioPlayerNode, AVAudioFormat) -> Void
         /** Where the output says what it decided. */
         var log: (String) -> Void
+        /** Seconds that only go forward, which the tries of an output that failed are spaced by. */
+        var now: () -> Double
+        /** The frames (48 kHz) a playing node has got to, nil when it has no time. */
+        var frames: (AVAudioPlayerNode) -> Double?
 
         static let session = System(
             ports: { AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portType.rawValue) \($0.uid)" } },
@@ -83,7 +92,9 @@ final class AudioOut {
             start: { try $0.start() },
             askStereo: { AudioRoute.askStereo() },
             connect: AudioOut.connect,
-            log: say)
+            log: say,
+            now: CACurrentMediaTime,
+            frames: AudioOut.frames)
     }
 
     private let system: System
@@ -107,13 +118,24 @@ final class AudioOut {
     private var refused: Route?
     /** How often the system has stopped the output, or taken its channels, since that was last forgotten or it went to stereo. */
     private var stops = 0
+    /** The frames played when the output was last put away. */
+    private var playedAtStop = 0.0
     /**
-     * The most times an output the system stopped is made again as it was: one of more channels then goes to stereo, and a
-     * stereo one is left stopped. The count, a failure and a refused route are forgotten when the route changes, a disc
-     * opens or the app comes back to an output that is not running, so that nothing here goes on without end. An app that
-     * comes back to a running output keeps the count and the refused route (`resume`).
+     * The most times an output the system stopped is made again at once and as it was: one of more channels then goes to
+     * stereo, and a stereo one, like one that did not start, is tried again every `retryAfter` for as long as it takes.
+     * The count is forgotten once an output has played for `healthyFrames`; the count, a failure and a refused route are
+     * when the route changes, a disc opens or the app comes back to an output that is not running. An app that comes back
+     * to a running output keeps the count and the refused route (`resume`).
      */
     private static let mostStops = 3
+    /** 30 s of sound played since the last stop. */
+    private static let healthyFrames = 30.0 * 48_000
+    /** Seconds from one try of a stereo output that failed to the next. */
+    private static let retryAfter = 1.0
+    /** Seconds between two lines of the log on a stereo output that goes on failing. */
+    private static let failureLineAfter = 30.0
+    private var retryAt = 0.0
+    private var failureSaidAt: Double?
 
     init(system: System = .session) { self.system = system }
 
@@ -128,14 +150,14 @@ final class AudioOut {
     var channelsOfRing: Int { ringChannels }
 
     /**
-     * Plays as `plan` says from the next time the output is started, in stereo on a refused route; an output that is
-     * running keeps its own.
+     * Plays as `plan` says from the next time the output is started, in stereo on a refused route or after a failure; an
+     * output that is running keeps its own.
      */
     func take(_ plan: Plan) {
         awaitingScript = false
         guard !started else { return }
         plannedOn = currentRoute()
-        self.plan = refused == plannedOn ? .stereo : plan
+        self.plan = refused == plannedOn || !failure.isEmpty ? .stereo : plan
         format = self.plan.positions.isEmpty ? AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)! : Self.format(of: self.plan.positions)
     }
 
@@ -144,8 +166,16 @@ final class AudioOut {
 
     private func forget() {
         failure = ""
+        failureSaidAt = nil
         refused = nil
         stops = 0
+    }
+
+    /** An output that has played for long enough since the last stop has its stops forgotten. */
+    private func forgetOldStops() {
+        guard stops > 0, count.played(at: nodeTime()) - playedAtStop >= Self.healthyFrames else { return }
+        stops = 0
+        system.log("sound output: 30 s played since the last stop, so the stops before are forgotten")
     }
 
     /** A disc opens: the output is put away, and what failed before is tried once more. */
@@ -168,6 +198,7 @@ final class AudioOut {
      */
     func routeChanged() -> Bool {
         let route = currentRoute()
+        forgetOldStops()
         if route != plannedOn {
             system.log("sound output: the route changed, so the output is made again")
             forget()
@@ -193,6 +224,7 @@ final class AudioOut {
     /** Puts the output away, with what it had queued. The next sound makes another, of a new engine and node. */
     func stop() {
         count.rebuild(at: nodeTime())
+        playedAtStop = count.played(at: nil)
         if started { node.stop() }
         engine.stop()
         engine = AVAudioEngine()
@@ -211,6 +243,7 @@ final class AudioOut {
      * the route then says.
      */
     private func checkEngine() {
+        forgetOldStops()
         guard started, !engine.isRunning else { return }
         stops += 1
         stop()
@@ -219,10 +252,36 @@ final class AudioOut {
         } else if plan.channels > 2 {
             goStereo()
         } else {
-            failure = "the system keeps stopping the engine"
-            system.log("sound output: \(failure), so it is left until the route changes, a disc opens or the app comes back")
+            // a script still to be told of this output is told of the next one that starts
+            awaitingScript = false
+            fail("the system keeps stopping the engine", "the system keeps stopping the engine")
             return
         }
+        tellScript()
+    }
+
+    /** A stereo output failed for `why`: it is tried again after a while. `line` is logged unless one was a short time ago. */
+    private func fail(_ why: String, _ line: String) {
+        failure = why
+        let now = system.now()
+        retryAt = now + Self.retryAfter
+        if let said = failureSaidAt, now - said < Self.failureLineAfter { return }
+        failureSaidAt = now
+        system.log("sound output: \(line); it is tried again every second")
+    }
+
+    /**
+     * Tries a failed output again once it is time. It starts as it was planned, in stereo, without the route being asked
+     * or waited for. The script is told of one that starts, as what it handed over meanwhile was dropped.
+     */
+    private func retry() {
+        guard !started, !failure.isEmpty, system.now() >= retryAt else { return }
+        if let why = attempt() {
+            stop()
+            fail(why, "stereo did not start: \(why)")
+            return
+        }
+        failure = ""
         tellScript()
     }
 
@@ -273,21 +332,20 @@ final class AudioOut {
             system.log("sound output: started in \(plan.channels) channels")
             return false
         }
-        system.log("sound output: \(plan.channels) channels did not start: \(why)")
         // an engine that was connected is not connected again
         stop()
         guard plan.channels > 2 else {
-            failure = why
+            fail(why, "2 channels did not start: \(why)")
             return false
         }
+        system.log("sound output: \(plan.channels) channels did not start: \(why)")
         refused = currentRoute()
         stops = 0
         if let why = system.askStereo() { system.log("sound output: asked for stereo: \(why)") }
         take(.stereo)
         if let why = attempt() {
-            system.log("sound output: stereo did not start: \(why)")
             stop()
-            failure = why
+            fail(why, "stereo did not start: \(why)")
         } else {
             system.log("sound output: playing in stereo instead")
             tellScript()
@@ -335,9 +393,12 @@ final class AudioOut {
     private func queue(_ frames: Int, _ write: ([UnsafeMutablePointer<Float>]) -> Void) {
         if awaitingScript { return }
         checkEngine()
+        retry()
+        // either may have told the script, which then says what is played next
+        if awaitingScript { return }
         // what was to go to an output that gave way to another is dropped: the script counts on from what has played
         if !started && failure.isEmpty && start() { return }
-        guard !awaitingScript, started, frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)), let data = buffer.floatChannelData else { return }
+        guard started, frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)), let data = buffer.floatChannelData else { return }
         let out = (0..<plan.channels).map { data[$0] }
         for channel in out { channel.initialize(repeating: 0, count: frames) }
         write(out)
@@ -369,15 +430,22 @@ final class AudioOut {
     var runOuts: Int { count.runOuts }
     var gapMs: Int { Int(count.gapFrames / 48) }
     private func nodeTime() -> Double? {
-        guard started, let t = node.lastRenderTime, t.isSampleTimeValid, let p = node.playerTime(forNodeTime: t) else { return nil }
+        started ? system.frames(node) : nil
+    }
+    private static func frames(_ node: AVAudioPlayerNode) -> Double? {
+        guard let t = node.lastRenderTime, t.isSampleTimeValid, let p = node.playerTime(forNodeTime: t) else { return nil }
         return max(0, Double(p.sampleTime) * 48_000 / p.sampleRate)
     }
 
-    /** Frames of the engine's sound the output has played so far: the nodes' time, less the silences in it. */
+    /**
+     * Frames of the engine's sound the output has played so far: the nodes' time, less the silences in it. Asked every
+     * frame, also when nothing more is handed over: so a stopped engine is found here, and one that failed tried again.
+     */
     func played() -> Double {
         // the count is taken while the node still has its time, if it has
         let played = count.played(at: nodeTime())
         checkEngine()
+        retry()
         return played
     }
 
