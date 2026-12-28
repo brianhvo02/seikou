@@ -1785,7 +1785,7 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
 
 - **Surround was heard on one receiver only.** It was heard in 7.1 over HDMI to a receiver on 2026-12-27, where the
   route named its eight loudspeakers (left, right, LFE, centre, side left, side right, rear left, rear right). The
-  video lagged there where it had not with stereo; the sound's per-sample loops have since moved to C
+  video lagged there where it had not with stereo; the sound's per-sample loops, the output's own among them, have since moved to C
   (`tvos/app/Sources/Player/audio-kernels.c`), and that change's effect on the television is not yet measured: the
   app's `sound time:` lines say what sound costs the script. Which loudspeaker each channel is for is read from what
   tvOS says of the route and of the app's output, and a route that says something unforeseen plays in stereo; the

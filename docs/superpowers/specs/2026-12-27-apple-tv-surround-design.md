@@ -158,6 +158,11 @@ script. The C loops give the script's bytes exactly: the same order of sums, flo
 and no fusing of a product with a sum (`tools/make-kernel-fixture.ts`, `AudioKernelTests.swift`). Night mode's
 compressor and lift easing, LPCM's reading and the DSD filter stay script.
 
+The output's own loop in Swift (`AudioOut.fill`: the peak, the placing and the fold as the ring is handed over) was
+the largest cost the `sound time:` line showed, since a Debug build compiles Swift unoptimised: in the simulator, 15 ms
+a second for a stereo ring, 42 for 7.1 and 148 for 7.1 folded to 5.1. It is in the same C file (`seikou_fill`), which
+every build optimises, and costs 0.3, 0.5 and 1.1.
+
 So that the television can say what is left, the app logs `sound time:` (decode, mix, write, push, per second of
 sound) 10 s into a disc's sound and when the disc stops.
 

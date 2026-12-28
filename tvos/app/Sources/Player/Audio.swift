@@ -304,23 +304,14 @@ final class AudioOut {
     static func fill(_ out: [UnsafeMutablePointer<Float>], from ring: UnsafePointer<Float>, at: Int, available: Int, capacity: Int,
                      ringChannels: Int, place: [Int], fold: [Double]?) -> Float {
         let mixed = fold?.count == place.count * ringChannels ? fold : nil
-        var peak: Float = 0
-        var f = at
-        for i in 0..<available {
-            let frame = ring + f * ringChannels
-            for c in 0..<ringChannels { peak = max(peak, abs(frame[c])) }
-            if let mixed {
-                for row in 0..<place.count {
-                    var v = 0.0
-                    for c in 0..<ringChannels { v += mixed[row * ringChannels + c] * Double(frame[c]) }
-                    out[place[row]][i] = Float(v)
-                }
-            } else {
-                for c in 0..<min(ringChannels, place.count) { out[place[c]][i] = frame[c] }
+        // the loop over the samples is C's (audio-kernels.c), which is optimised in every build
+        let rows: [UnsafeMutablePointer<Float>?] = place.map { out[$0] }
+        return rows.withUnsafeBufferPointer { rows in
+            guard let mixed else { return seikou_fill(ring, Int32(at), Int32(available), Int32(capacity), Int32(ringChannels), rows.baseAddress, Int32(rows.count), nil) }
+            return mixed.withUnsafeBufferPointer { gains in
+                seikou_fill(ring, Int32(at), Int32(available), Int32(capacity), Int32(ringChannels), rows.baseAddress, Int32(rows.count), gains.baseAddress)
             }
-            f += 1; if f == capacity { f = 0 }
         }
-        return peak
     }
 
     /** Queues `frames` frames: `available` from the ring at frame `at` (wrapping at `capacity`), silence after. The peak. */

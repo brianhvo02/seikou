@@ -12,5 +12,11 @@ int seikou_filter(const float *in, int channels, const float *coeffs, int taps, 
 void seikou_interleave(const float *const *planes, int channels, int frames, float *out);
 void seikou_deinterleave(const float *in, int channels, int frames, float *const *planes);
 void seikou_add(float *out, const float *in, int length, double gain);
+/**
+ * The app's sound output (Audio.swift): `available` frames of the interleaved `ring` from frame `at`, which wraps at
+ * `capacity`, into one array a channel. Row i goes to `out[i]`: with `fold` (`rows` rows of `ring_channels` gains) the
+ * ring's channels mixed by row i, else the ring's channel i for as many as both have. Answers the peak of what was read.
+ */
+float seikou_fill(const float *ring, int at, int available, int capacity, int ring_channels, float *const *out, int rows, const double *fold);
 
 #endif

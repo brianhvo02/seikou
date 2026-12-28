@@ -57,3 +57,27 @@ void seikou_deinterleave(const float *in, int channels, int frames, float *const
 void seikou_add(float *out, const float *in, int length, double gain) {
     for (int i = 0; i < length; i++) out[i] = (float)((double)out[i] + (double)in[i] * gain);
 }
+
+float seikou_fill(const float *ring, int at, int available, int capacity, int ring_channels, float *const *out, int rows, const double *fold) {
+    float peak = 0;
+    int f = at;
+    for (int i = 0; i < available; i++) {
+        const float *frame = ring + (long)f * ring_channels;
+        for (int c = 0; c < ring_channels; c++) {
+            float a = __builtin_fabsf(frame[c]);
+            if (a > peak) peak = a;
+        }
+        if (fold) {
+            for (int row = 0; row < rows; row++) {
+                const double *gains = fold + (long)row * ring_channels;
+                double v = 0;
+                for (int c = 0; c < ring_channels; c++) v += gains[c] * (double)frame[c];
+                out[row][i] = (float)v;
+            }
+        } else {
+            for (int c = 0; c < ring_channels && c < rows; c++) out[c][i] = frame[c];
+        }
+        if (++f == capacity) f = 0;
+    }
+    return peak;
+}
