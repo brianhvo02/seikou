@@ -17,6 +17,17 @@ struct RouteReport {
     let port: String
     /** Why the route could not be asked for its channels, or could not be asked for stereo again; else empty. */
     var note = ""
+    /** The channels of the engine's output, whether or not the route was given as many. */
+    var engineChannels = 0
+    /** The tag of the engine's output layout as it is, nil when it has no layout. */
+    var engineTag: UInt32? = nil
+    /** The labels of that layout's channel descriptions, in their order; empty when it has none. */
+    var described: [UInt32] = []
+    /** That layout's channel bitmap, where its tag says the bitmap has the order; else 0. */
+    var bitmap: UInt32 = 0
+    /** Milliseconds the route was waited for after it was asked, and whether it showed the channels it gave. */
+    var waited = 0
+    var settled = true
 }
 
 enum AudioRoute {
@@ -64,6 +75,42 @@ enum AudioRoute {
         return at.count == report.given ? at : nil
     }
 
+    /** What a layout says of its channels' order besides its tag. */
+    static func order(of layout: AVAudioChannelLayout) -> (described: [UInt32], bitmap: UInt32) {
+        withExtendedLifetime(layout) {
+            let raw = layout.layout
+            if raw.pointee.mChannelLayoutTag == kAudioChannelLayoutTag_UseChannelBitmap { return ([], raw.pointee.mChannelBitmap.rawValue) }
+            // the descriptions run on past the struct, which declares one: as many are read as it counts
+            guard let head = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions) else { return ([], 0) }
+            let first = (UnsafeRawPointer(raw) + head).assumingMemoryBound(to: AudioChannelDescription.self)
+            let each = UnsafeBufferPointer(start: first, count: Int(raw.pointee.mNumberChannelDescriptions))
+            return (each.map { $0.mChannelLabel }, 0)
+        }
+    }
+
+    /** The format of a new engine's output. */
+    private static func outputFormat() -> AVAudioFormat {
+        // the node does not keep its engine, which has to outlive the question
+        let engine = AVAudioEngine()
+        return withExtendedLifetime(engine) { engine.outputNode.outputFormat(forBus: 0) }
+    }
+
+    /**
+     * After the request, the route takes a moment to show what it gave: asks every 50 ms, for half a second at most,
+     * until the ports or the engine's output have as many channels as the session says. The milliseconds it took.
+     */
+    private static func settle(_ session: AVAudioSession) -> (waited: Int, settled: Bool) {
+        let start = DispatchTime.now().uptimeNanoseconds
+        while true {
+            let given = session.outputNumberOfChannels
+            let settled = session.currentRoute.outputs.reduce(0) { $0 + ($1.channels?.count ?? 0) } == given
+                || Int(outputFormat().channelCount) == given
+            let waited = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            if settled || waited >= 500 { return (min(waited, 500), settled) }
+            Thread.sleep(forTimeInterval: Double(min(50, 500 - waited)) / 1000)
+        }
+    }
+
     /**
      * Asks the route for as many channels as it takes, up to eight, reads what it gives, and asks for stereo again: the
      * sound that is played is stereo. It is not asked while the app's sound is playing, which a change of channels would
@@ -84,18 +131,27 @@ enum AudioRoute {
                 try session.setPreferredOutputNumberOfChannels(min(session.maximumOutputNumberOfChannels, 8))
             } catch { note = "not given: \(error.localizedDescription)" }
         }
+        let (waited, settled) = asked ? settle(session) : (0, true)
+        if !settled { note = [note, "the route did not settle"].filter { !$0.isEmpty }.joined(separator: "; ") }
         let outputs = session.currentRoute.outputs
         let given = session.outputNumberOfChannels
-        // the layout tag is the engine's output's to say. The node does not keep its engine, which has to outlive the question
-        let engine = AVAudioEngine()
-        let format = withExtendedLifetime(engine) { engine.outputNode.outputFormat(forBus: 0) }
+        // the layout is the engine's output's to say
+        let format = outputFormat()
+        let layout = format.channelLayout
+        let (described, bitmap) = layout.map { order(of: $0) } ?? ([], 0)
         var report = RouteReport(
             maximum: session.maximumOutputNumberOfChannels,
             given: given,
-            tag: Int(format.channelCount) == given ? format.channelLayout?.layoutTag ?? 0 : 0,
+            tag: Int(format.channelCount) == given ? layout?.layoutTag ?? 0 : 0,
             labels: outputs.flatMap { $0.channels ?? [] }.map { $0.channelLabel },
             port: outputs.map { $0.portType.rawValue }.joined(separator: "+"),
-            note: note)
+            note: note,
+            engineChannels: Int(format.channelCount),
+            engineTag: layout?.layoutTag,
+            described: described,
+            bitmap: bitmap,
+            waited: waited,
+            settled: settled)
         if asked {
             // a route left in more channels is heard differently, so the log has to say
             do { try session.setPreferredOutputNumberOfChannels(min(2, session.maximumOutputNumberOfChannels)) }
@@ -111,6 +167,8 @@ enum AudioRoute {
             "channels": place(route) == nil ? 2 : route.given,
             "maximum": route.maximum, "given": route.given, "tag": route.tag, "labels": route.labels, "port": route.port,
             "note": route.note,
+            "engineChannels": route.engineChannels, "engineTag": route.engineTag.map { $0 as Any } ?? NSNull(),
+            "described": route.described, "bitmap": route.bitmap, "waited": route.waited,
         ]
     }
 }

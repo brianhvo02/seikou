@@ -51,7 +51,10 @@ function launch(routes: Record<string, unknown> = {}, globals: Record<string, un
     vtClear: nothing, vtResume: nothing, vtFlush: nothing, vtDrain: nothing, vtDecode: nothing, vtClock: nothing,
     overlayRect: nothing, overlayArgb: nothing, overlayHide: nothing, overlayColours: nothing, overlayPlain: nothing,
     audioPushRing: () => 0, audioPlayed: () => 0, audioLatency: () => 0,
-    audioRoute: () => ({ channels: 2, maximum: 2, given: 2, tag: 0, labels: [], port: 'Speaker', note: '' }),
+    audioRoute: () => ({
+      channels: 2, maximum: 2, given: 2, tag: 0, labels: [], port: 'Speaker', note: '',
+      engineChannels: 2, engineTag: null, described: [], bitmap: 0, waited: 0,
+    }),
     // an app built without the sound decoders
     audioArena: () => null,
     displayHdr: () => false,

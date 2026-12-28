@@ -208,7 +208,7 @@ describe('makeController', () => {
     bdjLog?.('drawing the background image', false);
     expect(fake.logged).toEqual([
       'sound decoders: audio.wasm (cores)',
-      'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2',
+      'sound route: Speaker, up to 2, given 2, layout 0 [], playing 2, engine 2 tag none bitmap 0 [], waited 0 ms',
       'BD-J: a background image could not be decoded: the app could not decode it',
       'BD-J: a 3840x2160 background image (31.6 MB decoded) is over the memory budget of 16.0 MB',
       'BD-J: java.io.IOException: gone',
@@ -441,8 +441,12 @@ function withDecoders(fake: FakeNatives) {
 
 describe('the sound route', () => {
   const fake = () => fakeNatives((async () => new Response('')) as typeof fetch);
-  const route = { channels: 6, maximum: 8, given: 6, tag: 7929862, labels: [1, 2, 3, 4, 5, 6], port: 'HDMI', note: '' } as const;
-  const line = 'sound route: HDMI, up to 8, given 6, layout 7929862 [1, 2, 3, 4, 5, 6], playing 6';
+  const route = {
+    channels: 6, maximum: 8, given: 6, tag: 7929862, labels: [1, 2, 3, 4, 5, 6], port: 'HDMI', note: '',
+    engineChannels: 8, engineTag: 0, described: [1, 2, 3, 4, 5, 6, 33, 34], bitmap: 0, waited: 150,
+  } as const;
+  const line = 'sound route: HDMI, up to 8, given 6, layout 7929862 [1, 2, 3, 4, 5, 6], playing 6, '
+    + 'engine 8 tag 0 bitmap 0 [1, 2, 3, 4, 5, 6, 33, 34], waited 150 ms';
 
   it('logs the route once at start', async () => {
     const app = fake();

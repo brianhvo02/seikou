@@ -31,6 +31,14 @@ export interface AudioRoute {
   readonly port: string;
   /** Why the route could not be asked for its channels, or could not be asked for stereo again; else empty. */
   readonly note: string;
+  /** The channels of the engine's output, and its layout's tag as it is: null when it has no layout. */
+  readonly engineChannels: number;
+  readonly engineTag: number | null;
+  /** The labels of that layout's channel descriptions, and its channel bitmap where the tag points to one. */
+  readonly described: readonly number[];
+  readonly bitmap: number;
+  /** Milliseconds the route was waited for after it was asked for its channels. */
+  readonly waited: number;
 }
 
 /** The app's sound output: 48 kHz stereo. Frames are counted from the app's start. */
@@ -143,8 +151,9 @@ function audioOutput(ring: SharedArrayBuffer): AudioOutputLike {
 
 /** Reads the sound's route and logs it. */
 function logRoute(native: PlayerNatives): void {
-  const { port, maximum, given, tag, labels, channels, note } = native.audioRoute();
-  const line = `sound route: ${port}, up to ${maximum}, given ${given}, layout ${tag} [${labels.join(', ')}], playing ${channels}`;
+  const { port, maximum, given, tag, labels, channels, note, engineChannels, engineTag, described, bitmap, waited } = native.audioRoute();
+  const line = `sound route: ${port}, up to ${maximum}, given ${given}, layout ${tag} [${labels.join(', ')}], playing ${channels}, `
+    + `engine ${engineChannels} tag ${engineTag ?? 'none'} bitmap ${bitmap} [${described.join(', ')}], waited ${waited} ms`;
   native.log(note ? `${line} (${note})` : line);
 }
 

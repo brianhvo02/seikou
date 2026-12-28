@@ -82,6 +82,44 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertNil(place(8, [L, R, C, LFE, Ls, Rs], tag: kAudioChannelLayoutTag_MPEG_7_1_C))
     }
 
+    /** A layout with these descriptions, or this bitmap, as the system hands one over. */
+    private func layout(tag: AudioChannelLayoutTag, bitmap: UInt32 = 0, labels: [UInt32] = []) throws -> AVAudioChannelLayout {
+        let head = try XCTUnwrap(MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions))
+        let size = head + max(1, labels.count) * MemoryLayout<AudioChannelDescription>.stride
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<AudioChannelLayout>.alignment)
+        defer { raw.deallocate() }
+        raw.initializeMemory(as: UInt8.self, repeating: 0, count: size)
+        let made = raw.bindMemory(to: AudioChannelLayout.self, capacity: 1)
+        made.pointee.mChannelLayoutTag = tag
+        made.pointee.mChannelBitmap = AudioChannelBitmap(rawValue: bitmap)
+        made.pointee.mNumberChannelDescriptions = UInt32(labels.count)
+        let each = (raw + head).assumingMemoryBound(to: AudioChannelDescription.self)
+        for (i, label) in labels.enumerated() { each[i].mChannelLabel = label }
+        return AVAudioChannelLayout(layout: made)
+    }
+
+    func testALayoutsDescriptionsAndBitmapAreRead() throws {
+        let described = AudioRoute.order(of: try layout(tag: kAudioChannelLayoutTag_UseChannelDescriptions, labels: [L, R, C, LFE, Ls, Rs]))
+        XCTAssertEqual(described.described, [L, R, C, LFE, Ls, Rs])
+        XCTAssertEqual(described.bitmap, 0)
+        let mapped = AudioRoute.order(of: try layout(tag: kAudioChannelLayoutTag_UseChannelBitmap, bitmap: 0x3F))
+        XCTAssertEqual(mapped.described, [])
+        XCTAssertEqual(mapped.bitmap, 0x3F)
+        XCTAssertEqual(AudioRoute.order(of: try layout(tag: kAudioChannelLayoutTag_MPEG_5_1_A)).described, [])
+    }
+
+    func testTheReportSaysWhatTheEnginesOutputHas() {
+        let report = AudioRoute.report()
+        let engine = AVAudioEngine()
+        let format = withExtendedLifetime(engine) { engine.outputNode.outputFormat(forBus: 0) }
+        XCTAssertGreaterThan(report.engineChannels, 0)
+        XCTAssertEqual(report.engineChannels, Int(format.channelCount))
+        XCTAssertEqual(report.engineTag, format.channelLayout?.layoutTag)
+        XCTAssertEqual(report.described.count, Int(format.channelLayout?.layout.pointee.mNumberChannelDescriptions ?? 0))
+        XCTAssertTrue((0...500).contains(report.waited), "\(report.waited)")
+        XCTAssertTrue(report.settled)
+    }
+
     /** The simulator's route is stereo: it is read, asking breaks nothing, and the sound still starts. */
     func testTheScriptReadsTheSimulatorsRoute() throws {
         let ctx = try XCTUnwrap(JSContext())
@@ -97,6 +135,11 @@ final class AudioRouteTests: XCTestCase {
         XCTAssertNotNil(route["labels"] as? [Int], told)
         XCTAssertFalse(try XCTUnwrap(route["port"] as? String).isEmpty, told)
         XCTAssertEqual(route["note"] as? String, "", told)
+        XCTAssertGreaterThan(try XCTUnwrap(route["engineChannels"] as? Int), 0, told)
+        XCTAssertNotNil(route["engineTag"], told)
+        XCTAssertNotNil(route["described"] as? [Int], told)
+        XCTAssertNotNil(route["bitmap"] as? Int, told)
+        XCTAssertNotNil(route["waited"] as? Int, told)
         XCTAssertNil(ctx.exception)
         print("route in the simulator: \(told)")
         XCTAssertEqual(ctx.evaluateScript("audioPushRing(new Float32Array(2048), 0, 0, 1024, 1024)")?.toDouble(), 0)
