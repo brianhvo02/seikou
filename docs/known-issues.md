@@ -1783,12 +1783,17 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
 `2026-12-26-apple-tv-background-stills-design.md`, and for surround and lossless sound
 `2026-12-27-apple-tv-surround-design.md`.
 
-- **Surround sound has not been confirmed on a real receiver.** Which loudspeaker each channel is for is read from what
-  tvOS says of the route and of the app's output. On the one receiver read so far the route listed no loudspeaker
-  positions, so placing rests on what the app's own output describes, which has not been seen from a television. The
-  code has played only the simulator's stereo route and made-up reports. A route that says something unforeseen plays in
-  stereo; the console's `sound route:` line says what
-  it said. Atmos and DTS:X heights are not carried. *Revisit with* the owner's check.
+- **Surround was heard on one receiver only.** It was heard in 7.1 over HDMI to a receiver on 2026-12-27, where the
+  route named its eight loudspeakers (left, right, LFE, centre, side left, side right, rear left, rear right). The
+  video lagged there where it had not with stereo; the sound's per-sample loops have since moved to C
+  (`tvos/app/Sources/Player/audio-kernels.c`), and that change's effect on the television is not yet measured: the
+  app's `sound time:` lines say what sound costs the script. Which loudspeaker each channel is for is read from what
+  tvOS says of the route and of the app's output, and a route that says something unforeseen plays in stereo; the
+  console's `sound route:` line says what it said. Atmos and DTS:X heights are not carried. *Revisit with* the owner's
+  check.
+- **Some of the sound's work is still script.** Night mode's compressor, the lift easing in after a switch, the reading
+  of LPCM streams into samples and a Super Audio CD's DSD filter run per sample without a JIT. *Revisit if* a
+  `sound time:` line shows the decode or mix share high for such a stream.
 - **The decoders are built without assembly** (`tvos/build-audio.sh`), so that they give the samples `audio.wasm` gives
   and the tests can hold one to the other. *Revisit if* a stream is too slow on a television.
 - **Their speed has not been measured on a television.** The design asks 20 times real time for 7.1 at 96 kHz; the

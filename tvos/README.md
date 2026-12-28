@@ -20,7 +20,9 @@ system. It is a first stage, installed from Xcode on a developer's own Apple TV;
   576i) is deinterlaced as on the site: live footage to a picture a field, film back to its own 24 a second, with the
   television asked for that rate. This has run in the simulator only, not yet on a television.
 - **Sound.** 5.1 and 7.1 on a receiver or soundbar that takes them, TrueHD and DTS-HD decoded whole
-  ([below](#sound)). This has not yet been heard on a receiver.
+  ([below](#sound)). Heard in 7.1 over HDMI to a receiver on 2026-12-27, where the route named its eight loudspeakers
+  (left, right, LFE, centre, side left, side right, rear left, rear right). The video lagged there; the sound's
+  per-sample loops have since moved to C, and that change's effect on the television is not yet measured.
 - **Behind a disc's Java menu** the app shows the still picture the menu asks for, and plays the film in the part of the
   screen the menu gives it. This too waits for a look on a television.
 - **A Blu-ray in MPEG-2 or VC-1** plays only at a level the NAS re-encodes, as the app has no decoder for those. DVDs,
@@ -75,6 +77,10 @@ The app decodes every sound track itself and hands the Apple TV PCM at 48 kHz.
 - **Not carried.** Dolby Atmos and DTS:X heights (the 5.1 or 7.1 channels under them play), and no bitstream is passed
   to the receiver: tvOS gives an app no way to. The Apple TV's "Change Format" setting is the system's, and the app does
   not read it.
+- **What it costs.** The mix, the rate conversion and the other loops over every sample run in C
+  (`app/Sources/Player/audio-kernels.c`), since the script runs without a JIT on the thread the video shares. The app
+  logs `sound time:` 10 s into a disc's sound and again when the disc stops: the script thread's milliseconds in the
+  decoders, the mix, the ring's write and the push, per second of sound.
 - **A change of route** (a receiver switched off, AirPods put in) makes the output again and drops about a third of a
   second of sound. From more channels to fewer, the disc's sound is folded down to the new route. From fewer to more, it
   stays as it was: the new channels are used from the next disc opened.
@@ -209,7 +215,8 @@ own device. It is not to be given to anyone else like that. The LGPL 2.1's text 
 [anyone given a copy would need](../docs/known-issues.md#apple-tv-app-first-stage).
 
 `sh tvos/tools/sound-loops-bench.sh` times the script's part of the sound (the rate converter, the mix, the ring's write
-and the push) over the engine's own functions in JavaScriptCore's shell with its JIT off.
+and the push) over the engine's own functions in JavaScriptCore's shell with its JIT off. It times the script kernels; the Swift test
+`AudioKernelTests` prints what the app's C loops cost.
 
 ### With a NAS
 
@@ -341,7 +348,8 @@ The simulator has a JIT, no touch surface and no HDR, so these wait for someone 
   is in [the known issues](../docs/known-issues.md#apple-tv-app-first-stage).
 - **The still behind a Java menu**, and the film in the menu's window: that list is there too.
 - **VoiceOver**, by ear, the question before stopping included, and Reduce Motion, both switched on.
-- **Surround and lossless sound**, which need the receiver:
+- **Surround and lossless sound**, which need the receiver (heard in 7.1 over HDMI on 2026-12-27; the rest is
+  unchecked):
   - each loudspeaker plays its own channel on a 5.1 and a 7.1 disc, the subwoofer included;
   - a TrueHD and a DTS-HD Master Audio disc show "lossless" in the panel and sound clean, in step with the picture;
   - with the receiver switched off mid-film the sound carries on from the television; switched on, surround comes after

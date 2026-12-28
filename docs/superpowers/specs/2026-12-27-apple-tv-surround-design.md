@@ -1,6 +1,6 @@
 # Apple TV surround and lossless sound
 
-Date: 2026-12-27. Status: built; surround not yet confirmed on a receiver, and the speed of goal 4 not yet measured.
+Date: 2026-12-27. Status: built; heard in 7.1 over HDMI to a receiver on 2026-12-27; the speed of goal 4 not yet measured.
 
 ## 1. Intent
 
@@ -138,6 +138,28 @@ value through the paths they already read.
 FFmpeg's decoders are LGPL-2.1-or-later and are now linked into the app itself. `tvos/NOTICE` records it, with the
 tag and the patches. The roadmap's item on giving the app to anyone else already lists the LGPL 2.1's text, the
 source and a way to relink; it gains these libraries by name. Nothing changes for the owner's own device.
+
+### The sound's loops in C
+
+On the first run on an Apple TV surround played and sounded right, and the video lagged where it had not with stereo.
+The route was 7.1 over HDMI, and it named its eight loudspeakers (left, right, LFE, centre, side left, side right,
+rear left, rear right). The script runs without a JIT on the one thread the video shares, and after the native decode
+it still looped over every sample. Measured with `tvos/tools/sound-loops-bench.sh` on the Mac, in ms per second of
+sound: 5.1 into a 7.1 ring 45, 7.1 into 5.1 44, 7.1 at 96 kHz into a 7.1 ring 685. The television is slower than the
+Mac. That this is what lagged has not been confirmed on the device.
+
+Two changes, neither of which moves a rule of the player. In the engine, for every host, the ring is written in whole
+runs (`set`, `fill`) and a matrix that only places channels copies them. And the loops are an interface,
+`AudioKernels` (the mix, the rate converters' filter, interleaving both ways, adding with a gain), given to the player
+as `PlayerDeps.audioKernels`: the site brings none and gets the script's; the app brings C
+(`audio-kernels.c`, wrapped by `js/native-kernels.ts`). The script still builds the matrix, chooses the rates and
+decides what is mixed. Every array is checked against its length before C is called, and a refused call is done by the
+script. The C loops give the script's bytes exactly: the same order of sums, floats in and out with sums in doubles,
+and no fusing of a product with a sum (`tools/make-kernel-fixture.ts`, `AudioKernelTests.swift`). Night mode's
+compressor and lift easing, LPCM's reading and the DSD filter stay script.
+
+So that the television can say what is left, the app logs `sound time:` (decode, mix, write, push, per second of
+sound) 10 s into a disc's sound and when the disc stops.
 
 ## 7. Tests
 
