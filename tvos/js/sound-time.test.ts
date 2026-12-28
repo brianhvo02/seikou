@@ -41,6 +41,19 @@ describe('what the sound costs', () => {
     expect(lines).toEqual(['sound time: 3.0 ms of script per second played (decode 3.0, mix 0.0, write 0.0, push 0.0), 8 channels']);
   });
 
+  it('is not said for less than a second of sound since the last line, whose time is not the next disc\'s', () => {
+    const { sound, lines, take } = timed();
+    sound.played(480_000);
+    expect(lines).toHaveLength(1);
+    take('push', 50);
+    sound.played(47_999);
+    sound.stop();
+    expect(lines).toHaveLength(1);
+    sound.played(48_000);
+    sound.stop();
+    expect(lines.slice(1)).toEqual(['sound time: 0.0 ms of script per second played (decode 0.0, mix 0.0, write 0.0, push 0.0), 8 channels']);
+  });
+
   it('counts the time of the decoders\' calls, and of a call that throws', async () => {
     const { sound, lines, advance } = timed();
     const decoder: AudioDecoder = {

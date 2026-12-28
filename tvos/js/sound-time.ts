@@ -43,9 +43,12 @@ export class SoundTime {
     }
   }
 
-  /** The disc stops: says what its sound cost since the first line (or from its start), and starts over. */
+  /**
+   * The disc stops: says what its sound cost since the first line (or from its start), and starts over. Less than a
+   * second of sound is not said: a rate worked out of so little says nothing.
+   */
   stop(): void {
-    if (this.frames > 0) this.say();
+    if (this.frames >= OUTPUT_SAMPLE_RATE) this.say();
     this.clear();
     this.said = false;
   }
