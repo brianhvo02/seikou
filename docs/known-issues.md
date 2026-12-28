@@ -1785,9 +1785,13 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
 
 - **Surround was heard on one receiver only.** It was heard in 7.1 over HDMI to a receiver on 2026-12-27, where the
   route named its eight loudspeakers (left, right, LFE, centre, side left, side right, rear left, rear right). The
-  video lagged there where it had not with stereo; the sound's per-sample loops, the output's own among them, have since moved to C
-  (`tvos/app/Sources/Player/audio-kernels.c`), and that change's effect on the television is not yet measured: the
-  app's `sound time:` lines say what sound costs the script. Which loudspeaker each channel is for is read from what
+  video lagged there where it had not with stereo; with the sound's per-sample loops in C
+  (`tvos/app/Sources/Player/audio-kernels.c`) the lag is gone (the owner's check, 2026-12-27, the same disc and route).
+  The first `sound time:` line said 137.9 ms of script per second played (decode 21.6, mix 4.4, write 1.8, push 110.1),
+  the second, for the rest of the disc, 23.5 (decode 16.8, mix 3.5, write 1.1, push 2.1). The first line's push has the
+  output's start in it, which was not timed by itself: about a second, once a disc, in which the script does nothing
+  else. Still unverified: a 5.1 route, AirPods, a route change mid-disc, the display's switch to HDR (which may stop the
+  output), and TrueHD on the television. Which loudspeaker each channel is for is read from what
   tvOS says of the route and of the app's output, and a route that says something unforeseen plays in stereo; the
   console's `sound route:` line says what it said. Atmos and DTS:X heights are not carried. *Revisit with* the owner's
   check.
@@ -1807,6 +1811,12 @@ What the app does and what it leaves out is in [tvos/README.md](../tvos/README.m
   another disc opens. A route that has not taken the channels yet when it is read plays in stereo until it is read again.
   A 5.1 route whose ports name side surrounds while the app's output names rear ones is not placed. *Revisit with* the
   console's `sound output:` and `sound route:` lines of a case that is seen.
+- **A stereo output that fails is tried again every second.** When stereo does not start, or the system has stopped it
+  four times, the sound and the picture stand still until a try succeeds: there is no message on screen. A try asks the
+  route nothing and waits for nothing but the system's own start of an output, and the log has at most one line on it
+  in 30 seconds. After 30 seconds played without a stop, the stops before are forgotten, on a surround output too; one
+  that has gone to stereo for its stops stays there until the route changes or another disc opens. *Revisit if* a
+  `sound output:` line says "it is tried again every second" on a television.
 - **A route that changes while a disc's manifest is being fetched** leaves that disc on the ring the old route had,
   folded down or on the front pair. *Revisit if* it is seen.
 - **Real DTS-HD Master Audio and 7.1 are tested only where FFmpeg's test streams have been fetched**

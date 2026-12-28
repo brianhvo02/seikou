@@ -21,8 +21,8 @@ system. It is a first stage, installed from Xcode on a developer's own Apple TV;
   television asked for that rate. This has run in the simulator only, not yet on a television.
 - **Sound.** 5.1 and 7.1 on a receiver or soundbar that takes them, TrueHD and DTS-HD decoded whole
   ([below](#sound)). Heard in 7.1 over HDMI to a receiver on 2026-12-27, where the route named its eight loudspeakers
-  (left, right, LFE, centre, side left, side right, rear left, rear right). The video lagged there; the sound's
-  per-sample loops have since moved to C, and that change's effect on the television is not yet measured.
+  (left, right, LFE, centre, side left, side right, rear left, rear right). The video lagged there at
+  first, and no longer does with the sound's per-sample loops in C (the owner's check the same day, the same disc).
 - **Behind a disc's Java menu** the app shows the still picture the menu asks for, and plays the film in the part of the
   screen the menu gives it. This too waits for a look on a television.
 - **A Blu-ray in MPEG-2 or VC-1** plays only at a level the NAS re-encodes, as the app has no decoder for those. DVDs,
@@ -80,10 +80,13 @@ The app decodes every sound track itself and hands the Apple TV PCM at 48 kHz.
 - **What it costs.** The mix, the rate conversion and the other loops over every sample run in C
   (`app/Sources/Player/audio-kernels.c`), since the script runs without a JIT on the thread the video shares. The app
   logs `sound time:` 10 s into a disc's sound and again when the disc stops: the script thread's milliseconds in the
-  decoders, the mix, the ring's write and the push, per second of sound.
+  decoders, the mix, the ring's write and the push, per second of sound. On a television, in 7.1 over HDMI
+  (2026-12-27), the first line said 137.9 ms (decode 21.6, mix 4.4, write 1.8, push 110.1) and the second 23.5 (decode
+  16.8, mix 3.5, write 1.1, push 2.1): the first line's push has the output's start in it, about a second once a disc.
 - **A change of route** (a receiver switched off, AirPods put in) makes the output again and drops about a third of a
   second of sound. From more channels to fewer, the disc's sound is folded down to the new route. From fewer to more, it
   stays as it was: the new channels are used from the next disc opened.
+- **An output that fails** in surround gives way to stereo, and a stereo one is tried again every second.
 - **Each disc opened reads the route again**, which takes up to about a second on a route that cannot be placed.
 
 How fast the decoders are on a television has not been measured with these built in; `tvos-spike`'s `--script audio`
@@ -180,6 +183,9 @@ cores. The app logs which it has (`sound decoders: …`).
 
 `npm run tvos:audio-fixture` writes what `audio.wasm` decodes from the synthetic streams, which
 `AudioFixtureTests.swift` holds the app's decoders to; run it after `audio.wasm` changes.
+
+`npm run tvos:kernel-fixture` writes calls of the engine's script kernels and what they made, which
+`AudioKernelTests.swift` holds the app's C loops to; run it after a change to `packages/engine/src/audio/kernels.ts`.
 
 No free encoder makes DTS-HD Master Audio, so none of the repository's streams runs the lossless DTS decoder.
 `bash scripts/fetch-dts-samples.sh` fetches three of FFmpeg's test streams (5.1 and 7.1 at 48 kHz, 7.1 at 96 kHz) into
@@ -348,13 +354,16 @@ The simulator has a JIT, no touch surface and no HDR, so these wait for someone 
   is in [the known issues](../docs/known-issues.md#apple-tv-app-first-stage).
 - **The still behind a Java menu**, and the film in the menu's window: that list is there too.
 - **VoiceOver**, by ear, the question before stopping included, and Reduce Motion, both switched on.
-- **Surround and lossless sound**, which need the receiver (heard in 7.1 over HDMI on 2026-12-27; the rest is
-  unchecked):
+- **Surround and lossless sound**, which need the receiver (heard in 7.1 over HDMI on 2026-12-27, with no lag; the rest
+  is unchecked):
+  - the log says `sound decoders: native`: a build that says `sound decoders: audio.wasm (cores)` has no native decoders
+    (run `sh tvos/build-audio.sh`, then build again);
   - each loudspeaker plays its own channel on a 5.1 and a 7.1 disc, the subwoofer included;
   - a TrueHD and a DTS-HD Master Audio disc show "lossless" in the panel and sound clean, in step with the picture;
   - with the receiver switched off mid-film the sound carries on from the television; switched on, surround comes after
     opening the disc again;
   - AirPods play stereo, in step, the panel still saying "lossless";
+  - the sound goes on when the television switches to HDR or to a film's frame rate;
   - with "Change Format" on in the Apple TV's settings it still plays.
 
 ## Fonts

@@ -1,6 +1,8 @@
 # Apple TV surround and lossless sound
 
-Date: 2026-12-27. Status: built; heard in 7.1 over HDMI to a receiver on 2026-12-27; the speed of goal 4 not yet measured.
+Date: 2026-12-27. Status: built; heard in 7.1 over HDMI to a receiver on 2026-12-27, without the video lag of the first
+run; the speed of goal 4 not yet measured, and a 5.1 route, AirPods, a route change mid-disc, the switch to HDR and
+TrueHD not yet tried on the television.
 
 ## 1. Intent
 
@@ -122,8 +124,9 @@ value through the paths they already read.
   the disc when a receiver is switched on mid-film.)* For that, `PlayerController` attaches a ring whenever the output
   hands out another, and the player keeps the one it has while a disc is open.
 - An output that fails to start in more than two channels gives way to stereo; one the system stops is made again, three
-  times at most before it goes to stereo (a stereo one is then left stopped). That is forgotten when the route changes, a
-  disc opens or the app comes back to an output that is not running.
+  times at most before it goes to stereo. A stereo one that does not start, or is stopped a fourth time, is tried again
+  every second, without the route being asked or waited for. The stops are forgotten after 30 s played without one, and
+  all of that when the route changes, a disc opens or the app comes back to an output that is not running.
 - The frames-played count the clock reads stays continuous across a rebuild of the output.
 
 ### 6.4 What the viewer sees
@@ -146,7 +149,7 @@ The route was 7.1 over HDMI, and it named its eight loudspeakers (left, right, L
 rear left, rear right). The script runs without a JIT on the one thread the video shares, and after the native decode
 it still looped over every sample. Measured with `tvos/tools/sound-loops-bench.sh` on the Mac, in ms per second of
 sound: 5.1 into a 7.1 ring 45, 7.1 into 5.1 44, 7.1 at 96 kHz into a 7.1 ring 685. The television is slower than the
-Mac. That this is what lagged has not been confirmed on the device.
+Mac. With the changes below the lag was gone on the same disc and route.
 
 Two changes, neither of which moves a rule of the player. In the engine, for every host, the ring is written in whole
 runs (`set`, `fill`) and a matrix that only places channels copies them. And the loops are an interface,
@@ -164,7 +167,10 @@ a second for a stereo ring, 42 for 7.1 and 148 for 7.1 folded to 5.1. It is in t
 every build optimises, and costs 0.3, 0.5 and 1.1.
 
 So that the television can say what is left, the app logs `sound time:` (decode, mix, write, push, per second of
-sound) 10 s into a disc's sound and when the disc stops.
+sound) 10 s into a disc's sound and when the disc stops. In 7.1 over HDMI (2026-12-27) the first line said 137.9 ms
+(decode 21.6, mix 4.4, write 1.8, push 110.1) and the second, for the rest of the disc, 23.5 (decode 16.8, mix 3.5,
+write 1.1, push 2.1). The output is started inside the first push, so the first line has that start in it: about 1.1 s
+of its 10. In the simulator (stereo) the first push takes 20 to 30 ms and the rest 3 to 4 ms per second of sound.
 
 ## 7. Tests
 
