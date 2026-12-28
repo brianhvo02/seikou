@@ -208,6 +208,9 @@ The app carries the BD-J class library (`packages/bdj-classlib`, GPLv2 with the 
 own device. It is not to be given to anyone else like that. The LGPL 2.1's text isn't in the app either, which
 [anyone given a copy would need](../docs/known-issues.md#apple-tv-app-first-stage).
 
+`sh tvos/tools/sound-loops-bench.sh` times the script's part of the sound (the rate converter, the mix, the ring's write
+and the push) over the engine's own functions in JavaScriptCore's shell with its JIT off.
+
 ### With a NAS
 
 `tools/standin.ts` starts the browser tests' made-up NAS (`npm run server:build` first) and prints the launch arguments
