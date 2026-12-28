@@ -14,8 +14,9 @@ FFmpeg (https://ffmpeg.org), LGPL-2.1-or-later (LICENSES/LGPL-2.1.txt at the rep
 
 FFmpeg's decoders, linked into the app: libavcodec and libavutil (https://ffmpeg.org), LGPL-2.1-or-later
   (LICENSES/LGPL-2.1.txt at the repository's root). Copyright (c) the FFmpeg developers.
-  Source: https://git.ffmpeg.org/ffmpeg.git, tag n9.0.2, with these patches of packages/engine/wasm/audio/patches/
-  applied, less their changes to FFmpeg's test suite:
+  Source: https://git.ffmpeg.org/ffmpeg.git, at the tag packages/engine/wasm/audio/build.sh names (FFMPEG_TAG), with
+  the patches it applies (packages/engine/wasm/audio/patches/), less their changes to FFmpeg's test suite. A change of
+  either is made there. They are now tag n9.0.2 and:
     0001-ac3dec_fixed-fix-dither-at-exponent-24.patch
     0002-ac3dec_fixed-preserve-overlap-across-dependent-substreams.patch
     0003-ac3dec-avoid-coefficient-truncation-in-float-decoder.patch

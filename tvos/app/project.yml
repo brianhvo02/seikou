@@ -160,12 +160,12 @@ targets:
         buildPhase: resources
       - path: Tests/deinterlace-fixture.bin
         buildPhase: resources
-      # what audio.wasm decodes from the synthetic streams, written by ../tools/make-audio-fixture.ts, and the streams
       # calls of the engine's script kernels and what they made, written by ../tools/make-kernel-fixture.ts
       - path: Tests/kernel-fixture.json
         buildPhase: resources
       - path: Tests/kernel-fixture.bin
         buildPhase: resources
+      # what audio.wasm decodes from the synthetic streams, written by ../tools/make-audio-fixture.ts, and the streams
       - path: Tests/audio-fixture.json
         buildPhase: resources
       - path: Tests/audio-fixture.bin
