@@ -26,7 +26,7 @@ All of it lives in `src/`. The package root exports the names listed in `public-
 | `subs/` | SRT parsing and layout, the text renderer interface and the episode subtitle set. PG comes from `@seikou/pg` and ASS from `@seikou/ass`. |
 | `encode/` | Playing an encode: one MKV as a play item, with its AV1 and Opus tracks, chapters, and ASS and PGS subtitles. |
 | `bdj-provider.ts`, `bdj-types.ts` | The optional BD-J interface (see below). |
-| `memory-profile.ts` | The desktop and constrained memory profiles. |
+| `memory-profile.ts` | The desktop and constrained memory profiles, and the constrained one with lossless sound. |
 | `wasm/audio/` | `audio.wasm` and its build source. Rebuild it only with `npm run wasm:build` at the repository root. |
 
 ## What a consumer must provide

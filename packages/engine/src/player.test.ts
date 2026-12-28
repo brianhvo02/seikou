@@ -6,6 +6,7 @@ import { simpleMenuSegments } from '../../../tests/helpers/ig-builders';
 import { clearSegments, subtitleSegments } from '../../../tests/helpers/pg-builders';
 import { fakeNas, type FakeNas } from '../../../tests/helpers/fake-nas';
 import type { RemoteDiscSpec } from './disc/disc-spec';
+import type { MemoryProfileName } from './memory-profile';
 import { fixtureDiscFiles } from '../../../tests/helpers/fixture-disc';
 import { MvcWorkerDecoder } from './decode/mvc-worker-decoder';
 import { loadMvcWasm, type MvcWasm } from './decode/wasm-mvc';
@@ -179,7 +180,7 @@ function fakeAudioFactory(log: FakeAudioLog = { decoded: [], resets: 0, failNext
 }
 
 async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; secondClipExtra?: Partial<SyntheticClipSpec>; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; navigation?: PlayerDeps['navigation']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType']; ringChannels?: 2 | 6 } = {},
-  memory?: 'constrained',
+  memory?: Exclude<MemoryProfileName, 'desktop'>,
 ): Promise<Harness> {
   decoders.length = 0;
   decodedChunks.length = 0;
@@ -7469,12 +7470,12 @@ describe('Player on an SACD', () => {
   const shorterSurround = (image: Uint8Array): void => {
     for (const table of [1778, 5392]) image.set([0, 0, 30], table * SECTOR + 2 * SECTOR + 1028 + 4 * 2);
   };
-  async function openAlbum(opts: Parameters<typeof harness>[1] = {}, memory?: 'constrained', entries = album(), start?: StartPoint): Promise<Harness> {
+  async function openAlbum(opts: Parameters<typeof harness>[1] = {}, memory?: Exclude<MemoryProfileName, 'desktop'>, entries = album(), start?: StartPoint): Promise<Harness> {
     const h = await harness(undefined, { createAudioDecoder: realAudio, ...opts, noOpen: true }, memory);
     await h.player.handle({ type: 'open', disc: { kind: 'files', entries }, ...(start ? { start } : {}) });
     return h;
   }
-  async function playAlbum(opts: Parameters<typeof harness>[1] = {}, memory?: 'constrained', entries = album()): Promise<Harness> {
+  async function playAlbum(opts: Parameters<typeof harness>[1] = {}, memory?: Exclude<MemoryProfileName, 'desktop'>, entries = album()): Promise<Harness> {
     const h = await openAlbum(opts, memory, entries);
     await h.player.handle({ type: 'playPlaylist', playlistId: 'A01' });
     await untilPlaying(h);
@@ -7646,8 +7647,8 @@ describe('Player on an SACD', () => {
     expect(surround.audibleFrames.length).toBeGreaterThan(0);
   });
 
-  it('offers only the stereo area of a DST album on the constrained profile', async () => {
-    const h = await playAlbum({ ringChannels: 6 }, 'constrained');
+  it.each(['constrained', 'constrained-lossless'] as const)('offers only the stereo area of a DST album on the %s profile', async (profile) => {
+    const h = await playAlbum({ ringChannels: 6 }, profile);
     expect(tracksEvents(h).at(-1)).toEqual({ type: 'tracks', selectedAudio: 1, audio: [expect.objectContaining({ index: 1, name: 'Stereo' })] });
     await h.player.handle({ type: 'selectAudio', index: 2 });
     expect(tracksEvents(h).at(-1)?.selectedAudio).toBe(1);

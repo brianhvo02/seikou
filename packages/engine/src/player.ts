@@ -115,7 +115,7 @@ import type { DeviceFontSource } from '@seikou/ass/device-fonts';
 import type { GlyphMeasurer } from '@seikou/ass/measure';
 import { looksLikeAss, parseAss } from '@seikou/ass/parse';
 import { AssRenderer, type AssRendererDeps } from '@seikou/ass/renderer';
-import { MEMORY_PROFILES, type MemoryProfile, type MemoryProfileName } from './memory-profile';
+import { isConstrained, MEMORY_PROFILES, type MemoryProfile, type MemoryProfileName } from './memory-profile';
 import { ClockBlockWriter, ClockLine } from './element/clock-block';
 import { PresentationClock } from './render/presentation-clock';
 import { elementStream } from './element/remux';
@@ -3547,7 +3547,7 @@ export class Player {
     if (!source || !source.exists(path)) throw new DiscError('missing-file', `Missing sub-path clip ${path}`, [path]);
     if (source.size(path) > this.memory.igPreloadLimitBytes) {
       // desktop keeps libbluray's behaviour and message (PRELOAD_SIZE_LIMIT)
-      throw new SubPathTooLargeError(path, this.memoryName === 'constrained' ? constrainedMessage : undefined);
+      throw new SubPathTooLargeError(path, isConstrained(this.memoryName) ? constrainedMessage : undefined);
     }
     return { source, path };
   }
@@ -4629,7 +4629,7 @@ export class Player {
     this.dropVisualizer();
     // its visualizer starts a step down on a phone, and sees the sound as the ring takes it
     if (audioOnly) {
-      this.visualizer = new AlbumVisualizer(this.ring?.sampleRate ?? OUTPUT_SAMPLE_RATE, this.visualizerMode, this.memoryName === 'constrained' ? 1 : 0);
+      this.visualizer = new AlbumVisualizer(this.ring?.sampleRate ?? OUTPUT_SAMPLE_RATE, this.visualizerMode, isConstrained(this.memoryName) ? 1 : 0);
       this.visualizerTickMs = null;
       this.visualizerDrawn = null;
       this.audioWriter?.setTap(this.visualizerTap);
@@ -5372,7 +5372,7 @@ export class Player {
    */
   private sacdOffered(sacd: SacdDisc, mpls: Mpls): number[] {
     const areas = sacdPlaylistAreas(sacd, mpls);
-    const leaveOut = this.memoryName === 'constrained' && areas.some((a) => a.kind === 'stereo');
+    const leaveOut = isConstrained(this.memoryName) && areas.some((a) => a.kind === 'stereo');
     return areas.flatMap((area, i) => (leaveOut && area.kind === 'multichannel' && area.frameFormat === 0 ? [] : [i + 1]));
   }
 

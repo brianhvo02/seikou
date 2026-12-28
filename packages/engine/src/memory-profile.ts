@@ -1,5 +1,8 @@
-/** The two device classes: `desktop` (computers) and `constrained` (phones and tablets, chosen by the page from the device). */
-export type MemoryProfileName = 'desktop' | 'constrained';
+/**
+ * The device classes: `desktop` (computers), `constrained` (phones and tablets, chosen by the page from the device) and
+ * `constrained-lossless` (a television: the constrained limits with lossless sound, for a host with fast decoders).
+ */
+export type MemoryProfileName = 'desktop' | 'constrained' | 'constrained-lossless';
 
 const MB = 1024 * 1024;
 
@@ -76,6 +79,29 @@ export interface MemoryProfile {
   readonly hdrOverlayMaxPixels: number;
 }
 
+const CONSTRAINED: MemoryProfile = {
+  igPreloadLimitBytes: 64 * MB,
+  assEventCacheBytes: 32 * MB,
+  assLayerCacheBytes: 32 * MB,
+  assMaskCacheBytes: 16 * MB,
+  maxTextSupersampling: 4,
+  maxQueuedFrames: (codedWidth) => (codedWidth >= 3840 ? 4 : 8),
+  bdjTapWindowMs: 500,
+  bdjClassCacheBytes: 4 * MB,
+  bdjVfsCacheBytes: 64 * MB,
+  bdjHeapBytes: 96 * MB,
+  // two 1920x1080 stills (7.9 MB each) while one replaces the other
+  bdjDecodedImageBytes: 16 * MB,
+  remoteReadAheadBytes: 48 * MB,
+  bdjRemoteReadAheadBytes: 8 * MB,
+  elementLeadUs: 4_000_000,
+  // the deinterlacer itself holds about 7 (lookahead, the frame awaiting its next, the previous neighbour): 8 would
+  // leave about one frame of pictures queued
+  deinterlaceRing: 10,
+  losslessAudio: false,
+  hdrOverlayMaxPixels: 1920 * 1080,
+};
+
 /**
  * The limits of each profile. Desktop's BD-J file system has no cap, which is what libbluray allows.
  * @internal
@@ -101,26 +127,14 @@ export const MEMORY_PROFILES: Readonly<Record<MemoryProfileName, MemoryProfile>>
     losslessAudio: true,
     hdrOverlayMaxPixels: 3840 * 2160,
   },
-  constrained: {
-    igPreloadLimitBytes: 64 * MB,
-    assEventCacheBytes: 32 * MB,
-    assLayerCacheBytes: 32 * MB,
-    assMaskCacheBytes: 16 * MB,
-    maxTextSupersampling: 4,
-    maxQueuedFrames: (codedWidth) => (codedWidth >= 3840 ? 4 : 8),
-    bdjTapWindowMs: 500,
-    bdjClassCacheBytes: 4 * MB,
-    bdjVfsCacheBytes: 64 * MB,
-    bdjHeapBytes: 96 * MB,
-    // two 1920x1080 stills (7.9 MB each) while one replaces the other
-    bdjDecodedImageBytes: 16 * MB,
-    remoteReadAheadBytes: 48 * MB,
-    bdjRemoteReadAheadBytes: 8 * MB,
-    elementLeadUs: 4_000_000,
-    // the deinterlacer itself holds about 7 (lookahead, the frame awaiting its next, the previous neighbour): 8 would
-    // leave about one frame of pictures queued
-    deinterlaceRing: 10,
-    losslessAudio: false,
-    hdrOverlayMaxPixels: 1920 * 1080,
-  },
+  constrained: CONSTRAINED,
+  'constrained-lossless': { ...CONSTRAINED, losslessAudio: true },
 };
+
+/**
+ * Whether a profile has the constrained device's limits, with or without lossless sound.
+ * @internal
+ */
+export function isConstrained(name: MemoryProfileName): boolean {
+  return name !== 'desktop';
+}

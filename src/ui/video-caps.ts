@@ -213,7 +213,7 @@ export async function detectVideoCaps(env: VideoCapsEnv): Promise<VideoCaps> {
 }
 
 /** The browser's memory profile (the one place it is read for the caps). */
-function browserMemoryProfile(): MemoryProfileName {
+function browserMemoryProfile(): ReturnType<typeof chooseMemoryProfile> {
   return chooseMemoryProfile({
     search: location.search,
     coarsePointer: matchMedia('(pointer: coarse)').matches,

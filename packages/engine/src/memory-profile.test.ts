@@ -18,4 +18,12 @@ describe('MEMORY_PROFILES', () => {
     expect(MEMORY_PROFILES.constrained.bdjRemoteReadAheadBytes).toBe(8 * 2 ** 20);
     for (const p of Object.values(MEMORY_PROFILES)) expect(p.bdjRemoteReadAheadBytes).toBeLessThan(p.remoteReadAheadBytes);
   });
+
+  it("the television's profile is the constrained one with lossless sound", () => {
+    const { maxQueuedFrames: tvFrames, losslessAudio: tvLossless, ...tv } = MEMORY_PROFILES['constrained-lossless'];
+    const { maxQueuedFrames: phoneFrames, losslessAudio: phoneLossless, ...phone } = MEMORY_PROFILES.constrained;
+    expect(tv).toEqual(phone);
+    expect([tvFrames(1920), tvFrames(3840)]).toEqual([phoneFrames(1920), phoneFrames(3840)]);
+    expect([tvLossless, phoneLossless, MEMORY_PROFILES.desktop.losslessAudio]).toEqual([true, false, true]);
+  });
 });
