@@ -38,6 +38,7 @@ import { CodingType, isVideoCoding } from '@seikou/bdmv/stream-types';
 import { MasterClock } from './clock/master-clock';
 import { Decimator } from './decode/decimator';
 import { Resampler } from './decode/resampler';
+import type { AudioKernels } from './audio/kernels';
 import { UnsupportedCodecError, type DecoderError } from './decode/decoder';
 import { describeAudioDecoding, type AudioDecodeResult, type AudioDecoder, type AudioDecoderFactory } from './decode/audio-decoder';
 import type { OutputChannels } from './audio/channel-map';
@@ -199,6 +200,8 @@ export interface PlayerDeps {
   readonly createHdrPresenter?: (canvas: OffscreenCanvas, onLost: (reason: string) => void) => Promise<HdrPresenterResult>;
   /** Makes an audio decoder for a coding type (the WASM decoders, loaded on first use). */
   readonly createAudioDecoder: AudioDecoderFactory;
+  /** The sound's loops over every sample, for the mix, the rate converters and the decoders; in script by default. */
+  readonly audioKernels?: AudioKernels;
   /** WebCodecs audio decoding, for an encoded episode's Opus; the browser's (if it has one) by default, null for none. */
   readonly audioDecoderApi?: AudioDecoderApi | null;
   /** What ASS subtitles need from the browser (fonts, measuring, canvases); created once, when the first ASS file loads. */
@@ -1277,7 +1280,7 @@ export class Player {
           // a ring is not replaced under a playlist, whose writer and decoders are made for it
           if (this.ring && this.session) break;
           this.ring = new RingWriter(ringViews(cmd.ring));
-          this.audioWriter = new AudioWriter(this.ring);
+          this.audioWriter = new AudioWriter(this.ring, this.deps.audioKernels);
           if (this.visualizer) this.audioWriter.setTap(this.visualizerTap);
           this.audioWriter.setNightMode(this.nightMode);
           this.syncCapabilities();
@@ -5181,7 +5184,7 @@ export class Player {
     sa.decoder?.close();
     sa.decoder = null;
     try {
-      const decoder = await this.deps.createAudioDecoder(type, { outputChannels: (this.ring?.channels ?? 2) as OutputChannels, lossless: false, nowMs: this.deps.nowMs, log: this.deps.log });
+      const decoder = await this.deps.createAudioDecoder(type, { outputChannels: (this.ring?.channels ?? 2) as OutputChannels, lossless: false, nowMs: this.deps.nowMs, log: this.deps.log, kernels: this.deps.audioKernels });
       if (this.session !== s || sa.decoder) {
         decoder.close();
         return sa.mixed;
@@ -6305,6 +6308,7 @@ export class Player {
               lossless: this.memory.losslessAudio,
               nowMs: this.deps.nowMs,
               log: this.deps.log,
+              kernels: this.deps.audioKernels,
               // an album's area tells its decoder how many channels its frames carry
               ...(s.audioOnly ? { streamChannels: this.sacdArea(s)?.channels ?? 2 } : {}),
             });
@@ -6442,11 +6446,11 @@ export class Player {
         }
         const factor = chunk.sampleRate / OUTPUT_SAMPLE_RATE;
         if (Number.isInteger(factor)) {
-          if (!s.decimator || s.decimator.factor !== factor) s.decimator = new Decimator(factor);
+          if (!s.decimator || s.decimator.factor !== factor) s.decimator = new Decimator(factor, undefined, this.deps.audioKernels);
           chunk = s.decimator.process(chunk);
         } else {
           // 44.1 kHz (a Video CD) and 32 kHz are no whole multiple of the output's rate
-          if (!s.resampler || s.resampler.inputRate !== chunk.sampleRate) s.resampler = new Resampler(chunk.sampleRate);
+          if (!s.resampler || s.resampler.inputRate !== chunk.sampleRate) s.resampler = new Resampler(chunk.sampleRate, this.deps.audioKernels);
           chunk = s.resampler.process(chunk);
         }
       }

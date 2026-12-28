@@ -1,3 +1,4 @@
+import { scriptKernels, type AudioKernels } from '../audio/kernels';
 import { OUTPUT_SAMPLE_RATE } from '../audio/ring';
 import type { PcmChunk } from './lpcm';
 
@@ -8,13 +9,13 @@ export class Decimator {
   private history: Float32Array;
   private channels = 2;
   private phase = 0;
-  /** Scratch reused from chunk to chunk: the history followed by the chunk (grown when a chunk is longer), and the sums. */
+  /** Scratch reused from chunk to chunk: the history followed by the chunk (grown when a chunk is longer). */
   private work = new Float32Array(0);
-  private acc = new Float64Array(2);
 
   constructor(
     readonly factor: number,
     tapsPerPhase = 16,
+    private readonly kernels: AudioKernels = scriptKernels,
   ) {
     if (!Number.isInteger(factor) || factor < 2) throw new RangeError(`decimation factor must be an integer ≥ 2, got ${factor}`);
     const taps = tapsPerPhase * factor * 2 + 1;
@@ -46,7 +47,6 @@ export class Decimator {
     if (ch !== this.channels) {
       this.channels = ch;
       this.history = new Float32Array(historyFrames * ch);
-      this.acc = new Float64Array(ch);
       this.phase = 0;
     }
     const total = historyFrames + input.frames;
@@ -57,19 +57,8 @@ export class Decimator {
 
     const firstIndex = (f - this.phase) % f;
     const out = new Float32Array((Math.ceil(input.frames / f) + 1) * ch);
-    const acc = this.acc;
-    let frames = 0;
-    for (let n = firstIndex; n < input.frames; n += f) {
-      const end = historyFrames + n;
-      acc.fill(0);
-      for (let k = 0; k < taps; k++) {
-        const idx = (end - k) * ch;
-        const c = this.coeffs[k];
-        for (let j = 0; j < ch; j++) acc[j] += buf[idx + j] * c;
-      }
-      for (let j = 0; j < ch; j++) out[frames * ch + j] = acc[j];
-      frames++;
-    }
+    // one phase: a frame out for every f frames in
+    const frames = this.kernels.filter(buf, ch, this.coeffs, taps, 1, f, firstIndex, input.frames, out);
     this.phase = (this.phase + input.frames) % f;
     this.history.set(buf.subarray((total - historyFrames) * ch, total * ch));
     return {
@@ -82,8 +71,8 @@ export class Decimator {
   }
 
   /** The scratch buffers, for tests to see they are reused. @internal */
-  get scratch(): { readonly work: Float32Array; readonly history: Float32Array; readonly acc: Float64Array } {
-    return { work: this.work, history: this.history, acc: this.acc };
+  get scratch(): { readonly work: Float32Array; readonly history: Float32Array } {
+    return { work: this.work, history: this.history };
   }
 
   /** Clears the filter's history (after a seek). */

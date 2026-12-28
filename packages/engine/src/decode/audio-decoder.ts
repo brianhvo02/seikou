@@ -2,6 +2,7 @@ import { OUTPUT_SAMPLE_RATE } from '../audio/ring';
 import { CodingType, codingName } from '@seikou/bdmv/stream-types';
 import { CODING_DVD_LPCM } from '@seikou/dvd/model';
 import type { DvdLpcmHeader } from '@seikou/dvd/ps/ps-reader';
+import { scriptKernels, type AudioKernels } from '../audio/kernels';
 import { layoutName, type ChannelLayout, type OutputChannels } from '../audio/channel-map';
 import { AudioFramer, type AudioFrame, type FramerKind } from '@seikou/bdmv/codecs/audio-frames';
 import { UnsupportedCodecError } from './decoder';
@@ -101,6 +102,8 @@ export interface AudioDecoderOptions {
    * 2, or 6 for 5.1). Default 2.
    */
   readonly streamChannels?: number;
+  /** The loops a decoder runs over every sample it puts out itself; in script by default. */
+  readonly kernels?: AudioKernels;
 }
 
 /**
@@ -370,6 +373,7 @@ export class SacdAudioDecoder implements AudioDecoder {
     private readonly channels: number,
     private readonly dsd: FrameDecoder,
     private readonly dst: FrameDecoder | null,
+    private readonly kernels: AudioKernels = scriptKernels,
   ) {
     this.decimator = new DsdDecimator(channels);
     this.prime();
@@ -415,14 +419,11 @@ export class SacdAudioDecoder implements AudioDecoder {
     const n = out.samples.length / ch;
     if (n !== DSD_FRAME_SAMPLES) return { chunks: [], failedFrames: 1 };
     if (this.planes.length !== ch || this.planes[0].length !== n) this.planes = Array.from({ length: ch }, () => new Float32Array(n));
-    for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) this.planes[c][i] = out.samples[i * ch + c];
+    this.kernels.deinterleave(out.samples, n, this.planes);
     const decimated = this.decimator.push(this.planes);
     const frames = decimated[0].length;
     const samples = new Float32Array(frames * ch);
-    for (let c = 0; c < ch; c++) {
-      const p = decimated[c];
-      for (let i = 0; i < frames; i++) samples[i * ch + c] = p[i];
-    }
+    this.kernels.interleave(decimated, frames, samples);
     this.lastChannels = out.channels;
     return { chunks: [{ ptsUs: unit.ptsUs, sampleRate: DSD_DECIMATED_RATE, frames, channels: out.channels, samples }], failedFrames: 0 };
   }
@@ -459,13 +460,13 @@ const WASM_KINDS: ReadonlyMap<number, FramerKind> = new Map([
 ]);
 
 /** A SacdAudioDecoder over the module, both decoders open for DST; UnsupportedCodecError when one cannot be opened. */
-function sacdDecoder(codingType: number, channels: number, module: AudioWasm): SacdAudioDecoder {
+function sacdDecoder(codingType: number, channels: number, module: AudioWasm, kernels: AudioKernels | undefined): SacdAudioDecoder {
   let dsd: WasmFrameDecoder | null = null;
   let dst: WasmFrameDecoder | null = null;
   try {
     dsd = new WasmFrameDecoder(module, WasmCodec.DSD, 2, channels);
     if (codingType === CodingType.SACD_DST) dst = new WasmFrameDecoder(module, WasmCodec.DST, 2, channels);
-    return new SacdAudioDecoder(codingType, channels, dsd, dst);
+    return new SacdAudioDecoder(codingType, channels, dsd, dst, kernels);
   } catch (err) {
     dsd?.close();
     dst?.close();
@@ -494,7 +495,7 @@ export function createAudioDecoderFactory(loadWasm: () => Promise<AudioWasm>): A
   return async (codingType, options = {}) => {
     if (codingType === CodingType.LPCM) return lpcmDecoder();
     if (codingType === CODING_DVD_LPCM) return dvdLpcmDecoder();
-    if (codingType === CodingType.SACD_DSD || codingType === CodingType.SACD_DST) return sacdDecoder(codingType, options.streamChannels ?? 2, await getWasm());
+    if (codingType === CodingType.SACD_DSD || codingType === CodingType.SACD_DST) return sacdDecoder(codingType, options.streamChannels ?? 2, await getWasm(), options.kernels);
     const kind = WASM_KINDS.get(codingType);
     if (!kind) throw new UnsupportedCodecError(codingType, `${codingName(codingType)} audio is not supported.`);
     const module = await getWasm();

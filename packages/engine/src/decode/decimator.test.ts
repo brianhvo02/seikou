@@ -71,7 +71,6 @@ describe('Decimator', () => {
     d.process(tone(192_000, 100, 440, 2000));
     expect(d.scratch.work).toBe(first.work);
     expect(d.scratch.history).toBe(first.history);
-    expect(d.scratch.acc).toBe(first.acc);
   });
 
   it('gives the same stereo when 7.1 is folded before decimating as after (both are linear)', () => {

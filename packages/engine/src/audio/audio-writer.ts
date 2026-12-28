@@ -1,5 +1,6 @@
 import type { PcmChunk } from '../decode/lpcm';
 import { applyMix, mixMatrix, outputLayout, sameLayout, type ChannelLayout, type OutputChannels } from './channel-map';
+import { scriptKernels, type AudioKernels } from './kernels';
 import { NIGHT_CENTRE_DB, NIGHT_LFE_DB, NightMode } from './night-mode';
 import type { RingWriter } from './ring';
 
@@ -64,7 +65,10 @@ export class AudioWriter {
   /** Zeros handed to the tap for padded silence; made at the first padding. */
   private tapZeros: Float32Array | null = null;
 
-  constructor(private readonly ring: RingWriter) {
+  constructor(
+    private readonly ring: RingWriter,
+    private readonly kernels: AudioKernels = scriptKernels,
+  ) {
     this.layout = outputLayout(ring.channels as OutputChannels);
   }
 
@@ -144,7 +148,7 @@ export class AudioWriter {
     let samples = chunk.samples;
     if (!sameLayout(chunk.channels, this.layout)) {
       if (!this.secondaryMix || !sameLayout(this.secondaryMix.source, chunk.channels)) this.secondaryMix = { source: chunk.channels, matrix: mixMatrix(chunk.channels, this.layout) };
-      samples = applyMix(chunk.samples, chunk.frames, chunk.channels.length, this.secondaryMix.matrix, this.layout.length);
+      samples = applyMix(chunk.samples, chunk.frames, chunk.channels.length, this.secondaryMix.matrix, this.layout.length, this.kernels);
     }
     let at = this.frameAt(chunk.ptsUs);
     if (this.secondaryEnd !== null && Math.abs(at - this.secondaryEnd) <= 1) at = this.secondaryEnd;
@@ -191,7 +195,7 @@ export class AudioWriter {
       samples ??= chunk.samples.slice(0, chunk.frames * n);
       const src = (from - s.at) * n;
       const dst = (from - start) * n;
-      for (let i = 0; i < (to - from) * n; i++) samples[dst + i] = samples[dst + i]! + s.samples[src + i]!;
+      this.kernels.add(samples, dst, s.samples, src, (to - from) * n, 1);
     }
     this.secondary = this.secondary.filter((s) => s.at + s.frames > end);
     return samples ? { ...chunk, samples } : chunk;
@@ -239,7 +243,7 @@ export class AudioWriter {
     const n = chunk.channels.length;
     if (!this.mix || !sameLayout(this.mix.source, chunk.channels)) this.mix = { source: chunk.channels, matrix: mixMatrix(chunk.channels, this.layout), lifted: null };
     const mix = this.mix;
-    const plain = (): Float32Array => (same ? chunk.samples.subarray(0, chunk.frames * n) : applyMix(chunk.samples, chunk.frames, n, mix.matrix, this.layout.length));
+    const plain = (): Float32Array => (same ? chunk.samples.subarray(0, chunk.frames * n) : applyMix(chunk.samples, chunk.frames, n, mix.matrix, this.layout.length, this.kernels));
     if (!liftable || (this.lift === 0 && target === 0)) return { ...chunk, channels: this.layout, samples: plain() };
     if (!mix.lifted) {
       mix.lifted = mix.matrix.slice();
@@ -248,7 +252,7 @@ export class AudioWriter {
         if (db !== 0) for (let row = 0; row < this.layout.length; row++) mix.lifted![row * n + column]! *= 10 ** (db / 20);
       });
     }
-    const lifted = applyMix(chunk.samples, chunk.frames, n, mix.lifted, this.layout.length);
+    const lifted = applyMix(chunk.samples, chunk.frames, n, mix.lifted, this.layout.length, this.kernels);
     if (this.lift !== 1 || target !== 1) {
       // a switch: cross from one mix to the other over 50 ms
       const from = plain();

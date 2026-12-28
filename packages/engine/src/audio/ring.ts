@@ -225,7 +225,7 @@ export class RingWriter {
    * head plus capacity). Returns the frame written up to.
    */
   padTo(to: number): number {
-    const { data, capacity, channels } = this.views;
+    const { capacity } = this.views;
     const read = this.readFrames();
     const written = Math.max(this.writtenFrames(), read);
     const end = Math.min(to, read + capacity);

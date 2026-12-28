@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { scriptKernels, type AudioKernels } from '../audio/kernels';
 import { OUTPUT_SAMPLE_RATE } from '../audio/ring';
 import type { PcmChunk } from './lpcm';
 
@@ -26,9 +27,11 @@ export class Resampler {
   /** Where the next output sample lies, in 1/`up` of an input sample from the next chunk's first. */
   private pos = 0;
   private work = new Float32Array(0);
-  private acc = new Float64Array(2);
 
-  constructor(readonly inputRate: number) {
+  constructor(
+    readonly inputRate: number,
+    private readonly kernels: AudioKernels = scriptKernels,
+  ) {
     if (!Number.isInteger(inputRate) || inputRate <= 0 || inputRate >= OUTPUT_SAMPLE_RATE * 2) throw new RangeError(`cannot resample ${inputRate} Hz`);
     const g = gcd(inputRate, OUTPUT_SAMPLE_RATE);
     this.up = OUTPUT_SAMPLE_RATE / g;
@@ -74,7 +77,6 @@ export class Resampler {
     if (ch !== this.channels) {
       this.channels = ch;
       this.history = new Float32Array(historyFrames * ch);
-      this.acc = new Float64Array(ch);
       this.pos = 0;
     }
     const total = historyFrames + input.frames;
@@ -86,21 +88,9 @@ export class Resampler {
     const firstPos = this.pos;
     const limit = input.frames * up;
     const out = new Float32Array((Math.ceil((limit - firstPos) / down) + 1) * ch);
-    const acc = this.acc;
-    let frames = 0;
-    let pos = firstPos;
-    for (; pos < limit; pos += down) {
-      const newest = historyFrames + Math.floor(pos / up);
-      const phase = (pos % up) * TAPS;
-      acc.fill(0);
-      for (let k = 0; k < TAPS; k++) {
-        const idx = (newest - k) * ch;
-        const c = this.coeffs[phase + k];
-        for (let j = 0; j < ch; j++) acc[j] += buf[idx + j] * c;
-      }
-      for (let j = 0; j < ch; j++) out[frames * ch + j] = acc[j];
-      frames++;
-    }
+    const frames = this.kernels.filter(buf, ch, this.coeffs, TAPS, up, down, firstPos, limit, out);
+    // where the first output frame past this chunk lies
+    const pos = firstPos + frames * down;
     this.pos = pos - limit;
     this.history.set(buf.subarray((total - historyFrames) * ch, total * ch));
     return {
