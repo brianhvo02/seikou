@@ -12,12 +12,17 @@ final class AudioDecoders {
     static let shared = AudioDecoders()
 
     static let arenaBytes = 16 * 1024 * 1024
+    /** What `audioDecode` answers for a packet or an output that does not lie inside the arena; the shim never does. */
+    private static let outside = -100
     /** The most channels the shim writes. */
     private static let maxChannels = 8
 
     #if SEIKOU_NATIVE_AUDIO
-    /** Allocated at the first use and never freed: every script's buffer is a view of these same bytes. */
-    private lazy var arena = UnsafeMutableRawPointer.allocate(byteCount: Self.arenaBytes, alignment: 16)
+    /**
+     * Allocated at the first use and never freed: every script's buffer is a view of these same bytes. Zeroed, as a
+     * wasm memory starts, because the script can read it.
+     */
+    private lazy var arena: UnsafeMutableRawPointer = calloc(Self.arenaBytes, 1)!
     private var open: [Int: OpaquePointer] = [:]
     /** Never reused, so that a closed decoder's number stays refused. */
     private var last = 0
@@ -123,7 +128,7 @@ final class AudioDecoders {
         #endif
     }
 
-    /** `audio_decode` when the packet and the most it could put out both lie inside the arena; else a negative number. */
+    /** `audio_decode` when the packet and the most it could put out both lie inside the arena; else `outside`. */
     private func decode(_ handle: Double, input: Double, length: Double, output: Double, maxFrames: Double) -> Int {
         #if SEIKOU_NATIVE_AUDIO
         let size = Self.arenaBytes, frameBytes = Self.maxChannels * MemoryLayout<Float>.stride
@@ -131,7 +136,7 @@ final class AudioDecoders {
               let maxFrames = Int(exactly: maxFrames),
               input >= 0, length >= 0, length <= size, input <= size - length,
               output >= 0, output % MemoryLayout<Float>.alignment == 0,
-              maxFrames >= 0, maxFrames <= size / frameBytes, output <= size - maxFrames * frameBytes else { return -1 }
+              maxFrames >= 0, maxFrames <= size / frameBytes, output <= size - maxFrames * frameBytes else { return Self.outside }
         return with(handle, else: -1) { decoder in
             Int(audio_decode(decoder, (arena + input).assumingMemoryBound(to: UInt8.self), Int32(length),
                              (arena + output).assumingMemoryBound(to: Float.self), Int32(maxFrames)))

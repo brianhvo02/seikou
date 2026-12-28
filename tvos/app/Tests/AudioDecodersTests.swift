@@ -40,16 +40,24 @@ final class AudioDecodersTests: XCTestCase {
         XCTAssertNil(ctx.exception)
     }
 
+    /** -100 is the app's own refusal, which the shim never answers: a call that reached FFmpeg answers something else. */
     func testRefusesOffsetsOutsideTheArena() throws {
         let ctx = try script()
         ctx.evaluateScript("var h = audioOpen(0, 2), end = arena.length; arena.fill(7, end - 64)")
         defer { ctx.evaluateScript("audioClose(h)") }
         for call in [
-            "audioDecode(h, end - 8, 16, 1024, 1)", "audioDecode(h, -8, 16, 1024, 1)", "audioDecode(h, 8, -1, 1024, 1)",
-            "audioDecode(h, 8, 16, end - 64, 3)", "audioDecode(h, 8, 16, -8, 1)", "audioDecode(h, 8, 16, 1026, 1)",
+            "audioDecode(h, end - 8, 16, 1024, 1)", "audioDecode(h, end - 15, 16, 1024, 1)", "audioDecode(h, -8, 16, 1024, 1)",
+            "audioDecode(h, 8, -1, 1024, 1)", "audioDecode(h, 8, end + 1, 1024, 1)", "audioDecode(h, 8, 16, end - 64, 3)",
+            "audioDecode(h, 8, 16, end - 28, 1)", "audioDecode(h, 8, 16, -8, 1)", "audioDecode(h, 8, 16, 1026, 1)",
             "audioDecode(h, 8, 16, 1024, -1)", "audioDecode(h, 8, 16, 1024, 1e18)", "audioDecode(h, NaN, 16, 1024, 1)",
         ] {
-            XCTAssertLessThan(try number(ctx, call), 0, call)
+            XCTAssertEqual(try number(ctx, call), -100, call)
+        }
+        // a packet and an output that end where the arena does are inside it, and go on to the decoder
+        for call in ["audioDecode(h, end - 16, 16, 1024, 1)", "audioDecode(h, 8, 16, end - 32, 1)"] {
+            let answer = try number(ctx, call)
+            XCTAssertLessThan(answer, 0, call)
+            XCTAssertNotEqual(answer, -100, call)
         }
         XCTAssertEqual(ctx.evaluateScript("arena.subarray(end - 64).every((b) => b === 7)")?.toBool(), true)
     }
@@ -62,9 +70,13 @@ final class AudioDecodersTests: XCTestCase {
         XCTAssertNil(ctx.exception)
     }
 
+    /** A DST decoder says the rate it was opened with for as long as it is open, which a closed one cannot. */
     func testAClosedHandleIsRefused() throws {
         let ctx = try script()
-        ctx.evaluateScript("var closed = audioOpen(0, 2); audioClose(closed)")
+        ctx.evaluateScript("var closed = audioOpenRaw(5, 2, 352800)")
+        XCTAssertEqual(try number(ctx, "audioSampleRate(closed)"), 352_800)
+        ctx.evaluateScript("audioClose(closed)")
+        XCTAssertEqual(try number(ctx, "audioSampleRate(closed)"), 0)
         for handle in ["closed", "0", "-1", "12345", "1.5", "NaN"] {
             XCTAssertLessThan(try number(ctx, "audioDecode(\(handle), 8, 16, 1024, 16)"), 0, handle)
             for call in ["audioChannels(\(handle))", "audioChannel(\(handle), 0)", "audioSampleRate(\(handle))", "audioProfile(\(handle))"] {
@@ -78,10 +90,10 @@ final class AudioDecodersTests: XCTestCase {
     /** A script that starts again finds none of the last one's decoders open. */
     func testANewScriptClosesTheLastOnesDecoders() throws {
         let ctx = try script()
-        ctx.evaluateScript("var h = audioOpen(0, 2)")
-        XCTAssertGreaterThan(try number(ctx, "audioSampleRate(h) + h"), 0)
+        ctx.evaluateScript("var h = audioOpenRaw(5, 2, 352800)")
+        XCTAssertEqual(try number(ctx, "audioSampleRate(h)"), 352_800)
         let next = try script()
         next.setObject(ctx.objectForKeyedSubscript("h").toDouble(), forKeyedSubscript: "h" as NSString)
-        XCTAssertLessThan(try number(next, "audioDecode(h, 8, 16, 1024, 16)"), 0)
+        XCTAssertEqual(try number(next, "audioSampleRate(h)"), 0)
     }
 }

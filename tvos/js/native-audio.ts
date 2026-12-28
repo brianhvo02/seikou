@@ -67,7 +67,10 @@ function arenaRoom(bytes: number): Pick<AudioWasm, 'malloc' | 'free'> {
   };
 }
 
-/** The app's decoders as the module the engine reads; null when the app was built without them. */
+/**
+ * The app's decoders as the module the engine reads; null when the app was built without them. Call it once a script:
+ * each module hands out the arena's room on its own, so two would give the same bytes twice.
+ */
 export function nativeAudio(native: AudioNatives): AudioWasm | null {
   const arena = native.audioArena();
   if (!arena) return null;
